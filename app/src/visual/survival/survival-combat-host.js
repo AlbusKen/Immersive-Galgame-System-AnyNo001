@@ -54,7 +54,7 @@ export function isMonsterEnemyArtKey(artKey) {
     return MONSTER_ENEMY_ART_KEYS.has(String(artKey || '').trim());
 }
 
-export function buildWastelandRaiderRecipe(name, foe = null) {
+export function buildWastelandRaiderRecipe(name, foe = null, kit = null) {
     const clean = String(name || '废土暴徒').trim() || '废土暴徒';
     const artKey = enemyArtKeyFor({ art: foe?.art, name: clean, tier: foe?.tier });
     const isFemale = artKey.endsWith('-f');
@@ -78,9 +78,21 @@ export function buildWastelandRaiderRecipe(name, foe = null) {
         gear: preset.gear,
         ...(preset.hair === 'wolf_cut' ? { hair_back: 'wolf_cut_back' } : {}),
     };
+    // 保留旧版独立调用契约；仅在宿主启用 v3 时切换为同骨架自带装备的部件。
+    const useV3 = kit?.kitId === 'wasteland-v3';
+    if (useV3) {
+        delete picks.gear;
+        if (picks.base === 'masc_older') {
+            picks.outfit = 'mo_officer';
+            picks.hair = 'mo_messy';
+        } else if (picks.base === 'masc_raider' || picks.base === 'masc_broad') {
+            picks.outfit = { engineer: 'mb_engineer_goggles', trench_coat: 'mb_trench_scarf' }[picks.outfit] || `mb_${picks.outfit}`;
+            picks.hair = { masc_spiky: 'mb_spiky', older_short: 'mb_buzz' }[picks.hair] || `mb_${picks.hair}`;
+        }
+    }
     return {
-        kitId: 'wasteland-v2',
-        kitVersion: '1.1.1',
+        kitId: useV3 ? kit.kitId : 'wasteland-v2',
+        kitVersion: useV3 ? kit.kitVersion : '1.1.1',
         seed: `raider:${clean}`,
         gender: isFemale ? 'fem' : 'masc',
         picks,
@@ -524,7 +536,7 @@ export function createSurvivalCombatHost({
             const artKey = enemyArtKeyFor({ art: foe?.art, name, tier: foe?.tier });
             if (isMonsterEnemyArtKey(artKey)) continue;
             if (spriteProvider && typeof spriteProvider.resolveAsync === 'function') {
-                const recipe = buildWastelandRaiderRecipe(name, foe);
+                const recipe = buildWastelandRaiderRecipe(name, foe, spriteProvider.getKit?.(spriteProvider.getDefaultKitId?.()));
                 enemyRecipeMap.set(name, recipe);
                 resolveOne(name, '愤怒', { recipe, gender: recipe.gender, ignoreManual: true });
             }

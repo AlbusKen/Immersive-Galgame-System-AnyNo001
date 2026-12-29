@@ -7,7 +7,7 @@ import { createDraftsStore } from '../src/survival/turn-journal/drafts-store.js'
 import { replayJournal } from '../src/survival/turn-journal/replay.js';
 import { createTurnComposer } from '../src/survival/turn-composer.js';
 import { applyBuildDemolish, formatCampBrief } from '../src/survival/camp-engine.js';
-import { buildWastelandV2Kit } from '../src/survival/sprite/kits.js';
+import { buildWastelandV2Kit, buildWastelandV3Kit } from '../src/survival/sprite/kits.js';
 import { describeSpriteRecipe, inferGenderFromText, mergeSpriteDescription, rollRecipe } from '../src/survival/sprite/recipe.js';
 import { applyBodyCompanionTags, attachFixedSpriteDescription } from '../src/survival/survivor-engine.js';
 import { createCampNpcInteraction } from '../src/survival/camp-npc-interaction.js';
@@ -183,7 +183,8 @@ test('P0-3 & Directive-2: male companion infers masc base and fixed sprite detai
                 op: 'start',
                 scenario: 'shelter',
                 difficulty: 'standard',
-                seed: 'dir2-seed',
+                // 保证罗川通过口才检定；在野访客不会列入成员外貌简报。
+                seed: 'dir2-seed-1',
                 protagonist: {
                     name: '沈青禾',
                     occupation: '退役工兵',
@@ -216,13 +217,18 @@ test('P0-3 & Directive-2: male companion infers masc base and fixed sprite detai
     const companions = Object.values(state.survivors.byId).filter((s) => s.name === '罗川');
     assert.equal(companions.length, 1);
     const luo = companions[0];
+    assert.equal(luo.status, 'member');
     assert.ok(!luo.recipe.picks.base.startsWith('fem_'), `罗川 companion tag must not roll female base, got ${luo.recipe.picks.base}`);
     assert.ok(luo.spriteDesc && luo.spriteAppearance === luo.spriteDesc, 'companion must retain separated spriteAppearance/spriteDesc');
     assert.equal(luo.narrativeAppearance, '满手油污、穿着耐脏工装');
     const firstDesc = luo.spriteDesc;
-    const altHair = luo.recipe.picks.hair === 'short' ? 'messy' : 'short';
+    const companionKit = buildWastelandV3Kit();
+    assert.equal(luo.recipe.kitId, companionKit.kitId);
+    const rig = companionKit.layers.find(l => l.id === 'base').parts.find(p => p.id === luo.recipe.picks.base).meta.rig;
+    const altHair = companionKit.layers.find(l => l.id === 'hair').parts
+        .find(p => p.meta.rig === rig && p.id !== luo.recipe.picks.hair).id;
     luo.recipe = { ...luo.recipe, picks: { ...luo.recipe.picks, hair: altHair } };
-    attachFixedSpriteDescription(luo, 'wasteland-v2');
+    attachFixedSpriteDescription(luo);
     assert.notEqual(luo.spriteDesc, firstDesc, 'changing hair part must update spriteDesc');
     assert.equal(luo.spriteAppearance, luo.spriteDesc);
     assert.ok(!luo.appearance.includes(firstDesc), 'updating recipe must never pollute narrative appearance');

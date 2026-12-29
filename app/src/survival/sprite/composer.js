@@ -437,9 +437,10 @@ function applyChestBandContour(sourceCanvas, width, height, bustDelta, createCan
     return out;
 }
 
-function resolveNeckCutY(kit, base) {
+function resolveNeckCutY(kit, base, outfit) {
     if (kit.style?.composeMode !== 'pixel-locked' || !base) return null;
-    const y = base.meta?.anchors?.neckY ?? kit.style.referenceAnchors?.neckY;
+    // 旧款低领服装的实测接缝低于骨架颈线；按领口裁切，避免颈下断层。
+    const y = outfit?.meta?.anchors?.neckY ?? base.meta?.anchors?.neckY ?? kit.style.referenceAnchors?.neckY;
     return Number.isFinite(y) && y > 0 ? y : null;
 }
 
@@ -1108,7 +1109,7 @@ export async function composeSprite(kit, recipe, {
     const outfitPartId = outfitStep?.partId || '';
     const baseStep = plan.steps.find((s) => s.layerId === 'base');
     const basePartId = baseStep?.partId || '';
-    const neckCutY = outfitStep ? resolveNeckCutY(kit, baseStep) : null;
+    const neckCutY = outfitStep ? resolveNeckCutY(kit, baseStep, outfitStep) : null;
     const baseMeta = isPixelLocked ? null : resolveBaseMeta(kit, basePartId, width, height);
     const clipMode = !isPixelLocked && outfitStep ? resolveOutfitMeta(kit, outfitStep.partId, width, baseMeta).clipMode : 'none';
     const scaleH = height / 640;

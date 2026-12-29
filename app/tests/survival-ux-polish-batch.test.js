@@ -10,6 +10,7 @@ import { createSurvivalIgsHud, getSurvivalHudCss, IGS_EVENT_DOCK_SLOT_ID } from 
 import { shelterCrestImg } from '../src/visual/survival/camp-panel-icons.js';
 import { WELCOME_CSS } from '../src/visual/survival/welcome-panel.js';
 import { createProtagonistCreatorPanel, PROTAGONIST_CREATOR_ROOT_ID, PROTAGONIST_CREATOR_STYLE_ID } from '../src/visual/survival/protagonist-creator.js';
+import { buildWastelandV2Kit } from '../src/survival/sprite/kits.js';
 import { createDraftsStore } from '../src/survival/turn-journal/drafts-store.js';
 
 function makeBaseView({ events = {}, campOverrides = {}, survivors = null } = {}) {
@@ -361,7 +362,12 @@ test('主角档案：修改姓名、体型与职业刷新雷达，保留手写�
     const dom = new JSDOM('<!doctype html><body></body>');
     const doc = dom.window.document;
     const calls = [];
-    const creator = createProtagonistCreatorPanel({ global: dom.window, onConfirmStart: (data) => calls.push(data) });
+    // 体格参数仅在非像素锁定套件中提供，显式覆盖旧版建档契约。
+    const legacy = buildWastelandV2Kit();
+    const creator = createProtagonistCreatorPanel({
+        global: dom.window, onConfirmStart: (data) => calls.push(data),
+        spriteProvider: { getDefaultKitId: () => legacy.kitId, getKit: () => legacy, resolveAsync: async () => null },
+    });
     t.after(() => { creator.destroy(); dom.window.close(); });
     await creator.open({ difficulty: 'hard' });
     const root = doc.getElementById(PROTAGONIST_CREATOR_ROOT_ID);
@@ -388,6 +394,7 @@ test('主角档案：修改姓名、体型与职业刷新雷达，保留手写�
     const confirm = root.querySelector('[data-pc-action="confirm"]');
     assert.equal(confirm.textContent, '确认建档 · 进入灰烬纪元');
     confirm.click();
+    await Promise.resolve();
     assert.equal(calls.length, 1);
     const { difficulty, protagonist } = calls[0];
     assert.equal(difficulty, 'hard');

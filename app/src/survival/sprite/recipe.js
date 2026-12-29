@@ -272,6 +272,8 @@ export function inferGenderFromText(appearanceText = '') {
     if (/男/.test(text) && !/女/.test(text)) return 'masc';
     if (/她/.test(text) && !/他/.test(text)) return 'fem';
     if (/他/.test(text) && !/她/.test(text)) return 'masc';
+    if (/林医生|老奶奶|老太太|老妪|婆婆/.test(text)) return 'fem';
+    if (/阿七|少年|老爷爷|老村长/.test(text)) return 'masc';
     // 典型无性别标记但强男性倾向的传统废土职业称谓（仅当无任何女性词时生效）
     if (/(?:司机|修理工|机修工|泥瓦匠|瓦匠|木匠|铁匠|电工|工兵|搬运工|保镖|水手|矿工|老窑工)/.test(text) && !/女/.test(text)) {
         return 'masc';
@@ -573,7 +575,7 @@ export function rollRecipe(kit, {
             const wantsSilverHair = /(银发|白发|花白|灰发|霜发|老人|老陶)/.test(appStr);
             const isElderBase = picks.base === 'masc_older' || picks.base === 'fem_elder';
             if (layer.id === 'hair' && (isElderBase || wantsSilverHair)) {
-                palette[layer.id] = '#7f8389';
+                palette[layer.id] = kit.kitId === 'wasteland-v3' ? '#a9b0ba' : '#7f8389';
             } else {
                 const pool = layer.id === 'hair'
                     ? colors.filter((c) => String(c || '').toLowerCase() !== '#7f8389')

@@ -289,7 +289,9 @@ test('solo prologue: spawns ONLY lead (1 person), requires BOTH companion and ba
 
     const guming = Object.values(s3.survivors.byId).find((s) => s.name === '顾明');
     assert.ok(guming && guming.status === 'member', 'companion should be a camp member');
-    assert.ok(guming.recipe && guming.recipe.kitId === 'wasteland-v1', 'companion gets auto-derived sprite recipe');
+    assert.equal(cfg.spriteKit.id, 'wasteland-v3');
+    assert.equal(guming.recipe.kitId, cfg.spriteKit.id, 'companion gets auto-derived sprite recipe');
+    assert.equal(guming.recipe.gender, 'masc');
     assert.ok(s3.chronicles.some((c) => c.title.includes('顾明')), 'companion join recorded in chronicles');
 
     // Verify display text strips [surv:companion|...] cleanly
@@ -529,7 +531,11 @@ test('P0 regression: survival-igs-hud does NOT infinite-loop MutationObserver on
         // 同一组正文线索应生成男性配方；Node 无画布时首层不能冒充合成图回填。
         const args = sync.mock.calls[0].arguments;
         const resolved = await appApi.spriteProvider.resolveAsync(...args);
-        assert.match(resolved.recipe.picks.base, /^masc_/);
+        const kit = appApi.spriteProvider.getKit(resolved.recipe.kitId);
+        const base = kit.layers.find(l => l.id === 'base').parts.find(p => p.id === resolved.recipe.picks.base);
+        assert.equal(resolved.recipe.gender, 'masc');
+        assert.equal(base.meta.gender, 'masc');
+        assert.match(base.meta.rig, /^masc_/);
         assert.equal(appApi.spriteProvider.resolveSync(...args).source, 'silhouette');
     } finally {
         await appApi.shutdown();

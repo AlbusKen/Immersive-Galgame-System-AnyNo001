@@ -163,8 +163,11 @@ const withSurvivalSprite = withSurvivalCamp.replace(SURVIVAL_SPRITE_ASSET_RE, (_
 const SURVIVAL_SPRITE_V2_ASSET_RE = /(?:\.\.?\/)+assets\/survival-sprite-v2\//g;
 const withSurvivalSpriteV2 = withSurvivalSprite.replace(SURVIVAL_SPRITE_V2_ASSET_RE, () => `${assetBase}survival-sprite-v2/`);
 
+const SURVIVAL_SPRITE_V3_ASSET_RE = /(?:\.\.?\/)+assets\/survival-sprite-v3\//g;
+const withSurvivalSpriteV3 = withSurvivalSpriteV2.replace(SURVIVAL_SPRITE_V3_ASSET_RE, () => `${assetBase}survival-sprite-v3/`);
+
 const SURVIVAL_BG_ASSET_RE = /(?:\.\.?\/)+assets\/survival-bg\/([\w.-]+\.webp)/g;
-const withSurvivalBg = withSurvivalSpriteV2.replace(SURVIVAL_BG_ASSET_RE, (_match, file) => `${assetBase}survival-bg/${file}`);
+const withSurvivalBg = withSurvivalSpriteV3.replace(SURVIVAL_BG_ASSET_RE, (_match, file) => `${assetBase}survival-bg/${file}`);
 
 const SURVIVAL_CARDS_ASSET_RE = /(?:\.\.?\/)+assets\/survival-cards\/([\w.-]+\.webp)/g;
 const withSurvivalCards = withSurvivalBg.replace(SURVIVAL_CARDS_ASSET_RE, (_match, file) => `${assetBase}survival-cards/${file}`);
@@ -181,23 +184,14 @@ for (const folder of ['survival-camp', 'survival-sprite', 'survival-bg', 'surviv
     }
 }
 
-// 随包复制 wasteland-v2 完整多层立绘素材（110 张精修 PNG + sprite-kit.json）
-{
-    const v2Src = path.join(appRoot, 'assets', 'survival-sprite-v2');
-    const v2Dst = path.join(assetRoot, 'survival-sprite-v2');
-    if (fs.existsSync(v2Src)) {
-        const copyV2Tree = (from, to) => {
-            fs.mkdirSync(to, { recursive: true });
-            for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
-                const sp = path.join(from, entry.name);
-                const dp = path.join(to, entry.name);
-                if (entry.isDirectory()) copyV2Tree(sp, dp);
-                else if (entry.isFile() && (entry.name.endsWith('.png') || entry.name.endsWith('.json') || entry.name.endsWith('.webp'))) {
-                    fs.copyFileSync(sp, dp);
-                }
-            }
-        };
-        copyV2Tree(v2Src, v2Dst);
+// 清单使用相对路径，保留套件目录结构。
+for (const folder of ['survival-sprite-v2', 'survival-sprite-v3']) {
+    const srcDir = path.join(appRoot, 'assets', folder);
+    if (fs.existsSync(srcDir)) {
+        fs.cpSync(srcDir, path.join(assetRoot, folder), {
+            recursive: true,
+            filter: file => fs.statSync(file).isDirectory() || /\.(png|json|webp)$/.test(file),
+        });
     }
 }
 

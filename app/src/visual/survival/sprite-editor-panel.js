@@ -2,7 +2,7 @@
 // 支持按层重抽、切换多脸型/女性胸型素体与服装/发型/配饰、一键套用脸型推荐配套、调整配色 tint、实时预览，
 // 确认后生成 recipe-edit op 写入本地 draftsStore（纯程序即时生效）。
 
-import { BASE_TEMPLATE_META } from '../../survival/sprite/kits.js';
+import { BASE_TEMPLATE_META, groupBasesByRig } from '../../survival/sprite/kits.js';
 import {
     DEFAULT_SKIN_PALETTE, skinToneName,
     checkPartConstraints, filterPartsForGender, filterPartsForRig, normalizeSpriteGender,
@@ -347,7 +347,12 @@ export function createSpriteEditorPanel({
                 return `<option value="${escapeHtml(p.id)}" ${p.id === curPart ? 'selected' : ''} ${allowed ? '' : 'disabled'}>${escapeHtml(p.label)}${allowed ? '' : '（当前素体不可用）'}</option>`;
             }).join('');
             let opts = layer.required ? '' : `<option value="" ${!curPart ? 'selected' : ''}>${emptyLabel}</option>`;
-            if (layer.id === 'base' || layer.id === 'portrait') {
+            if (isPixelLocked && layer.id === 'base') {
+                const bases = filterPartsForGender(layer.parts, draftRecipe.gender, layer.id);
+                for (const { label, parts } of groupBasesByRig(bases)) {
+                    opts += `<optgroup label="${escapeHtml(label)}">${options(parts)}</optgroup>`;
+                }
+            } else if (layer.id === 'base' || layer.id === 'portrait') {
                 const male = filterPartsForGender(layer.parts, 'masc', layer.id);
                 const female = filterPartsForGender(layer.parts, 'fem', layer.id);
                 if (male.length) opts += `<optgroup label="男性素体">${options(male)}</optgroup>`;
@@ -486,7 +491,9 @@ export function createSpriteEditorPanel({
         let nextBody = draftRecipe.body ? { ...draftRecipe.body } : { height: 'average', build: 'average' };
         if (layerId === 'base' || layerId === 'portrait') {
             const selected = currentKit.layers.find(l => l.id === layerId)?.parts.find(p => p.id === val);
-            gender = normalizeSpriteGender(resolvePartGender(selected, layerId)) || gender;
+            const nextGender = normalizeSpriteGender(resolvePartGender(selected, layerId));
+            if (currentKit.style?.composeMode === 'pixel-locked' && gender && nextGender !== gender) return render();
+            gender = nextGender || gender;
             const nextMeta = resolveBaseMetaForId(val);
             if (nextMeta) {
                 nextBody = {
@@ -637,7 +644,7 @@ export function createSpriteEditorPanel({
         if (!el) return { ok: false, reason: 'document-unavailable' };
         currentSurvivorId = String(survivorId || 'lead');
         currentSurvivorName = String(survivorName || currentSurvivorId);
-        const targetKitId = String(kitId || recipe?.kitId || spriteKits?.getActiveKitId?.() || spriteProvider?.getDefaultKitId?.() || 'wasteland-v2');
+        const targetKitId = String(kitId || recipe?.kitId || spriteKits?.getActiveKitId?.() || spriteProvider?.getDefaultKitId?.() || 'wasteland-v3');
         currentKit = spriteProvider?.getKit?.(targetKitId) || null;
         if (!currentKit) return { ok: false, reason: 'kit-not-found' };
         draftRecipe = recipe && recipe.picks

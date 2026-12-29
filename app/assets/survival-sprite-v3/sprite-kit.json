@@ -1,0 +1,5317 @@
+{
+  "version": 1,
+  "kitId": "wasteland-v3",
+  "kitVersion": "3.0.0",
+  "name": "废土 · 七骨架像素锁定",
+  "width": 768,
+  "height": 960,
+  "silhouetteUrl": "./silhouette.webp",
+  "woundOverlays": {
+    "minor": "./wounds/minor.webp",
+    "severe": "./wounds/severe.webp"
+  },
+  "style": {
+    "composeMode": "pixel-locked",
+    "artStyle": "nai-anime",
+    "generator": "NovelAI V5 (nai-diffusion-5-full)",
+    "tintMode": "ink-preserving",
+    "inkLumThreshold": 0.14,
+    "hairSourceMidtone": 0.44,
+    "shadowOpacity": 0.16,
+    "shadowBlur": 2.2
+  },
+  "palettes": {
+    "skin": [
+      "#fff3ea",
+      "#f5dbc8",
+      "#e6bd9d",
+      "#cc966e",
+      "#a36e4c"
+    ],
+    "hair": [
+      "#231f20",
+      "#4a3528",
+      "#8c694a",
+      "#a9b0ba",
+      "#8f3a36",
+      "#33445a",
+      "#d8c39e",
+      "#5b6355",
+      "#a85a38",
+      "#d8dce2"
+    ]
+  },
+  "layers": [
+    {
+      "id": "hair_back",
+      "label": "后发",
+      "zIndex": 0,
+      "required": false,
+      "hiddenInUi": true,
+      "tintable": true,
+      "paletteKey": "hair",
+      "parts": [
+        {
+          "id": "long_wavy_back",
+          "label": "披散大波浪长发后发",
+          "src": "./hair_back/long_wavy_back.webp",
+          "keywords": [
+            "披散大波浪长发后发"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "wolf_cut_back",
+          "label": "野性狼尾中长碎发后发",
+          "src": "./hair_back/wolf_cut_back.webp",
+          "keywords": [
+            "野性狼尾中长碎发后发"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "fp_twin_braid_back",
+          "label": "双麻花辫后发",
+          "src": "./hair_back/fp_twin_braid_back.webp",
+          "keywords": [
+            "双麻花辫后发"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_petite"
+          }
+        },
+        {
+          "id": "mb_wolf_back",
+          "label": "粗犷狼尾后发",
+          "src": "./hair_back/mb_wolf_back.webp",
+          "keywords": [
+            "粗犷狼尾后发"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad"
+          }
+        },
+        {
+          "id": "mo_tied_long_back",
+          "label": "浪人低扎长发后发",
+          "src": "./hair_back/mo_tied_long_back.webp",
+          "keywords": [
+            "浪人低扎长发后发"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_older"
+          }
+        }
+      ]
+    },
+    {
+      "id": "base",
+      "label": "五官 / 脸型",
+      "zIndex": 10,
+      "required": true,
+      "tintable": false,
+      "parts": [
+        {
+          "id": "fem_young",
+          "label": "青年女性 · 瓜子脸",
+          "src": "./bases/fem_young.webp",
+          "keywords": [
+            "青年女性",
+            "瓜子脸",
+            "林医生",
+            "医生",
+            "女青年",
+            "青年女",
+            "姑娘",
+            "林晚",
+            "白露"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "青年女性",
+            "ageGroup": "青年",
+            "faceShape": "瓜子脸",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "ponytail",
+                "long_wavy",
+                "messy"
+              ],
+              "outfit": [
+                "fitted_jacket",
+                "medic",
+                "tactical_vest"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "青年女性"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/fem_young_angry.webp",
+            "喜悦": "./bases/fem_young_happy.webp",
+            "警惕": "./bases/fem_young_wary.webp"
+          }
+        },
+        {
+          "id": "fem_scarred",
+          "label": "废土女战士 · 颊侧旧疤",
+          "src": "./bases/fem_scarred.webp",
+          "keywords": [
+            "废土女战士",
+            "颊侧旧疤",
+            "女战士",
+            "疤痕女",
+            "赏金猎人"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "废土女战士",
+            "ageGroup": "青年",
+            "faceShape": "颊侧旧疤",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "wolf_cut",
+                "messy",
+                "bob"
+              ],
+              "outfit": [
+                "fem_raider_leather",
+                "tactical_vest",
+                "fitted_jacket"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "废土女战士"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/fem_scarred_angry.webp",
+            "喜悦": "./bases/fem_scarred_happy.webp",
+            "警惕": "./bases/fem_scarred_wary.webp"
+          }
+        },
+        {
+          "id": "fem_tough_tomboy",
+          "label": "英气女工兵 · 剑眉爽朗",
+          "src": "./bases/fem_tough_tomboy.webp",
+          "keywords": [
+            "英气女工兵",
+            "剑眉爽朗",
+            "女工兵",
+            "假小子",
+            "英气女",
+            "女技师"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "英气女工兵",
+            "ageGroup": "青年",
+            "faceShape": "剑眉爽朗",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "pixie_short",
+                "bob",
+                "ponytail"
+              ],
+              "outfit": [
+                "fem_field_goggles",
+                "fitted_jacket",
+                "knit_sweater"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "英气女工兵"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/fem_tough_tomboy_angry.webp",
+            "喜悦": "./bases/fem_tough_tomboy_happy.webp",
+            "警惕": "./bases/fem_tough_tomboy_wary.webp"
+          }
+        },
+        {
+          "id": "fem_cool",
+          "label": "清冷研究员 · 丹凤冷眸",
+          "src": "./bases/fem_cool.webp",
+          "keywords": [
+            "清冷研究员",
+            "丹凤冷眸",
+            "研究员",
+            "清冷",
+            "科学家"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "清冷研究员",
+            "ageGroup": "青年",
+            "faceShape": "丹凤冷眸",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "long_straight",
+                "ponytail",
+                "twin_braid"
+              ],
+              "outfit": [
+                "medic",
+                "knit_sweater",
+                "scout"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "清冷研究员"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/fem_cool_angry.webp",
+            "喜悦": "./bases/fem_cool_happy.webp",
+            "警惕": "./bases/fem_cool_wary.webp"
+          }
+        },
+        {
+          "id": "fem_gentle",
+          "label": "温柔圆眼女 · 暖棕杏眸",
+          "src": "./bases/fem_gentle.webp",
+          "keywords": [
+            "温柔圆眼女",
+            "暖棕杏眸",
+            "温柔",
+            "圆眼"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "温柔圆眼女",
+            "ageGroup": "青年",
+            "faceShape": "暖棕杏眸",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "bob",
+                "twin_braid",
+                "long_straight"
+              ],
+              "outfit": [
+                "knit_sweater",
+                "scout",
+                "work_overalls"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "温柔圆眼女"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/fem_gentle_angry.webp",
+            "喜悦": "./bases/fem_gentle_happy.webp",
+            "警惕": "./bases/fem_gentle_wary.webp"
+          }
+        },
+        {
+          "id": "fem_mature",
+          "label": "冷艳御姐 · 锐利灰蓝眸",
+          "src": "./bases/fem_mature.webp",
+          "keywords": [
+            "冷艳御姐",
+            "锐利灰蓝眸",
+            "御姐",
+            "成熟女",
+            "女队长"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "冷艳御姐",
+            "ageGroup": "壮年",
+            "faceShape": "锐利灰蓝眸",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "long_wavy",
+                "long_straight",
+                "hair_bun"
+              ],
+              "outfit": [
+                "fem_trench_scarf",
+                "work_overalls",
+                "hoodie_worn"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "壮年",
+            "瓜子脸",
+            "冷艳御姐"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/fem_mature_angry.webp",
+            "喜悦": "./bases/fem_mature_happy.webp",
+            "警惕": "./bases/fem_mature_wary.webp"
+          }
+        },
+        {
+          "id": "fem_youth",
+          "label": "灵动少女 · 琥珀清澈眼",
+          "src": "./bases/fem_youth.webp",
+          "keywords": [
+            "灵动少女",
+            "琥珀清澈眼"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "灵动少女",
+            "ageGroup": "少女",
+            "faceShape": "琥珀清澈眼",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "ponytail",
+                "hair_bun",
+                "wolf_cut"
+              ],
+              "outfit": [
+                "fitted_jacket",
+                "hoodie_worn",
+                "survivor_rags"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "少女",
+            "瓜子脸",
+            "灵动少女"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/fem_youth_angry.webp",
+            "喜悦": "./bases/fem_youth_happy.webp",
+            "警惕": "./bases/fem_youth_wary.webp"
+          }
+        },
+        {
+          "id": "fem_weathered",
+          "label": "干练资深女队长 · 沉稳细纹",
+          "src": "./bases/fem_weathered.webp",
+          "keywords": [
+            "干练资深女队长",
+            "沉稳细纹"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "干练资深女队长",
+            "ageGroup": "中老年",
+            "faceShape": "沉稳细纹",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "hair_bun",
+                "wolf_cut",
+                "twintails"
+              ],
+              "outfit": [
+                "fem_officer_coat",
+                "survivor_rags",
+                "mechanic_jumpsuit"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "中老年",
+            "瓜子脸",
+            "干练资深女队长",
+            "older"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/fem_weathered_angry.webp",
+            "喜悦": "./bases/fem_weathered_happy.webp",
+            "警惕": "./bases/fem_weathered_wary.webp"
+          }
+        },
+        {
+          "id": "fem_stoic_soldier",
+          "label": "冷面女兵 · 锐利墨绿眸",
+          "src": "./bases/fem_stoic_soldier.webp",
+          "keywords": [
+            "冷面女兵",
+            "锐利墨绿眸"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "冷面女兵",
+            "ageGroup": "青年",
+            "faceShape": "锐利墨绿眸",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "ponytail",
+                "twintails",
+                "hime_cut"
+              ],
+              "outfit": [
+                "fitted_jacket",
+                "mechanic_jumpsuit",
+                "nurse_field"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "冷面女兵"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/fem_stoic_soldier_angry.webp",
+            "喜悦": "./bases/fem_stoic_soldier_happy.webp",
+            "警惕": "./bases/fem_stoic_soldier_wary.webp"
+          }
+        },
+        {
+          "id": "fem_freckles",
+          "label": "雀斑拾荒妹 · 琥珀眸",
+          "src": "./bases/fem_freckles.webp",
+          "keywords": [
+            "雀斑拾荒妹",
+            "琥珀眸"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "雀斑拾荒妹",
+            "ageGroup": "青年",
+            "faceShape": "琥珀眸",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "ponytail",
+                "hime_cut",
+                "side_braid"
+              ],
+              "outfit": [
+                "fitted_jacket",
+                "nurse_field",
+                "fem_trench_scarf"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "雀斑拾荒妹"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/fem_freckles_angry.webp",
+            "喜悦": "./bases/fem_freckles_happy.webp",
+            "警惕": "./bases/fem_freckles_wary.webp"
+          }
+        },
+        {
+          "id": "fem_melancholy",
+          "label": "忧郁泪痣女 · 浅灰垂眼",
+          "src": "./bases/fem_melancholy.webp",
+          "keywords": [
+            "忧郁泪痣女",
+            "浅灰垂眼"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "忧郁泪痣女",
+            "ageGroup": "青年",
+            "faceShape": "浅灰垂眼",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "ponytail",
+                "side_braid",
+                "pixie_short"
+              ],
+              "outfit": [
+                "fitted_jacket",
+                "fem_trench_scarf",
+                "fem_winter_parka"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "忧郁泪痣女"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/fem_melancholy_angry.webp",
+            "喜悦": "./bases/fem_melancholy_happy.webp",
+            "警惕": "./bases/fem_melancholy_wary.webp"
+          }
+        },
+        {
+          "id": "fem_smirk_rogue",
+          "label": "黑市女掮客 · 金褐猫眼",
+          "src": "./bases/fem_smirk_rogue.webp",
+          "keywords": [
+            "黑市女掮客",
+            "金褐猫眼"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "黑市女掮客",
+            "ageGroup": "青年",
+            "faceShape": "金褐猫眼",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "ponytail",
+                "pixie_short",
+                "fem_low_ponytail"
+              ],
+              "outfit": [
+                "fitted_jacket",
+                "fem_winter_parka",
+                "fem_raider_leather"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "黑市女掮客"
+          ]
+        },
+        {
+          "id": "fem_tired_medic",
+          "label": "战地女医 · 疲惫温柔",
+          "src": "./bases/fem_tired_medic.webp",
+          "keywords": [
+            "战地女医",
+            "疲惫温柔"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "战地女医",
+            "ageGroup": "青年",
+            "faceShape": "疲惫温柔",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "fem_low_ponytail",
+                "fem_half_up"
+              ],
+              "outfit": [
+                "medic",
+                "fem_raider_leather",
+                "fem_officer_coat"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "战地女医"
+          ]
+        },
+        {
+          "id": "fem_fierce_bandit",
+          "label": "掠夺者女头目 · 眉骨浅疤",
+          "src": "./bases/fem_fierce_bandit.webp",
+          "keywords": [
+            "掠夺者女头目",
+            "眉骨浅疤"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "掠夺者女头目",
+            "ageGroup": "青年",
+            "faceShape": "眉骨浅疤",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "ponytail",
+                "fem_half_up",
+                "fem_short_bob_clip"
+              ],
+              "outfit": [
+                "fitted_jacket",
+                "fem_officer_coat",
+                "fem_exo_armor"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "掠夺者女头目"
+          ]
+        },
+        {
+          "id": "fem_sleepy_tech",
+          "label": "慵懒机修员 · 半眯困倦蓝灰眸",
+          "src": "./bases/fem_sleepy_tech.webp",
+          "keywords": [
+            "慵懒机修员",
+            "半眯困倦蓝灰眸"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "慵懒机修员",
+            "ageGroup": "青年",
+            "faceShape": "半眯困倦蓝灰眸",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "ponytail",
+                "fem_short_bob_clip",
+                "fem_double_bun"
+              ],
+              "outfit": [
+                "fitted_jacket",
+                "fem_exo_armor",
+                "fem_wanderer_cloak"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "慵懒机修员"
+          ]
+        },
+        {
+          "id": "fem_sharp_sniper",
+          "label": "冷血女狙击手 · 冰蓝锐眼",
+          "src": "./bases/fem_sharp_sniper.webp",
+          "keywords": [
+            "冷血女狙击手",
+            "冰蓝锐眼"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "冷血女狙击手",
+            "ageGroup": "青年",
+            "faceShape": "冰蓝锐眼",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "ponytail",
+                "fem_double_bun",
+                "fem_curly_shoulder"
+              ],
+              "outfit": [
+                "fitted_jacket",
+                "fem_wanderer_cloak",
+                "fem_field_goggles"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "冷血女狙击手"
+          ]
+        },
+        {
+          "id": "fem_warm_nurse",
+          "label": "避难所护理员 · 榛褐弯眸",
+          "src": "./bases/fem_warm_nurse.webp",
+          "keywords": [
+            "避难所护理员",
+            "榛褐弯眸"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "避难所护理员",
+            "ageGroup": "青年",
+            "faceShape": "榛褐弯眸",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "bob",
+                "fem_curly_shoulder",
+                "fem_tactical_bandana"
+              ],
+              "outfit": [
+                "nurse_field",
+                "fem_field_goggles",
+                "fem_clinic_apron"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "避难所护理员"
+          ]
+        },
+        {
+          "id": "fem_noble_remnant",
+          "label": "旧世界遗孤 · 深紫灰挑眼",
+          "src": "./bases/fem_noble_remnant.webp",
+          "keywords": [
+            "旧世界遗孤",
+            "深紫灰挑眼"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "旧世界遗孤",
+            "ageGroup": "青年",
+            "faceShape": "深紫灰挑眼",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "ponytail",
+                "fem_tactical_bandana",
+                "long_wavy"
+              ],
+              "outfit": [
+                "fitted_jacket",
+                "fem_clinic_apron",
+                "medic"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "旧世界遗孤"
+          ]
+        },
+        {
+          "id": "fem_bandaid_scout",
+          "label": "女斥候 · 鼻梁创可贴翠绿眸",
+          "src": "./bases/fem_bandaid_scout.webp",
+          "keywords": [
+            "女斥候",
+            "鼻梁创可贴翠绿眸"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "女斥候",
+            "ageGroup": "青年",
+            "faceShape": "鼻梁创可贴翠绿眸",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "ponytail",
+                "long_wavy",
+                "messy"
+              ],
+              "outfit": [
+                "fitted_jacket",
+                "medic",
+                "tactical_vest"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "女斥候"
+          ]
+        },
+        {
+          "id": "fem_heterochromia",
+          "label": "异瞳学者 · 冷灰与浅琥珀眸",
+          "src": "./bases/fem_heterochromia.webp",
+          "keywords": [
+            "异瞳学者",
+            "冷灰与浅琥珀眸"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "异瞳学者",
+            "ageGroup": "青年",
+            "faceShape": "冷灰与浅琥珀眸",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "ponytail",
+                "messy",
+                "bob"
+              ],
+              "outfit": [
+                "fitted_jacket",
+                "tactical_vest"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "异瞳学者"
+          ]
+        },
+        {
+          "id": "fem_sharp_broker",
+          "label": "商队掌柜 · 深棕丹凤眼与唇痣",
+          "src": "./bases/fem_sharp_broker.webp",
+          "keywords": [
+            "商队掌柜",
+            "深棕丹凤眼与唇痣"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "商队掌柜",
+            "ageGroup": "青年",
+            "faceShape": "深棕丹凤眼与唇痣",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "ponytail",
+                "bob"
+              ],
+              "outfit": [
+                "fitted_jacket",
+                "knit_sweater"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "商队掌柜"
+          ]
+        },
+        {
+          "id": "fem_innocent_survivor",
+          "label": "单纯幸存者 · 浅灰蓝眸",
+          "src": "./bases/fem_innocent_survivor.webp",
+          "keywords": [
+            "单纯幸存者",
+            "浅灰蓝眸"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "单纯幸存者",
+            "ageGroup": "青年",
+            "faceShape": "浅灰蓝眸",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "ponytail",
+                "twin_braid"
+              ],
+              "outfit": [
+                "fitted_jacket",
+                "knit_sweater",
+                "scout"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "单纯幸存者"
+          ]
+        },
+        {
+          "id": "fem_sunburned_nomad",
+          "label": "游牧女猎手 · 焦糖金眸",
+          "src": "./bases/fem_sunburned_nomad.webp",
+          "keywords": [
+            "游牧女猎手",
+            "焦糖金眸"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "游牧女猎手",
+            "ageGroup": "青年",
+            "faceShape": "焦糖金眸",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "ponytail",
+                "twin_braid",
+                "long_straight"
+              ],
+              "outfit": [
+                "fitted_jacket",
+                "scout",
+                "work_overalls"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "游牧女猎手"
+          ]
+        },
+        {
+          "id": "fem_cold_beauty_mole",
+          "label": "清冷情报员 · 烟灰蓝细眼与泪痣",
+          "src": "./bases/fem_cold_beauty_mole.webp",
+          "keywords": [
+            "清冷情报员",
+            "烟灰蓝细眼与泪痣"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "清冷情报员",
+            "ageGroup": "青年",
+            "faceShape": "烟灰蓝细眼与泪痣",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "ponytail",
+                "long_straight",
+                "hair_bun"
+              ],
+              "outfit": [
+                "fitted_jacket",
+                "work_overalls",
+                "hoodie_worn"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "清冷情报员"
+          ]
+        },
+        {
+          "id": "fem_petite_flat",
+          "label": "娇小少女",
+          "src": "./bases/fem_petite_flat.webp",
+          "keywords": [
+            "娇小少女",
+            "小女孩",
+            "小姑娘",
+            "儿童",
+            "娇小",
+            "女童"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_petite",
+            "shortLabel": "娇小少女",
+            "ageGroup": "少女",
+            "faceShape": "鹅蛋脸",
+            "anchors": {
+              "eyeY": 313,
+              "shoulderY": 510,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "fp_twin_braid",
+                "fp_bob"
+              ],
+              "outfit": [
+                "fp_hoodie",
+                "fp_overalls"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "少女",
+            "鹅蛋脸",
+            "娇小少女",
+            "child"
+          ],
+          "excludes": [
+            "tag:exposure"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/fem_petite_flat_angry.webp",
+            "喜悦": "./bases/fem_petite_flat_happy.webp",
+            "警惕": "./bases/fem_petite_flat_wary.webp"
+          }
+        },
+        {
+          "id": "fp_freckles",
+          "label": "雀斑少女",
+          "src": "./bases/fp_freckles.webp",
+          "keywords": [
+            "雀斑少女"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_petite",
+            "shortLabel": "雀斑少女",
+            "ageGroup": "少女",
+            "faceShape": "鹅蛋脸",
+            "anchors": {
+              "eyeY": 313,
+              "shoulderY": 510,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "fp_twin_braid",
+                "fp_bob",
+                "fp_twintails"
+              ],
+              "outfit": [
+                "fp_hoodie",
+                "fp_overalls",
+                "fp_scout_poncho"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "少女",
+            "鹅蛋脸",
+            "雀斑少女",
+            "child"
+          ],
+          "excludes": [
+            "tag:exposure"
+          ]
+        },
+        {
+          "id": "fp_shy",
+          "label": "害羞少女",
+          "src": "./bases/fp_shy.webp",
+          "keywords": [
+            "害羞少女"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_petite",
+            "shortLabel": "害羞少女",
+            "ageGroup": "少女",
+            "faceShape": "鹅蛋脸",
+            "anchors": {
+              "eyeY": 313,
+              "shoulderY": 510,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "fp_twin_braid",
+                "fp_twintails",
+                "fp_ponytail"
+              ],
+              "outfit": [
+                "fp_hoodie",
+                "fp_scout_poncho",
+                "fp_sweater"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "少女",
+            "鹅蛋脸",
+            "害羞少女",
+            "child"
+          ],
+          "excludes": [
+            "tag:exposure"
+          ]
+        },
+        {
+          "id": "fp_stubborn",
+          "label": "倔强少女",
+          "src": "./bases/fp_stubborn.webp",
+          "keywords": [
+            "倔强少女"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_petite",
+            "shortLabel": "倔强少女",
+            "ageGroup": "少女",
+            "faceShape": "鹅蛋脸",
+            "anchors": {
+              "eyeY": 313,
+              "shoulderY": 510,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "fp_twin_braid",
+                "fp_ponytail",
+                "fp_messy_short"
+              ],
+              "outfit": [
+                "fp_hoodie",
+                "fp_sweater",
+                "fp_rags"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "少女",
+            "鹅蛋脸",
+            "倔强少女",
+            "child"
+          ],
+          "excludes": [
+            "tag:exposure"
+          ]
+        },
+        {
+          "id": "fp_sleepy",
+          "label": "困倦少女",
+          "src": "./bases/fp_sleepy.webp",
+          "keywords": [
+            "困倦少女"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_petite",
+            "shortLabel": "困倦少女",
+            "ageGroup": "少女",
+            "faceShape": "鹅蛋脸",
+            "anchors": {
+              "eyeY": 313,
+              "shoulderY": 510,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "fp_twin_braid",
+                "fp_messy_short",
+                "fp_bun"
+              ],
+              "outfit": [
+                "fp_hoodie",
+                "fp_rags",
+                "fp_parka"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "少女",
+            "鹅蛋脸",
+            "困倦少女",
+            "child"
+          ],
+          "excludes": [
+            "tag:exposure"
+          ]
+        },
+        {
+          "id": "fp_bandaid",
+          "label": "创可贴少女",
+          "src": "./bases/fp_bandaid.webp",
+          "keywords": [
+            "创可贴少女"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_petite",
+            "shortLabel": "创可贴少女",
+            "ageGroup": "少女",
+            "faceShape": "鹅蛋脸",
+            "anchors": {
+              "eyeY": 313,
+              "shoulderY": 510,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "fp_twin_braid",
+                "fp_bun"
+              ],
+              "outfit": [
+                "fp_hoodie",
+                "fp_parka"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "少女",
+            "鹅蛋脸",
+            "创可贴少女",
+            "child"
+          ],
+          "excludes": [
+            "tag:exposure"
+          ]
+        },
+        {
+          "id": "fem_older",
+          "label": "干练中年女",
+          "src": "./bases/fem_older.webp",
+          "keywords": [
+            "干练中年女",
+            "中年女",
+            "阿姨",
+            "年长女",
+            "四十",
+            "大姐"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_older",
+            "shortLabel": "干练中年女",
+            "ageGroup": "中年",
+            "faceShape": "端正脸",
+            "anchors": {
+              "eyeY": 301,
+              "shoulderY": 545,
+              "neckY": 448
+            },
+            "recommended": {
+              "hair": [
+                "fo_bun",
+                "fo_short_wave"
+              ],
+              "outfit": [
+                "fo_trench",
+                "fo_medic",
+                "fo_parka"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "中年",
+            "端正脸",
+            "干练中年女",
+            "older"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/fem_older_angry.webp",
+            "警惕": "./bases/fem_older_wary.webp"
+          }
+        },
+        {
+          "id": "fem_elder",
+          "label": "慈祥长者",
+          "src": "./bases/fem_elder.webp",
+          "keywords": [
+            "慈祥长者",
+            "老奶奶",
+            "老太太",
+            "老妪",
+            "婆婆",
+            "老年女"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_older",
+            "shortLabel": "慈祥长者",
+            "ageGroup": "老年",
+            "faceShape": "端正脸",
+            "anchors": {
+              "eyeY": 301,
+              "shoulderY": 545,
+              "neckY": 448
+            },
+            "recommended": {
+              "hair": [
+                "fo_braid_bun",
+                "fo_short_wave",
+                "fo_low_pony"
+              ],
+              "outfit": [
+                "fo_sweater",
+                "fo_parka"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "老年",
+            "端正脸",
+            "慈祥长者",
+            "elder"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/fem_elder_angry.webp",
+            "喜悦": "./bases/fem_elder_happy.webp"
+          }
+        },
+        {
+          "id": "fo_warden",
+          "label": "女管理员",
+          "src": "./bases/fo_warden.webp",
+          "keywords": [
+            "女管理员"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_older",
+            "shortLabel": "女管理员",
+            "ageGroup": "中年",
+            "faceShape": "端正脸",
+            "anchors": {
+              "eyeY": 301,
+              "shoulderY": 545,
+              "neckY": 448
+            },
+            "recommended": {
+              "hair": [
+                "fo_bun",
+                "fo_low_pony",
+                "fo_ear_bob"
+              ],
+              "outfit": [
+                "fo_trench",
+                "fo_sweater"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "中年",
+            "端正脸",
+            "女管理员",
+            "older"
+          ]
+        },
+        {
+          "id": "fo_doc",
+          "label": "资深女医师",
+          "src": "./bases/fo_doc.webp",
+          "keywords": [
+            "资深女医师"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_older",
+            "shortLabel": "资深女医师",
+            "ageGroup": "中年",
+            "faceShape": "端正脸",
+            "anchors": {
+              "eyeY": 301,
+              "shoulderY": 545,
+              "neckY": 448
+            },
+            "recommended": {
+              "hair": [
+                "fo_short_wave",
+                "fo_ear_bob",
+                "fo_side_part"
+              ],
+              "outfit": [
+                "fo_medic",
+                "fo_trench",
+                "fo_workwear"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "中年",
+            "端正脸",
+            "资深女医师",
+            "older"
+          ]
+        },
+        {
+          "id": "fo_matron",
+          "label": "营地女管家",
+          "src": "./bases/fo_matron.webp",
+          "keywords": [
+            "营地女管家"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_older",
+            "shortLabel": "营地女管家",
+            "ageGroup": "中年",
+            "faceShape": "端正脸",
+            "anchors": {
+              "eyeY": 301,
+              "shoulderY": 545,
+              "neckY": 448
+            },
+            "recommended": {
+              "hair": [
+                "fo_bun",
+                "fo_side_part",
+                "fo_braid_bun"
+              ],
+              "outfit": [
+                "fo_trench",
+                "fo_workwear",
+                "fo_nurse"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "中年",
+            "端正脸",
+            "营地女管家",
+            "older"
+          ]
+        },
+        {
+          "id": "fo_vet",
+          "label": "退役女兵",
+          "src": "./bases/fo_vet.webp",
+          "keywords": [
+            "退役女兵"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_older",
+            "shortLabel": "退役女兵",
+            "ageGroup": "中年",
+            "faceShape": "端正脸",
+            "anchors": {
+              "eyeY": 301,
+              "shoulderY": 545,
+              "neckY": 448
+            },
+            "recommended": {
+              "hair": [
+                "fo_bun",
+                "fo_braid_bun"
+              ],
+              "outfit": [
+                "fo_trench",
+                "fo_nurse",
+                "fo_medic"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "中年",
+            "端正脸",
+            "退役女兵",
+            "older"
+          ]
+        },
+        {
+          "id": "masc_young",
+          "label": "青年男性 · 俊朗棱角脸",
+          "src": "./bases/masc_young.webp",
+          "keywords": [
+            "青年男性",
+            "俊朗棱角脸",
+            "男青年",
+            "青年男",
+            "小伙",
+            "精干",
+            "工兵"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "青年男性",
+            "ageGroup": "青年",
+            "faceShape": "俊朗棱角脸",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "short",
+                "masc_slick"
+              ],
+              "outfit": [
+                "engineer",
+                "parka"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "青年",
+            "棱角脸",
+            "青年男性"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/masc_young_angry.webp",
+            "喜悦": "./bases/masc_young_happy.webp",
+            "警惕": "./bases/masc_young_wary.webp"
+          }
+        },
+        {
+          "id": "masc_scholar",
+          "label": "斯文男学者 · 书卷脸",
+          "src": "./bases/masc_scholar.webp",
+          "keywords": [
+            "斯文男学者",
+            "书卷脸",
+            "男医生",
+            "斯文男",
+            "书生",
+            "学者"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "斯文男学者",
+            "ageGroup": "青年",
+            "faceShape": "书卷脸",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "masc_curtain",
+                "masc_slick",
+                "masc_spiky"
+              ],
+              "outfit": [
+                "masc_medic_coat",
+                "parka",
+                "hazmat"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "青年",
+            "棱角脸",
+            "斯文男学者"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/masc_scholar_angry.webp",
+            "喜悦": "./bases/masc_scholar_happy.webp",
+            "警惕": "./bases/masc_scholar_wary.webp"
+          }
+        },
+        {
+          "id": "masc_veteran",
+          "label": "退伍硬汉 · 坚毅短胡茬",
+          "src": "./bases/masc_veteran.webp",
+          "keywords": [
+            "退伍硬汉",
+            "坚毅短胡茬",
+            "退伍老兵",
+            "退伍军人"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "退伍硬汉",
+            "ageGroup": "壮年",
+            "faceShape": "坚毅短胡茬",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "masc_buzz_fade",
+                "masc_spiky",
+                "older_short"
+              ],
+              "outfit": [
+                "guard_uniform",
+                "hazmat",
+                "raider_armor"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "壮年",
+            "棱角脸",
+            "退伍硬汉"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/masc_veteran_angry.webp",
+            "喜悦": "./bases/masc_veteran_happy.webp",
+            "警惕": "./bases/masc_veteran_wary.webp"
+          }
+        },
+        {
+          "id": "masc_std_raider",
+          "label": "刀疤废土老兵 · 凶悍斜疤",
+          "src": "./bases/masc_std_raider.webp",
+          "keywords": [
+            "刀疤废土老兵",
+            "凶悍斜疤"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "刀疤废土老兵",
+            "ageGroup": "壮年",
+            "faceShape": "凶悍斜疤",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "masc_spiky",
+                "older_short",
+                "masc_long_tied"
+              ],
+              "outfit": [
+                "raider_armor",
+                "trench_coat"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "壮年",
+            "棱角脸",
+            "刀疤废土老兵"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/masc_std_raider_angry.webp",
+            "喜悦": "./bases/masc_std_raider_happy.webp",
+            "警惕": "./bases/masc_std_raider_wary.webp"
+          }
+        },
+        {
+          "id": "masc_std_older",
+          "label": "沧桑中年大叔 · 稳重短须",
+          "src": "./bases/masc_std_older.webp",
+          "keywords": [
+            "沧桑中年大叔",
+            "稳重短须"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "沧桑中年大叔",
+            "ageGroup": "中老年",
+            "faceShape": "稳重短须",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "older_short",
+                "masc_long_tied",
+                "masc_curtain"
+              ],
+              "outfit": [
+                "trench_coat",
+                "guard_uniform"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "中老年",
+            "棱角脸",
+            "沧桑中年大叔",
+            "older"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/masc_std_older_angry.webp",
+            "喜悦": "./bases/masc_std_older_happy.webp",
+            "警惕": "./bases/masc_std_older_wary.webp"
+          }
+        },
+        {
+          "id": "masc_std_youth",
+          "label": "清爽少年 · 澄澈灰眸",
+          "src": "./bases/masc_std_youth.webp",
+          "keywords": [
+            "清爽少年",
+            "澄澈灰眸"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "清爽少年",
+            "ageGroup": "少年",
+            "faceShape": "澄澈灰眸",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "short",
+                "masc_curtain",
+                "masc_wolf"
+              ],
+              "outfit": [
+                "engineer",
+                "guard_uniform",
+                "military_officer"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "少年",
+            "棱角脸",
+            "清爽少年"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/masc_std_youth_angry.webp",
+            "喜悦": "./bases/masc_std_youth_happy.webp",
+            "警惕": "./bases/masc_std_youth_wary.webp"
+          }
+        },
+        {
+          "id": "masc_cold",
+          "label": "冷峻狙击手 · 锐利寒眸",
+          "src": "./bases/masc_cold.webp",
+          "keywords": [
+            "冷峻狙击手",
+            "锐利寒眸",
+            "狙击手",
+            "冷峻"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "冷峻狙击手",
+            "ageGroup": "青年",
+            "faceShape": "锐利寒眸",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "masc_side_part",
+                "masc_wolf",
+                "masc_messy_fringe"
+              ],
+              "outfit": [
+                "masc_sniper_ghillie",
+                "military_officer",
+                "priest_robe"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "青年",
+            "棱角脸",
+            "冷峻狙击手"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/masc_cold_angry.webp",
+            "喜悦": "./bases/masc_cold_happy.webp",
+            "警惕": "./bases/masc_cold_wary.webp"
+          }
+        },
+        {
+          "id": "masc_std_elder",
+          "label": "避难所银须长老 · 威严沧桑",
+          "src": "./bases/masc_std_elder.webp",
+          "keywords": [
+            "避难所银须长老",
+            "威严沧桑"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "避难所银须长老",
+            "ageGroup": "老年",
+            "faceShape": "威严沧桑",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "older_short",
+                "masc_messy_fringe",
+                "masc_side_part"
+              ],
+              "outfit": [
+                "priest_robe",
+                "formal_tattered"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "老年",
+            "棱角脸",
+            "避难所银须长老",
+            "elder"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/masc_std_elder_angry.webp",
+            "喜悦": "./bases/masc_std_elder_happy.webp",
+            "警惕": "./bases/masc_std_elder_wary.webp"
+          }
+        },
+        {
+          "id": "masc_cynical_broker",
+          "label": "黑市掮客 · 狐狸细眼",
+          "src": "./bases/masc_cynical_broker.webp",
+          "keywords": [
+            "黑市掮客",
+            "狐狸细眼"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "黑市掮客",
+            "ageGroup": "青年",
+            "faceShape": "狐狸细眼",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "short",
+                "masc_side_part",
+                "masc_buzz_fade"
+              ],
+              "outfit": [
+                "engineer",
+                "formal_tattered",
+                "heavy_exo_vest"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "青年",
+            "棱角脸",
+            "黑市掮客"
+          ]
+        },
+        {
+          "id": "masc_tired_doctor",
+          "label": "值班军医 · 温和浅棕眸",
+          "src": "./bases/masc_tired_doctor.webp",
+          "keywords": [
+            "值班军医",
+            "温和浅棕眸"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "值班军医",
+            "ageGroup": "青年",
+            "faceShape": "温和浅棕眸",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "masc_slick",
+                "masc_buzz_fade",
+                "masc_comma"
+              ],
+              "outfit": [
+                "masc_medic_coat",
+                "heavy_exo_vest"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "青年",
+            "棱角脸",
+            "值班军医"
+          ]
+        },
+        {
+          "id": "masc_stoic_guard",
+          "label": "沉默守卫 · 浓眉深灰眸",
+          "src": "./bases/masc_stoic_guard.webp",
+          "keywords": [
+            "沉默守卫",
+            "浓眉深灰眸"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "沉默守卫",
+            "ageGroup": "青年",
+            "faceShape": "浓眉深灰眸",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "short",
+                "masc_comma",
+                "masc_long_loose"
+              ],
+              "outfit": [
+                "engineer",
+                "masc_medic_coat",
+                "masc_scout_poncho"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "青年",
+            "棱角脸",
+            "沉默守卫"
+          ]
+        },
+        {
+          "id": "masc_wild_scavenger",
+          "label": "荒原拾荒客 · 雀斑琥珀眸",
+          "src": "./bases/masc_wild_scavenger.webp",
+          "keywords": [
+            "荒原拾荒客",
+            "雀斑琥珀眸"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "荒原拾荒客",
+            "ageGroup": "青年",
+            "faceShape": "雀斑琥珀眸",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "short",
+                "masc_long_loose",
+                "masc_top_knot"
+              ],
+              "outfit": [
+                "engineer",
+                "masc_scout_poncho",
+                "masc_biker_leather"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "青年",
+            "棱角脸",
+            "荒原拾荒客"
+          ]
+        },
+        {
+          "id": "masc_blind_scar",
+          "label": "独眼猎手 · 左眼淡白旧疤",
+          "src": "./bases/masc_blind_scar.webp",
+          "keywords": [
+            "独眼猎手",
+            "左眼淡白旧疤"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "独眼猎手",
+            "ageGroup": "青年",
+            "faceShape": "左眼淡白旧疤",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "short",
+                "masc_top_knot",
+                "masc_swept_eye"
+              ],
+              "outfit": [
+                "engineer",
+                "masc_biker_leather",
+                "masc_knit_scarf"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "青年",
+            "棱角脸",
+            "独眼猎手"
+          ]
+        },
+        {
+          "id": "masc_gentle_brother",
+          "label": "可靠大哥 · 温柔暖棕眸",
+          "src": "./bases/masc_gentle_brother.webp",
+          "keywords": [
+            "可靠大哥",
+            "温柔暖棕眸"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "可靠大哥",
+            "ageGroup": "青年",
+            "faceShape": "温柔暖棕眸",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "short",
+                "masc_swept_eye",
+                "masc_textured_crop"
+              ],
+              "outfit": [
+                "engineer",
+                "masc_knit_scarf",
+                "masc_hoodie_vest"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "青年",
+            "棱角脸",
+            "可靠大哥"
+          ]
+        },
+        {
+          "id": "masc_sleepy_hacker",
+          "label": "电台技师 · 困倦灰蓝眼",
+          "src": "./bases/masc_sleepy_hacker.webp",
+          "keywords": [
+            "电台技师",
+            "困倦灰蓝眼"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "电台技师",
+            "ageGroup": "青年",
+            "faceShape": "困倦灰蓝眼",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "short",
+                "masc_textured_crop",
+                "masc_headband_messy"
+              ],
+              "outfit": [
+                "engineer",
+                "masc_hoodie_vest",
+                "masc_sniper_ghillie"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "青年",
+            "棱角脸",
+            "电台技师"
+          ]
+        },
+        {
+          "id": "masc_sharp_assassin",
+          "label": "暗巷刺客 · 细长深绿眸",
+          "src": "./bases/masc_sharp_assassin.webp",
+          "keywords": [
+            "暗巷刺客",
+            "细长深绿眸"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "暗巷刺客",
+            "ageGroup": "青年",
+            "faceShape": "细长深绿眸",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "short",
+                "masc_headband_messy"
+              ],
+              "outfit": [
+                "engineer",
+                "masc_sniper_ghillie",
+                "masc_mechanic_goggles"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "青年",
+            "棱角脸",
+            "暗巷刺客"
+          ]
+        },
+        {
+          "id": "masc_bandaid_mechanic",
+          "label": "机修小伙 · 鼻梁创可贴亮棕眸",
+          "src": "./bases/masc_bandaid_mechanic.webp",
+          "keywords": [
+            "机修小伙",
+            "鼻梁创可贴亮棕眸"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "机修小伙",
+            "ageGroup": "青年",
+            "faceShape": "鼻梁创可贴亮棕眸",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "short",
+                "masc_slick"
+              ],
+              "outfit": [
+                "engineer",
+                "masc_mechanic_goggles",
+                "masc_warden_greatcoat"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "青年",
+            "棱角脸",
+            "机修小伙"
+          ]
+        },
+        {
+          "id": "masc_noble_officer",
+          "label": "世家青年军官 · 冰蓝灰眸",
+          "src": "./bases/masc_noble_officer.webp",
+          "keywords": [
+            "世家青年军官",
+            "冰蓝灰眸"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "世家青年军官",
+            "ageGroup": "青年",
+            "faceShape": "冰蓝灰眸",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "short",
+                "masc_slick",
+                "masc_spiky"
+              ],
+              "outfit": [
+                "engineer",
+                "masc_warden_greatcoat"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "青年",
+            "棱角脸",
+            "世家青年军官"
+          ]
+        },
+        {
+          "id": "masc_smirk_mercenary",
+          "label": "不羁雇佣兵 · 断眉浅疤琥珀眸",
+          "src": "./bases/masc_smirk_mercenary.webp",
+          "keywords": [
+            "不羁雇佣兵",
+            "断眉浅疤琥珀眸"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "不羁雇佣兵",
+            "ageGroup": "青年",
+            "faceShape": "断眉浅疤琥珀眸",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "short",
+                "masc_spiky",
+                "older_short"
+              ],
+              "outfit": [
+                "engineer",
+                "parka"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "青年",
+            "棱角脸",
+            "不羁雇佣兵"
+          ]
+        },
+        {
+          "id": "masc_quiet_monk",
+          "label": "苦行青年 · 温和浅灰垂眸",
+          "src": "./bases/masc_quiet_monk.webp",
+          "keywords": [
+            "苦行青年",
+            "温和浅灰垂眸"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "苦行青年",
+            "ageGroup": "青年",
+            "faceShape": "温和浅灰垂眸",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "short",
+                "older_short",
+                "masc_long_tied"
+              ],
+              "outfit": [
+                "engineer",
+                "parka",
+                "hazmat"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "青年",
+            "棱角脸",
+            "苦行青年"
+          ]
+        },
+        {
+          "id": "masc_intense_zealot",
+          "label": "废土狂信徒 · 暗红褐深眸",
+          "src": "./bases/masc_intense_zealot.webp",
+          "keywords": [
+            "废土狂信徒",
+            "暗红褐深眸"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "废土狂信徒",
+            "ageGroup": "青年",
+            "faceShape": "暗红褐深眸",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "short",
+                "masc_long_tied",
+                "masc_curtain"
+              ],
+              "outfit": [
+                "engineer",
+                "hazmat",
+                "raider_armor"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "青年",
+            "棱角脸",
+            "废土狂信徒"
+          ]
+        },
+        {
+          "id": "masc_mole_intel",
+          "label": "冷静情报员 · 深蓝灰眸与泪痣",
+          "src": "./bases/masc_mole_intel.webp",
+          "keywords": [
+            "冷静情报员",
+            "深蓝灰眸与泪痣"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "冷静情报员",
+            "ageGroup": "青年",
+            "faceShape": "深蓝灰眸与泪痣",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "short",
+                "masc_curtain",
+                "masc_wolf"
+              ],
+              "outfit": [
+                "engineer",
+                "raider_armor",
+                "trench_coat"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "青年",
+            "棱角脸",
+            "冷静情报员"
+          ]
+        },
+        {
+          "id": "masc_rugged_scout",
+          "label": "风霜斥候 · 胡茬橄榄绿眸",
+          "src": "./bases/masc_rugged_scout.webp",
+          "keywords": [
+            "风霜斥候",
+            "胡茬橄榄绿眸"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "风霜斥候",
+            "ageGroup": "青年",
+            "faceShape": "胡茬橄榄绿眸",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "short",
+                "masc_wolf",
+                "masc_messy_fringe"
+              ],
+              "outfit": [
+                "engineer",
+                "trench_coat",
+                "guard_uniform"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "青年",
+            "棱角脸",
+            "风霜斥候"
+          ]
+        },
+        {
+          "id": "masc_bright_rookie",
+          "label": "新兵青年 · 剑眉黑褐眸",
+          "src": "./bases/masc_bright_rookie.webp",
+          "keywords": [
+            "新兵青年",
+            "剑眉黑褐眸"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "新兵青年",
+            "ageGroup": "青年",
+            "faceShape": "剑眉黑褐眸",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "short",
+                "masc_messy_fringe",
+                "masc_side_part"
+              ],
+              "outfit": [
+                "engineer",
+                "guard_uniform",
+                "military_officer"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "青年",
+            "棱角脸",
+            "新兵青年"
+          ]
+        },
+        {
+          "id": "youth_slim",
+          "label": "清瘦少年",
+          "src": "./bases/youth_slim.webp",
+          "keywords": [
+            "清瘦少年",
+            "阿七",
+            "少年",
+            "男孩",
+            "清瘦男",
+            "十几岁",
+            "学徒"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_youth",
+            "shortLabel": "清瘦少年",
+            "ageGroup": "少年",
+            "faceShape": "清秀少年脸",
+            "anchors": {
+              "eyeY": 321,
+              "shoulderY": 544,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "my_messy",
+                "my_short"
+              ],
+              "outfit": [
+                "my_hoodie",
+                "my_scout"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "少年",
+            "清秀少年脸",
+            "清瘦少年",
+            "child"
+          ],
+          "excludes": [
+            "tag:exposure"
+          ]
+        },
+        {
+          "id": "my_freckles",
+          "label": "雀斑拾荒少年",
+          "src": "./bases/my_freckles.webp",
+          "keywords": [
+            "雀斑拾荒少年"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_youth",
+            "shortLabel": "雀斑拾荒少年",
+            "ageGroup": "少年",
+            "faceShape": "清秀少年脸",
+            "anchors": {
+              "eyeY": 321,
+              "shoulderY": 544,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "my_messy",
+                "my_short",
+                "my_curtain"
+              ],
+              "outfit": [
+                "my_hoodie",
+                "my_scout",
+                "my_engineer"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "少年",
+            "清秀少年脸",
+            "雀斑拾荒少年",
+            "child"
+          ],
+          "excludes": [
+            "tag:exposure"
+          ]
+        },
+        {
+          "id": "my_stubborn",
+          "label": "倔强孤儿",
+          "src": "./bases/my_stubborn.webp",
+          "keywords": [
+            "倔强孤儿"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_youth",
+            "shortLabel": "倔强孤儿",
+            "ageGroup": "少年",
+            "faceShape": "清秀少年脸",
+            "anchors": {
+              "eyeY": 321,
+              "shoulderY": 544,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "my_messy",
+                "my_curtain",
+                "my_wolf"
+              ],
+              "outfit": [
+                "my_hoodie",
+                "my_engineer",
+                "my_overalls"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "少年",
+            "清秀少年脸",
+            "倔强孤儿",
+            "child"
+          ],
+          "excludes": [
+            "tag:exposure"
+          ]
+        },
+        {
+          "id": "my_bright",
+          "label": "爽朗学徒",
+          "src": "./bases/my_bright.webp",
+          "keywords": [
+            "爽朗学徒"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_youth",
+            "shortLabel": "爽朗学徒",
+            "ageGroup": "少年",
+            "faceShape": "清秀少年脸",
+            "anchors": {
+              "eyeY": 321,
+              "shoulderY": 544,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "my_short",
+                "my_wolf",
+                "my_headband"
+              ],
+              "outfit": [
+                "my_overalls",
+                "my_rags"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "少年",
+            "清秀少年脸",
+            "爽朗学徒",
+            "child"
+          ],
+          "excludes": [
+            "tag:exposure"
+          ]
+        },
+        {
+          "id": "my_sleepy",
+          "label": "困倦电台员",
+          "src": "./bases/my_sleepy.webp",
+          "keywords": [
+            "困倦电台员"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_youth",
+            "shortLabel": "困倦电台员",
+            "ageGroup": "少年",
+            "faceShape": "清秀少年脸",
+            "anchors": {
+              "eyeY": 321,
+              "shoulderY": 544,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "my_messy",
+                "my_headband",
+                "my_wavy_short"
+              ],
+              "outfit": [
+                "my_hoodie",
+                "my_rags",
+                "my_parka"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "少年",
+            "清秀少年脸",
+            "困倦电台员",
+            "child"
+          ],
+          "excludes": [
+            "tag:exposure"
+          ]
+        },
+        {
+          "id": "my_bandaid",
+          "label": "创可贴小斥候",
+          "src": "./bases/my_bandaid.webp",
+          "keywords": [
+            "创可贴小斥候"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_youth",
+            "shortLabel": "创可贴小斥候",
+            "ageGroup": "少年",
+            "faceShape": "清秀少年脸",
+            "anchors": {
+              "eyeY": 321,
+              "shoulderY": 544,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "my_messy",
+                "my_wavy_short"
+              ],
+              "outfit": [
+                "my_hoodie",
+                "my_parka"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "少年",
+            "清秀少年脸",
+            "创可贴小斥候",
+            "child"
+          ],
+          "excludes": [
+            "tag:exposure"
+          ]
+        },
+        {
+          "id": "masc_broad",
+          "label": "方颌胡茬硬汉",
+          "src": "./bases/masc_broad.webp",
+          "keywords": [
+            "方颌胡茬硬汉",
+            "壮汉",
+            "魁梧",
+            "结实",
+            "宽肩",
+            "肌肉",
+            "硬汉",
+            "方颌"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad",
+            "shortLabel": "方颌胡茬硬汉",
+            "ageGroup": "壮年",
+            "faceShape": "方颌宽脸",
+            "anchors": {
+              "eyeY": 303,
+              "shoulderY": 556,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "mb_buzz",
+                "mb_spiky"
+              ],
+              "outfit": [
+                "mb_guard_uniform",
+                "mb_heavy_exo",
+                "mb_raider_armor"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "壮年",
+            "方颌宽脸",
+            "方颌胡茬硬汉"
+          ]
+        },
+        {
+          "id": "masc_raider",
+          "label": "刀疤老兵",
+          "src": "./bases/masc_raider.webp",
+          "keywords": [
+            "刀疤老兵",
+            "铁锈帮",
+            "暴徒",
+            "匪徒",
+            "疤面",
+            "掠夺者",
+            "铁锈帮暴徒"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad",
+            "shortLabel": "刀疤老兵",
+            "ageGroup": "壮年",
+            "faceShape": "方颌宽脸",
+            "anchors": {
+              "eyeY": 303,
+              "shoulderY": 556,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "mb_spiky",
+                "mb_buzz",
+                "mb_slick"
+              ],
+              "outfit": [
+                "mb_raider_armor",
+                "mb_guard_uniform"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "壮年",
+            "方颌宽脸",
+            "刀疤老兵"
+          ]
+        },
+        {
+          "id": "mb_stoic_tank",
+          "label": "重装守卫",
+          "src": "./bases/mb_stoic_tank.webp",
+          "keywords": [
+            "重装守卫"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad",
+            "shortLabel": "重装守卫",
+            "ageGroup": "壮年",
+            "faceShape": "方颌宽脸",
+            "anchors": {
+              "eyeY": 303,
+              "shoulderY": 556,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "mb_short",
+                "mb_slick"
+              ],
+              "outfit": [
+                "mb_heavy_exo",
+                "mb_guard_uniform",
+                "mb_engineer_goggles"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "壮年",
+            "方颌宽脸",
+            "重装守卫"
+          ]
+        },
+        {
+          "id": "mb_one_eye",
+          "label": "独眼铁锈帮头目",
+          "src": "./bases/mb_one_eye.webp",
+          "keywords": [
+            "独眼铁锈帮头目"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad",
+            "shortLabel": "独眼铁锈帮头目",
+            "ageGroup": "壮年",
+            "faceShape": "方颌宽脸",
+            "anchors": {
+              "eyeY": 303,
+              "shoulderY": 556,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "mb_buzz",
+                "mb_short",
+                "mb_messy"
+              ],
+              "outfit": [
+                "mb_guard_uniform",
+                "mb_engineer_goggles",
+                "mb_parka"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "壮年",
+            "方颌宽脸",
+            "独眼铁锈帮头目"
+          ]
+        },
+        {
+          "id": "mb_blacksmith",
+          "label": "大胡子铁匠",
+          "src": "./bases/mb_blacksmith.webp",
+          "keywords": [
+            "大胡子铁匠"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad",
+            "shortLabel": "大胡子铁匠",
+            "ageGroup": "壮年",
+            "faceShape": "方颌宽脸",
+            "anchors": {
+              "eyeY": 303,
+              "shoulderY": 556,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "mb_messy",
+                "mb_wolf"
+              ],
+              "outfit": [
+                "mb_engineer_goggles",
+                "mb_parka",
+                "mb_officer"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "壮年",
+            "方颌宽脸",
+            "大胡子铁匠"
+          ]
+        },
+        {
+          "id": "mb_merc",
+          "label": "雇佣兵队长",
+          "src": "./bases/mb_merc.webp",
+          "keywords": [
+            "雇佣兵队长"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad",
+            "shortLabel": "雇佣兵队长",
+            "ageGroup": "壮年",
+            "faceShape": "方颌宽脸",
+            "anchors": {
+              "eyeY": 303,
+              "shoulderY": 556,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "mb_buzz",
+                "mb_wolf",
+                "mb_spiky"
+              ],
+              "outfit": [
+                "mb_guard_uniform",
+                "mb_officer",
+                "mb_trench_scarf"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "壮年",
+            "方颌宽脸",
+            "雇佣兵队长"
+          ]
+        },
+        {
+          "id": "masc_older",
+          "label": "沧桑大叔",
+          "src": "./bases/masc_older.webp",
+          "keywords": [
+            "沧桑大叔",
+            "老陶",
+            "老周",
+            "大叔",
+            "老人",
+            "五十",
+            "敦实",
+            "老伯"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_older",
+            "shortLabel": "沧桑大叔",
+            "ageGroup": "中老年",
+            "faceShape": "沧桑方脸",
+            "anchors": {
+              "eyeY": 297,
+              "shoulderY": 545,
+              "neckY": 472
+            },
+            "recommended": {
+              "hair": [
+                "mo_older_short",
+                "mo_slick"
+              ],
+              "outfit": [
+                "mo_engineer",
+                "mo_parka",
+                "mo_trench"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "中老年",
+            "沧桑方脸",
+            "沧桑大叔",
+            "older"
+          ]
+        },
+        {
+          "id": "masc_elder_sage",
+          "label": "银须长老",
+          "src": "./bases/masc_elder_sage.webp",
+          "keywords": [
+            "银须长老",
+            "老爷爷",
+            "老爷子",
+            "老村长",
+            "长老",
+            "六十",
+            "七十",
+            "银须"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_older",
+            "shortLabel": "银须长老",
+            "ageGroup": "老年",
+            "faceShape": "沧桑方脸",
+            "anchors": {
+              "eyeY": 297,
+              "shoulderY": 545,
+              "neckY": 472
+            },
+            "recommended": {
+              "hair": [
+                "mo_tied_long",
+                "mo_slick",
+                "mo_buzz"
+              ],
+              "outfit": [
+                "mo_priest",
+                "mo_trench",
+                "mo_engineer"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "老年",
+            "沧桑方脸",
+            "银须长老",
+            "elder"
+          ]
+        },
+        {
+          "id": "mo_craftsman",
+          "label": "老工匠",
+          "src": "./bases/mo_craftsman.webp",
+          "keywords": [
+            "老工匠"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_older",
+            "shortLabel": "老工匠",
+            "ageGroup": "中老年",
+            "faceShape": "沧桑方脸",
+            "anchors": {
+              "eyeY": 297,
+              "shoulderY": 545,
+              "neckY": 472
+            },
+            "recommended": {
+              "hair": [
+                "mo_older_short",
+                "mo_buzz",
+                "mo_messy"
+              ],
+              "outfit": [
+                "mo_engineer",
+                "mo_priest"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "中老年",
+            "沧桑方脸",
+            "老工匠",
+            "older"
+          ]
+        },
+        {
+          "id": "mo_commander",
+          "label": "老指挥官",
+          "src": "./bases/mo_commander.webp",
+          "keywords": [
+            "老指挥官"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_older",
+            "shortLabel": "老指挥官",
+            "ageGroup": "中老年",
+            "faceShape": "沧桑方脸",
+            "anchors": {
+              "eyeY": 297,
+              "shoulderY": 545,
+              "neckY": 472
+            },
+            "recommended": {
+              "hair": [
+                "mo_slick",
+                "mo_messy",
+                "mo_tied_long"
+              ],
+              "outfit": [
+                "mo_officer",
+                "mo_priest"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "中老年",
+            "沧桑方脸",
+            "老指挥官",
+            "older"
+          ]
+        },
+        {
+          "id": "mo_merchant",
+          "label": "老行商",
+          "src": "./bases/mo_merchant.webp",
+          "keywords": [
+            "老行商"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_older",
+            "shortLabel": "老行商",
+            "ageGroup": "中老年",
+            "faceShape": "沧桑方脸",
+            "anchors": {
+              "eyeY": 297,
+              "shoulderY": 545,
+              "neckY": 472
+            },
+            "recommended": {
+              "hair": [
+                "mo_slick",
+                "mo_tied_long",
+                "mo_older_short"
+              ],
+              "outfit": [
+                "mo_trench",
+                "mo_officer",
+                "mo_sweater"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "中老年",
+            "沧桑方脸",
+            "老行商",
+            "older"
+          ]
+        },
+        {
+          "id": "mo_old_doc",
+          "label": "老军医",
+          "src": "./bases/mo_old_doc.webp",
+          "keywords": [
+            "老军医"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_older",
+            "shortLabel": "老军医",
+            "ageGroup": "中老年",
+            "faceShape": "沧桑方脸",
+            "anchors": {
+              "eyeY": 297,
+              "shoulderY": 545,
+              "neckY": 472
+            },
+            "recommended": {
+              "hair": [
+                "mo_older_short",
+                "mo_slick"
+              ],
+              "outfit": [
+                "mo_engineer",
+                "mo_sweater",
+                "mo_parka"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "中老年",
+            "沧桑方脸",
+            "老军医",
+            "older"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "outfit",
+      "label": "服装",
+      "zIndex": 20,
+      "required": true,
+      "tintable": false,
+      "parts": [
+        {
+          "id": "medic",
+          "label": "战地白大褂与听诊器",
+          "src": "./outfits/medic.webp",
+          "keywords": [
+            "战地白大褂与听诊器",
+            "医生",
+            "医护",
+            "急救",
+            "药",
+            "诊所",
+            "护士",
+            "白大褂",
+            "听诊器",
+            "林医生"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "anchors": {
+              "neckY": 589
+            }
+          },
+          "tags": [
+            "exposure"
+          ]
+        },
+        {
+          "id": "tactical_vest",
+          "label": "修身暗绿战术背心与束带",
+          "src": "./outfits/tactical_vest.webp",
+          "keywords": [
+            "修身暗绿战术背心与束带",
+            "战术背心",
+            "修身",
+            "束带",
+            "轻甲",
+            "女兵",
+            "女斥候",
+            "干练"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "anchors": {
+              "neckY": 491
+            }
+          },
+          "tags": [
+            "exposure"
+          ]
+        },
+        {
+          "id": "fitted_jacket",
+          "label": "做旧短款机车皮夹克",
+          "src": "./outfits/fitted_jacket.webp",
+          "keywords": [
+            "做旧短款机车皮夹克",
+            "短款夹克",
+            "修身皮衣",
+            "女皮夹克",
+            "机车",
+            "御姐",
+            "飒爽"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "anchors": {
+              "neckY": 495
+            }
+          }
+        },
+        {
+          "id": "knit_sweater",
+          "label": "粗针高领毛衣与斜挎带",
+          "src": "./outfits/knit_sweater.webp",
+          "keywords": [
+            "粗针高领毛衣与斜挎带",
+            "毛衣",
+            "高领",
+            "针织",
+            "柔和",
+            "丰满",
+            "居家",
+            "避难所",
+            "长者"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "anchors": {
+              "neckY": 517
+            }
+          }
+        },
+        {
+          "id": "scout",
+          "label": "荒原斥候防风斗篷与胸挂",
+          "src": "./outfits/scout.webp",
+          "keywords": [
+            "荒原斥候防风斗篷与胸挂",
+            "斥候",
+            "侦察",
+            "斗篷",
+            "拾荒",
+            "轻装",
+            "潜行",
+            "狙击手"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "anchors": {
+              "neckY": 527
+            }
+          }
+        },
+        {
+          "id": "work_overalls",
+          "label": "避难所帆布工装背带衫",
+          "src": "./outfits/work_overalls.webp",
+          "keywords": [
+            "避难所帆布工装背带衫",
+            "农夫",
+            "木工",
+            "工装",
+            "背带裤",
+            "拆柴",
+            "菜圃",
+            "后勤",
+            "平民"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "anchors": {
+              "neckY": 550
+            }
+          }
+        },
+        {
+          "id": "hoodie_worn",
+          "label": "破旧连帽卫衣与斜挎包",
+          "src": "./outfits/hoodie_worn.webp",
+          "keywords": [
+            "破旧连帽卫衣与斜挎包",
+            "卫衣",
+            "连帽衫",
+            "平民",
+            "学生",
+            "少年",
+            "拾荒者",
+            "流民"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "anchors": {
+              "neckY": 567
+            }
+          }
+        },
+        {
+          "id": "survivor_rags",
+          "label": "拾荒流民拼布防风披肩",
+          "src": "./outfits/survivor_rags.webp",
+          "keywords": [
+            "拾荒流民拼布防风披肩",
+            "拾荒者",
+            "流民",
+            "难民",
+            "破旧",
+            "拼布",
+            "平民",
+            "底层"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "anchors": {
+              "neckY": 516
+            }
+          }
+        },
+        {
+          "id": "mechanic_jumpsuit",
+          "label": "避难所油污连体机修服",
+          "src": "./outfits/mechanic_jumpsuit.webp",
+          "keywords": [
+            "避难所油污连体机修服",
+            "机修",
+            "连体服",
+            "电工",
+            "工程师",
+            "发电厂",
+            "修车",
+            "技师"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "anchors": {
+              "neckY": 577
+            }
+          }
+        },
+        {
+          "id": "nurse_field",
+          "label": "营地蓝灰急救护理服",
+          "src": "./outfits/nurse_field.webp",
+          "keywords": [
+            "营地蓝灰急救护理服",
+            "护士",
+            "护理",
+            "急救员",
+            "医务",
+            "诊所",
+            "后勤",
+            "医疗"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "anchors": {
+              "neckY": 529
+            }
+          }
+        },
+        {
+          "id": "fem_trench_scarf",
+          "label": "卡其旅人长风衣与防尘围巾",
+          "src": "./outfits/fem_trench_scarf.webp",
+          "keywords": [
+            "卡其旅人长风衣与防尘围巾"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "fem_winter_parka",
+          "label": "毛领军绿防寒派克与战术胸带",
+          "src": "./outfits/fem_winter_parka.webp",
+          "keywords": [
+            "毛领军绿防寒派克与战术胸带"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "fem_raider_leather",
+          "label": "铁锈帮不对称护肩铆钉皮甲",
+          "src": "./outfits/fem_raider_leather.webp",
+          "keywords": [
+            "铁锈帮不对称护肩铆钉皮甲"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "fem_officer_coat",
+          "label": "旧世界深灰军官大衣与肩章",
+          "src": "./outfits/fem_officer_coat.webp",
+          "keywords": [
+            "旧世界深灰军官大衣与肩章"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "fem_exo_armor",
+          "label": "避难所暗灰轻量防爆护胸",
+          "src": "./outfits/fem_exo_armor.webp",
+          "keywords": [
+            "避难所暗灰轻量防爆护胸"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "fem_wanderer_cloak",
+          "label": "暗褐编织披风与皮革挂包带",
+          "src": "./outfits/fem_wanderer_cloak.webp",
+          "keywords": [
+            "暗褐编织披风与皮革挂包带"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "fem_field_goggles",
+          "label": "机修工装马甲与挂颈黄铜风镜",
+          "src": "./outfits/fem_field_goggles.webp",
+          "keywords": [
+            "机修工装马甲与挂颈黄铜风镜"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "fem_clinic_apron",
+          "label": "诊所皮革工具围裙与急救挂袋",
+          "src": "./outfits/fem_clinic_apron.webp",
+          "keywords": [
+            "诊所皮革工具围裙与急救挂袋"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "fp_hoodie",
+          "label": "连帽卫衣",
+          "src": "./outfits/fp_hoodie.webp",
+          "keywords": [
+            "连帽卫衣"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_petite"
+          }
+        },
+        {
+          "id": "fp_overalls",
+          "label": "背带工装",
+          "src": "./outfits/fp_overalls.webp",
+          "keywords": [
+            "背带工装"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_petite"
+          }
+        },
+        {
+          "id": "fp_scout_poncho",
+          "label": "斥候斗篷",
+          "src": "./outfits/fp_scout_poncho.webp",
+          "keywords": [
+            "斥候斗篷"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_petite"
+          }
+        },
+        {
+          "id": "fp_sweater",
+          "label": "针织毛衣",
+          "src": "./outfits/fp_sweater.webp",
+          "keywords": [
+            "针织毛衣"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_petite"
+          }
+        },
+        {
+          "id": "fp_rags",
+          "label": "拼布披肩",
+          "src": "./outfits/fp_rags.webp",
+          "keywords": [
+            "拼布披肩"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_petite"
+          }
+        },
+        {
+          "id": "fp_parka",
+          "label": "防寒派克",
+          "src": "./outfits/fp_parka.webp",
+          "keywords": [
+            "防寒派克"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_petite"
+          }
+        },
+        {
+          "id": "fo_medic",
+          "label": "医师白大褂",
+          "src": "./outfits/fo_medic.webp",
+          "keywords": [
+            "医师白大褂"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_older"
+          }
+        },
+        {
+          "id": "fo_parka",
+          "label": "防寒派克",
+          "src": "./outfits/fo_parka.webp",
+          "keywords": [
+            "防寒派克"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_older"
+          }
+        },
+        {
+          "id": "fo_sweater",
+          "label": "针织毛衣",
+          "src": "./outfits/fo_sweater.webp",
+          "keywords": [
+            "针织毛衣"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_older"
+          }
+        },
+        {
+          "id": "fo_trench",
+          "label": "长风衣",
+          "src": "./outfits/fo_trench.webp",
+          "keywords": [
+            "长风衣"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_older"
+          }
+        },
+        {
+          "id": "fo_workwear",
+          "label": "工装夹克",
+          "src": "./outfits/fo_workwear.webp",
+          "keywords": [
+            "工装夹克"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_older"
+          }
+        },
+        {
+          "id": "fo_nurse",
+          "label": "护理制服",
+          "src": "./outfits/fo_nurse.webp",
+          "keywords": [
+            "护理制服"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_older"
+          }
+        },
+        {
+          "id": "engineer",
+          "label": "做旧机修工装皮夹克",
+          "src": "./outfits/engineer.webp",
+          "keywords": [
+            "做旧机修工装皮夹克",
+            "工兵",
+            "技师",
+            "机械",
+            "木工",
+            "老陶",
+            "皮夹克",
+            "工装",
+            "扳手"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "anchors": {
+              "neckY": 528
+            }
+          }
+        },
+        {
+          "id": "parka",
+          "label": "厚绒防寒求生派克大衣",
+          "src": "./outfits/parka.webp",
+          "keywords": [
+            "厚绒防寒求生派克大衣",
+            "大衣",
+            "防寒",
+            "寒流",
+            "派克",
+            "厚棉",
+            "风雪",
+            "守卫",
+            "冲锋衣",
+            "防风衣",
+            "防水",
+            "水利"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "anchors": {
+              "neckY": 543
+            }
+          }
+        },
+        {
+          "id": "hazmat",
+          "label": "末日防辐射生化防护服",
+          "src": "./outfits/hazmat.webp",
+          "keywords": [
+            "末日防辐射生化防护服",
+            "防护服",
+            "生化",
+            "辐射",
+            "科研",
+            "研究员",
+            "化学",
+            "毒区",
+            "医疗"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "anchors": {
+              "neckY": 500
+            }
+          }
+        },
+        {
+          "id": "raider_armor",
+          "label": "铁锈帮废土护肩铆钉皮甲",
+          "src": "./outfits/raider_armor.webp",
+          "keywords": [
+            "铁锈帮废土护肩铆钉皮甲",
+            "铁锈帮",
+            "掠夺者",
+            "暴徒",
+            "皮甲",
+            "护肩",
+            "匪徒",
+            "雇佣兵",
+            "强盗"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "anchors": {
+              "neckY": 520
+            }
+          }
+        },
+        {
+          "id": "trench_coat",
+          "label": "荒原行商长款风衣与围巾领",
+          "src": "./outfits/trench_coat.webp",
+          "keywords": [
+            "荒原行商长款风衣与围巾领",
+            "行商",
+            "商人",
+            "商队",
+            "风衣",
+            "侦探",
+            "学者",
+            "情报",
+            "流浪者"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "anchors": {
+              "neckY": 522
+            }
+          }
+        },
+        {
+          "id": "guard_uniform",
+          "label": "旧世界战术防弹守卫服",
+          "src": "./outfits/guard_uniform.webp",
+          "keywords": [
+            "旧世界战术防弹守卫服",
+            "守卫",
+            "警卫",
+            "保安",
+            "士兵",
+            "哨兵",
+            "巡逻",
+            "防弹衣",
+            "军装",
+            "队长"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "anchors": {
+              "neckY": 531
+            }
+          }
+        },
+        {
+          "id": "military_officer",
+          "label": "旧世界军官呢绒大衣与肩章",
+          "src": "./outfits/military_officer.webp",
+          "keywords": [
+            "旧世界军官呢绒大衣与肩章",
+            "军官",
+            "指挥官",
+            "营地首领",
+            "军大衣",
+            "派系",
+            "领袖",
+            "将军"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "anchors": {
+              "neckY": 519
+            }
+          }
+        },
+        {
+          "id": "priest_robe",
+          "label": "末日苦行教士灰褐披袍",
+          "src": "./outfits/priest_robe.webp",
+          "keywords": [
+            "末日苦行教士灰褐披袍",
+            "教士",
+            "牧师",
+            "祭司",
+            "苦行",
+            "教派",
+            "神秘",
+            "长老",
+            "占卜"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "anchors": {
+              "neckY": 543
+            }
+          }
+        },
+        {
+          "id": "formal_tattered",
+          "label": "黑市掮客做旧西装马甲",
+          "src": "./outfits/formal_tattered.webp",
+          "keywords": [
+            "黑市掮客做旧西装马甲",
+            "掮客",
+            "黑市",
+            "西装",
+            "马甲",
+            "商人",
+            "情报",
+            "政客",
+            "旧世界"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "anchors": {
+              "neckY": 544
+            }
+          }
+        },
+        {
+          "id": "heavy_exo_vest",
+          "label": "重装防爆护胸战甲",
+          "src": "./outfits/heavy_exo_vest.webp",
+          "keywords": [
+            "重装防爆护胸战甲",
+            "重装",
+            "防爆",
+            "精英兵",
+            "战甲",
+            "守卫",
+            "BOSS",
+            "雇佣兵",
+            "武装"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "anchors": {
+              "neckY": 539
+            }
+          }
+        },
+        {
+          "id": "masc_medic_coat",
+          "label": "战地白大褂与挂颈听诊器",
+          "src": "./outfits/masc_medic_coat.webp",
+          "keywords": [
+            "战地白大褂与挂颈听诊器",
+            "军医",
+            "医生",
+            "白大褂"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_scout_poncho",
+          "label": "斥候迷彩防风斗篷与防尘面巾",
+          "src": "./outfits/masc_scout_poncho.webp",
+          "keywords": [
+            "斥候迷彩防风斗篷与防尘面巾"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_biker_leather",
+          "label": "黑棕机车皮夹克与挂颈风镜",
+          "src": "./outfits/masc_biker_leather.webp",
+          "keywords": [
+            "黑棕机车皮夹克与挂颈风镜"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_knit_scarf",
+          "label": "深灰粗针高领毛衣与斜挎皮带",
+          "src": "./outfits/masc_knit_scarf.webp",
+          "keywords": [
+            "深灰粗针高领毛衣与斜挎皮带"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_hoodie_vest",
+          "label": "破旧卫衣叠穿战术马甲与肩麦",
+          "src": "./outfits/masc_hoodie_vest.webp",
+          "keywords": [
+            "破旧卫衣叠穿战术马甲与肩麦"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_sniper_ghillie",
+          "label": "狙击手伪装披肩与弹匣胸挂",
+          "src": "./outfits/masc_sniper_ghillie.webp",
+          "keywords": [
+            "狙击手伪装披肩与弹匣胸挂"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_mechanic_goggles",
+          "label": "油污深蓝连体机修服与挂颈风镜",
+          "src": "./outfits/masc_mechanic_goggles.webp",
+          "keywords": [
+            "油污深蓝连体机修服与挂颈风镜"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_warden_greatcoat",
+          "label": "守望者厚呢长风衣与高领围巾",
+          "src": "./outfits/masc_warden_greatcoat.webp",
+          "keywords": [
+            "守望者厚呢长风衣与高领围巾"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "my_hoodie",
+          "label": "斜挎包旧卫衣",
+          "src": "./outfits/my_hoodie.webp",
+          "keywords": [
+            "斜挎包旧卫衣"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_youth"
+          }
+        },
+        {
+          "id": "my_scout",
+          "label": "斥候斗篷",
+          "src": "./outfits/my_scout.webp",
+          "keywords": [
+            "斥候斗篷"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_youth"
+          }
+        },
+        {
+          "id": "my_engineer",
+          "label": "机修小夹克",
+          "src": "./outfits/my_engineer.webp",
+          "keywords": [
+            "机修小夹克"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_youth"
+          }
+        },
+        {
+          "id": "my_overalls",
+          "label": "帆布背带工装",
+          "src": "./outfits/my_overalls.webp",
+          "keywords": [
+            "帆布背带工装"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_youth"
+          }
+        },
+        {
+          "id": "my_rags",
+          "label": "拼布披肩",
+          "src": "./outfits/my_rags.webp",
+          "keywords": [
+            "拼布披肩"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_youth"
+          }
+        },
+        {
+          "id": "my_parka",
+          "label": "防寒短派克",
+          "src": "./outfits/my_parka.webp",
+          "keywords": [
+            "防寒短派克"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_youth"
+          }
+        },
+        {
+          "id": "mb_heavy_exo",
+          "label": "防爆护胸战甲",
+          "src": "./outfits/mb_heavy_exo.webp",
+          "keywords": [
+            "防爆护胸战甲"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad"
+          }
+        },
+        {
+          "id": "mb_raider_armor",
+          "label": "铆钉皮甲",
+          "src": "./outfits/mb_raider_armor.webp",
+          "keywords": [
+            "铆钉皮甲",
+            "铁锈帮",
+            "暴徒",
+            "皮甲"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad"
+          }
+        },
+        {
+          "id": "mb_guard_uniform",
+          "label": "防弹守卫服",
+          "src": "./outfits/mb_guard_uniform.webp",
+          "keywords": [
+            "防弹守卫服",
+            "守卫",
+            "防弹"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad"
+          }
+        },
+        {
+          "id": "mb_engineer_goggles",
+          "label": "重型机修夹克",
+          "src": "./outfits/mb_engineer_goggles.webp",
+          "keywords": [
+            "重型机修夹克"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad"
+          }
+        },
+        {
+          "id": "mb_parka",
+          "label": "厚绒派克",
+          "src": "./outfits/mb_parka.webp",
+          "keywords": [
+            "厚绒派克"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad"
+          }
+        },
+        {
+          "id": "mb_officer",
+          "label": "军官大衣",
+          "src": "./outfits/mb_officer.webp",
+          "keywords": [
+            "军官大衣"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad"
+          }
+        },
+        {
+          "id": "mb_trench_scarf",
+          "label": "风衣围巾",
+          "src": "./outfits/mb_trench_scarf.webp",
+          "keywords": [
+            "风衣围巾"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad"
+          }
+        },
+        {
+          "id": "mb_tactical_rig",
+          "label": "重型战术胸挂",
+          "src": "./outfits/mb_tactical_rig.webp",
+          "keywords": [
+            "重型战术胸挂"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad"
+          }
+        },
+        {
+          "id": "mo_parka",
+          "label": "厚绒派克",
+          "src": "./outfits/mo_parka.webp",
+          "keywords": [
+            "厚绒派克"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_older"
+          }
+        },
+        {
+          "id": "mo_trench",
+          "label": "行商风衣",
+          "src": "./outfits/mo_trench.webp",
+          "keywords": [
+            "行商风衣"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_older"
+          }
+        },
+        {
+          "id": "mo_engineer",
+          "label": "老机修夹克",
+          "src": "./outfits/mo_engineer.webp",
+          "keywords": [
+            "老机修夹克",
+            "机修",
+            "夹克"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_older"
+          }
+        },
+        {
+          "id": "mo_priest",
+          "label": "苦行教士披袍",
+          "src": "./outfits/mo_priest.webp",
+          "keywords": [
+            "苦行教士披袍"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_older"
+          }
+        },
+        {
+          "id": "mo_officer",
+          "label": "军官大衣",
+          "src": "./outfits/mo_officer.webp",
+          "keywords": [
+            "军官大衣"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_older"
+          }
+        },
+        {
+          "id": "mo_sweater",
+          "label": "针织毛衣",
+          "src": "./outfits/mo_sweater.webp",
+          "keywords": [
+            "针织毛衣"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_older"
+          }
+        }
+      ]
+    },
+    {
+      "id": "hair",
+      "label": "发型",
+      "zIndex": 30,
+      "required": true,
+      "tintable": true,
+      "paletteKey": "hair",
+      "parts": [
+        {
+          "id": "long_wavy",
+          "label": "披散大波浪长发",
+          "src": "./hair_front/long_wavy.webp",
+          "keywords": [
+            "披散大波浪长发",
+            "长发",
+            "波浪",
+            "卷发",
+            "大波浪",
+            "披散",
+            "御姐",
+            "丰满"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "linkedPart": {
+              "hair_back": "long_wavy_back"
+            }
+          }
+        },
+        {
+          "id": "messy",
+          "label": "风尘凌乱碎发",
+          "src": "./hair_front/messy.webp",
+          "keywords": [
+            "风尘凌乱碎发",
+            "凌乱",
+            "碎发",
+            "蓬乱",
+            "拾荒",
+            "阿七",
+            "少年",
+            "斥候"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "bob",
+          "label": "齐肩微乱波波头",
+          "src": "./hair_front/bob.webp",
+          "keywords": [
+            "齐肩微乱波波头",
+            "齐肩",
+            "中发",
+            "披肩",
+            "波波头",
+            "少女",
+            "女"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "ponytail",
+          "label": "利落高马尾",
+          "src": "./hair_front/ponytail.webp",
+          "keywords": [
+            "利落高马尾",
+            "马尾",
+            "束发",
+            "高马尾",
+            "林医生",
+            "女兵",
+            "干练女"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "twin_braid",
+          "label": "双麻花辫（空气刘海）",
+          "src": "./hair_front/twin_braid.webp",
+          "keywords": [
+            "双麻花辫（空气刘海）",
+            "麻花辫",
+            "双辫",
+            "辫子",
+            "少女",
+            "娇小"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "long_straight",
+          "label": "柔顺中分长直发",
+          "src": "./hair_front/long_straight.webp",
+          "keywords": [
+            "柔顺中分长直发",
+            "长直发",
+            "黑长直",
+            "中分",
+            "直发",
+            "清冷",
+            "御姐"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "hair_bun",
+          "label": "利落盘发丸子头",
+          "src": "./hair_front/hair_bun.webp",
+          "keywords": [
+            "利落盘发丸子头",
+            "盘发",
+            "丸子头",
+            "发髻",
+            "医护",
+            "中年女",
+            "长者",
+            "端庄"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "wolf_cut",
+          "label": "野性狼尾中长碎发",
+          "src": "./hair_front/wolf_cut.webp",
+          "keywords": [
+            "野性狼尾中长碎发",
+            "狼尾",
+            "中长发",
+            "不羁",
+            "叛逆",
+            "女战士",
+            "斥候",
+            "少年"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "linkedPart": {
+              "hair_back": "wolf_cut_back"
+            }
+          }
+        },
+        {
+          "id": "twintails",
+          "label": "活力双马尾",
+          "src": "./hair_front/twintails.webp",
+          "keywords": [
+            "活力双马尾",
+            "双马尾",
+            "少女",
+            "娇小",
+            "活力",
+            "元气",
+            "拾荒妹"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "hime_cut",
+          "label": "冷艳姬发式公主切长发",
+          "src": "./hair_front/hime_cut.webp",
+          "keywords": [
+            "冷艳姬发式公主切长发",
+            "公主切",
+            "姬发式",
+            "长直发",
+            "大小姐",
+            "研究员",
+            "圣女",
+            "神秘"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "side_braid",
+          "label": "温柔侧编单麻花辫",
+          "src": "./hair_front/side_braid.webp",
+          "keywords": [
+            "温柔侧编单麻花辫",
+            "侧辫",
+            "单辫",
+            "麻花辫",
+            "温柔",
+            "大姐姐",
+            "护理",
+            "避难所"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "pixie_short",
+          "label": "飒爽精灵超短碎发",
+          "src": "./hair_front/pixie_short.webp",
+          "keywords": [
+            "飒爽精灵超短碎发",
+            "超短发",
+            "精灵短发",
+            "假小子",
+            "英气",
+            "女兵",
+            "干练",
+            "短发女"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "fem_low_ponytail",
+          "label": "慵懒低马尾与侧鬓",
+          "src": "./hair_front/fem_low_ponytail.webp",
+          "keywords": [
+            "慵懒低马尾与侧鬓"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "fem_half_up",
+          "label": "温柔半扎公主头长发",
+          "src": "./hair_front/fem_half_up.webp",
+          "keywords": [
+            "温柔半扎公主头长发"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "fem_short_bob_clip",
+          "label": "干练齐耳短波波与暗色一字发卡",
+          "src": "./hair_front/fem_short_bob_clip.webp",
+          "keywords": [
+            "干练齐耳短波波与暗色一字发卡"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "fem_double_bun",
+          "label": "废土双丸子发髻与细绑带",
+          "src": "./hair_front/fem_double_bun.webp",
+          "keywords": [
+            "废土双丸子发髻与细绑带"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "fem_curly_shoulder",
+          "label": "慵懒齐肩微卷发",
+          "src": "./hair_front/fem_curly_shoulder.webp",
+          "keywords": [
+            "慵懒齐肩微卷发"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "fem_tactical_bandana",
+          "label": "暗色额间发带束起的中短碎发",
+          "src": "./hair_front/fem_tactical_bandana.webp",
+          "keywords": [
+            "暗色额间发带束起的中短碎发"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "fp_twin_braid",
+          "label": "双麻花辫",
+          "src": "./hair_front/fp_twin_braid.webp",
+          "keywords": [
+            "双麻花辫"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_petite",
+            "linkedPart": {
+              "hair_back": "fp_twin_braid_back"
+            }
+          }
+        },
+        {
+          "id": "fp_bob",
+          "label": "齐耳波波头",
+          "src": "./hair_front/fp_bob.webp",
+          "keywords": [
+            "齐耳波波头"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_petite"
+          }
+        },
+        {
+          "id": "fp_twintails",
+          "label": "双马尾",
+          "src": "./hair_front/fp_twintails.webp",
+          "keywords": [
+            "双马尾"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_petite"
+          }
+        },
+        {
+          "id": "fp_ponytail",
+          "label": "高马尾",
+          "src": "./hair_front/fp_ponytail.webp",
+          "keywords": [
+            "高马尾"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_petite"
+          }
+        },
+        {
+          "id": "fp_messy_short",
+          "label": "凌乱短发",
+          "src": "./hair_front/fp_messy_short.webp",
+          "keywords": [
+            "凌乱短发"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_petite"
+          }
+        },
+        {
+          "id": "fp_bun",
+          "label": "丸子头",
+          "src": "./hair_front/fp_bun.webp",
+          "keywords": [
+            "丸子头"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_petite"
+          }
+        },
+        {
+          "id": "fo_bun",
+          "label": "利落盘发",
+          "src": "./hair_front/fo_bun.webp",
+          "keywords": [
+            "利落盘发"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_older"
+          }
+        },
+        {
+          "id": "fo_short_wave",
+          "label": "微卷短发",
+          "src": "./hair_front/fo_short_wave.webp",
+          "keywords": [
+            "微卷短发"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_older"
+          }
+        },
+        {
+          "id": "fo_low_pony",
+          "label": "低马尾",
+          "src": "./hair_front/fo_low_pony.webp",
+          "keywords": [
+            "低马尾"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_older"
+          }
+        },
+        {
+          "id": "fo_ear_bob",
+          "label": "齐耳短发",
+          "src": "./hair_front/fo_ear_bob.webp",
+          "keywords": [
+            "齐耳短发"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_older"
+          }
+        },
+        {
+          "id": "fo_side_part",
+          "label": "偏分短发",
+          "src": "./hair_front/fo_side_part.webp",
+          "keywords": [
+            "偏分短发"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_older"
+          }
+        },
+        {
+          "id": "fo_braid_bun",
+          "label": "编辫发髻",
+          "src": "./hair_front/fo_braid_bun.webp",
+          "keywords": [
+            "编辫发髻"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_older"
+          }
+        },
+        {
+          "id": "short",
+          "label": "干练层次短发",
+          "src": "./hair_front/short.webp",
+          "keywords": [
+            "干练层次短发",
+            "短发",
+            "利落",
+            "干练",
+            "精干",
+            "老陶",
+            "士兵"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_slick",
+          "label": "成熟偏分大背头",
+          "src": "./hair_front/masc_slick.webp",
+          "keywords": [
+            "成熟偏分大背头",
+            "背头",
+            "偏分",
+            "大背头",
+            "行商",
+            "首领",
+            "队长",
+            "成熟男"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_spiky",
+          "label": "硬朗短刺头",
+          "src": "./hair_front/masc_spiky.webp",
+          "keywords": [
+            "硬朗短刺头",
+            "刺头",
+            "寸头",
+            "硬汉",
+            "铁锈帮",
+            "暴徒",
+            "士兵",
+            "老兵"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "older_short",
+          "label": "沧桑微卷中短发",
+          "src": "./hair_front/older_short.webp",
+          "keywords": [
+            "沧桑微卷中短发",
+            "沧桑",
+            "微卷",
+            "年长",
+            "老陶",
+            "大叔",
+            "长者",
+            "阿姨"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_long_tied",
+          "label": "浪人半扎低马尾长发",
+          "src": "./hair_front/masc_long_tied.webp",
+          "keywords": [
+            "浪人半扎低马尾长发",
+            "男长发",
+            "低马尾",
+            "浪人",
+            "半扎发",
+            "独行侠",
+            "狙击手",
+            "神秘男"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_curtain",
+          "label": "斯文中分微分碎发",
+          "src": "./hair_front/masc_curtain.webp",
+          "keywords": [
+            "斯文中分微分碎发",
+            "中分",
+            "微分碎发",
+            "男医生",
+            "斯文男",
+            "青年男",
+            "学者",
+            "帅气"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_wolf",
+          "label": "野性凌乱中长狼尾碎发",
+          "src": "./hair_front/masc_wolf.webp",
+          "keywords": [
+            "野性凌乱中长狼尾碎发"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_messy_fringe",
+          "label": "少年感微乱层次碎刘海",
+          "src": "./hair_front/masc_messy_fringe.webp",
+          "keywords": [
+            "少年感微乱层次碎刘海"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_side_part",
+          "label": "冷峻三七偏分短发",
+          "src": "./hair_front/masc_side_part.webp",
+          "keywords": [
+            "冷峻三七偏分短发"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_buzz_fade",
+          "label": "硬核废土军旅短寸渐变",
+          "src": "./hair_front/masc_buzz_fade.webp",
+          "keywords": [
+            "硬核废土军旅短寸渐变"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_comma",
+          "label": "俊朗逗号刘海偏分中短发",
+          "src": "./hair_front/masc_comma.webp",
+          "keywords": [
+            "俊朗逗号刘海偏分中短发"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_long_loose",
+          "label": "颓废孤狼披肩中长碎发",
+          "src": "./hair_front/masc_long_loose.webp",
+          "keywords": [
+            "颓废孤狼披肩中长碎发"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_top_knot",
+          "label": "废土浪人高扎半丸子发揪",
+          "src": "./hair_front/masc_top_knot.webp",
+          "keywords": [
+            "废土浪人高扎半丸子发揪"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_swept_eye",
+          "label": "神秘感偏分斜刘海短发",
+          "src": "./hair_front/masc_swept_eye.webp",
+          "keywords": [
+            "神秘感偏分斜刘海短发"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_textured_crop",
+          "label": "干练前刺纹理战术短发",
+          "src": "./hair_front/masc_textured_crop.webp",
+          "keywords": [
+            "干练前刺纹理战术短发"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_headband_messy",
+          "label": "暗色额间旧布带凌乱碎发",
+          "src": "./hair_front/masc_headband_messy.webp",
+          "keywords": [
+            "暗色额间旧布带凌乱碎发"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "my_messy",
+          "label": "凌乱碎发",
+          "src": "./hair_front/my_messy.webp",
+          "keywords": [
+            "凌乱碎发",
+            "阿七",
+            "碎发"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_youth"
+          }
+        },
+        {
+          "id": "my_short",
+          "label": "少年短发",
+          "src": "./hair_front/my_short.webp",
+          "keywords": [
+            "少年短发"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_youth"
+          }
+        },
+        {
+          "id": "my_curtain",
+          "label": "中分碎发",
+          "src": "./hair_front/my_curtain.webp",
+          "keywords": [
+            "中分碎发"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_youth"
+          }
+        },
+        {
+          "id": "my_wolf",
+          "label": "小狼尾",
+          "src": "./hair_front/my_wolf.webp",
+          "keywords": [
+            "小狼尾"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_youth"
+          }
+        },
+        {
+          "id": "my_headband",
+          "label": "布带碎发",
+          "src": "./hair_front/my_headband.webp",
+          "keywords": [
+            "布带碎发"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_youth"
+          }
+        },
+        {
+          "id": "my_wavy_short",
+          "label": "微卷短发",
+          "src": "./hair_front/my_wavy_short.webp",
+          "keywords": [
+            "微卷短发"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_youth"
+          }
+        },
+        {
+          "id": "mb_spiky",
+          "label": "硬朗短刺头",
+          "src": "./hair_front/mb_spiky.webp",
+          "keywords": [
+            "硬朗短刺头"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad"
+          }
+        },
+        {
+          "id": "mb_buzz",
+          "label": "军旅短寸",
+          "src": "./hair_front/mb_buzz.webp",
+          "keywords": [
+            "军旅短寸"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad"
+          }
+        },
+        {
+          "id": "mb_slick",
+          "label": "偏分背头",
+          "src": "./hair_front/mb_slick.webp",
+          "keywords": [
+            "偏分背头"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad"
+          }
+        },
+        {
+          "id": "mb_short",
+          "label": "硬汉短发",
+          "src": "./hair_front/mb_short.webp",
+          "keywords": [
+            "硬汉短发"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad"
+          }
+        },
+        {
+          "id": "mb_messy",
+          "label": "野性碎发",
+          "src": "./hair_front/mb_messy.webp",
+          "keywords": [
+            "野性碎发"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad"
+          }
+        },
+        {
+          "id": "mb_wolf",
+          "label": "粗犷狼尾",
+          "src": "./hair_front/mb_wolf.webp",
+          "keywords": [
+            "粗犷狼尾"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad",
+            "linkedPart": {
+              "hair_back": "mb_wolf_back"
+            }
+          }
+        },
+        {
+          "id": "mo_older_short",
+          "label": "微卷中短发",
+          "src": "./hair_front/mo_older_short.webp",
+          "keywords": [
+            "微卷中短发",
+            "老陶",
+            "短发"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_older"
+          }
+        },
+        {
+          "id": "mo_slick",
+          "label": "花白背头",
+          "src": "./hair_front/mo_slick.webp",
+          "keywords": [
+            "花白背头"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_older"
+          }
+        },
+        {
+          "id": "mo_buzz",
+          "label": "军旅短寸",
+          "src": "./hair_front/mo_buzz.webp",
+          "keywords": [
+            "军旅短寸"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_older"
+          }
+        },
+        {
+          "id": "mo_messy",
+          "label": "长者碎发",
+          "src": "./hair_front/mo_messy.webp",
+          "keywords": [
+            "长者碎发"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_older"
+          }
+        },
+        {
+          "id": "mo_tied_long",
+          "label": "浪人低扎长发",
+          "src": "./hair_front/mo_tied_long.webp",
+          "keywords": [
+            "浪人低扎长发"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_older",
+            "linkedPart": {
+              "hair_back": "mo_tied_long_back"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

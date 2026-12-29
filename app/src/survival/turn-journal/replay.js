@@ -264,7 +264,7 @@ function hydrateStarterSurvivors(state, config, op) {
         ? [rawProtApp, rawProtBio && !rawProtApp.includes(rawProtBio) ? rawProtBio : ''].filter(Boolean)
         : [prot?.ageGroup, prot?.faceShape, heightLabel, buildLabel, bustLabel, rawProtApp, rawProtBio].filter(Boolean);
 
-    const activeKitId = config?.spriteKit?.id === 'wasteland-v1' ? 'wasteland-v1' : 'wasteland-v2';
+    const activeKitId = config?.spriteKit?.id || 'wasteland-v3';
     // 已有的捏人/预设配方由 ensureSurvivorRecord 校正冲突，不重抽合法选择。
     const starterSprite = (person, id) => ({
         gender: person?.gender,

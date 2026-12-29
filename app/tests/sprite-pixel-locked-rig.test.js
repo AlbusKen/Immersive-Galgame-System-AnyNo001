@@ -1,16 +1,109 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync, statSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
+import { buildWastelandV3Kit } from '../src/survival/sprite/kits.js';
+import { WASTELAND_V3_MANIFEST } from '../src/survival/sprite/wasteland-v3-manifest.js';
+import { deriveCompanionRecipeFromText } from '../src/survival/survivor-engine.js';
+import { buildWastelandRaiderRecipe } from '../src/visual/survival/survival-combat-host.js';
 import { validateSpriteKit } from '../src/survival/sprite/kit-schema.js';
 import { buildSpriteCacheKey } from '../src/survival/sprite/cache.js';
 import { composeSprite, resolveComposePlan } from '../src/survival/sprite/composer.js';
 import {
     DEFAULT_SKIN_PALETTE,
     checkPartConstraints, describeSpriteRecipe, filterPartsForRig, isPartCompatibleWithRig,
-    resolvePartRig, rollRecipe, sanitizeRecipeGender,
+    resolvePartRig, rollRecipe, sanitizeRecipeGender, validateRecipeConstraints,
 } from '../src/survival/sprite/recipe.js';
 import { createProtagonistCreatorPanel } from '../src/visual/survival/protagonist-creator.js';
 import { createSpriteEditorPanel } from '../src/visual/survival/sprite-editor-panel.js';
+
+test('wasteland-v3：7 骨架、78 脸、63 发型、68 衣装及全部磁盘资源，逐骨架 10 个种子', () => {
+    const dir = new URL('../assets/survival-sprite-v3/', import.meta.url);
+    const raw = JSON.parse(readFileSync(new URL('sprite-kit.json', dir), 'utf8'));
+    assert.deepEqual(raw, WASTELAND_V3_MANIFEST);
+    assert.deepEqual(validateSpriteKit(raw).errors, []);
+    const kit = buildWastelandV3Kit();
+    assert.deepEqual(validateSpriteKit(kit).errors, []);
+    assert.equal(buildWastelandV3Kit('override').kitVersion, 'override');
+    assert.equal(kit.style.composeMode, 'pixel-locked');
+    assert.deepEqual(kit.palettes.skin, DEFAULT_SKIN_PALETTE);
+    assert.equal(kit.palettes.hair.length, 10);
+    const layers = Object.fromEntries(kit.layers.map(l => [l.id, l.parts]));
+    assert.deepEqual(Object.keys(layers), ['hair_back', 'base', 'outfit', 'hair']);
+    const urls = new Set([kit.silhouetteUrl, ...Object.values(kit.woundOverlays)]);
+    const counts = { fem_std: [24, 18, 18], fem_petite: [6, 6, 6], fem_older: [6, 6, 6],
+        masc_std: [24, 16, 18], masc_youth: [6, 6, 6], masc_broad: [6, 6, 8], masc_older: [6, 5, 6] };
+    for (const parts of Object.values(layers)) {
+        assert.equal(new Set(parts.map(p => p.id)).size, parts.length);
+        for (const p of parts) {
+            assert.ok(Object.hasOwn(counts, p.meta.rig));
+            assert.equal(p.meta.gender, p.meta.rig.split('_')[0]);
+            urls.add(p.src);
+            for (const src of Object.values(p.moodVariants)) urls.add(src);
+        }
+    }
+    assert.equal(urls.size, 281);
+    for (const src of urls) {
+        assert.ok(src.startsWith(dir.href) && src.endsWith('.webp'), src);
+        assert.ok(statSync(new URL(src)).size > 0, src);
+    }
+    for (const face of layers.base) {
+        const { rig, anchors, recommended } = face.meta;
+        assert.equal(anchors.neckY, ({ fem_older: 448, masc_older: 472 })[rig] || 464);
+        for (const layer of ['hair', 'outfit']) {
+            assert.ok(recommended[layer].length);
+            for (const id of recommended[layer]) assert.ok(layers[layer].some(p => p.id === id && p.meta.rig === rig));
+        }
+    }
+    for (const [rig, expected] of Object.entries(counts)) {
+        const pool = key => layers[key].filter(p => p.meta.rig === rig);
+        assert.deepEqual(['base', 'hair', 'outfit'].map(key => pool(key).length), expected);
+        const faces = pool('base');
+        for (let i = 0; i < 10; i++) {
+            const base = faces[i % faces.length].id;
+            const { recipe, diagnostics } = rollRecipe(kit, { seed: `${rig}-${i}`, overrides: { base } });
+            assert.deepEqual(diagnostics, []);
+            assert.equal(recipe.picks.base, base);
+            assert.deepEqual(validateRecipeConstraints(kit, recipe).conflicts, []);
+            const plan = resolveComposePlan(kit, recipe);
+            assert.deepEqual(plan.diagnostics, []);
+            for (const key of ['base', 'hair', 'outfit']) assert.ok(recipe.picks[key]);
+            for (const step of plan.steps) {
+                assert.equal(step.meta.rig, rig);
+                assert.equal(step.meta.gender, recipe.gender);
+            }
+        }
+    }
+});
+
+test('v3 同伴、战斗与建档采用同轨预设，编辑器只显示同性分组', async t => {
+    const kit = buildWastelandV3Kit();
+    for (const [name, base] of Object.entries({ 老陶: 'masc_older', 阿七: 'youth_slim', 林医生: 'fem_young',
+        铁锈帮暴徒: 'masc_raider', 小女孩: 'fem_petite_flat' })) {
+        assert.equal(deriveCompanionRecipeFromText({ name }).picks.base, base);
+    }
+    for (const name of ['纵火犯', '哨兵', '帮主', ...Array.from({ length: 16 }, (_, i) => `暴徒${i}`), '女匪']) {
+        const recipe = buildWastelandRaiderRecipe(name, null, kit);
+        assert.equal(recipe.kitId, kit.kitId);
+        assert.deepEqual(validateRecipeConstraints(kit, recipe).conflicts, []);
+    }
+    const { window } = new JSDOM('<!doctype html><body></body>');
+    const doc = window.document;
+    const creator = createProtagonistCreatorPanel({ global: window });
+    const editor = createSpriteEditorPanel({ global: window, spriteProvider: { getKit: () => kit, resolveAsync: async () => null } });
+    t.after(() => { creator.destroy(); editor.destroy(); window.close(); });
+    await creator.open();
+    for (const gender of ['masc', 'fem']) {
+        doc.querySelector(`[data-gender="${gender}"]`).click();
+        for (const button of [...doc.querySelectorAll('[data-occ]')]) {
+            doc.querySelector(`[data-occ="${button.dataset.occ}"]`).click();
+            assert.deepEqual(validateRecipeConstraints(kit, creator.getState().form.recipe).conflicts, []);
+        }
+        await editor.open({ recipe: creator.getState().form.recipe });
+        const groups = [...doc.querySelectorAll('[data-se-layer-select="base"] optgroup')];
+        assert.deepEqual(groups.map(g => g.children.length), gender === 'masc' ? [24, 6, 6, 6] : [24, 6, 6]);
+    }
+});
 
 function manifest() {
     const parts = (layer, label, meta = {}) => ['fem_std', 'fem_alt', 'masc_std'].map(rig => ({

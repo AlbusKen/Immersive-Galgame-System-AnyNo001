@@ -62,7 +62,7 @@ import { inferGenderFromText, normalizeSpriteGender } from '../survival/sprite/r
 import { createSpriteCache } from '../survival/sprite/cache.js';
 import { createSurvivalSpriteProvider } from '../survival/sprite/provider.js';
 import { createSpriteKitRegistry } from '../survival/sprite/kit-loader.js';
-import { buildTuku1TransitionKit, buildWastelandV1Kit, buildWastelandV2Kit } from '../survival/sprite/kits.js';
+import { buildTuku1TransitionKit, buildWastelandV1Kit, buildWastelandV2Kit, buildWastelandV3Kit } from '../survival/sprite/kits.js';
 import { createSpriteEditorPanel } from '../visual/survival/sprite-editor-panel.js';
 import { createExpeditionPanel, expeditionSupplies } from '../visual/survival/expedition-panel.js';
 import { createSpirePanel } from '../visual/survival/spire-panel.js';
@@ -1172,12 +1172,13 @@ export function bootstrapIGS(options = {}) {
         indexedDB: options.indexedDB !== undefined ? options.indexedDB : (globalObject && globalObject.indexedDB),
     });
     const builtinKits = new Map([
+        ['wasteland-v3', buildWastelandV3Kit()],
         ['wasteland-v2', buildWastelandV2Kit()],
         ['wasteland-v1', buildWastelandV1Kit()],
         ['tuku1-transition', buildTuku1TransitionKit()],
     ]);
     const configuredKitId = resolveActiveSurvivalConfig()?.config?.spriteKit?.id || '';
-    const initialDefaultKitId = configuredKitId && builtinKits.has(configuredKitId) ? configuredKitId : 'wasteland-v2';
+    const initialDefaultKitId = configuredKitId && builtinKits.has(configuredKitId) ? configuredKitId : 'wasteland-v3';
     let pendingProtagonist = null;
     let lastPrologueRetry = null;
     let cachedHudPreview = null;

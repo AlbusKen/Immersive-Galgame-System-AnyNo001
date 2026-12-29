@@ -2,7 +2,7 @@
 // 严禁导入 visual、host、core；全部节点规划与代行结算均为纯函数，重放严格确定。
 
 import { applyCampAssign, applyResourceChange, getBuildingDefsMap, getResourceDefsMap } from './camp-engine.js';
-import { applySurvivorMeet, applySurvivorWounds, attachFixedSpriteDescription, buildSurvivorSkillCharacter, deriveDefaultAbilities, ensureSurvivorRecord } from './survivor-engine.js';
+import { applySurvivorMeet, applySurvivorWounds, attachFixedSpriteDescription, buildSurvivorSkillCharacter, deriveDefaultAbilities, ensureSurvivorRecord, getSpriteKitById } from './survivor-engine.js';
 import {
     computeExtractionAmbushChance, computeSpireTeamFingerprint, evaluateSpireGameOver, generateSpireMap,
     isSpireDowned, isSpirePrefetchStale, resolveSpireExtractionRoll, shouldTriggerSpirePrefetch,
@@ -14,7 +14,6 @@ import { hasCornerstone } from './camp-orders.js';
 import { readMorale } from './morale.js';
 import { appendChronicleEntry, formatDelegatedExpeditionChronicle, formatLedExpeditionChronicle } from './camp-chronicles.js';
 import { TIME_SLOTS } from './clock.js';
-import { buildWastelandV1Kit, buildWastelandV2Kit } from './sprite/kits.js';
 import { rollRecipe } from './sprite/recipe.js';
 import { listUnlockedQuestDestinations, tryResolveQuestByExpedition } from './quest-chain-engine.js';
 import { getRegionTraitDefs } from './region-compiler.js';
@@ -607,6 +606,7 @@ export const WASTELAND_VISITOR_POOL = Object.freeze([
         bio: '前变电站检修班长，对蓄电池、电台和电网维护手到擒来。',
         abilities: { str: 11, dex: 11, con: 13, int: 15, wis: 12, cha: 8 },
         picks: { base: 'masc_older', outfit: 'engineer', hair: 'short' },
+        v3Picks: { base: 'masc_older', outfit: 'mo_engineer', hair: 'mo_buzz' },
         palette: { hair: '#2f3237' },
         body: { height: 'tall', build: 'average' },
     },
@@ -619,6 +619,7 @@ export const WASTELAND_VISITOR_POOL = Object.freeze([
         bio: '常年追踪辐射狼群与荒原商路的斥候，擅长远征开路与伏击预警。',
         abilities: { str: 11, dex: 15, con: 12, int: 10, wis: 13, cha: 10 },
         picks: { base: 'fem_young', outfit: 'scout', hair: 'short', gear: 'scarf' },
+        v3Picks: { base: 'fem_young', outfit: 'scout', hair: 'pixie_short' },
         palette: { hair: '#1f2226' },
         body: { height: 'tall', build: 'slim', bust: 'medium' },
     },
@@ -631,6 +632,7 @@ export const WASTELAND_VISITOR_POOL = Object.freeze([
         bio: '曾在旧防线驻守的铁血老兵，守夜从不打盹，正面接敌极其可靠。',
         abilities: { str: 14, dex: 11, con: 15, int: 9, wis: 12, cha: 9 },
         picks: { base: 'masc_older', outfit: 'guard_uniform', hair: 'short' },
+        v3Picks: { base: 'masc_broad', outfit: 'mb_guard_uniform', hair: 'mb_buzz' },
         palette: { hair: '#55585e' },
         body: { height: 'tall', build: 'stocky' },
     },
@@ -670,13 +672,14 @@ export function spawnWastelandVisitor(state, config, { seed = 'visitor', initial
     }
 
     const picked = pool[hashFnv1a(`pick-visitor|${seed}`) % pool.length];
-    const kitId = config?.spriteKit?.id === 'wasteland-v1' ? 'wasteland-v1' : 'wasteland-v2';
-    const kit = kitId === 'wasteland-v1' ? buildWastelandV1Kit() : buildWastelandV2Kit();
+    const kit = getSpriteKitById(config?.spriteKit?.id) || getSpriteKitById();
+    const kitId = kit.kitId;
+    const picks = kitId === 'wasteland-v3' && picked.v3Picks || picked.picks;
     const rolled = rollRecipe(kit, {
         seed: `${seed}|${picked.id}`,
         gender: picked.gender,
         appearanceText: picked.appearance || '',
-        overrides: picked.picks || {},
+        overrides: picks || {},
         paletteOverrides: picked.palette || {},
         bodyOverrides: picked.body || null,
     });
@@ -684,7 +687,7 @@ export function spawnWastelandVisitor(state, config, { seed = 'visitor', initial
         kitId,
         kitVersion: kit.kitVersion,
         seed: `${seed}|${picked.id}`,
-        picks: picked.picks,
+        picks,
         palette: picked.palette,
         body: picked.body,
     };
@@ -725,8 +728,8 @@ export function spawnWastelandVisitor(state, config, { seed = 'visitor', initial
     return surv;
 }
 
-// 确定性外出规划：planExpedition(dest, squad, clock, seed = turnId|expId, kitId = 'wasteland-v2', options = {})
-export function planExpedition(dest, squad = [], clock = { day: 1, slotIndex: 0 }, seed = 't0|exp0', kitId = 'wasteland-v2', options = {}) {
+// 确定性外出规划：seed = turnId|expId
+export function planExpedition(dest, squad = [], clock = { day: 1, slotIndex: 0 }, seed = 't0|exp0', kitId = 'wasteland-v3', options = {}) {
     if (!dest || typeof dest !== 'object') {
         return { ok: false, reason: 'destination-missing', nodes: [] };
     }
@@ -783,7 +786,7 @@ export function planExpedition(dest, squad = [], clock = { day: 1, slotIndex: 0 
         const picked = SURVIVOR_NAME_POOL[Math.floor(rand() * SURVIVOR_NAME_POOL.length) % SURVIVOR_NAME_POOL.length];
         const name = typeof picked === 'string' ? picked : picked.name;
         const gender = typeof picked === 'object' && picked?.gender ? picked.gender : 'masc';
-        const kit = kitId === 'wasteland-v1' ? buildWastelandV1Kit() : buildWastelandV2Kit();
+        const kit = getSpriteKitById(kitId) || getSpriteKitById();
         const recipe = rollRecipe(kit, {
             seed: `${seedStr}|${survivorId}`,
             gender,
@@ -971,7 +974,7 @@ export function applyExpeditionDepart(state, config, op, ctx = {}) {
         ? String(op.seed)
         : (ctx.sessionId ? `${ctx.sessionId}|${op.expId}` : `${ctx.turnId || 't0'}|${op.expId}`);
     const seed = seedPrefix;
-    const plan = spire ? null : planExpedition(dest, squad, state.clock, seed, config?.spriteKit?.id || 'wasteland-v2', { state });
+    const plan = spire ? null : planExpedition(dest, squad, state.clock, seed, config?.spriteKit?.id, { state });
     const isDelegated = op.leader !== 'lead';
     const nowSlot = getSlotTotal(state.clock);
     const rawTravelSlots = Math.max(1, Number(dest.travelSlots) || 1);

@@ -13,8 +13,10 @@
 
 import { validateSpriteKit } from './kit-schema.js';
 import { WASTELAND_V2_MANIFEST } from './wasteland-v2-manifest.js';
+import { WASTELAND_V3_MANIFEST } from './wasteland-v3-manifest.js';
 
 const WASTELAND_V2_MANIFEST_URL = new URL('../../../assets/survival-sprite-v2/sprite-kit.json', import.meta.url).href;
+const WASTELAND_V3_MANIFEST_URL = new URL('../../../assets/survival-sprite-v3/sprite-kit.json', import.meta.url).href;
 
 function resolveRelUrl(url, baseHref) {
     if (!url || typeof url !== 'string') return url;
@@ -27,9 +29,34 @@ function resolveRelUrl(url, baseHref) {
 }
 
 export function buildWastelandV2Kit(kitVersionOverride = '') {
-    const raw = structuredClone(WASTELAND_V2_MANIFEST);
+    return buildManifestKit(WASTELAND_V2_MANIFEST, WASTELAND_V2_MANIFEST_URL, kitVersionOverride);
+}
+
+export function buildWastelandV3Kit(kitVersionOverride = '') {
+    const kit = buildManifestKit(WASTELAND_V3_MANIFEST, WASTELAND_V3_MANIFEST_URL, kitVersionOverride);
+    // partRefs 是校验器派生索引，不属于可再次校验的清单字段。
+    delete kit.partRefs;
+    return kit;
+}
+
+const RIG_LABELS = new Map([
+    ['fem_std', '标准青年'], ['fem_petite', '娇小少女'], ['fem_older', '中老年女'],
+    ['masc_std', '标准青年'], ['masc_youth', '清瘦少年'], ['masc_broad', '强壮硬汉'], ['masc_older', '沧桑大叔与长老'],
+]);
+
+export function groupBasesByRig(bases) {
+    const groups = new Map();
+    for (const part of bases) {
+        const rig = part.meta?.rig || part.rig || '其他';
+        if (!groups.has(rig)) groups.set(rig, []);
+        groups.get(rig).push(part);
+    }
+    return [...groups].map(([rig, parts]) => ({ label: `${RIG_LABELS.get(rig) || rig} · ${parts.length}`, parts }));
+}
+
+function buildManifestKit(manifest, baseHref, kitVersionOverride) {
+    const raw = structuredClone(manifest);
     if (kitVersionOverride) raw.kitVersion = String(kitVersionOverride);
-    const baseHref = WASTELAND_V2_MANIFEST_URL;
     if (raw.silhouetteUrl) raw.silhouetteUrl = resolveRelUrl(raw.silhouetteUrl, baseHref);
     if (raw.woundOverlays && typeof raw.woundOverlays === 'object') {
         for (const [k, v] of Object.entries(raw.woundOverlays)) {
@@ -47,7 +74,7 @@ export function buildWastelandV2Kit(kitVersionOverride = '') {
         }
     }
     const res = validateSpriteKit(raw);
-    if (!res.ok) throw new Error(`Invalid built-in wasteland-v2 kit: ${JSON.stringify(res.errors)}`);
+    if (!res.ok) throw new Error(`Invalid built-in ${raw.kitId} kit: ${JSON.stringify(res.errors)}`);
     return res.value;
 }
 

@@ -95,13 +95,14 @@ test('combat-outbox: persists state across reload, resends report idempotently, 
 
 test('end-to-end expedition -> enemy encounter (ally skill-character) -> combat-report wounds/loot -> next brief + delegated squad auto-settle', () => {
     const cfg = getConfig();
+    const sessionId = 'sess-e2e';
     // 找一个确定会在节点 0 出现 enemy 的种子（利用高危目的地）
     const highDangerDest = cfg.destinations.find((d) => d.danger >= 2) || cfg.destinations[0];
     let enemyExpId = 'exp_e2e_0';
     let enemyNode = null;
     for (let i = 0; i < 40; i += 1) {
         const candidateId = `exp_e2e_${i}`;
-        const p = planExpedition(highDangerDest, ['lead', 's_lin'], { day: 1, slotIndex: 0 }, `t-2|${candidateId}`);
+        const p = planExpedition(highDangerDest, ['lead', 's_lin'], { day: 1, slotIndex: 0 }, `${sessionId}|${candidateId}`, cfg.spriteKit.id);
         if (p.nodes[0]?.kind === 'enemy') {
             enemyExpId = candidateId;
             enemyNode = p.nodes[0];
@@ -110,9 +111,9 @@ test('end-to-end expedition -> enemy encounter (ally skill-character) -> combat-
     }
     assert.ok(enemyNode, 'should find a deterministic seed with enemy at node 0');
 
-    // 第 1 回合：开局、建好帐篷、招募林晚入队
+    // 固定开局种子使第 4 回合的招募口才检定成功，不绕过实际招募规则。
     const t1 = makeTurn(1, 't-1', null, [
-        { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'e2e-exp' },
+        { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'e2e-exp-1' },
         { v: 1, op: 'build-start', lotId: 'lot-1a', buildingId: 'tent' },
         { v: 1, op: 'assign', survivorId: 'lead', post: 'build:lot-1a' },
         { v: 1, op: 'clock', advance: 4, reason: '建成帐篷' },
@@ -123,12 +124,14 @@ test('end-to-end expedition -> enemy encounter (ally skill-character) -> combat-
     const t1c = makeTurn(3, 't-1c', 't-1b', [{ v: 1, op: 'clock', advance: 4, reason: '再次增进' }], '[surv:favor|林晚|+8|守望相助]');
     const t1d = makeTurn(4, 't-1d', 't-1c', [{ v: 1, op: 'recruit', survivorId: 's_lin' }], '林晚入队。');
 
-    // 第 5 回合（turnId = t-2 精确匹配上面的 seed）：主角带林晚出发，进入 enemy 节点
+    // 第 5 回合：回放按 sessionId|expId 规划，主角带林晚出发，进入 enemy 节点。
     const t2 = makeTurn(5, 't-2', 't-1d', [
         { v: 1, op: 'expedition-depart', expId: enemyExpId, leader: 'lead', squad: ['lead', 's_lin'], destId: highDangerDest.id },
     ], '深入废墟探索。');
 
-    const sBeforeCombat = replayJournal([t1, t1b, t1c, t1d, t2], cfg, { sessionId: 'sess-e2e' });
+    const sBeforeCombat = replayJournal([t1, t1b, t1c, t1d, t2], cfg, { sessionId });
+    assert.deepEqual(sBeforeCombat.rejectedOps, []);
+    assert.equal(sBeforeCombat.survivors.byId.s_lin.status, 'member');
     const activeExp = sBeforeCombat.expeditions.byId[enemyExpId];
     assert.equal(activeExp.status, 'active');
     assert.ok(activeExp.pendingEncounter, 'enemy node must create pendingEncounter');
@@ -148,7 +151,7 @@ test('end-to-end expedition -> enemy encounter (ally skill-character) -> combat-
         },
     ], '击退敌袭后包扎伤口。');
 
-    const sAfterCombat = replayJournal([t1, t1b, t1c, t1d, t2, t3], cfg, { sessionId: 'sess-e2e' });
+    const sAfterCombat = replayJournal([t1, t1b, t1c, t1d, t2, t3], cfg, { sessionId });
     assert.equal(sAfterCombat.survivors.byId.s_lin.wounds.length, 1);
     assert.equal(sAfterCombat.survivors.byId.s_lin.wounds[0].label, '肩部弹片伤');
     assert.equal(sAfterCombat.expeditions.byId[enemyExpId].nodes[0].resolved, true);
@@ -160,8 +163,8 @@ test('end-to-end expedition -> enemy encounter (ally skill-character) -> combat-
         { v: 1, op: 'expedition-depart', expId: 'exp_del_1', leader: 'm2', squad: ['m2'], destId: cfg.destinations[0].id },
         { v: 1, op: 'clock', advance: Math.min(4, Math.max(2, cfg.destinations[0].travelSlots)), reason: '等待外派小队归来' },
     ], '营地等待小队消息。');
-    const sDelA = replayJournal([t1, t1b, t1c, t1d, t2, t3, t4], cfg, { sessionId: 'sess-e2e' });
-    const sDelB = replayJournal([t1, t1b, t1c, t1d, t2, t3, t4], cfg, { sessionId: 'sess-e2e' });
+    const sDelA = replayJournal([t1, t1b, t1c, t1d, t2, t3, t4], cfg, { sessionId });
+    const sDelB = replayJournal([t1, t1b, t1c, t1d, t2, t3, t4], cfg, { sessionId });
     assert.equal(sDelA.expeditions.byId.exp_del_1.status, 'returned');
     assert.ok(sDelA.expeditions.byId.exp_del_1.summary.includes('外派小队'));
     assert.deepEqual(sDelA.expeditions.byId.exp_del_1, sDelB.expeditions.byId.exp_del_1, 'delegated settle must be deterministic');

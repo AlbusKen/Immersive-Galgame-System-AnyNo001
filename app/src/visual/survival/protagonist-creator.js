@@ -2,7 +2,7 @@
 // 点击开场白「开始求生」后进入；实时调用 spriteProvider.resolveAsync 缝合脸型/年纪/胸型素体 + 身高体型 + 服装 + 发型发色 + 配饰；
 // 确认后提交 start (prologue: true, protagonist) 并直接跳转全屏 IGS 序章寻址流程。
 
-import { BASE_TEMPLATE_META, buildWastelandV2Kit } from '../../survival/sprite/kits.js';
+import { BASE_TEMPLATE_META, buildWastelandV3Kit, groupBasesByRig } from '../../survival/sprite/kits.js';
 import {
     DEFAULT_SKIN_PALETTE, skinToneName,
     checkPartConstraints, filterPartsForGender, filterPartsForRig, normalizeSpriteGender,
@@ -34,6 +34,7 @@ const OCCUPATIONS = Object.freeze([
         desc: '熟悉创伤清创与药剂调配，能稳住伤员与营地士气。',
         defaultBio: '曾在灾区流动急救站值守，随身绷带与消毒酒精从不离手。',
         preset: { outfit: 'parka', gear: 'glasses', hair: 'short' },
+        v3Preset: { outfit: 'masc_medic_coat', hair: 'short' },
         femPreset: { outfit: 'medic', gear: 'glasses', hair: 'bob' },
     },
     {
@@ -43,6 +44,7 @@ const OCCUPATIONS = Object.freeze([
         desc: '惯走旧国道与废墟暗巷，擅长寻址侦察与避险搜刮。',
         defaultBio: '常年独行于旧国道与废弃站台之间，靠听风辨路活了下来。',
         preset: { outfit: 'engineer', gear: 'headset', hair: 'messy' },
+        v3Preset: { outfit: 'masc_scout_poncho', hair: 'masc_messy_fringe' },
         femPreset: { outfit: 'fitted_jacket', gear: 'headset', hair: 'ponytail' },
     },
     {
@@ -194,6 +196,14 @@ const CREATOR_CSS = `
   position: absolute; inset: auto -4% calc(100% + 6px); max-height: 52vh; overflow: auto; padding: 14px 4%;
   background: linear-gradient(110deg, rgba(10,14,19,.97), rgba(15,23,32,.92)); backdrop-filter: blur(12px);
 }
+/* 桌面展开选项时借用右栏，避免分组和色板遮住实时半身预览。 */
+@media (min-width: 851px) {
+  #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-preview-col:has(details[open]) { z-index: 1; }
+  #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-appearance .igs-pc-section {
+    inset: auto auto calc(100% + 6px) calc(105% + 3.2vw);
+    width: min(140%, 50vw);
+  }
+}
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-group-box { padding: 8px 0; background: var(--rule); }
 #${PROTAGONIST_CREATOR_ROOT_ID} :is(.igs-pc-chips, .igs-pc-swatches, .igs-pc-body-options) {
   display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px;
@@ -284,8 +294,8 @@ export function createProtagonistCreatorPanel({
     let importStatus = '';
     let rollSeq = 0;
 
-    const defaultKitId = spriteKits?.getActiveKitId?.() || spriteProvider?.getDefaultKitId?.() || 'wasteland-v2';
-    const activeKit = spriteProvider?.getKit?.(defaultKitId) || buildWastelandV2Kit();
+    const defaultKitId = spriteKits?.getActiveKitId?.() || spriteProvider?.getDefaultKitId?.() || 'wasteland-v3';
+    const activeKit = spriteProvider?.getKit?.(defaultKitId) || buildWastelandV3Kit();
     const form = {
         scenario: 'open_wasteland',
         difficulty: 'standard',
@@ -293,7 +303,10 @@ export function createProtagonistCreatorPanel({
         occupation: '退役工兵',
         bio: '灰烬历前在工程抢修队服役，习惯先看水源与承重墙。',
         kitId: activeKit.kitId,
-        recipe: rollRecipe(activeKit, { seed: 'protagonist-init' }).recipe,
+        recipe: rollRecipe(activeKit, {
+            seed: 'protagonist-init',
+            overrides: activeKit.kitId === 'wasteland-v3' ? { base: 'masc_young', ...OCCUPATIONS[0].preset } : {},
+        }).recipe,
     };
     let statusMessage = '';
     let bioManuallyEdited = false;
@@ -486,6 +499,8 @@ export function createProtagonistCreatorPanel({
         const baseMeta = getCurrentBaseMeta();
         const candidates = (layer) => filterPartsForRig(filterPartsForGender(layer.parts, gender, layer.id), baseMeta.rig);
         const isFem = baseMeta.gender === 'fem';
+        const baseGroups = isPixelLocked ? groupBasesByRig(bases)
+            : [{ label: isFem ? '女性素体' : '男性素体', parts: bases }];
         const isChild = isChildBase(kit, form.recipe.picks.base);
         const curBust = form.recipe.body?.bust || baseMeta.defaultBust || 'medium';
 
@@ -537,14 +552,16 @@ export function createProtagonistCreatorPanel({
                     </div>
                   ` : ''}
                   ${bases.length ? `
+                    ${baseGroups.map(({ label, parts }) => `
                     <div class="igs-pc-group-box">
-                      <div class="igs-pc-sub-label">${isFem ? '女性' : '男性'}${isPixelLocked ? '五官' : '素体'}</div>
+                      <div class="igs-pc-sub-label">${escapeHtml(label)}</div>
                       <div class="igs-pc-chips">
-                        ${bases.map((m) => `
+                        ${parts.map((m) => `
                           <button type="button" class="igs-pc-chip" data-pc-action="pick-part" data-layer="base" data-part="${escapeHtml(m.id)}" data-active="${form.recipe.picks.base === m.id ? '1' : '0'}">${escapeHtml(m.shortLabel)}</button>
                         `).join('')}
                       </div>
                     </div>
+                    `).join('')}
                     <div class="igs-pc-group-box">
                       <div class="igs-pc-sub-label">肤色</div>
                       <div class="igs-pc-swatches">
@@ -858,7 +875,10 @@ export function createProtagonistCreatorPanel({
                     form.bio = occ.defaultBio || occ.desc || form.bio;
                 }
                 const isFem = getCurrentBaseMeta().gender === 'fem';
-                if (kit.layers.some(l => l.id === 'base')) form.recipe.picks = sanitizeCreatorPicks(kit, { ...form.recipe.picks, ...(isFem && occ.femPreset ? occ.femPreset : occ.preset) });
+                if (kit.layers.some(l => l.id === 'base')) {
+                    const preset = isFem ? occ.femPreset : (kit.kitId === 'wasteland-v3' && occ.v3Preset) || occ.preset;
+                    form.recipe.picks = sanitizeCreatorPicks(kit, { ...form.recipe.picks, ...preset });
+                }
                 render();
                 await refreshPreview();
             }
@@ -893,7 +913,7 @@ export function createProtagonistCreatorPanel({
                     build: meta.defaultBuild,
                     ...(form.recipe.gender === 'fem' ? { bust: meta.defaultBust || 'medium' } : {}),
                 };
-                if (part === 'masc_older') form.recipe.palette = { ...(form.recipe.palette || {}), hair: '#7f8389' };
+                if (part === 'masc_older') form.recipe.palette = { ...(form.recipe.palette || {}), hair: kit.kitId === 'wasteland-v3' ? '#a9b0ba' : '#7f8389' };
                 form.recipe.picks = sanitizeCreatorPicks(kit, form.recipe.picks);
                 previewUrl = '';
             }

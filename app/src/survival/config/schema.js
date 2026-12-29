@@ -995,7 +995,7 @@ export function buildSampleSurvivalConfig() {
         scenarios: {
             shelter: { id: 'shelter', name: '旧火塘重启', startingMembers: 2, startingMorale: 62, startingDay: 1, unlockedRing: 1 },
         },
-        spriteKit: { id: 'wasteland-v1', version: 1, fallbackMode: 'silhouette' },
+        spriteKit: { id: 'wasteland-v3', version: 1, fallbackMode: 'silhouette' },
         rules: {
             moraleThresholds: [
                 { id: 'morale-low-warn', below: 40, title: '人心浮动', kind: 'warning', brief: '营地士气跌破 40，成员抱怨物资紧张。', workPenalty: 0.15 },

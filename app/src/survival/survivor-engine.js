@@ -10,7 +10,7 @@ import {
 } from '../scene/stats/stat-favor.js';
 import { getOccupationProfileTemplate } from './protagonist-profile.js';
 import { allyTacticalPassives } from './specialty-bonuses.js';
-import { buildTuku1TransitionKit, buildWastelandV1Kit, buildWastelandV2Kit } from './sprite/kits.js';
+import { buildTuku1TransitionKit, buildWastelandV1Kit, buildWastelandV2Kit, buildWastelandV3Kit } from './sprite/kits.js';
 import { describeSpriteRecipe, inferGenderFromText, normalizeSpriteGender, rollRecipe, sanitizeRecipeGender } from './sprite/recipe.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
 import { hasCornerstone } from './camp-orders.js';
@@ -20,10 +20,11 @@ import { ensureSurvivorVitals, getSurvivorVitalTier, adjustSurvivorVitals } from
 export { ensureSurvivorVitals, getSurvivorVitalTier, adjustSurvivorVitals };
 
 const cachedSpriteKits = new Map();
-function getSpriteKitById(kitId = 'wasteland-v2') {
+export function getSpriteKitById(kitId = 'wasteland-v3') {
     if (!cachedSpriteKits.has(kitId)) {
         const build = kitId === 'wasteland-v1' ? buildWastelandV1Kit
             : kitId === 'wasteland-v2' ? buildWastelandV2Kit
+            : kitId === 'wasteland-v3' ? buildWastelandV3Kit
             : kitId === 'tuku1-transition' ? buildTuku1TransitionKit : null;
         if (!build) return null;
         cachedSpriteKits.set(kitId, build());
@@ -43,7 +44,7 @@ function setSurvivorSprite(surv, recipe, gender) {
 // 不再把程序立绘描述硬拼进 AI 剧情外貌；保留 spriteDesc / rawAppearance / appearance 向后兼容读取。
 export function attachFixedSpriteDescription(surv, kitIdOverride = '') {
     if (!surv || !surv.recipe) return surv;
-    const kitId = kitIdOverride || surv.recipe.kitId || 'wasteland-v2';
+    const kitId = kitIdOverride || surv.recipe.kitId || 'wasteland-v3';
     try {
         const kit = getSpriteKitById(kitId);
         if (!kit) return surv;
@@ -1776,9 +1777,10 @@ export async function joinSurvivorNarrativeTable(survivorsState, readTableFn, op
     };
 }
 
-export function deriveCompanionRecipeFromText({ name = '', roleTitle = '', appearance = '', gender = null, seed = 'companion', kitId = 'wasteland-v2' } = {}) {
+export function deriveCompanionRecipeFromText({ name = '', roleTitle = '', appearance = '', gender = null, seed = 'companion', kitId = 'wasteland-v3' } = {}) {
     const kit = getSpriteKitById(kitId) || getSpriteKitById();
-    const appearanceText = [roleTitle, appearance].filter(Boolean).join('，').replace(/[他她]/g, '');
+    const appearanceText = [kit.kitId === 'wasteland-v3' && name, roleTitle, appearance]
+        .filter(Boolean).join('，').replace(/[他她]/g, '');
     // rollRecipe 从实际清单取 kitVersion，不再用硬编码男装作跨套件兜底。
     return rollRecipe(kit, { seed: `${seed}|${name}|${roleTitle}`, gender, appearanceText }).recipe;
 }
@@ -1798,7 +1800,7 @@ export function applyBodyCompanionTags(state, config, tags = [], ctx = {}) {
     const identity = companionIdentity(state, config, ctx);
     const leadName = String(identity.leadName || '').trim();
     const sessionSeed = String(state.startConfig?.seed || 'default');
-    const configuredKitId = config?.spriteKit?.id === 'wasteland-v1' ? 'wasteland-v1' : 'wasteland-v2';
+    const configuredKitId = config?.spriteKit?.id || 'wasteland-v3';
     const currentDay = Number(state.clock?.day) || 1;
 
     const countFormalMembers = () => Object.values(state.survivors.byId || {}).filter(

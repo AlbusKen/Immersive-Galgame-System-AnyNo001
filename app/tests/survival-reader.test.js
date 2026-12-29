@@ -484,7 +484,7 @@ test('生存版种子主角、酒馆陈默、回放林野：档案及舞台只�
     const win = dom.window;
     const recipe = {
         kitId: 'wasteland-v2', kitVersion: '1.1.0',
-        picks: { base: 'masc_young', outfit: 'engineer', hair: 'messy', gear: 'goggles' },
+        picks: { base: 'masc_young', outfit: 'engineer', hair: 'short', gear: 'goggles' },
         palette: { hair: '#231f20' },
     };
     const input = formatTurnBlock({ batchId: 'b-identity', ops: [{
@@ -523,7 +523,7 @@ test('生存版种子主角、酒馆陈默、回放林野：档案及舞台只�
     });
     const { lead } = (await igs.replayCampWithDrafts({ force: true })).authoritative.survivors.byId;
     const sprite = await igs.spriteProvider.resolveAsync(lead.name, '平和', { survivor: lead });
-    assert.deepEqual(sprite.recipe, recipe);
+    assert.deepEqual(sprite.recipe, { ...recipe, gender: 'masc' });
     assert.equal(sprite.url, 'https://example.org/lead.png');
     assert.equal((await igs.hostAdapter.getCurrentMessage()).text, '我说：[igs-char:林野||出发。]');
     for (const [id, expected] of [[1, '林野'], [2, '陶青山'], [3, '林野']]) {
@@ -742,10 +742,15 @@ test('生存版阅读器：打开的档案收到合成通知后，剪影自动�
     sprite.style.display = 'block';
     sprite.style.backgroundImage = `url("${kit.silhouetteUrl}")`;
     doc.body.insertAdjacentHTML('afterbegin', '<div id="igs-name">林野</div>');
-    const composed = await composeSprite(kit, { picks: { base: 'masc_young', outfit: 'engineer', hair: 'messy' } }, {
+    const composed = await composeSprite(kit, { picks: { base: 'masc_young', outfit: 'engineer', hair: 'short' } }, {
         loadImage: async src => ({ src }),
-        createCanvas: () => ({
-            getContext: () => ({ clearRect() {}, drawImage() {}, fillRect() {} }),
+        createCanvas: (width, height) => ({
+            width, height,
+            getContext: () => ({
+                clearRect() {}, drawImage() {}, fillRect() {},
+                getImageData: () => ({ data: new Uint8ClampedArray(width * height * 4) }),
+                putImageData() {},
+            }),
             toDataURL: () => 'data:image/webp;base64,YmFzZStvdXRmaXQraGFpcg==',
         }),
     });

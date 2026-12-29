@@ -112,7 +112,7 @@ const { inferGenderFromText, normalizeSpriteGender } = require("src/survival/spr
 const { createSpriteCache } = require("src/survival/sprite/cache.js");
 const { createSurvivalSpriteProvider } = require("src/survival/sprite/provider.js");
 const { createSpriteKitRegistry } = require("src/survival/sprite/kit-loader.js");
-const { buildTuku1TransitionKit, buildWastelandV1Kit, buildWastelandV2Kit } = require("src/survival/sprite/kits.js");
+const { buildTuku1TransitionKit, buildWastelandV1Kit, buildWastelandV2Kit, buildWastelandV3Kit } = require("src/survival/sprite/kits.js");
 const { createSpriteEditorPanel } = require("src/visual/survival/sprite-editor-panel.js");
 const { createExpeditionPanel, expeditionSupplies } = require("src/visual/survival/expedition-panel.js");
 const { createSpirePanel } = require("src/visual/survival/spire-panel.js");
@@ -1200,12 +1200,13 @@ function bootstrapIGS(options = {}) {
         indexedDB: options.indexedDB !== undefined ? options.indexedDB : (globalObject && globalObject.indexedDB),
     });
     const builtinKits = new Map([
+        ['wasteland-v3', buildWastelandV3Kit()],
         ['wasteland-v2', buildWastelandV2Kit()],
         ['wasteland-v1', buildWastelandV1Kit()],
         ['tuku1-transition', buildTuku1TransitionKit()],
     ]);
     const configuredKitId = resolveActiveSurvivalConfig()?.config?.spriteKit?.id || '';
-    const initialDefaultKitId = configuredKitId && builtinKits.has(configuredKitId) ? configuredKitId : 'wasteland-v2';
+    const initialDefaultKitId = configuredKitId && builtinKits.has(configuredKitId) ? configuredKitId : 'wasteland-v3';
     let pendingProtagonist = null;
     let lastPrologueRetry = null;
     let cachedHudPreview = null;
@@ -57754,14 +57755,14 @@ __igsRegister("src/survival/survival-bg-catalog.js", function(module, exports, r
 // 在 build-survival.js 中通过 SURVIVAL_BG_ASSET_RE 将 ../../assets/survival-bg/*.webp 改写为 ./survival-bg/*.webp，
 // 运行时经 new URL('./survival-bg/*.webp', import.meta.url).href 与立绘素材保持 100% 一致的基地址解析。
 const SURVIVAL_BG_ASSETS = Object.freeze({
-    ash_highway: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/bg-ash-highway.webp', import.meta.url).href,
-    brick_kiln_camp: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/bg-brick-kiln-camp.webp', import.meta.url).href,
-    ruined_supermarket: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/bg-ruined-supermarket.webp', import.meta.url).href,
-    abandoned_clinic: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/bg-abandoned-clinic.webp', import.meta.url).href,
-    rusted_outpost: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/bg-rusted-outpost.webp', import.meta.url).href,
-    cold_night_shelter: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/bg-cold-night-shelter.webp', import.meta.url).href,
-    forest_ruins: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/bg-forest-ruins.webp', import.meta.url).href,
-    raider_ambush: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/bg-raider-ambush.webp', import.meta.url).href,
+    ash_highway: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/bg-ash-highway.webp', import.meta.url).href,
+    brick_kiln_camp: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/bg-brick-kiln-camp.webp', import.meta.url).href,
+    ruined_supermarket: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/bg-ruined-supermarket.webp', import.meta.url).href,
+    abandoned_clinic: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/bg-abandoned-clinic.webp', import.meta.url).href,
+    rusted_outpost: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/bg-rusted-outpost.webp', import.meta.url).href,
+    cold_night_shelter: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/bg-cold-night-shelter.webp', import.meta.url).href,
+    forest_ruins: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/bg-forest-ruins.webp', import.meta.url).href,
+    raider_ambush: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/bg-raider-ambush.webp', import.meta.url).href,
 });
 const SURVIVAL_BG_CATALOG = Object.freeze([
     Object.freeze({
@@ -58288,7 +58289,7 @@ __igsDefine(exports, "IGS_UI_LIQUID_KEYFRAMES", () => IGS_UI_LIQUID_KEYFRAMES);
 __igsRegister("src/styles/ui-caustic-art.js", function(module, exports, require) {
 // 由 scripts/caustic-art.mjs 生成，勿手改；调参数改脚本后重新生成。纹理在 assets/caustic-art.png，构建时外置到 dist/ui/。
 const IGS_CAUSTIC_TILE_SIZE = 640;
-const IGS_CAUSTIC_ART = `url("${new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/ui/caustic-art.webp', import.meta.url).href}")`;
+const IGS_CAUSTIC_ART = `url("${new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/ui/caustic-art.webp', import.meta.url).href}")`;
 
 __igsDefine(exports, "IGS_CAUSTIC_TILE_SIZE", () => IGS_CAUSTIC_TILE_SIZE);
 __igsDefine(exports, "IGS_CAUSTIC_ART", () => IGS_CAUSTIC_ART);
@@ -63613,510 +63614,510 @@ __igsRegister("src/voice/voice-packs.js", function(module, exports, require) {
 // 本文件由 _voice-staging/make-pack.py 生成，不要手改；署名见 app/assets/voice/CREDITS.md。
 const VOICE_PACKS = Object.freeze([
     Object.freeze({ id: 'amitaro', name: '少女（原声）', gender: 'female', credit: 'あみたろの声素材工房', source: 'https://amitaro.net/', clips: Object.freeze({
-        '平和': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-calm-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-calm-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-calm-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-calm-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-calm-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-calm-08.mp3', import.meta.url).href]),
-        '喜悦': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-joy-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-joy-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-joy-05.mp3', import.meta.url).href]),
-        '愤怒': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-anger-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-anger-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-anger-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-anger-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-anger-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-anger-08.mp3', import.meta.url).href]),
-        '悲伤': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-sad-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-sad-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-sad-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-sad-06.mp3', import.meta.url).href]),
-        '惊讶': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-surprise-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-surprise-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-surprise-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-surprise-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-surprise-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-surprise-08.mp3', import.meta.url).href]),
-        '害羞': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-shy-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-shy-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-shy-05.mp3', import.meta.url).href]),
-        '紧张': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-nervous-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-nervous-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-nervous-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-nervous-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-nervous-07.mp3', import.meta.url).href]),
-        '思考': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-think-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-think-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-think-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-think-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-think-07.mp3', import.meta.url).href]),
-        '爱恋': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-love-03.mp3', import.meta.url).href]),
-        '嫌弃': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-disgust-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-disgust-04.mp3', import.meta.url).href]),
-        '得意': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-smug-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-smug-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-smug-05.mp3', import.meta.url).href]),
-        '冷淡': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cold-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cold-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cold-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cold-06.mp3', import.meta.url).href]),
-        '大笑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-laugh-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-laugh-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-laugh-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-laugh-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-laugh-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-laugh-08.mp3', import.meta.url).href]),
-        '哭泣': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cry-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cry-04.mp3', import.meta.url).href]),
-        '不满': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-pout-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-pout-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-pout-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-pout-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-pout-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-pout-08.mp3', import.meta.url).href]),
-        '无奈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-sigh-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-sigh-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-sigh-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-sigh-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-sigh-07.mp3', import.meta.url).href]),
-        '心虚': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-guilty-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-guilty-04.mp3', import.meta.url).href]),
-        '委屈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-wronged-03.mp3', import.meta.url).href]),
-        '怀疑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-doubt-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-doubt-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-doubt-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-doubt-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-doubt-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-doubt-08.mp3', import.meta.url).href]),
-        '动情': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-tender-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-tender-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-tender-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-tender-06.mp3', import.meta.url).href]),
+        '平和': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-calm-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-calm-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-calm-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-calm-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-calm-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-calm-08.mp3', import.meta.url).href]),
+        '喜悦': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-joy-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-joy-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-joy-05.mp3', import.meta.url).href]),
+        '愤怒': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-anger-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-anger-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-anger-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-anger-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-anger-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-anger-08.mp3', import.meta.url).href]),
+        '悲伤': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-sad-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-sad-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-sad-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-sad-06.mp3', import.meta.url).href]),
+        '惊讶': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-surprise-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-surprise-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-surprise-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-surprise-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-surprise-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-surprise-08.mp3', import.meta.url).href]),
+        '害羞': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-shy-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-shy-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-shy-05.mp3', import.meta.url).href]),
+        '紧张': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-nervous-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-nervous-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-nervous-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-nervous-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-nervous-07.mp3', import.meta.url).href]),
+        '思考': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-think-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-think-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-think-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-think-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-think-07.mp3', import.meta.url).href]),
+        '爱恋': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-love-03.mp3', import.meta.url).href]),
+        '嫌弃': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-disgust-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-disgust-04.mp3', import.meta.url).href]),
+        '得意': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-smug-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-smug-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-smug-05.mp3', import.meta.url).href]),
+        '冷淡': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cold-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cold-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cold-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cold-06.mp3', import.meta.url).href]),
+        '大笑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-laugh-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-laugh-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-laugh-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-laugh-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-laugh-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-laugh-08.mp3', import.meta.url).href]),
+        '哭泣': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cry-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cry-04.mp3', import.meta.url).href]),
+        '不满': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-pout-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-pout-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-pout-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-pout-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-pout-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-pout-08.mp3', import.meta.url).href]),
+        '无奈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-sigh-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-sigh-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-sigh-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-sigh-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-sigh-07.mp3', import.meta.url).href]),
+        '心虚': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-guilty-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-guilty-04.mp3', import.meta.url).href]),
+        '委屈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-wronged-03.mp3', import.meta.url).href]),
+        '怀疑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-doubt-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-doubt-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-doubt-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-doubt-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-doubt-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-doubt-08.mp3', import.meta.url).href]),
+        '动情': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-tender-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-tender-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-tender-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-tender-06.mp3', import.meta.url).href]),
     }) }),
     Object.freeze({ id: 'amitaro-gentle', name: '温柔姐姐', gender: 'female', credit: 'あみたろの声素材工房', source: 'https://amitaro.net/', clips: Object.freeze({
-        '平和': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-calm-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-calm-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-calm-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-calm-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-calm-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-calm-08.mp3', import.meta.url).href]),
-        '喜悦': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-joy-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-joy-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-joy-05.mp3', import.meta.url).href]),
-        '愤怒': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-anger-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-anger-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-anger-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-anger-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-anger-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-anger-08.mp3', import.meta.url).href]),
-        '悲伤': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-sad-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-sad-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-sad-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-sad-06.mp3', import.meta.url).href]),
-        '惊讶': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-surprise-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-surprise-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-surprise-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-surprise-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-surprise-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-surprise-08.mp3', import.meta.url).href]),
-        '害羞': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-shy-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-shy-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-shy-05.mp3', import.meta.url).href]),
-        '紧张': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-nervous-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-nervous-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-nervous-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-nervous-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-nervous-07.mp3', import.meta.url).href]),
-        '思考': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-think-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-think-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-think-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-think-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-think-07.mp3', import.meta.url).href]),
-        '爱恋': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-love-03.mp3', import.meta.url).href]),
-        '嫌弃': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-disgust-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-disgust-04.mp3', import.meta.url).href]),
-        '得意': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-smug-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-smug-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-smug-05.mp3', import.meta.url).href]),
-        '冷淡': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-cold-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-cold-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-cold-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-cold-06.mp3', import.meta.url).href]),
-        '大笑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-laugh-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-laugh-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-laugh-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-laugh-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-laugh-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-laugh-08.mp3', import.meta.url).href]),
-        '哭泣': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-cry-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-cry-04.mp3', import.meta.url).href]),
-        '不满': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-pout-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-pout-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-pout-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-pout-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-pout-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-pout-08.mp3', import.meta.url).href]),
-        '无奈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-sigh-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-sigh-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-sigh-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-sigh-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-sigh-07.mp3', import.meta.url).href]),
-        '心虚': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-guilty-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-guilty-04.mp3', import.meta.url).href]),
-        '委屈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-wronged-03.mp3', import.meta.url).href]),
-        '怀疑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-doubt-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-doubt-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-doubt-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-doubt-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-doubt-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-doubt-08.mp3', import.meta.url).href]),
-        '动情': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-tender-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-tender-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-tender-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-gentle-tender-06.mp3', import.meta.url).href]),
+        '平和': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-calm-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-calm-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-calm-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-calm-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-calm-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-calm-08.mp3', import.meta.url).href]),
+        '喜悦': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-joy-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-joy-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-joy-05.mp3', import.meta.url).href]),
+        '愤怒': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-anger-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-anger-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-anger-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-anger-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-anger-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-anger-08.mp3', import.meta.url).href]),
+        '悲伤': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-sad-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-sad-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-sad-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-sad-06.mp3', import.meta.url).href]),
+        '惊讶': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-surprise-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-surprise-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-surprise-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-surprise-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-surprise-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-surprise-08.mp3', import.meta.url).href]),
+        '害羞': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-shy-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-shy-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-shy-05.mp3', import.meta.url).href]),
+        '紧张': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-nervous-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-nervous-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-nervous-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-nervous-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-nervous-07.mp3', import.meta.url).href]),
+        '思考': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-think-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-think-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-think-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-think-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-think-07.mp3', import.meta.url).href]),
+        '爱恋': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-love-03.mp3', import.meta.url).href]),
+        '嫌弃': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-disgust-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-disgust-04.mp3', import.meta.url).href]),
+        '得意': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-smug-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-smug-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-smug-05.mp3', import.meta.url).href]),
+        '冷淡': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-cold-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-cold-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-cold-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-cold-06.mp3', import.meta.url).href]),
+        '大笑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-laugh-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-laugh-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-laugh-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-laugh-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-laugh-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-laugh-08.mp3', import.meta.url).href]),
+        '哭泣': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-cry-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-cry-04.mp3', import.meta.url).href]),
+        '不满': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-pout-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-pout-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-pout-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-pout-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-pout-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-pout-08.mp3', import.meta.url).href]),
+        '无奈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-sigh-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-sigh-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-sigh-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-sigh-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-sigh-07.mp3', import.meta.url).href]),
+        '心虚': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-guilty-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-guilty-04.mp3', import.meta.url).href]),
+        '委屈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-wronged-03.mp3', import.meta.url).href]),
+        '怀疑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-doubt-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-doubt-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-doubt-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-doubt-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-doubt-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-doubt-08.mp3', import.meta.url).href]),
+        '动情': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-tender-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-tender-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-tender-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-gentle-tender-06.mp3', import.meta.url).href]),
     }) }),
     Object.freeze({ id: 'amitaro-cool', name: '冷御姐', gender: 'female', credit: 'あみたろの声素材工房', source: 'https://amitaro.net/', clips: Object.freeze({
-        '平和': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-calm-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-calm-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-calm-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-calm-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-calm-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-calm-08.mp3', import.meta.url).href]),
-        '喜悦': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-joy-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-joy-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-joy-05.mp3', import.meta.url).href]),
-        '愤怒': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-anger-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-anger-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-anger-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-anger-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-anger-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-anger-08.mp3', import.meta.url).href]),
-        '悲伤': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-sad-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-sad-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-sad-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-sad-06.mp3', import.meta.url).href]),
-        '惊讶': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-surprise-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-surprise-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-surprise-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-surprise-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-surprise-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-surprise-08.mp3', import.meta.url).href]),
-        '害羞': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-shy-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-shy-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-shy-05.mp3', import.meta.url).href]),
-        '紧张': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-nervous-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-nervous-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-nervous-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-nervous-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-nervous-07.mp3', import.meta.url).href]),
-        '思考': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-think-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-think-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-think-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-think-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-think-07.mp3', import.meta.url).href]),
-        '爱恋': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-love-03.mp3', import.meta.url).href]),
-        '嫌弃': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-disgust-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-disgust-04.mp3', import.meta.url).href]),
-        '得意': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-smug-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-smug-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-smug-05.mp3', import.meta.url).href]),
-        '冷淡': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-cold-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-cold-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-cold-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-cold-06.mp3', import.meta.url).href]),
-        '大笑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-laugh-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-laugh-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-laugh-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-laugh-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-laugh-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-laugh-08.mp3', import.meta.url).href]),
-        '哭泣': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-cry-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-cry-04.mp3', import.meta.url).href]),
-        '不满': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-pout-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-pout-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-pout-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-pout-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-pout-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-pout-08.mp3', import.meta.url).href]),
-        '无奈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-sigh-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-sigh-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-sigh-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-sigh-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-sigh-07.mp3', import.meta.url).href]),
-        '心虚': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-guilty-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-guilty-04.mp3', import.meta.url).href]),
-        '委屈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-wronged-03.mp3', import.meta.url).href]),
-        '怀疑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-doubt-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-doubt-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-doubt-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-doubt-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-doubt-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-doubt-08.mp3', import.meta.url).href]),
-        '动情': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-tender-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-tender-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-tender-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-cool-tender-06.mp3', import.meta.url).href]),
+        '平和': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-calm-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-calm-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-calm-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-calm-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-calm-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-calm-08.mp3', import.meta.url).href]),
+        '喜悦': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-joy-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-joy-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-joy-05.mp3', import.meta.url).href]),
+        '愤怒': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-anger-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-anger-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-anger-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-anger-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-anger-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-anger-08.mp3', import.meta.url).href]),
+        '悲伤': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-sad-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-sad-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-sad-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-sad-06.mp3', import.meta.url).href]),
+        '惊讶': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-surprise-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-surprise-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-surprise-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-surprise-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-surprise-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-surprise-08.mp3', import.meta.url).href]),
+        '害羞': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-shy-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-shy-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-shy-05.mp3', import.meta.url).href]),
+        '紧张': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-nervous-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-nervous-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-nervous-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-nervous-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-nervous-07.mp3', import.meta.url).href]),
+        '思考': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-think-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-think-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-think-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-think-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-think-07.mp3', import.meta.url).href]),
+        '爱恋': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-love-03.mp3', import.meta.url).href]),
+        '嫌弃': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-disgust-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-disgust-04.mp3', import.meta.url).href]),
+        '得意': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-smug-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-smug-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-smug-05.mp3', import.meta.url).href]),
+        '冷淡': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-cold-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-cold-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-cold-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-cold-06.mp3', import.meta.url).href]),
+        '大笑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-laugh-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-laugh-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-laugh-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-laugh-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-laugh-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-laugh-08.mp3', import.meta.url).href]),
+        '哭泣': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-cry-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-cry-04.mp3', import.meta.url).href]),
+        '不满': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-pout-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-pout-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-pout-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-pout-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-pout-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-pout-08.mp3', import.meta.url).href]),
+        '无奈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-sigh-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-sigh-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-sigh-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-sigh-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-sigh-07.mp3', import.meta.url).href]),
+        '心虚': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-guilty-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-guilty-04.mp3', import.meta.url).href]),
+        '委屈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-wronged-03.mp3', import.meta.url).href]),
+        '怀疑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-doubt-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-doubt-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-doubt-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-doubt-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-doubt-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-doubt-08.mp3', import.meta.url).href]),
+        '动情': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-tender-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-tender-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-tender-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-cool-tender-06.mp3', import.meta.url).href]),
     }) }),
     Object.freeze({ id: 'amitaro-genki', name: '元气少女', gender: 'female', credit: 'あみたろの声素材工房', source: 'https://amitaro.net/', clips: Object.freeze({
-        '平和': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-calm-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-calm-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-calm-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-calm-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-calm-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-calm-08.mp3', import.meta.url).href]),
-        '喜悦': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-joy-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-joy-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-joy-05.mp3', import.meta.url).href]),
-        '愤怒': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-anger-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-anger-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-anger-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-anger-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-anger-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-anger-08.mp3', import.meta.url).href]),
-        '悲伤': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-sad-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-sad-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-sad-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-sad-06.mp3', import.meta.url).href]),
-        '惊讶': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-surprise-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-surprise-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-surprise-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-surprise-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-surprise-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-surprise-08.mp3', import.meta.url).href]),
-        '害羞': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-shy-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-shy-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-shy-05.mp3', import.meta.url).href]),
-        '紧张': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-nervous-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-nervous-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-nervous-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-nervous-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-nervous-07.mp3', import.meta.url).href]),
-        '思考': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-think-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-think-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-think-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-think-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-think-07.mp3', import.meta.url).href]),
-        '爱恋': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-love-03.mp3', import.meta.url).href]),
-        '嫌弃': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-disgust-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-disgust-04.mp3', import.meta.url).href]),
-        '得意': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-smug-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-smug-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-smug-05.mp3', import.meta.url).href]),
-        '冷淡': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-cold-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-cold-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-cold-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-cold-06.mp3', import.meta.url).href]),
-        '大笑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-laugh-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-laugh-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-laugh-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-laugh-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-laugh-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-laugh-08.mp3', import.meta.url).href]),
-        '哭泣': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-cry-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-cry-04.mp3', import.meta.url).href]),
-        '不满': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-pout-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-pout-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-pout-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-pout-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-pout-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-pout-08.mp3', import.meta.url).href]),
-        '无奈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-sigh-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-sigh-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-sigh-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-sigh-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-sigh-07.mp3', import.meta.url).href]),
-        '心虚': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-guilty-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-guilty-04.mp3', import.meta.url).href]),
-        '委屈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-wronged-03.mp3', import.meta.url).href]),
-        '怀疑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-doubt-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-doubt-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-doubt-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-doubt-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-doubt-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-doubt-08.mp3', import.meta.url).href]),
-        '动情': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-tender-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-tender-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-tender-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-genki-tender-06.mp3', import.meta.url).href]),
+        '平和': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-calm-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-calm-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-calm-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-calm-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-calm-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-calm-08.mp3', import.meta.url).href]),
+        '喜悦': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-joy-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-joy-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-joy-05.mp3', import.meta.url).href]),
+        '愤怒': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-anger-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-anger-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-anger-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-anger-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-anger-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-anger-08.mp3', import.meta.url).href]),
+        '悲伤': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-sad-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-sad-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-sad-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-sad-06.mp3', import.meta.url).href]),
+        '惊讶': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-surprise-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-surprise-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-surprise-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-surprise-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-surprise-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-surprise-08.mp3', import.meta.url).href]),
+        '害羞': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-shy-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-shy-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-shy-05.mp3', import.meta.url).href]),
+        '紧张': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-nervous-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-nervous-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-nervous-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-nervous-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-nervous-07.mp3', import.meta.url).href]),
+        '思考': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-think-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-think-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-think-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-think-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-think-07.mp3', import.meta.url).href]),
+        '爱恋': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-love-03.mp3', import.meta.url).href]),
+        '嫌弃': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-disgust-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-disgust-04.mp3', import.meta.url).href]),
+        '得意': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-smug-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-smug-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-smug-05.mp3', import.meta.url).href]),
+        '冷淡': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-cold-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-cold-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-cold-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-cold-06.mp3', import.meta.url).href]),
+        '大笑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-laugh-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-laugh-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-laugh-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-laugh-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-laugh-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-laugh-08.mp3', import.meta.url).href]),
+        '哭泣': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-cry-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-cry-04.mp3', import.meta.url).href]),
+        '不满': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-pout-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-pout-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-pout-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-pout-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-pout-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-pout-08.mp3', import.meta.url).href]),
+        '无奈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-sigh-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-sigh-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-sigh-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-sigh-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-sigh-07.mp3', import.meta.url).href]),
+        '心虚': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-guilty-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-guilty-04.mp3', import.meta.url).href]),
+        '委屈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-wronged-03.mp3', import.meta.url).href]),
+        '怀疑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-doubt-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-doubt-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-doubt-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-doubt-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-doubt-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-doubt-08.mp3', import.meta.url).href]),
+        '动情': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-tender-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-tender-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-tender-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-genki-tender-06.mp3', import.meta.url).href]),
     }) }),
     Object.freeze({ id: 'amitaro-soft', name: '软糯妹妹', gender: 'female', credit: 'あみたろの声素材工房', source: 'https://amitaro.net/', clips: Object.freeze({
-        '平和': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-calm-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-calm-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-calm-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-calm-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-calm-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-calm-08.mp3', import.meta.url).href]),
-        '喜悦': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-joy-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-joy-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-joy-05.mp3', import.meta.url).href]),
-        '愤怒': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-anger-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-anger-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-anger-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-anger-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-anger-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-anger-08.mp3', import.meta.url).href]),
-        '悲伤': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-sad-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-sad-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-sad-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-sad-06.mp3', import.meta.url).href]),
-        '惊讶': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-surprise-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-surprise-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-surprise-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-surprise-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-surprise-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-surprise-08.mp3', import.meta.url).href]),
-        '害羞': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-shy-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-shy-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-shy-05.mp3', import.meta.url).href]),
-        '紧张': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-nervous-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-nervous-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-nervous-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-nervous-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-nervous-07.mp3', import.meta.url).href]),
-        '思考': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-think-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-think-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-think-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-think-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-think-07.mp3', import.meta.url).href]),
-        '爱恋': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-love-03.mp3', import.meta.url).href]),
-        '嫌弃': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-disgust-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-disgust-04.mp3', import.meta.url).href]),
-        '得意': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-smug-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-smug-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-smug-05.mp3', import.meta.url).href]),
-        '冷淡': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-cold-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-cold-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-cold-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-cold-06.mp3', import.meta.url).href]),
-        '大笑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-laugh-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-laugh-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-laugh-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-laugh-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-laugh-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-laugh-08.mp3', import.meta.url).href]),
-        '哭泣': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-cry-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-cry-04.mp3', import.meta.url).href]),
-        '不满': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-pout-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-pout-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-pout-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-pout-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-pout-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-pout-08.mp3', import.meta.url).href]),
-        '无奈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-sigh-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-sigh-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-sigh-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-sigh-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-sigh-07.mp3', import.meta.url).href]),
-        '心虚': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-guilty-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-guilty-04.mp3', import.meta.url).href]),
-        '委屈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-wronged-03.mp3', import.meta.url).href]),
-        '怀疑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-doubt-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-doubt-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-doubt-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-doubt-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-doubt-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-doubt-08.mp3', import.meta.url).href]),
-        '动情': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-tender-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-tender-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-tender-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-soft-tender-06.mp3', import.meta.url).href]),
+        '平和': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-calm-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-calm-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-calm-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-calm-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-calm-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-calm-08.mp3', import.meta.url).href]),
+        '喜悦': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-joy-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-joy-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-joy-05.mp3', import.meta.url).href]),
+        '愤怒': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-anger-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-anger-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-anger-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-anger-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-anger-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-anger-08.mp3', import.meta.url).href]),
+        '悲伤': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-sad-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-sad-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-sad-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-sad-06.mp3', import.meta.url).href]),
+        '惊讶': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-surprise-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-surprise-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-surprise-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-surprise-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-surprise-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-surprise-08.mp3', import.meta.url).href]),
+        '害羞': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-shy-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-shy-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-shy-05.mp3', import.meta.url).href]),
+        '紧张': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-nervous-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-nervous-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-nervous-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-nervous-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-nervous-07.mp3', import.meta.url).href]),
+        '思考': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-think-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-think-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-think-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-think-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-think-07.mp3', import.meta.url).href]),
+        '爱恋': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-love-03.mp3', import.meta.url).href]),
+        '嫌弃': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-disgust-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-disgust-04.mp3', import.meta.url).href]),
+        '得意': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-smug-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-smug-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-smug-05.mp3', import.meta.url).href]),
+        '冷淡': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-cold-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-cold-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-cold-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-cold-06.mp3', import.meta.url).href]),
+        '大笑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-laugh-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-laugh-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-laugh-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-laugh-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-laugh-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-laugh-08.mp3', import.meta.url).href]),
+        '哭泣': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-cry-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-cry-04.mp3', import.meta.url).href]),
+        '不满': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-pout-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-pout-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-pout-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-pout-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-pout-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-pout-08.mp3', import.meta.url).href]),
+        '无奈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-sigh-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-sigh-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-sigh-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-sigh-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-sigh-07.mp3', import.meta.url).href]),
+        '心虚': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-guilty-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-guilty-04.mp3', import.meta.url).href]),
+        '委屈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-wronged-03.mp3', import.meta.url).href]),
+        '怀疑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-doubt-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-doubt-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-doubt-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-doubt-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-doubt-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-doubt-08.mp3', import.meta.url).href]),
+        '动情': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-tender-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-tender-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-tender-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-soft-tender-06.mp3', import.meta.url).href]),
     }) }),
     Object.freeze({ id: 'amitaro-boy-clear', name: '少年·清亮', gender: 'male', credit: 'あみたろの声素材工房', source: 'https://amitaro.net/', clips: Object.freeze({
-        '平和': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-calm-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-calm-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-calm-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-calm-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-calm-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-calm-08.mp3', import.meta.url).href]),
-        '喜悦': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-joy-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-joy-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-joy-05.mp3', import.meta.url).href]),
-        '愤怒': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-anger-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-anger-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-anger-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-anger-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-anger-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-anger-08.mp3', import.meta.url).href]),
-        '悲伤': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-sad-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-sad-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-sad-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-sad-06.mp3', import.meta.url).href]),
-        '惊讶': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-surprise-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-surprise-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-surprise-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-surprise-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-surprise-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-surprise-08.mp3', import.meta.url).href]),
-        '害羞': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-shy-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-shy-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-shy-05.mp3', import.meta.url).href]),
-        '紧张': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-nervous-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-nervous-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-nervous-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-nervous-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-nervous-07.mp3', import.meta.url).href]),
-        '思考': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-think-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-think-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-think-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-think-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-think-07.mp3', import.meta.url).href]),
-        '爱恋': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-love-03.mp3', import.meta.url).href]),
-        '嫌弃': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-disgust-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-disgust-04.mp3', import.meta.url).href]),
-        '得意': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-smug-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-smug-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-smug-05.mp3', import.meta.url).href]),
-        '冷淡': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-cold-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-cold-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-cold-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-cold-06.mp3', import.meta.url).href]),
-        '大笑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-laugh-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-laugh-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-laugh-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-laugh-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-laugh-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-laugh-08.mp3', import.meta.url).href]),
-        '哭泣': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-cry-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-cry-04.mp3', import.meta.url).href]),
-        '不满': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-pout-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-pout-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-pout-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-pout-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-pout-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-pout-08.mp3', import.meta.url).href]),
-        '无奈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-sigh-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-sigh-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-sigh-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-sigh-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-sigh-07.mp3', import.meta.url).href]),
-        '心虚': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-guilty-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-guilty-04.mp3', import.meta.url).href]),
-        '委屈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-wronged-03.mp3', import.meta.url).href]),
-        '怀疑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-doubt-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-doubt-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-doubt-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-doubt-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-doubt-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-doubt-08.mp3', import.meta.url).href]),
-        '动情': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-tender-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-tender-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-tender-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-clear-tender-06.mp3', import.meta.url).href]),
+        '平和': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-calm-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-calm-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-calm-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-calm-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-calm-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-calm-08.mp3', import.meta.url).href]),
+        '喜悦': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-joy-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-joy-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-joy-05.mp3', import.meta.url).href]),
+        '愤怒': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-anger-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-anger-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-anger-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-anger-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-anger-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-anger-08.mp3', import.meta.url).href]),
+        '悲伤': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-sad-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-sad-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-sad-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-sad-06.mp3', import.meta.url).href]),
+        '惊讶': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-surprise-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-surprise-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-surprise-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-surprise-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-surprise-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-surprise-08.mp3', import.meta.url).href]),
+        '害羞': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-shy-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-shy-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-shy-05.mp3', import.meta.url).href]),
+        '紧张': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-nervous-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-nervous-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-nervous-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-nervous-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-nervous-07.mp3', import.meta.url).href]),
+        '思考': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-think-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-think-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-think-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-think-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-think-07.mp3', import.meta.url).href]),
+        '爱恋': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-love-03.mp3', import.meta.url).href]),
+        '嫌弃': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-disgust-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-disgust-04.mp3', import.meta.url).href]),
+        '得意': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-smug-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-smug-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-smug-05.mp3', import.meta.url).href]),
+        '冷淡': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-cold-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-cold-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-cold-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-cold-06.mp3', import.meta.url).href]),
+        '大笑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-laugh-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-laugh-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-laugh-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-laugh-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-laugh-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-laugh-08.mp3', import.meta.url).href]),
+        '哭泣': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-cry-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-cry-04.mp3', import.meta.url).href]),
+        '不满': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-pout-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-pout-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-pout-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-pout-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-pout-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-pout-08.mp3', import.meta.url).href]),
+        '无奈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-sigh-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-sigh-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-sigh-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-sigh-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-sigh-07.mp3', import.meta.url).href]),
+        '心虚': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-guilty-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-guilty-04.mp3', import.meta.url).href]),
+        '委屈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-wronged-03.mp3', import.meta.url).href]),
+        '怀疑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-doubt-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-doubt-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-doubt-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-doubt-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-doubt-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-doubt-08.mp3', import.meta.url).href]),
+        '动情': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-tender-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-tender-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-tender-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-clear-tender-06.mp3', import.meta.url).href]),
     }) }),
     Object.freeze({ id: 'amitaro-boy-genki', name: '少年·元气', gender: 'male', credit: 'あみたろの声素材工房', source: 'https://amitaro.net/', clips: Object.freeze({
-        '平和': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-calm-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-calm-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-calm-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-calm-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-calm-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-calm-08.mp3', import.meta.url).href]),
-        '喜悦': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-joy-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-joy-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-joy-05.mp3', import.meta.url).href]),
-        '愤怒': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-anger-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-anger-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-anger-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-anger-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-anger-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-anger-08.mp3', import.meta.url).href]),
-        '悲伤': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-sad-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-sad-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-sad-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-sad-06.mp3', import.meta.url).href]),
-        '惊讶': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-surprise-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-surprise-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-surprise-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-surprise-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-surprise-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-surprise-08.mp3', import.meta.url).href]),
-        '害羞': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-shy-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-shy-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-shy-05.mp3', import.meta.url).href]),
-        '紧张': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-nervous-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-nervous-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-nervous-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-nervous-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-nervous-07.mp3', import.meta.url).href]),
-        '思考': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-think-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-think-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-think-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-think-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-think-07.mp3', import.meta.url).href]),
-        '爱恋': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-love-03.mp3', import.meta.url).href]),
-        '嫌弃': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-disgust-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-disgust-04.mp3', import.meta.url).href]),
-        '得意': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-smug-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-smug-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-smug-05.mp3', import.meta.url).href]),
-        '冷淡': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-cold-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-cold-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-cold-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-cold-06.mp3', import.meta.url).href]),
-        '大笑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-laugh-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-laugh-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-laugh-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-laugh-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-laugh-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-laugh-08.mp3', import.meta.url).href]),
-        '哭泣': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-cry-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-cry-04.mp3', import.meta.url).href]),
-        '不满': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-pout-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-pout-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-pout-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-pout-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-pout-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-pout-08.mp3', import.meta.url).href]),
-        '无奈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-sigh-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-sigh-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-sigh-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-sigh-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-sigh-07.mp3', import.meta.url).href]),
-        '心虚': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-guilty-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-guilty-04.mp3', import.meta.url).href]),
-        '委屈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-wronged-03.mp3', import.meta.url).href]),
-        '怀疑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-doubt-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-doubt-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-doubt-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-doubt-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-doubt-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-doubt-08.mp3', import.meta.url).href]),
-        '动情': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-tender-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-tender-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-tender-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-genki-tender-06.mp3', import.meta.url).href]),
+        '平和': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-calm-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-calm-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-calm-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-calm-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-calm-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-calm-08.mp3', import.meta.url).href]),
+        '喜悦': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-joy-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-joy-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-joy-05.mp3', import.meta.url).href]),
+        '愤怒': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-anger-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-anger-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-anger-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-anger-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-anger-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-anger-08.mp3', import.meta.url).href]),
+        '悲伤': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-sad-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-sad-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-sad-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-sad-06.mp3', import.meta.url).href]),
+        '惊讶': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-surprise-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-surprise-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-surprise-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-surprise-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-surprise-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-surprise-08.mp3', import.meta.url).href]),
+        '害羞': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-shy-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-shy-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-shy-05.mp3', import.meta.url).href]),
+        '紧张': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-nervous-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-nervous-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-nervous-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-nervous-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-nervous-07.mp3', import.meta.url).href]),
+        '思考': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-think-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-think-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-think-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-think-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-think-07.mp3', import.meta.url).href]),
+        '爱恋': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-love-03.mp3', import.meta.url).href]),
+        '嫌弃': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-disgust-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-disgust-04.mp3', import.meta.url).href]),
+        '得意': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-smug-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-smug-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-smug-05.mp3', import.meta.url).href]),
+        '冷淡': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-cold-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-cold-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-cold-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-cold-06.mp3', import.meta.url).href]),
+        '大笑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-laugh-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-laugh-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-laugh-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-laugh-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-laugh-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-laugh-08.mp3', import.meta.url).href]),
+        '哭泣': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-cry-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-cry-04.mp3', import.meta.url).href]),
+        '不满': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-pout-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-pout-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-pout-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-pout-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-pout-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-pout-08.mp3', import.meta.url).href]),
+        '无奈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-sigh-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-sigh-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-sigh-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-sigh-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-sigh-07.mp3', import.meta.url).href]),
+        '心虚': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-guilty-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-guilty-04.mp3', import.meta.url).href]),
+        '委屈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-wronged-03.mp3', import.meta.url).href]),
+        '怀疑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-doubt-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-doubt-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-doubt-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-doubt-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-doubt-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-doubt-08.mp3', import.meta.url).href]),
+        '动情': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-tender-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-tender-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-tender-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-genki-tender-06.mp3', import.meta.url).href]),
     }) }),
     Object.freeze({ id: 'amitaro-boy-deep', name: '少年·低沉', gender: 'male', credit: 'あみたろの声素材工房', source: 'https://amitaro.net/', clips: Object.freeze({
-        '平和': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-calm-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-calm-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-calm-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-calm-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-calm-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-calm-08.mp3', import.meta.url).href]),
-        '喜悦': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-joy-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-joy-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-joy-05.mp3', import.meta.url).href]),
-        '愤怒': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-anger-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-anger-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-anger-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-anger-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-anger-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-anger-08.mp3', import.meta.url).href]),
-        '悲伤': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-sad-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-sad-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-sad-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-sad-06.mp3', import.meta.url).href]),
-        '惊讶': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-surprise-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-surprise-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-surprise-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-surprise-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-surprise-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-surprise-08.mp3', import.meta.url).href]),
-        '害羞': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-shy-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-shy-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-shy-05.mp3', import.meta.url).href]),
-        '紧张': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-nervous-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-nervous-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-nervous-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-nervous-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-nervous-07.mp3', import.meta.url).href]),
-        '思考': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-think-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-think-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-think-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-think-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-think-07.mp3', import.meta.url).href]),
-        '爱恋': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-love-03.mp3', import.meta.url).href]),
-        '嫌弃': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-disgust-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-disgust-04.mp3', import.meta.url).href]),
-        '得意': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-smug-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-smug-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-smug-05.mp3', import.meta.url).href]),
-        '冷淡': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-cold-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-cold-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-cold-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-cold-06.mp3', import.meta.url).href]),
-        '大笑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-laugh-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-laugh-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-laugh-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-laugh-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-laugh-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-laugh-08.mp3', import.meta.url).href]),
-        '哭泣': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-cry-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-cry-04.mp3', import.meta.url).href]),
-        '不满': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-pout-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-pout-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-pout-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-pout-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-pout-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-pout-08.mp3', import.meta.url).href]),
-        '无奈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-sigh-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-sigh-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-sigh-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-sigh-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-sigh-07.mp3', import.meta.url).href]),
-        '心虚': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-guilty-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-guilty-04.mp3', import.meta.url).href]),
-        '委屈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-wronged-03.mp3', import.meta.url).href]),
-        '怀疑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-doubt-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-doubt-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-doubt-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-doubt-06.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-doubt-07.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-doubt-08.mp3', import.meta.url).href]),
-        '动情': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-tender-03.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-tender-04.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-tender-05.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/amitaro-boy-deep-tender-06.mp3', import.meta.url).href]),
+        '平和': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-calm-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-calm-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-calm-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-calm-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-calm-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-calm-08.mp3', import.meta.url).href]),
+        '喜悦': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-joy-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-joy-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-joy-05.mp3', import.meta.url).href]),
+        '愤怒': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-anger-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-anger-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-anger-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-anger-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-anger-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-anger-08.mp3', import.meta.url).href]),
+        '悲伤': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-sad-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-sad-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-sad-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-sad-06.mp3', import.meta.url).href]),
+        '惊讶': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-surprise-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-surprise-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-surprise-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-surprise-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-surprise-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-surprise-08.mp3', import.meta.url).href]),
+        '害羞': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-shy-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-shy-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-shy-05.mp3', import.meta.url).href]),
+        '紧张': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-nervous-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-nervous-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-nervous-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-nervous-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-nervous-07.mp3', import.meta.url).href]),
+        '思考': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-think-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-think-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-think-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-think-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-think-07.mp3', import.meta.url).href]),
+        '爱恋': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-love-03.mp3', import.meta.url).href]),
+        '嫌弃': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-disgust-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-disgust-04.mp3', import.meta.url).href]),
+        '得意': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-smug-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-smug-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-smug-05.mp3', import.meta.url).href]),
+        '冷淡': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-cold-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-cold-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-cold-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-cold-06.mp3', import.meta.url).href]),
+        '大笑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-laugh-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-laugh-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-laugh-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-laugh-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-laugh-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-laugh-08.mp3', import.meta.url).href]),
+        '哭泣': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-cry-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-cry-04.mp3', import.meta.url).href]),
+        '不满': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-pout-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-pout-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-pout-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-pout-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-pout-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-pout-08.mp3', import.meta.url).href]),
+        '无奈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-sigh-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-sigh-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-sigh-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-sigh-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-sigh-07.mp3', import.meta.url).href]),
+        '心虚': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-guilty-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-guilty-04.mp3', import.meta.url).href]),
+        '委屈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-wronged-03.mp3', import.meta.url).href]),
+        '怀疑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-doubt-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-doubt-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-doubt-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-doubt-06.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-doubt-07.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-doubt-08.mp3', import.meta.url).href]),
+        '动情': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-tender-03.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-tender-04.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-tender-05.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/amitaro-boy-deep-tender-06.mp3', import.meta.url).href]),
     }) }),
     Object.freeze({ id: 'vv-kurono', name: '青年·玄野武宏', gender: 'male', credit: 'VOICEVOX:玄野武宏', source: 'https://voicevox.hiroshiba.jp/', clips: Object.freeze({
-        '平和': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-calm-03.mp3', import.meta.url).href]),
-        '喜悦': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-joy-03.mp3', import.meta.url).href]),
-        '愤怒': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-anger-03.mp3', import.meta.url).href]),
-        '悲伤': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-sad-03.mp3', import.meta.url).href]),
-        '惊讶': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-surprise-03.mp3', import.meta.url).href]),
-        '害羞': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-shy-03.mp3', import.meta.url).href]),
-        '紧张': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-nervous-03.mp3', import.meta.url).href]),
-        '思考': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-think-03.mp3', import.meta.url).href]),
-        '爱恋': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-love-03.mp3', import.meta.url).href]),
-        '嫌弃': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-disgust-03.mp3', import.meta.url).href]),
-        '得意': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-smug-03.mp3', import.meta.url).href]),
-        '冷淡': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-cold-03.mp3', import.meta.url).href]),
-        '大笑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-laugh-03.mp3', import.meta.url).href]),
-        '哭泣': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-cry-03.mp3', import.meta.url).href]),
-        '不满': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-pout-03.mp3', import.meta.url).href]),
-        '无奈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-sigh-03.mp3', import.meta.url).href]),
-        '心虚': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-guilty-03.mp3', import.meta.url).href]),
-        '委屈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-wronged-03.mp3', import.meta.url).href]),
-        '怀疑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-doubt-03.mp3', import.meta.url).href]),
-        '动情': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurono-tender-03.mp3', import.meta.url).href]),
+        '平和': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-calm-03.mp3', import.meta.url).href]),
+        '喜悦': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-joy-03.mp3', import.meta.url).href]),
+        '愤怒': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-anger-03.mp3', import.meta.url).href]),
+        '悲伤': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-sad-03.mp3', import.meta.url).href]),
+        '惊讶': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-surprise-03.mp3', import.meta.url).href]),
+        '害羞': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-shy-03.mp3', import.meta.url).href]),
+        '紧张': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-nervous-03.mp3', import.meta.url).href]),
+        '思考': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-think-03.mp3', import.meta.url).href]),
+        '爱恋': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-love-03.mp3', import.meta.url).href]),
+        '嫌弃': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-disgust-03.mp3', import.meta.url).href]),
+        '得意': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-smug-03.mp3', import.meta.url).href]),
+        '冷淡': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-cold-03.mp3', import.meta.url).href]),
+        '大笑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-laugh-03.mp3', import.meta.url).href]),
+        '哭泣': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-cry-03.mp3', import.meta.url).href]),
+        '不满': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-pout-03.mp3', import.meta.url).href]),
+        '无奈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-sigh-03.mp3', import.meta.url).href]),
+        '心虚': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-guilty-03.mp3', import.meta.url).href]),
+        '委屈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-wronged-03.mp3', import.meta.url).href]),
+        '怀疑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-doubt-03.mp3', import.meta.url).href]),
+        '动情': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurono-tender-03.mp3', import.meta.url).href]),
     }) }),
     Object.freeze({ id: 'vv-shirakami', name: '少年·白上虎太郎', gender: 'male', credit: 'VOICEVOX:白上虎太郎', source: 'https://voicevox.hiroshiba.jp/', clips: Object.freeze({
-        '平和': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-calm-03.mp3', import.meta.url).href]),
-        '喜悦': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-joy-03.mp3', import.meta.url).href]),
-        '愤怒': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-anger-03.mp3', import.meta.url).href]),
-        '悲伤': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-sad-03.mp3', import.meta.url).href]),
-        '惊讶': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-surprise-03.mp3', import.meta.url).href]),
-        '害羞': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-shy-03.mp3', import.meta.url).href]),
-        '紧张': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-nervous-03.mp3', import.meta.url).href]),
-        '思考': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-think-03.mp3', import.meta.url).href]),
-        '爱恋': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-love-03.mp3', import.meta.url).href]),
-        '嫌弃': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-disgust-03.mp3', import.meta.url).href]),
-        '得意': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-smug-03.mp3', import.meta.url).href]),
-        '冷淡': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-cold-03.mp3', import.meta.url).href]),
-        '大笑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-laugh-03.mp3', import.meta.url).href]),
-        '哭泣': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-cry-03.mp3', import.meta.url).href]),
-        '不满': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-pout-03.mp3', import.meta.url).href]),
-        '无奈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-sigh-03.mp3', import.meta.url).href]),
-        '心虚': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-guilty-03.mp3', import.meta.url).href]),
-        '委屈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-wronged-03.mp3', import.meta.url).href]),
-        '怀疑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-doubt-03.mp3', import.meta.url).href]),
-        '动情': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-shirakami-tender-03.mp3', import.meta.url).href]),
+        '平和': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-calm-03.mp3', import.meta.url).href]),
+        '喜悦': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-joy-03.mp3', import.meta.url).href]),
+        '愤怒': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-anger-03.mp3', import.meta.url).href]),
+        '悲伤': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-sad-03.mp3', import.meta.url).href]),
+        '惊讶': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-surprise-03.mp3', import.meta.url).href]),
+        '害羞': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-shy-03.mp3', import.meta.url).href]),
+        '紧张': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-nervous-03.mp3', import.meta.url).href]),
+        '思考': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-think-03.mp3', import.meta.url).href]),
+        '爱恋': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-love-03.mp3', import.meta.url).href]),
+        '嫌弃': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-disgust-03.mp3', import.meta.url).href]),
+        '得意': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-smug-03.mp3', import.meta.url).href]),
+        '冷淡': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-cold-03.mp3', import.meta.url).href]),
+        '大笑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-laugh-03.mp3', import.meta.url).href]),
+        '哭泣': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-cry-03.mp3', import.meta.url).href]),
+        '不满': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-pout-03.mp3', import.meta.url).href]),
+        '无奈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-sigh-03.mp3', import.meta.url).href]),
+        '心虚': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-guilty-03.mp3', import.meta.url).href]),
+        '委屈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-wronged-03.mp3', import.meta.url).href]),
+        '怀疑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-doubt-03.mp3', import.meta.url).href]),
+        '动情': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-shirakami-tender-03.mp3', import.meta.url).href]),
     }) }),
     Object.freeze({ id: 'vv-aoyama', name: '低沉·青山龍星', gender: 'male', credit: 'VOICEVOX:青山龍星', source: 'https://voicevox.hiroshiba.jp/', clips: Object.freeze({
-        '平和': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-calm-03.mp3', import.meta.url).href]),
-        '喜悦': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-joy-03.mp3', import.meta.url).href]),
-        '愤怒': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-anger-03.mp3', import.meta.url).href]),
-        '悲伤': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-sad-03.mp3', import.meta.url).href]),
-        '惊讶': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-surprise-03.mp3', import.meta.url).href]),
-        '害羞': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-shy-03.mp3', import.meta.url).href]),
-        '紧张': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-nervous-03.mp3', import.meta.url).href]),
-        '思考': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-think-03.mp3', import.meta.url).href]),
-        '爱恋': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-love-03.mp3', import.meta.url).href]),
-        '嫌弃': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-disgust-03.mp3', import.meta.url).href]),
-        '得意': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-smug-03.mp3', import.meta.url).href]),
-        '冷淡': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-cold-03.mp3', import.meta.url).href]),
-        '大笑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-laugh-03.mp3', import.meta.url).href]),
-        '哭泣': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-cry-03.mp3', import.meta.url).href]),
-        '不满': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-pout-03.mp3', import.meta.url).href]),
-        '无奈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-sigh-03.mp3', import.meta.url).href]),
-        '心虚': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-guilty-03.mp3', import.meta.url).href]),
-        '委屈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-wronged-03.mp3', import.meta.url).href]),
-        '怀疑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-doubt-03.mp3', import.meta.url).href]),
-        '动情': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-aoyama-tender-03.mp3', import.meta.url).href]),
+        '平和': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-calm-03.mp3', import.meta.url).href]),
+        '喜悦': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-joy-03.mp3', import.meta.url).href]),
+        '愤怒': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-anger-03.mp3', import.meta.url).href]),
+        '悲伤': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-sad-03.mp3', import.meta.url).href]),
+        '惊讶': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-surprise-03.mp3', import.meta.url).href]),
+        '害羞': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-shy-03.mp3', import.meta.url).href]),
+        '紧张': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-nervous-03.mp3', import.meta.url).href]),
+        '思考': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-think-03.mp3', import.meta.url).href]),
+        '爱恋': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-love-03.mp3', import.meta.url).href]),
+        '嫌弃': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-disgust-03.mp3', import.meta.url).href]),
+        '得意': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-smug-03.mp3', import.meta.url).href]),
+        '冷淡': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-cold-03.mp3', import.meta.url).href]),
+        '大笑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-laugh-03.mp3', import.meta.url).href]),
+        '哭泣': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-cry-03.mp3', import.meta.url).href]),
+        '不满': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-pout-03.mp3', import.meta.url).href]),
+        '无奈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-sigh-03.mp3', import.meta.url).href]),
+        '心虚': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-guilty-03.mp3', import.meta.url).href]),
+        '委屈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-wronged-03.mp3', import.meta.url).href]),
+        '怀疑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-doubt-03.mp3', import.meta.url).href]),
+        '动情': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-aoyama-tender-03.mp3', import.meta.url).href]),
     }) }),
     Object.freeze({ id: 'vv-kenzaki', name: '剣崎雌雄', gender: 'male', credit: 'VOICEVOX:剣崎雌雄', source: 'https://voicevox.hiroshiba.jp/', clips: Object.freeze({
-        '平和': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-calm-03.mp3', import.meta.url).href]),
-        '喜悦': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-joy-03.mp3', import.meta.url).href]),
-        '愤怒': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-anger-03.mp3', import.meta.url).href]),
-        '悲伤': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-sad-03.mp3', import.meta.url).href]),
-        '惊讶': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-surprise-03.mp3', import.meta.url).href]),
-        '害羞': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-shy-03.mp3', import.meta.url).href]),
-        '紧张': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-nervous-03.mp3', import.meta.url).href]),
-        '思考': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-think-03.mp3', import.meta.url).href]),
-        '爱恋': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-love-03.mp3', import.meta.url).href]),
-        '嫌弃': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-disgust-03.mp3', import.meta.url).href]),
-        '得意': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-smug-03.mp3', import.meta.url).href]),
-        '冷淡': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-cold-03.mp3', import.meta.url).href]),
-        '大笑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-laugh-03.mp3', import.meta.url).href]),
-        '哭泣': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-cry-03.mp3', import.meta.url).href]),
-        '不满': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-pout-03.mp3', import.meta.url).href]),
-        '无奈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-sigh-03.mp3', import.meta.url).href]),
-        '心虚': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-guilty-03.mp3', import.meta.url).href]),
-        '委屈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-wronged-03.mp3', import.meta.url).href]),
-        '怀疑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-doubt-03.mp3', import.meta.url).href]),
-        '动情': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kenzaki-tender-03.mp3', import.meta.url).href]),
+        '平和': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-calm-03.mp3', import.meta.url).href]),
+        '喜悦': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-joy-03.mp3', import.meta.url).href]),
+        '愤怒': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-anger-03.mp3', import.meta.url).href]),
+        '悲伤': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-sad-03.mp3', import.meta.url).href]),
+        '惊讶': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-surprise-03.mp3', import.meta.url).href]),
+        '害羞': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-shy-03.mp3', import.meta.url).href]),
+        '紧张': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-nervous-03.mp3', import.meta.url).href]),
+        '思考': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-think-03.mp3', import.meta.url).href]),
+        '爱恋': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-love-03.mp3', import.meta.url).href]),
+        '嫌弃': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-disgust-03.mp3', import.meta.url).href]),
+        '得意': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-smug-03.mp3', import.meta.url).href]),
+        '冷淡': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-cold-03.mp3', import.meta.url).href]),
+        '大笑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-laugh-03.mp3', import.meta.url).href]),
+        '哭泣': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-cry-03.mp3', import.meta.url).href]),
+        '不满': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-pout-03.mp3', import.meta.url).href]),
+        '无奈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-sigh-03.mp3', import.meta.url).href]),
+        '心虚': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-guilty-03.mp3', import.meta.url).href]),
+        '委屈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-wronged-03.mp3', import.meta.url).href]),
+        '怀疑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-doubt-03.mp3', import.meta.url).href]),
+        '动情': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kenzaki-tender-03.mp3', import.meta.url).href]),
     }) }),
     Object.freeze({ id: 'vv-wakamatsu', name: '雀松朱司', gender: 'male', credit: 'VOICEVOX:雀松朱司', source: 'https://voicevox.hiroshiba.jp/', clips: Object.freeze({
-        '平和': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-calm-03.mp3', import.meta.url).href]),
-        '喜悦': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-joy-03.mp3', import.meta.url).href]),
-        '愤怒': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-anger-03.mp3', import.meta.url).href]),
-        '悲伤': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-sad-03.mp3', import.meta.url).href]),
-        '惊讶': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-surprise-03.mp3', import.meta.url).href]),
-        '害羞': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-shy-03.mp3', import.meta.url).href]),
-        '紧张': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-nervous-03.mp3', import.meta.url).href]),
-        '思考': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-think-03.mp3', import.meta.url).href]),
-        '爱恋': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-love-03.mp3', import.meta.url).href]),
-        '嫌弃': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-disgust-03.mp3', import.meta.url).href]),
-        '得意': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-smug-03.mp3', import.meta.url).href]),
-        '冷淡': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-cold-03.mp3', import.meta.url).href]),
-        '大笑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-laugh-03.mp3', import.meta.url).href]),
-        '哭泣': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-cry-03.mp3', import.meta.url).href]),
-        '不满': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-pout-03.mp3', import.meta.url).href]),
-        '无奈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-sigh-03.mp3', import.meta.url).href]),
-        '心虚': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-guilty-03.mp3', import.meta.url).href]),
-        '委屈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-wronged-03.mp3', import.meta.url).href]),
-        '怀疑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-doubt-03.mp3', import.meta.url).href]),
-        '动情': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-wakamatsu-tender-03.mp3', import.meta.url).href]),
+        '平和': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-calm-03.mp3', import.meta.url).href]),
+        '喜悦': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-joy-03.mp3', import.meta.url).href]),
+        '愤怒': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-anger-03.mp3', import.meta.url).href]),
+        '悲伤': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-sad-03.mp3', import.meta.url).href]),
+        '惊讶': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-surprise-03.mp3', import.meta.url).href]),
+        '害羞': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-shy-03.mp3', import.meta.url).href]),
+        '紧张': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-nervous-03.mp3', import.meta.url).href]),
+        '思考': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-think-03.mp3', import.meta.url).href]),
+        '爱恋': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-love-03.mp3', import.meta.url).href]),
+        '嫌弃': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-disgust-03.mp3', import.meta.url).href]),
+        '得意': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-smug-03.mp3', import.meta.url).href]),
+        '冷淡': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-cold-03.mp3', import.meta.url).href]),
+        '大笑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-laugh-03.mp3', import.meta.url).href]),
+        '哭泣': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-cry-03.mp3', import.meta.url).href]),
+        '不满': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-pout-03.mp3', import.meta.url).href]),
+        '无奈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-sigh-03.mp3', import.meta.url).href]),
+        '心虚': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-guilty-03.mp3', import.meta.url).href]),
+        '委屈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-wronged-03.mp3', import.meta.url).href]),
+        '怀疑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-doubt-03.mp3', import.meta.url).href]),
+        '动情': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-wakamatsu-tender-03.mp3', import.meta.url).href]),
     }) }),
     Object.freeze({ id: 'vv-kigashima', name: '麒ヶ島宗麟', gender: 'male', credit: 'VOICEVOX:麒ヶ島宗麟', source: 'https://voicevox.hiroshiba.jp/', clips: Object.freeze({
-        '平和': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-calm-03.mp3', import.meta.url).href]),
-        '喜悦': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-joy-03.mp3', import.meta.url).href]),
-        '愤怒': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-anger-03.mp3', import.meta.url).href]),
-        '悲伤': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-sad-03.mp3', import.meta.url).href]),
-        '惊讶': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-surprise-03.mp3', import.meta.url).href]),
-        '害羞': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-shy-03.mp3', import.meta.url).href]),
-        '紧张': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-nervous-03.mp3', import.meta.url).href]),
-        '思考': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-think-03.mp3', import.meta.url).href]),
-        '爱恋': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-love-03.mp3', import.meta.url).href]),
-        '嫌弃': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-disgust-03.mp3', import.meta.url).href]),
-        '得意': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-smug-03.mp3', import.meta.url).href]),
-        '冷淡': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-cold-03.mp3', import.meta.url).href]),
-        '大笑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-laugh-03.mp3', import.meta.url).href]),
-        '哭泣': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-cry-03.mp3', import.meta.url).href]),
-        '不满': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-pout-03.mp3', import.meta.url).href]),
-        '无奈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-sigh-03.mp3', import.meta.url).href]),
-        '心虚': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-guilty-03.mp3', import.meta.url).href]),
-        '委屈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-wronged-03.mp3', import.meta.url).href]),
-        '怀疑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-doubt-03.mp3', import.meta.url).href]),
-        '动情': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kigashima-tender-03.mp3', import.meta.url).href]),
+        '平和': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-calm-03.mp3', import.meta.url).href]),
+        '喜悦': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-joy-03.mp3', import.meta.url).href]),
+        '愤怒': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-anger-03.mp3', import.meta.url).href]),
+        '悲伤': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-sad-03.mp3', import.meta.url).href]),
+        '惊讶': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-surprise-03.mp3', import.meta.url).href]),
+        '害羞': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-shy-03.mp3', import.meta.url).href]),
+        '紧张': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-nervous-03.mp3', import.meta.url).href]),
+        '思考': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-think-03.mp3', import.meta.url).href]),
+        '爱恋': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-love-03.mp3', import.meta.url).href]),
+        '嫌弃': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-disgust-03.mp3', import.meta.url).href]),
+        '得意': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-smug-03.mp3', import.meta.url).href]),
+        '冷淡': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-cold-03.mp3', import.meta.url).href]),
+        '大笑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-laugh-03.mp3', import.meta.url).href]),
+        '哭泣': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-cry-03.mp3', import.meta.url).href]),
+        '不满': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-pout-03.mp3', import.meta.url).href]),
+        '无奈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-sigh-03.mp3', import.meta.url).href]),
+        '心虚': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-guilty-03.mp3', import.meta.url).href]),
+        '委屈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-wronged-03.mp3', import.meta.url).href]),
+        '怀疑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-doubt-03.mp3', import.meta.url).href]),
+        '动情': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kigashima-tender-03.mp3', import.meta.url).href]),
     }) }),
     Object.freeze({ id: 'vv-kurita', name: '中性·栗田まろん', gender: '', credit: 'VOICEVOX:栗田まろん', source: 'https://voicevox.hiroshiba.jp/', clips: Object.freeze({
-        '平和': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-calm-03.mp3', import.meta.url).href]),
-        '喜悦': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-joy-03.mp3', import.meta.url).href]),
-        '愤怒': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-anger-03.mp3', import.meta.url).href]),
-        '悲伤': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-sad-03.mp3', import.meta.url).href]),
-        '惊讶': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-surprise-03.mp3', import.meta.url).href]),
-        '害羞': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-shy-03.mp3', import.meta.url).href]),
-        '紧张': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-nervous-03.mp3', import.meta.url).href]),
-        '思考': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-think-03.mp3', import.meta.url).href]),
-        '爱恋': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-love-03.mp3', import.meta.url).href]),
-        '嫌弃': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-disgust-03.mp3', import.meta.url).href]),
-        '得意': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-smug-03.mp3', import.meta.url).href]),
-        '冷淡': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-cold-03.mp3', import.meta.url).href]),
-        '大笑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-laugh-03.mp3', import.meta.url).href]),
-        '哭泣': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-cry-03.mp3', import.meta.url).href]),
-        '不满': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-pout-03.mp3', import.meta.url).href]),
-        '无奈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-sigh-03.mp3', import.meta.url).href]),
-        '心虚': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-guilty-03.mp3', import.meta.url).href]),
-        '委屈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-wronged-03.mp3', import.meta.url).href]),
-        '怀疑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-doubt-03.mp3', import.meta.url).href]),
-        '动情': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurita-tender-03.mp3', import.meta.url).href]),
+        '平和': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-calm-03.mp3', import.meta.url).href]),
+        '喜悦': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-joy-03.mp3', import.meta.url).href]),
+        '愤怒': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-anger-03.mp3', import.meta.url).href]),
+        '悲伤': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-sad-03.mp3', import.meta.url).href]),
+        '惊讶': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-surprise-03.mp3', import.meta.url).href]),
+        '害羞': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-shy-03.mp3', import.meta.url).href]),
+        '紧张': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-nervous-03.mp3', import.meta.url).href]),
+        '思考': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-think-03.mp3', import.meta.url).href]),
+        '爱恋': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-love-03.mp3', import.meta.url).href]),
+        '嫌弃': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-disgust-03.mp3', import.meta.url).href]),
+        '得意': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-smug-03.mp3', import.meta.url).href]),
+        '冷淡': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-cold-03.mp3', import.meta.url).href]),
+        '大笑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-laugh-03.mp3', import.meta.url).href]),
+        '哭泣': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-cry-03.mp3', import.meta.url).href]),
+        '不满': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-pout-03.mp3', import.meta.url).href]),
+        '无奈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-sigh-03.mp3', import.meta.url).href]),
+        '心虚': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-guilty-03.mp3', import.meta.url).href]),
+        '委屈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-wronged-03.mp3', import.meta.url).href]),
+        '怀疑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-doubt-03.mp3', import.meta.url).href]),
+        '动情': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurita-tender-03.mp3', import.meta.url).href]),
     }) }),
     Object.freeze({ id: 'vv-nekotsuka-aru', name: '猫使アル', gender: 'male', credit: 'VOICEVOX:猫使アル', source: 'https://voicevox.hiroshiba.jp/', clips: Object.freeze({
-        '平和': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-calm-03.mp3', import.meta.url).href]),
-        '喜悦': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-joy-03.mp3', import.meta.url).href]),
-        '愤怒': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-anger-03.mp3', import.meta.url).href]),
-        '悲伤': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-sad-03.mp3', import.meta.url).href]),
-        '惊讶': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-surprise-03.mp3', import.meta.url).href]),
-        '害羞': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-shy-03.mp3', import.meta.url).href]),
-        '紧张': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-nervous-03.mp3', import.meta.url).href]),
-        '思考': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-think-03.mp3', import.meta.url).href]),
-        '爱恋': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-love-03.mp3', import.meta.url).href]),
-        '嫌弃': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-disgust-03.mp3', import.meta.url).href]),
-        '得意': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-smug-03.mp3', import.meta.url).href]),
-        '冷淡': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-cold-03.mp3', import.meta.url).href]),
-        '大笑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-laugh-03.mp3', import.meta.url).href]),
-        '哭泣': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-cry-03.mp3', import.meta.url).href]),
-        '不满': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-pout-03.mp3', import.meta.url).href]),
-        '无奈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-sigh-03.mp3', import.meta.url).href]),
-        '心虚': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-guilty-03.mp3', import.meta.url).href]),
-        '委屈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-wronged-03.mp3', import.meta.url).href]),
-        '怀疑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-doubt-03.mp3', import.meta.url).href]),
-        '动情': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-nekotsuka-aru-tender-03.mp3', import.meta.url).href]),
+        '平和': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-calm-03.mp3', import.meta.url).href]),
+        '喜悦': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-joy-03.mp3', import.meta.url).href]),
+        '愤怒': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-anger-03.mp3', import.meta.url).href]),
+        '悲伤': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-sad-03.mp3', import.meta.url).href]),
+        '惊讶': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-surprise-03.mp3', import.meta.url).href]),
+        '害羞': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-shy-03.mp3', import.meta.url).href]),
+        '紧张': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-nervous-03.mp3', import.meta.url).href]),
+        '思考': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-think-03.mp3', import.meta.url).href]),
+        '爱恋': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-love-03.mp3', import.meta.url).href]),
+        '嫌弃': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-disgust-03.mp3', import.meta.url).href]),
+        '得意': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-smug-03.mp3', import.meta.url).href]),
+        '冷淡': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-cold-03.mp3', import.meta.url).href]),
+        '大笑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-laugh-03.mp3', import.meta.url).href]),
+        '哭泣': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-cry-03.mp3', import.meta.url).href]),
+        '不满': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-pout-03.mp3', import.meta.url).href]),
+        '无奈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-sigh-03.mp3', import.meta.url).href]),
+        '心虚': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-guilty-03.mp3', import.meta.url).href]),
+        '委屈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-wronged-03.mp3', import.meta.url).href]),
+        '怀疑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-doubt-03.mp3', import.meta.url).href]),
+        '动情': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-nekotsuka-aru-tender-03.mp3', import.meta.url).href]),
     }) }),
     Object.freeze({ id: 'vv-benizakura', name: '聖騎士 紅桜', gender: 'male', credit: 'VOICEVOX:聖騎士 紅桜', source: 'https://voicevox.hiroshiba.jp/', clips: Object.freeze({
-        '平和': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-calm-03.mp3', import.meta.url).href]),
-        '喜悦': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-joy-03.mp3', import.meta.url).href]),
-        '愤怒': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-anger-03.mp3', import.meta.url).href]),
-        '悲伤': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-sad-03.mp3', import.meta.url).href]),
-        '惊讶': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-surprise-03.mp3', import.meta.url).href]),
-        '害羞': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-shy-03.mp3', import.meta.url).href]),
-        '紧张': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-nervous-03.mp3', import.meta.url).href]),
-        '思考': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-think-03.mp3', import.meta.url).href]),
-        '爱恋': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-love-03.mp3', import.meta.url).href]),
-        '嫌弃': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-disgust-03.mp3', import.meta.url).href]),
-        '得意': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-smug-03.mp3', import.meta.url).href]),
-        '冷淡': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-cold-03.mp3', import.meta.url).href]),
-        '大笑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-laugh-03.mp3', import.meta.url).href]),
-        '哭泣': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-cry-03.mp3', import.meta.url).href]),
-        '不满': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-pout-03.mp3', import.meta.url).href]),
-        '无奈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-sigh-03.mp3', import.meta.url).href]),
-        '心虚': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-guilty-03.mp3', import.meta.url).href]),
-        '委屈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-wronged-03.mp3', import.meta.url).href]),
-        '怀疑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-doubt-03.mp3', import.meta.url).href]),
-        '动情': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-benizakura-tender-03.mp3', import.meta.url).href]),
+        '平和': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-calm-03.mp3', import.meta.url).href]),
+        '喜悦': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-joy-03.mp3', import.meta.url).href]),
+        '愤怒': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-anger-03.mp3', import.meta.url).href]),
+        '悲伤': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-sad-03.mp3', import.meta.url).href]),
+        '惊讶': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-surprise-03.mp3', import.meta.url).href]),
+        '害羞': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-shy-03.mp3', import.meta.url).href]),
+        '紧张': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-nervous-03.mp3', import.meta.url).href]),
+        '思考': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-think-03.mp3', import.meta.url).href]),
+        '爱恋': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-love-03.mp3', import.meta.url).href]),
+        '嫌弃': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-disgust-03.mp3', import.meta.url).href]),
+        '得意': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-smug-03.mp3', import.meta.url).href]),
+        '冷淡': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-cold-03.mp3', import.meta.url).href]),
+        '大笑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-laugh-03.mp3', import.meta.url).href]),
+        '哭泣': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-cry-03.mp3', import.meta.url).href]),
+        '不满': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-pout-03.mp3', import.meta.url).href]),
+        '无奈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-sigh-03.mp3', import.meta.url).href]),
+        '心虚': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-guilty-03.mp3', import.meta.url).href]),
+        '委屈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-wronged-03.mp3', import.meta.url).href]),
+        '怀疑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-doubt-03.mp3', import.meta.url).href]),
+        '动情': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-benizakura-tender-03.mp3', import.meta.url).href]),
     }) }),
     Object.freeze({ id: 'vv-rito', name: '離途', gender: '', credit: 'VOICEVOX:離途', source: 'https://voicevox.hiroshiba.jp/', clips: Object.freeze({
-        '平和': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-calm-03.mp3', import.meta.url).href]),
-        '喜悦': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-joy-03.mp3', import.meta.url).href]),
-        '愤怒': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-anger-03.mp3', import.meta.url).href]),
-        '悲伤': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-sad-03.mp3', import.meta.url).href]),
-        '惊讶': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-surprise-03.mp3', import.meta.url).href]),
-        '害羞': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-shy-03.mp3', import.meta.url).href]),
-        '紧张': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-nervous-03.mp3', import.meta.url).href]),
-        '思考': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-think-03.mp3', import.meta.url).href]),
-        '爱恋': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-love-03.mp3', import.meta.url).href]),
-        '嫌弃': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-disgust-03.mp3', import.meta.url).href]),
-        '得意': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-smug-03.mp3', import.meta.url).href]),
-        '冷淡': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-cold-03.mp3', import.meta.url).href]),
-        '大笑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-laugh-03.mp3', import.meta.url).href]),
-        '哭泣': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-cry-03.mp3', import.meta.url).href]),
-        '不满': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-pout-03.mp3', import.meta.url).href]),
-        '无奈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-sigh-03.mp3', import.meta.url).href]),
-        '心虚': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-guilty-03.mp3', import.meta.url).href]),
-        '委屈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-wronged-03.mp3', import.meta.url).href]),
-        '怀疑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-doubt-03.mp3', import.meta.url).href]),
-        '动情': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-rito-tender-03.mp3', import.meta.url).href]),
+        '平和': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-calm-03.mp3', import.meta.url).href]),
+        '喜悦': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-joy-03.mp3', import.meta.url).href]),
+        '愤怒': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-anger-03.mp3', import.meta.url).href]),
+        '悲伤': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-sad-03.mp3', import.meta.url).href]),
+        '惊讶': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-surprise-03.mp3', import.meta.url).href]),
+        '害羞': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-shy-03.mp3', import.meta.url).href]),
+        '紧张': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-nervous-03.mp3', import.meta.url).href]),
+        '思考': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-think-03.mp3', import.meta.url).href]),
+        '爱恋': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-love-03.mp3', import.meta.url).href]),
+        '嫌弃': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-disgust-03.mp3', import.meta.url).href]),
+        '得意': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-smug-03.mp3', import.meta.url).href]),
+        '冷淡': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-cold-03.mp3', import.meta.url).href]),
+        '大笑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-laugh-03.mp3', import.meta.url).href]),
+        '哭泣': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-cry-03.mp3', import.meta.url).href]),
+        '不满': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-pout-03.mp3', import.meta.url).href]),
+        '无奈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-sigh-03.mp3', import.meta.url).href]),
+        '心虚': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-guilty-03.mp3', import.meta.url).href]),
+        '委屈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-wronged-03.mp3', import.meta.url).href]),
+        '怀疑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-doubt-03.mp3', import.meta.url).href]),
+        '动情': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-rito-tender-03.mp3', import.meta.url).href]),
     }) }),
     Object.freeze({ id: 'vv-kurosawa', name: '黒沢冴白', gender: '', credit: 'VOICEVOX:黒沢冴白', source: 'https://voicevox.hiroshiba.jp/', clips: Object.freeze({
-        '平和': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-calm-03.mp3', import.meta.url).href]),
-        '喜悦': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-joy-03.mp3', import.meta.url).href]),
-        '愤怒': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-anger-03.mp3', import.meta.url).href]),
-        '悲伤': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-sad-03.mp3', import.meta.url).href]),
-        '惊讶': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-surprise-03.mp3', import.meta.url).href]),
-        '害羞': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-shy-03.mp3', import.meta.url).href]),
-        '紧张': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-nervous-03.mp3', import.meta.url).href]),
-        '思考': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-think-03.mp3', import.meta.url).href]),
-        '爱恋': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-love-03.mp3', import.meta.url).href]),
-        '嫌弃': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-disgust-03.mp3', import.meta.url).href]),
-        '得意': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-smug-03.mp3', import.meta.url).href]),
-        '冷淡': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-cold-03.mp3', import.meta.url).href]),
-        '大笑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-laugh-03.mp3', import.meta.url).href]),
-        '哭泣': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-cry-03.mp3', import.meta.url).href]),
-        '不满': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-pout-03.mp3', import.meta.url).href]),
-        '无奈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-sigh-03.mp3', import.meta.url).href]),
-        '心虚': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-guilty-03.mp3', import.meta.url).href]),
-        '委屈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-wronged-03.mp3', import.meta.url).href]),
-        '怀疑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-doubt-03.mp3', import.meta.url).href]),
-        '动情': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-kurosawa-tender-03.mp3', import.meta.url).href]),
+        '平和': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-calm-03.mp3', import.meta.url).href]),
+        '喜悦': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-joy-03.mp3', import.meta.url).href]),
+        '愤怒': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-anger-03.mp3', import.meta.url).href]),
+        '悲伤': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-sad-03.mp3', import.meta.url).href]),
+        '惊讶': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-surprise-03.mp3', import.meta.url).href]),
+        '害羞': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-shy-03.mp3', import.meta.url).href]),
+        '紧张': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-nervous-03.mp3', import.meta.url).href]),
+        '思考': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-think-03.mp3', import.meta.url).href]),
+        '爱恋': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-love-03.mp3', import.meta.url).href]),
+        '嫌弃': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-disgust-03.mp3', import.meta.url).href]),
+        '得意': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-smug-03.mp3', import.meta.url).href]),
+        '冷淡': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-cold-03.mp3', import.meta.url).href]),
+        '大笑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-laugh-03.mp3', import.meta.url).href]),
+        '哭泣': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-cry-03.mp3', import.meta.url).href]),
+        '不满': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-pout-03.mp3', import.meta.url).href]),
+        '无奈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-sigh-03.mp3', import.meta.url).href]),
+        '心虚': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-guilty-03.mp3', import.meta.url).href]),
+        '委屈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-wronged-03.mp3', import.meta.url).href]),
+        '怀疑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-doubt-03.mp3', import.meta.url).href]),
+        '动情': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-kurosawa-tender-03.mp3', import.meta.url).href]),
     }) }),
     Object.freeze({ id: 'vv-tobari', name: '夜語トバリ', gender: '', credit: 'VOICEVOX:夜語トバリ', source: 'https://voicevox.hiroshiba.jp/', clips: Object.freeze({
-        '平和': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-calm-03.mp3', import.meta.url).href]),
-        '喜悦': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-joy-03.mp3', import.meta.url).href]),
-        '愤怒': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-anger-03.mp3', import.meta.url).href]),
-        '悲伤': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-sad-03.mp3', import.meta.url).href]),
-        '惊讶': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-surprise-03.mp3', import.meta.url).href]),
-        '害羞': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-shy-03.mp3', import.meta.url).href]),
-        '紧张': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-nervous-03.mp3', import.meta.url).href]),
-        '思考': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-think-03.mp3', import.meta.url).href]),
-        '爱恋': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-love-03.mp3', import.meta.url).href]),
-        '嫌弃': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-disgust-03.mp3', import.meta.url).href]),
-        '得意': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-smug-03.mp3', import.meta.url).href]),
-        '冷淡': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-cold-03.mp3', import.meta.url).href]),
-        '大笑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-laugh-03.mp3', import.meta.url).href]),
-        '哭泣': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-cry-03.mp3', import.meta.url).href]),
-        '不满': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-pout-03.mp3', import.meta.url).href]),
-        '无奈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-sigh-03.mp3', import.meta.url).href]),
-        '心虚': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-guilty-03.mp3', import.meta.url).href]),
-        '委屈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-wronged-03.mp3', import.meta.url).href]),
-        '怀疑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-doubt-03.mp3', import.meta.url).href]),
-        '动情': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-tobari-tender-03.mp3', import.meta.url).href]),
+        '平和': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-calm-03.mp3', import.meta.url).href]),
+        '喜悦': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-joy-03.mp3', import.meta.url).href]),
+        '愤怒': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-anger-03.mp3', import.meta.url).href]),
+        '悲伤': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-sad-03.mp3', import.meta.url).href]),
+        '惊讶': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-surprise-03.mp3', import.meta.url).href]),
+        '害羞': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-shy-03.mp3', import.meta.url).href]),
+        '紧张': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-nervous-03.mp3', import.meta.url).href]),
+        '思考': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-think-03.mp3', import.meta.url).href]),
+        '爱恋': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-love-03.mp3', import.meta.url).href]),
+        '嫌弃': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-disgust-03.mp3', import.meta.url).href]),
+        '得意': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-smug-03.mp3', import.meta.url).href]),
+        '冷淡': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-cold-03.mp3', import.meta.url).href]),
+        '大笑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-laugh-03.mp3', import.meta.url).href]),
+        '哭泣': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-cry-03.mp3', import.meta.url).href]),
+        '不满': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-pout-03.mp3', import.meta.url).href]),
+        '无奈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-sigh-03.mp3', import.meta.url).href]),
+        '心虚': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-guilty-03.mp3', import.meta.url).href]),
+        '委屈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-wronged-03.mp3', import.meta.url).href]),
+        '怀疑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-doubt-03.mp3', import.meta.url).href]),
+        '动情': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-tobari-tender-03.mp3', import.meta.url).href]),
     }) }),
     Object.freeze({ id: 'vv-mitama', name: '暁記ミタマ', gender: '', credit: 'VOICEVOX:暁記ミタマ', source: 'https://voicevox.hiroshiba.jp/', clips: Object.freeze({
-        '平和': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-calm-03.mp3', import.meta.url).href]),
-        '喜悦': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-joy-03.mp3', import.meta.url).href]),
-        '愤怒': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-anger-03.mp3', import.meta.url).href]),
-        '悲伤': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-sad-03.mp3', import.meta.url).href]),
-        '惊讶': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-surprise-03.mp3', import.meta.url).href]),
-        '害羞': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-shy-03.mp3', import.meta.url).href]),
-        '紧张': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-nervous-03.mp3', import.meta.url).href]),
-        '思考': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-think-03.mp3', import.meta.url).href]),
-        '爱恋': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-love-03.mp3', import.meta.url).href]),
-        '嫌弃': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-disgust-03.mp3', import.meta.url).href]),
-        '得意': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-smug-03.mp3', import.meta.url).href]),
-        '冷淡': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-cold-03.mp3', import.meta.url).href]),
-        '大笑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-laugh-03.mp3', import.meta.url).href]),
-        '哭泣': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-cry-03.mp3', import.meta.url).href]),
-        '不满': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-pout-03.mp3', import.meta.url).href]),
-        '无奈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-sigh-03.mp3', import.meta.url).href]),
-        '心虚': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-guilty-03.mp3', import.meta.url).href]),
-        '委屈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-wronged-03.mp3', import.meta.url).href]),
-        '怀疑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-doubt-03.mp3', import.meta.url).href]),
-        '动情': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-mitama-tender-03.mp3', import.meta.url).href]),
+        '平和': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-calm-03.mp3', import.meta.url).href]),
+        '喜悦': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-joy-03.mp3', import.meta.url).href]),
+        '愤怒': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-anger-03.mp3', import.meta.url).href]),
+        '悲伤': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-sad-03.mp3', import.meta.url).href]),
+        '惊讶': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-surprise-03.mp3', import.meta.url).href]),
+        '害羞': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-shy-03.mp3', import.meta.url).href]),
+        '紧张': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-nervous-03.mp3', import.meta.url).href]),
+        '思考': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-think-03.mp3', import.meta.url).href]),
+        '爱恋': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-love-03.mp3', import.meta.url).href]),
+        '嫌弃': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-disgust-03.mp3', import.meta.url).href]),
+        '得意': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-smug-03.mp3', import.meta.url).href]),
+        '冷淡': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-cold-03.mp3', import.meta.url).href]),
+        '大笑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-laugh-03.mp3', import.meta.url).href]),
+        '哭泣': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-cry-03.mp3', import.meta.url).href]),
+        '不满': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-pout-03.mp3', import.meta.url).href]),
+        '无奈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-sigh-03.mp3', import.meta.url).href]),
+        '心虚': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-guilty-03.mp3', import.meta.url).href]),
+        '委屈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-wronged-03.mp3', import.meta.url).href]),
+        '怀疑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-doubt-03.mp3', import.meta.url).href]),
+        '动情': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-mitama-tender-03.mp3', import.meta.url).href]),
     }) }),
     Object.freeze({ id: 'vv-chibijii', name: '老人·ちび式じい', gender: 'male', credit: 'VOICEVOX:ちび式じい', source: 'https://voicevox.hiroshiba.jp/', clips: Object.freeze({
-        '平和': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-calm-03.mp3', import.meta.url).href]),
-        '喜悦': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-joy-03.mp3', import.meta.url).href]),
-        '愤怒': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-anger-03.mp3', import.meta.url).href]),
-        '悲伤': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-sad-03.mp3', import.meta.url).href]),
-        '惊讶': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-surprise-03.mp3', import.meta.url).href]),
-        '害羞': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-shy-03.mp3', import.meta.url).href]),
-        '紧张': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-nervous-03.mp3', import.meta.url).href]),
-        '思考': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-think-03.mp3', import.meta.url).href]),
-        '爱恋': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-love-03.mp3', import.meta.url).href]),
-        '嫌弃': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-disgust-03.mp3', import.meta.url).href]),
-        '得意': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-smug-03.mp3', import.meta.url).href]),
-        '冷淡': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-cold-03.mp3', import.meta.url).href]),
-        '大笑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-laugh-03.mp3', import.meta.url).href]),
-        '哭泣': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-cry-03.mp3', import.meta.url).href]),
-        '不满': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-pout-03.mp3', import.meta.url).href]),
-        '无奈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-sigh-03.mp3', import.meta.url).href]),
-        '心虚': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-guilty-03.mp3', import.meta.url).href]),
-        '委屈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-wronged-03.mp3', import.meta.url).href]),
-        '怀疑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-doubt-03.mp3', import.meta.url).href]),
-        '动情': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-chibijii-tender-03.mp3', import.meta.url).href]),
+        '平和': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-calm-03.mp3', import.meta.url).href]),
+        '喜悦': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-joy-03.mp3', import.meta.url).href]),
+        '愤怒': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-anger-03.mp3', import.meta.url).href]),
+        '悲伤': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-sad-03.mp3', import.meta.url).href]),
+        '惊讶': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-surprise-03.mp3', import.meta.url).href]),
+        '害羞': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-shy-03.mp3', import.meta.url).href]),
+        '紧张': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-nervous-03.mp3', import.meta.url).href]),
+        '思考': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-think-03.mp3', import.meta.url).href]),
+        '爱恋': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-love-03.mp3', import.meta.url).href]),
+        '嫌弃': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-disgust-03.mp3', import.meta.url).href]),
+        '得意': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-smug-03.mp3', import.meta.url).href]),
+        '冷淡': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-cold-03.mp3', import.meta.url).href]),
+        '大笑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-laugh-03.mp3', import.meta.url).href]),
+        '哭泣': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-cry-03.mp3', import.meta.url).href]),
+        '不满': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-pout-03.mp3', import.meta.url).href]),
+        '无奈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-sigh-03.mp3', import.meta.url).href]),
+        '心虚': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-guilty-03.mp3', import.meta.url).href]),
+        '委屈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-wronged-03.mp3', import.meta.url).href]),
+        '怀疑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-doubt-03.mp3', import.meta.url).href]),
+        '动情': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-chibijii-tender-03.mp3', import.meta.url).href]),
     }) }),
     Object.freeze({ id: 'vv-hanamaru-boy', name: '少年·満別花丸', gender: 'male', credit: 'VOICEVOX:満別花丸', source: 'https://voicevox.hiroshiba.jp/', clips: Object.freeze({
-        '平和': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-calm-03.mp3', import.meta.url).href]),
-        '喜悦': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-joy-03.mp3', import.meta.url).href]),
-        '愤怒': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-anger-03.mp3', import.meta.url).href]),
-        '悲伤': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-sad-03.mp3', import.meta.url).href]),
-        '惊讶': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-surprise-03.mp3', import.meta.url).href]),
-        '害羞': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-shy-03.mp3', import.meta.url).href]),
-        '紧张': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-nervous-03.mp3', import.meta.url).href]),
-        '思考': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-think-03.mp3', import.meta.url).href]),
-        '爱恋': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-love-03.mp3', import.meta.url).href]),
-        '嫌弃': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-disgust-03.mp3', import.meta.url).href]),
-        '得意': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-smug-03.mp3', import.meta.url).href]),
-        '冷淡': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-cold-03.mp3', import.meta.url).href]),
-        '大笑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-laugh-03.mp3', import.meta.url).href]),
-        '哭泣': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-cry-03.mp3', import.meta.url).href]),
-        '不满': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-pout-03.mp3', import.meta.url).href]),
-        '无奈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-sigh-03.mp3', import.meta.url).href]),
-        '心虚': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-guilty-03.mp3', import.meta.url).href]),
-        '委屈': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-wronged-03.mp3', import.meta.url).href]),
-        '怀疑': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-doubt-03.mp3', import.meta.url).href]),
-        '动情': Object.freeze([new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/voice/vv-hanamaru-boy-tender-03.mp3', import.meta.url).href]),
+        '平和': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-calm-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-calm-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-calm-03.mp3', import.meta.url).href]),
+        '喜悦': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-joy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-joy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-joy-03.mp3', import.meta.url).href]),
+        '愤怒': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-anger-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-anger-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-anger-03.mp3', import.meta.url).href]),
+        '悲伤': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-sad-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-sad-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-sad-03.mp3', import.meta.url).href]),
+        '惊讶': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-surprise-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-surprise-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-surprise-03.mp3', import.meta.url).href]),
+        '害羞': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-shy-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-shy-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-shy-03.mp3', import.meta.url).href]),
+        '紧张': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-nervous-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-nervous-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-nervous-03.mp3', import.meta.url).href]),
+        '思考': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-think-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-think-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-think-03.mp3', import.meta.url).href]),
+        '爱恋': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-love-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-love-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-love-03.mp3', import.meta.url).href]),
+        '嫌弃': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-disgust-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-disgust-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-disgust-03.mp3', import.meta.url).href]),
+        '得意': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-smug-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-smug-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-smug-03.mp3', import.meta.url).href]),
+        '冷淡': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-cold-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-cold-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-cold-03.mp3', import.meta.url).href]),
+        '大笑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-laugh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-laugh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-laugh-03.mp3', import.meta.url).href]),
+        '哭泣': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-cry-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-cry-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-cry-03.mp3', import.meta.url).href]),
+        '不满': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-pout-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-pout-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-pout-03.mp3', import.meta.url).href]),
+        '无奈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-sigh-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-sigh-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-sigh-03.mp3', import.meta.url).href]),
+        '心虚': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-guilty-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-guilty-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-guilty-03.mp3', import.meta.url).href]),
+        '委屈': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-wronged-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-wronged-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-wronged-03.mp3', import.meta.url).href]),
+        '怀疑': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-doubt-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-doubt-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-doubt-03.mp3', import.meta.url).href]),
+        '动情': Object.freeze([new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-tender-01.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-tender-02.mp3', import.meta.url).href, new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/voice/vv-hanamaru-boy-tender-03.mp3', import.meta.url).href]),
     }) }),
 ]);
 
@@ -87950,6 +87951,19 @@ function isPartCompatibleWithGender(part, gender, layerId = '') {
 function filterPartsForGender(parts, gender, layerId = '') {
     return Array.isArray(parts) ? parts.filter((p) => isPartCompatibleWithGender(p, gender, layerId)) : [];
 }
+function resolvePartRig(part) {
+    return part?.meta?.rig?.trim() || '';
+}
+function isPartCompatibleWithRig(part, rig) {
+    if (!rig) return true;
+    if (!part) return false;
+    const partRig = resolvePartRig(part);
+    return !partRig || partRig === rig;
+}
+function filterPartsForRig(parts, rig) {
+    if (!Array.isArray(parts)) return [];
+    return rig ? parts.filter((part) => isPartCompatibleWithRig(part, rig)) : parts;
+}
 
 function selectedPart(layerMap, picks, layerId) {
     const id = picks?.[layerId];
@@ -87980,9 +87994,14 @@ function collectSelectedTokens(picks, layerMap) {
 // 双向检查候选部件与已选集合是否满足 requires / excludes 约束
 function checkPartConstraints(layerId, part, picks, layerMap) {
     if (!part) return { ok: false, reason: 'part-missing' };
-    const baseGender = resolvePartGender(selectedPart(layerMap, picks, 'base'), 'base');
+    const base = selectedPart(layerMap, picks, 'base');
+    const baseGender = resolvePartGender(base, 'base');
     if (!isPartCompatibleWithGender(part, baseGender, layerId)) {
         return { ok: false, reason: 'gender-mismatch', ref: `base:${picks.base}` };
+    }
+    const baseRig = resolvePartRig(base);
+    if (baseRig && layerId !== 'base' && !isPartCompatibleWithRig(part, baseRig)) {
+        return { ok: false, reason: 'rig-mismatch', ref: `rig:${baseRig}` };
     }
     const existingTokens = collectSelectedTokens(picks, layerMap);
 
@@ -88088,6 +88107,20 @@ function validateRecipeConstraints(kit, recipe) {
 const HEIGHT_VALUES = new Set(['short', 'average', 'tall']);
 const BUILD_VALUES = new Set(['slim', 'average', 'stocky']);
 const BUST_VALUES = new Set(['flat', 'medium', 'full']);
+const DEFAULT_SKIN_PALETTE = Object.freeze(['#fff3ea', '#f5dbc8', '#e6bd9d', '#cc966e', '#a36e4c']);
+const SKIN_NAMES = ['冷白', '自然暖', '小麦', '荒原晒棕', '深古铜'];
+function skinToneName(color) {
+    return SKIN_NAMES[DEFAULT_SKIN_PALETTE.indexOf(String(color || '').toLowerCase())] || '';
+}
+
+function inferSkinTone(text) {
+    if (/古铜|黝黑/.test(text)) return DEFAULT_SKIN_PALETTE[4];
+    if (/晒棕|晒黑/.test(text)) return DEFAULT_SKIN_PALETTE[3];
+    if (/小麦/.test(text)) return DEFAULT_SKIN_PALETTE[2];
+    if (/自然暖肤色/.test(text)) return DEFAULT_SKIN_PALETTE[1];
+    if (/白皙|冷白/.test(text)) return DEFAULT_SKIN_PALETTE[0];
+    return '';
+}
 
 const HAIR_COLOR_NAME_MAP = Object.freeze({
     '#231f20': '乌黑',
@@ -88116,6 +88149,8 @@ function inferGenderFromText(appearanceText = '') {
     if (/男/.test(text) && !/女/.test(text)) return 'masc';
     if (/她/.test(text) && !/他/.test(text)) return 'fem';
     if (/他/.test(text) && !/她/.test(text)) return 'masc';
+    if (/林医生|老奶奶|老太太|老妪|婆婆/.test(text)) return 'fem';
+    if (/阿七|少年|老爷爷|老村长/.test(text)) return 'masc';
     // 典型无性别标记但强男性倾向的传统废土职业称谓（仅当无任何女性词时生效）
     if (/(?:司机|修理工|机修工|泥瓦匠|瓦匠|木匠|铁匠|电工|工兵|搬运工|保镖|水手|矿工|老窑工)/.test(text) && !/女/.test(text)) {
         return 'masc';
@@ -88142,6 +88177,8 @@ function describeSpriteRecipe(kit, recipe, { includeBody = true } = {}) {
     const parts = [];
     if (baseMeta?.ageGroup) parts.push(baseMeta.ageGroup);
     if (baseMeta?.faceShape) parts.push(baseMeta.faceShape);
+    const skin = skinToneName(recipe.palette?.skin);
+    if (skin) parts.push(`${skin}肤色`);
 
     if (includeBody && recipe.body) {
         const hMap = { short: '身材偏矮', average: '身高中等', tall: '身材高挑' };
@@ -88211,6 +88248,10 @@ function inferBodyMetrics({ appearanceText = '', basePartId = '', baseMetaOverri
     return out;
 }
 
+function isLinkedLayer(kit, layer) {
+    return layer.hiddenInUi || (layer.id === 'hair_back' && kit.style?.composeMode === 'pixel-locked');
+}
+
 // 只替换冲突项，不重抽用户保留的选择、调色或空配饰；返回副本，不改写存档对象。
 // 直接合成时按清单优先级兜底，读档时按原种子修复。
 function sanitizeRecipeGender(kit, recipe, explicitGender = null, { firstSafe = false, diagnostics = [] } = {}) {
@@ -88218,12 +88259,29 @@ function sanitizeRecipeGender(kit, recipe, explicitGender = null, { firstSafe = 
     const layerMap = new Map(kit.layers.map((l) => [l.id, l]));
     const baseId = layerMap.has('base') ? 'base' : 'portrait';
     const picks = { ...recipe.picks };
+    const staleGear = 'gear' in picks && !layerMap.get('gear')?.parts?.length;
+    if (staleGear) delete picks.gear;
     const gender = normalizeSpriteGender(explicitGender) || normalizeSpriteGender(recipe.gender)
         || normalizeSpriteGender(resolvePartGender(selectedPart(layerMap, picks, baseId), baseId));
-    if (!gender) return recipe;
+    if (!gender && !resolvePartRig(selectedPart(layerMap, picks, 'base'))) {
+        return staleGear ? { ...recipe, picks } : recipe;
+    }
+    const rand = createPrng(`${kit.kitId}|${kit.kitVersion}|${recipe.seed ?? 'default-seed'}`);
+    function repair(layer, code) {
+        const layerId = layer.id;
+        const safe = filterPartsForGender(layer.parts, gender, layerId)
+            .filter((p) => p.src && checkPartConstraints(layerId, p, picks, layerMap).ok);
+        // 隐藏后发应由修复后的前发重新联动，不独立补抽。
+        const replacement = isLinkedLayer(kit, layer) ? null : (firstSafe ? safe[0] : weightedPick(safe, rand));
+        if (replacement) picks[layerId] = replacement.id;
+        diagnostics.push({
+            code, layerId, partId: recipe.picks[layerId], replacement: replacement?.id || null,
+            message: `图层 ${layerId} 与 ${code === 'rig-mismatch' ? '当前骨架' : gender} 不兼容，${replacement ? `已替换为 ${replacement.id}` : '已移除'}`,
+        });
+    }
 
-    // 先移除全部错配（含显式指定的后发），避免错误素体参与替换项的约束检查。
-    const conflicts = [];
+    // 先移除性别错配，再按修复后的素体检查骨架，不能沿用旧素体的 rig。
+    const conflicts = new Map();
     for (const layer of kit.layers) {
         const part = selectedPart(layerMap, picks, layer.id);
         // 不把不存在的配饰等误报成性别冲突，交给合成器按缺图策略处理。
@@ -88231,24 +88289,24 @@ function sanitizeRecipeGender(kit, recipe, explicitGender = null, { firstSafe = 
         if (!picks[layer.id] && !(layer.required && (layer.id === 'hair' || layer.id === baseId))) continue;
         if (isPartCompatibleWithGender(part, gender, layer.id)) continue;
         delete picks[layer.id];
-        if (layer.id === baseId) conflicts.unshift(layer);
-        else conflicts.push(layer);
+        conflicts.set(layer, recipe.picks[layer.id] ? 'gender-mismatch' : 'required-layer-empty');
     }
-    const missing = new Set(conflicts.filter((layer) => !recipe.picks[layer.id]));
-    const rand = createPrng(`${kit.kitId}|${kit.kitVersion}|${recipe.seed ?? 'default-seed'}`);
-    for (const layer of conflicts) {
-        const layerId = layer.id;
-        const safe = filterPartsForGender(layer.parts, gender, layerId)
-            .filter((p) => p.src && checkPartConstraints(layerId, p, picks, layerMap).ok);
-        // 隐藏后发应由修复后的前发重新联动，不独立补抽。
-        const replacement = layer.hiddenInUi ? null : (firstSafe ? safe[0] : weightedPick(safe, rand));
-        if (replacement) picks[layerId] = replacement.id;
-        diagnostics.push({
-            code: missing.has(layer) ? 'required-layer-empty' : 'gender-mismatch', layerId, partId: recipe.picks[layerId], replacement: replacement?.id || null,
-            message: `图层 ${layerId} 与 ${gender} 不兼容，${replacement ? `已替换为 ${replacement.id}` : '已移除'}`,
-        });
+    const baseLayer = layerMap.get(baseId);
+    if (conflicts.has(baseLayer)) {
+        repair(baseLayer, conflicts.get(baseLayer));
+        conflicts.delete(baseLayer);
     }
-    const result = { ...recipe, gender, picks };
+    const baseRig = resolvePartRig(selectedPart(layerMap, picks, 'base'));
+    if (baseRig) {
+        for (const layer of kit.layers) {
+            if (layer.id === 'base' || !picks[layer.id]) continue;
+            if (isPartCompatibleWithRig(selectedPart(layerMap, picks, layer.id), baseRig)) continue;
+            delete picks[layer.id];
+            conflicts.set(layer, 'rig-mismatch');
+        }
+    }
+    for (const [layer, code] of conflicts) repair(layer, code);
+    const result = { ...recipe, ...(gender ? { gender } : {}), picks };
     if (gender === 'masc' && recipe.body?.bust) {
         result.body = { ...recipe.body };
         delete result.body.bust;
@@ -88292,10 +88350,16 @@ function rollRecipe(kit, {
         || inferGenderFromText(appearanceText)
         || defaultKitGender(layerMap.get(baseLayerId)?.parts, rand, baseLayerId);
 
-    for (const layer of kit.layers) {
-        const parts = filterPartsForGender(layer.parts, targetGender, layer.id);
+    // 清单按绘制顺序排列，后发等层可能先于素体，分轨套件必须先抽素体。
+    const baseLayer = layerMap.get('base');
+    const layers = baseLayer !== kit.layers[0] && baseLayer?.parts.some(resolvePartRig)
+        ? [baseLayer, ...kit.layers.filter((l) => l !== baseLayer)] : kit.layers;
+    for (const layer of layers) {
+        if (layer.id === 'gear' && !layer.parts?.length) continue;
         // 隐藏联动层（如 hair_back）由前发 linkedPart 驱动，除非显式传 override 否则不独立乱抽
-        if (layer.hiddenInUi && overrides?.[layer.id] === undefined) continue;
+        if (isLinkedLayer(kit, layer) && overrides?.[layer.id] === undefined) continue;
+        const baseRig = resolvePartRig(selectedPart(layerMap, picks, 'base'));
+        const parts = filterPartsForRig(filterPartsForGender(layer.parts, targetGender, layer.id), baseRig);
 
         // 1. 显式 override
         const overrideId = overrides?.[layer.id];
@@ -88379,14 +88443,14 @@ function rollRecipe(kit, {
         }
         if (layer.id === 'outfit') continue;
         // 联动后发不单独抽色，合成时按 `paletteKey` 使用前发颜色。
-        if (layer.hiddenInUi) continue;
+        if (isLinkedLayer(kit, layer)) continue;
         const colors = kit.palettes?.[pKey] || [];
         if (colors.length > 0) {
             const appStr = String(appearanceText || '');
             const wantsSilverHair = /(银发|白发|花白|灰发|霜发|老人|老陶)/.test(appStr);
             const isElderBase = picks.base === 'masc_older' || picks.base === 'fem_elder';
             if (layer.id === 'hair' && (isElderBase || wantsSilverHair)) {
-                palette[layer.id] = '#7f8389';
+                palette[layer.id] = kit.kitId === 'wasteland-v3' ? '#a9b0ba' : '#7f8389';
             } else {
                 const pool = layer.id === 'hair'
                     ? colors.filter((c) => String(c || '').toLowerCase() !== '#7f8389')
@@ -88397,6 +88461,9 @@ function rollRecipe(kit, {
             }
         }
     }
+
+    const skin = overrides?.skin ?? inferSkinTone(appearanceText);
+    if (skin) palette.skin = skin;
 
     const body = inferBodyMetrics({
         appearanceText,
@@ -88426,14 +88493,19 @@ __igsDefine(exports, "normalizeSpriteGender", () => normalizeSpriteGender);
 __igsDefine(exports, "resolvePartGender", () => resolvePartGender);
 __igsDefine(exports, "isPartCompatibleWithGender", () => isPartCompatibleWithGender);
 __igsDefine(exports, "filterPartsForGender", () => filterPartsForGender);
+__igsDefine(exports, "resolvePartRig", () => resolvePartRig);
+__igsDefine(exports, "isPartCompatibleWithRig", () => isPartCompatibleWithRig);
+__igsDefine(exports, "filterPartsForRig", () => filterPartsForRig);
 __igsDefine(exports, "checkPartConstraints", () => checkPartConstraints);
 __igsDefine(exports, "validateRecipeConstraints", () => validateRecipeConstraints);
+__igsDefine(exports, "skinToneName", () => skinToneName);
 __igsDefine(exports, "inferGenderFromText", () => inferGenderFromText);
 __igsDefine(exports, "describeSpriteRecipe", () => describeSpriteRecipe);
 __igsDefine(exports, "mergeSpriteDescription", () => mergeSpriteDescription);
 __igsDefine(exports, "inferBodyMetrics", () => inferBodyMetrics);
 __igsDefine(exports, "sanitizeRecipeGender", () => sanitizeRecipeGender);
 __igsDefine(exports, "rollRecipe", () => rollRecipe);
+__igsDefine(exports, "DEFAULT_SKIN_PALETTE", () => DEFAULT_SKIN_PALETTE);
 });
 __igsRegister("src/survival/sprite/kits.js", function(module, exports, require) {
 // 内置立绘套件定义（计划第 14 节 / v3 多脸型与女性身材胸型多层缝合套件）：
@@ -88450,7 +88522,9 @@ __igsRegister("src/survival/sprite/kits.js", function(module, exports, require) 
 // 2. tuku1-transition：图片库1 单层过渡套件（mode: 'single-layer'，零拼装开销）。
 const { validateSpriteKit } = require("src/survival/sprite/kit-schema.js");
 const { WASTELAND_V2_MANIFEST } = require("src/survival/sprite/wasteland-v2-manifest.js");
-const WASTELAND_V2_MANIFEST_URL = new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-sprite-v2/sprite-kit.json', import.meta.url).href;
+const { WASTELAND_V3_MANIFEST } = require("src/survival/sprite/wasteland-v3-manifest.js");
+const WASTELAND_V2_MANIFEST_URL = new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-sprite-v2/sprite-kit.json', import.meta.url).href;
+const WASTELAND_V3_MANIFEST_URL = new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-sprite-v3/sprite-kit.json', import.meta.url).href;
 
 function resolveRelUrl(url, baseHref) {
     if (!url || typeof url !== 'string') return url;
@@ -88462,9 +88536,32 @@ function resolveRelUrl(url, baseHref) {
     }
 }
 function buildWastelandV2Kit(kitVersionOverride = '') {
-    const raw = structuredClone(WASTELAND_V2_MANIFEST);
+    return buildManifestKit(WASTELAND_V2_MANIFEST, WASTELAND_V2_MANIFEST_URL, kitVersionOverride);
+}
+function buildWastelandV3Kit(kitVersionOverride = '') {
+    const kit = buildManifestKit(WASTELAND_V3_MANIFEST, WASTELAND_V3_MANIFEST_URL, kitVersionOverride);
+    // partRefs 是校验器派生索引，不属于可再次校验的清单字段。
+    delete kit.partRefs;
+    return kit;
+}
+
+const RIG_LABELS = new Map([
+    ['fem_std', '标准青年'], ['fem_petite', '娇小少女'], ['fem_older', '中老年女'],
+    ['masc_std', '标准青年'], ['masc_youth', '清瘦少年'], ['masc_broad', '强壮硬汉'], ['masc_older', '沧桑大叔与长老'],
+]);
+function groupBasesByRig(bases) {
+    const groups = new Map();
+    for (const part of bases) {
+        const rig = part.meta?.rig || part.rig || '其他';
+        if (!groups.has(rig)) groups.set(rig, []);
+        groups.get(rig).push(part);
+    }
+    return [...groups].map(([rig, parts]) => ({ label: `${RIG_LABELS.get(rig) || rig} · ${parts.length}`, parts }));
+}
+
+function buildManifestKit(manifest, baseHref, kitVersionOverride) {
+    const raw = structuredClone(manifest);
     if (kitVersionOverride) raw.kitVersion = String(kitVersionOverride);
-    const baseHref = WASTELAND_V2_MANIFEST_URL;
     if (raw.silhouetteUrl) raw.silhouetteUrl = resolveRelUrl(raw.silhouetteUrl, baseHref);
     if (raw.woundOverlays && typeof raw.woundOverlays === 'object') {
         for (const [k, v] of Object.entries(raw.woundOverlays)) {
@@ -88482,47 +88579,47 @@ function buildWastelandV2Kit(kitVersionOverride = '') {
         }
     }
     const res = validateSpriteKit(raw);
-    if (!res.ok) throw new Error(`Invalid built-in wasteland-v2 kit: ${JSON.stringify(res.errors)}`);
+    if (!res.ok) throw new Error(`Invalid built-in ${raw.kitId} kit: ${JSON.stringify(res.errors)}`);
     return res.value;
 }
 const SPRITE_ART_ASSETS = Object.freeze({
     // 9 套多脸型与身材胸型素体
-    baseFemPetiteFlat: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-sprite/base-fem-petite-flat.webp', import.meta.url).href,
-    baseFemYoung: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-sprite/base-fem-young.webp', import.meta.url).href,
-    baseFemCurvyRound: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-sprite/base-fem-curvy-round.webp', import.meta.url).href,
-    baseFemMatureFull: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-sprite/base-fem-mature-full.webp', import.meta.url).href,
-    baseFemOlder: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-sprite/base-fem-older.webp', import.meta.url).href,
-    baseYouthSlim: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-sprite/base-youth-slim.webp', import.meta.url).href,
-    baseMascYoung: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-sprite/base-masc-young.webp', import.meta.url).href,
-    baseMascBroad: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-sprite/base-masc-broad.webp', import.meta.url).href,
-    baseMascOlder: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-sprite/base-masc-older.webp', import.meta.url).href,
+    baseFemPetiteFlat: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-sprite/base-fem-petite-flat.webp', import.meta.url).href,
+    baseFemYoung: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-sprite/base-fem-young.webp', import.meta.url).href,
+    baseFemCurvyRound: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-sprite/base-fem-curvy-round.webp', import.meta.url).href,
+    baseFemMatureFull: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-sprite/base-fem-mature-full.webp', import.meta.url).href,
+    baseFemOlder: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-sprite/base-fem-older.webp', import.meta.url).href,
+    baseYouthSlim: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-sprite/base-youth-slim.webp', import.meta.url).href,
+    baseMascYoung: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-sprite/base-masc-young.webp', import.meta.url).href,
+    baseMascBroad: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-sprite/base-masc-broad.webp', import.meta.url).href,
+    baseMascOlder: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-sprite/base-masc-older.webp', import.meta.url).href,
     // 7 套服装（含 3 套修身配套款）
-    outfitTacticalVest: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-sprite/outfit-tactical-vest.webp', import.meta.url).href,
-    outfitFittedJacket: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-sprite/outfit-fitted-jacket.webp', import.meta.url).href,
-    outfitKnitSweater: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-sprite/outfit-knit-sweater.webp', import.meta.url).href,
-    outfitMedic: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-sprite/outfit-medic.webp', import.meta.url).href,
-    outfitScout: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-sprite/outfit-scout.webp', import.meta.url).href,
-    outfitEngineer: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-sprite/outfit-engineer.webp', import.meta.url).href,
-    outfitParka: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-sprite/outfit-parka.webp', import.meta.url).href,
+    outfitTacticalVest: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-sprite/outfit-tactical-vest.webp', import.meta.url).href,
+    outfitFittedJacket: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-sprite/outfit-fitted-jacket.webp', import.meta.url).href,
+    outfitKnitSweater: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-sprite/outfit-knit-sweater.webp', import.meta.url).href,
+    outfitMedic: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-sprite/outfit-medic.webp', import.meta.url).href,
+    outfitScout: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-sprite/outfit-scout.webp', import.meta.url).href,
+    outfitEngineer: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-sprite/outfit-engineer.webp', import.meta.url).href,
+    outfitParka: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-sprite/outfit-parka.webp', import.meta.url).href,
     // 6 套纯净无刘海断层发型
-    hairShort: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-sprite/hair-short.webp', import.meta.url).href,
-    hairMessy: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-sprite/hair-messy.webp', import.meta.url).href,
-    hairBob: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-sprite/hair-bob.webp', import.meta.url).href,
-    hairPonytail: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-sprite/hair-ponytail.webp', import.meta.url).href,
-    hairLongWavy: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-sprite/hair-long-wavy.webp', import.meta.url).href,
-    hairTwinBraid: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-sprite/hair-twin-braid.webp', import.meta.url).href,
+    hairShort: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-sprite/hair-short.webp', import.meta.url).href,
+    hairMessy: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-sprite/hair-messy.webp', import.meta.url).href,
+    hairBob: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-sprite/hair-bob.webp', import.meta.url).href,
+    hairPonytail: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-sprite/hair-ponytail.webp', import.meta.url).href,
+    hairLongWavy: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-sprite/hair-long-wavy.webp', import.meta.url).href,
+    hairTwinBraid: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-sprite/hair-twin-braid.webp', import.meta.url).href,
     // 4 套头颈配饰
-    accGoggles: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-sprite/acc-goggles.webp', import.meta.url).href,
-    accScarf: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-sprite/acc-scarf.webp', import.meta.url).href,
-    accGlasses: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-sprite/acc-glasses.webp', import.meta.url).href,
-    accHeadset: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-sprite/acc-headset.webp', import.meta.url).href,
+    accGoggles: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-sprite/acc-goggles.webp', import.meta.url).href,
+    accScarf: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-sprite/acc-scarf.webp', import.meta.url).href,
+    accGlasses: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-sprite/acc-glasses.webp', import.meta.url).href,
+    accHeadset: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-sprite/acc-headset.webp', import.meta.url).href,
     // 战伤与剪影
-    woundBandage: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-sprite/wound-bandage.webp', import.meta.url).href,
-    silhouette: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-sprite/portrait-silhouette.webp', import.meta.url).href,
+    woundBandage: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-sprite/wound-bandage.webp', import.meta.url).href,
+    silhouette: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-sprite/portrait-silhouette.webp', import.meta.url).href,
     // 兼容旧引用键名
-    medic: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-sprite/base-fem-young.webp', import.meta.url).href,
-    mechanic: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-sprite/base-masc-older.webp', import.meta.url).href,
-    scout: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-sprite/base-youth-slim.webp', import.meta.url).href,
+    medic: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-sprite/base-fem-young.webp', import.meta.url).href,
+    mechanic: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-sprite/base-masc-older.webp', import.meta.url).href,
+    scout: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-sprite/base-youth-slim.webp', import.meta.url).href,
 });
 
 // 素体脸型/身材/精确解剖锚点/推荐配套元数据（独立于 sprite-kit.json schema，保持 v1 校验零破坏）
@@ -89119,6 +89216,8 @@ function buildTuku1TransitionKit(entries = []) {
 }
 
 __igsDefine(exports, "buildWastelandV2Kit", () => buildWastelandV2Kit);
+__igsDefine(exports, "buildWastelandV3Kit", () => buildWastelandV3Kit);
+__igsDefine(exports, "groupBasesByRig", () => groupBasesByRig);
 __igsDefine(exports, "buildWastelandV1Kit", () => buildWastelandV1Kit);
 __igsDefine(exports, "buildTuku1TransitionKit", () => buildTuku1TransitionKit);
 __igsDefine(exports, "SPRITE_ART_ASSETS", () => SPRITE_ART_ASSETS);
@@ -89136,6 +89235,8 @@ const ALLOWED_TINT_MODES = new Set(['ink-preserving', 'multiply', 'source-atop',
 const ALLOWED_CLIP_MODES = new Set(['none', 'standard', 'open_collar', 'rolled_sleeves']);
 const ALLOWED_GEAR_ANCHORS = new Set(['none', 'eyes', 'forehead', 'ear_left', 'ear_right', 'neck', 'crown']);
 const ALLOWED_GENDERS = new Set(['fem', 'masc', 'unisex', 'neutral', '']);
+const REFERENCE_ANCHORS = ['crownY', 'foreheadW', 'earW', 'eyeY', 'neckW', 'neckY', 'shoulderY', 'shoulderW'];
+const PART_ANCHORS = [...REFERENCE_ANCHORS, 'bustY'];
 
 function isPlainObject(v) {
     return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
@@ -89246,9 +89347,13 @@ function validateStyleBlock(rawStyle, errors) {
     checkKeys(rawStyle, [
         'artStyle', 'generator', 'tintMode', 'inkLumThreshold', 'hairSourceMidtone',
         'outfitTintStrength', 'shadowColor', 'shadowOpacity', 'shadowBlur',
-        'referenceAnchors', 'toneGrade',
+        'referenceAnchors', 'toneGrade', 'composeMode',
     ], 'style', errors);
 
+    const composeMode = checkStr(rawStyle.composeMode, 'style.composeMode', errors, { optional: true, fallback: 'legacy' });
+    if (composeMode !== 'legacy' && composeMode !== 'pixel-locked') {
+        addErr(errors, 'style.composeMode', 'invalid-enum', `不支持的 composeMode：${composeMode}`);
+    }
     const tintMode = checkStr(rawStyle.tintMode, 'style.tintMode', errors, { max: 24, optional: true, fallback: 'ink-preserving' });
     if (tintMode && !ALLOWED_TINT_MODES.has(tintMode)) {
         addErr(errors, 'style.tintMode', 'invalid-enum', `不支持的 tintMode：${tintMode}`);
@@ -89259,9 +89364,9 @@ function validateStyleBlock(rawStyle, errors) {
         if (!isPlainObject(rawStyle.referenceAnchors)) {
             addErr(errors, 'style.referenceAnchors', 'expected-object', 'referenceAnchors 必须为对象');
         } else {
-            checkKeys(rawStyle.referenceAnchors, ['crownY', 'foreheadW', 'earW', 'eyeY', 'neckW', 'shoulderY', 'shoulderW'], 'style.referenceAnchors', errors);
+            checkKeys(rawStyle.referenceAnchors, REFERENCE_ANCHORS, 'style.referenceAnchors', errors);
             referenceAnchors = {};
-            for (const k of ['crownY', 'foreheadW', 'earW', 'eyeY', 'neckW', 'shoulderY', 'shoulderW']) {
+            for (const k of REFERENCE_ANCHORS) {
                 if (rawStyle.referenceAnchors[k] != null) {
                     referenceAnchors[k] = checkNum(rawStyle.referenceAnchors[k], `style.referenceAnchors.${k}`, errors, { min: 1, max: 4096 });
                 }
@@ -89286,6 +89391,7 @@ function validateStyleBlock(rawStyle, errors) {
     return {
         artStyle: checkStr(rawStyle.artStyle, 'style.artStyle', errors, { max: 48, optional: true, fallback: '' }),
         generator: checkStr(rawStyle.generator, 'style.generator', errors, { max: 48, optional: true, fallback: '' }),
+        composeMode,
         tintMode: tintMode || 'ink-preserving',
         inkLumThreshold: checkNum(rawStyle.inkLumThreshold, 'style.inkLumThreshold', errors, { min: 0, max: 0.45, optional: true, fallback: 0.14 }),
         hairSourceMidtone: checkNum(rawStyle.hairSourceMidtone, 'style.hairSourceMidtone', errors, { min: 0.2, max: 0.85, optional: true, fallback: 0.53 }),
@@ -89305,13 +89411,14 @@ function validatePartMeta(rawMeta, path, errors) {
         return null;
     }
     checkKeys(rawMeta, [
-        'gender', 'shortLabel', 'ageGroup', 'faceShape', 'bustLabel',
+        'gender', 'rig', 'shortLabel', 'ageGroup', 'faceShape', 'bustLabel',
         'defaultHeight', 'defaultBuild', 'defaultBust', 'sleeveless',
         'anchors', 'intrinsicW', 'clipMode', 'bustResponsive', 'baseWidthClass',
         'gearAnchor', 'linkedPart', 'recommended', 'offsetX', 'offsetY', 'scaleX', 'scaleY',
     ], path, errors);
 
     const out = {};
+    if (rawMeta.rig != null) out.rig = checkStr(rawMeta.rig, `${path}.rig`, errors, { max: 32, optional: true });
     if (rawMeta.gender != null) {
         const g = checkStr(rawMeta.gender, `${path}.gender`, errors, { max: 16, optional: true, fallback: '' });
         if (!ALLOWED_GENDERS.has(g)) addErr(errors, `${path}.gender`, 'invalid-enum', `无效 gender：${g}`);
@@ -89343,11 +89450,11 @@ function validatePartMeta(rawMeta, path, errors) {
         if (!isPlainObject(rawMeta.anchors)) {
             addErr(errors, `${path}.anchors`, 'expected-object', 'anchors 必须为对象');
         } else {
-            checkKeys(rawMeta.anchors, ['crownY', 'foreheadW', 'earW', 'eyeY', 'neckW', 'shoulderY', 'shoulderW', 'bustY'], `${path}.anchors`, errors);
+            checkKeys(rawMeta.anchors, PART_ANCHORS, `${path}.anchors`, errors);
             out.anchors = {};
-            for (const ak of ['crownY', 'foreheadW', 'earW', 'eyeY', 'neckW', 'shoulderY', 'shoulderW', 'bustY']) {
+            for (const ak of PART_ANCHORS) {
                 if (rawMeta.anchors[ak] != null) {
-                    out.anchors[ak] = checkNum(rawMeta.anchors[ak], `${path}.anchors.${ak}`, errors, { min: 0, max: 4096 });
+                    out.anchors[ak] = checkNum(rawMeta.anchors[ak], `${path}.anchors.${ak}`, errors, { min: ak === 'neckY' ? 1 : 0, max: 4096 });
                 }
             }
         }
@@ -91915,6 +92022,5328 @@ const WASTELAND_V2_MANIFEST = {
 
 __igsDefine(exports, "WASTELAND_V2_MANIFEST", () => WASTELAND_V2_MANIFEST);
 });
+__igsRegister("src/survival/sprite/wasteland-v3-manifest.js", function(module, exports, require) {
+// Generated by pack_v3_kit.py.
+const WASTELAND_V3_MANIFEST = {
+  "version": 1,
+  "kitId": "wasteland-v3",
+  "kitVersion": "3.0.0",
+  "name": "废土 · 七骨架像素锁定",
+  "width": 768,
+  "height": 960,
+  "silhouetteUrl": "./silhouette.webp",
+  "woundOverlays": {
+    "minor": "./wounds/minor.webp",
+    "severe": "./wounds/severe.webp"
+  },
+  "style": {
+    "composeMode": "pixel-locked",
+    "artStyle": "nai-anime",
+    "generator": "NovelAI V5 (nai-diffusion-5-full)",
+    "tintMode": "ink-preserving",
+    "inkLumThreshold": 0.14,
+    "hairSourceMidtone": 0.44,
+    "shadowOpacity": 0.16,
+    "shadowBlur": 2.2
+  },
+  "palettes": {
+    "skin": [
+      "#fff3ea",
+      "#f5dbc8",
+      "#e6bd9d",
+      "#cc966e",
+      "#a36e4c"
+    ],
+    "hair": [
+      "#231f20",
+      "#4a3528",
+      "#8c694a",
+      "#a9b0ba",
+      "#8f3a36",
+      "#33445a",
+      "#d8c39e",
+      "#5b6355",
+      "#a85a38",
+      "#d8dce2"
+    ]
+  },
+  "layers": [
+    {
+      "id": "hair_back",
+      "label": "后发",
+      "zIndex": 0,
+      "required": false,
+      "hiddenInUi": true,
+      "tintable": true,
+      "paletteKey": "hair",
+      "parts": [
+        {
+          "id": "long_wavy_back",
+          "label": "披散大波浪长发后发",
+          "src": "./hair_back/long_wavy_back.webp",
+          "keywords": [
+            "披散大波浪长发后发"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "wolf_cut_back",
+          "label": "野性狼尾中长碎发后发",
+          "src": "./hair_back/wolf_cut_back.webp",
+          "keywords": [
+            "野性狼尾中长碎发后发"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "fp_twin_braid_back",
+          "label": "双麻花辫后发",
+          "src": "./hair_back/fp_twin_braid_back.webp",
+          "keywords": [
+            "双麻花辫后发"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_petite"
+          }
+        },
+        {
+          "id": "mb_wolf_back",
+          "label": "粗犷狼尾后发",
+          "src": "./hair_back/mb_wolf_back.webp",
+          "keywords": [
+            "粗犷狼尾后发"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad"
+          }
+        },
+        {
+          "id": "mo_tied_long_back",
+          "label": "浪人低扎长发后发",
+          "src": "./hair_back/mo_tied_long_back.webp",
+          "keywords": [
+            "浪人低扎长发后发"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_older"
+          }
+        }
+      ]
+    },
+    {
+      "id": "base",
+      "label": "五官 / 脸型",
+      "zIndex": 10,
+      "required": true,
+      "tintable": false,
+      "parts": [
+        {
+          "id": "fem_young",
+          "label": "青年女性 · 瓜子脸",
+          "src": "./bases/fem_young.webp",
+          "keywords": [
+            "青年女性",
+            "瓜子脸",
+            "林医生",
+            "医生",
+            "女青年",
+            "青年女",
+            "姑娘",
+            "林晚",
+            "白露"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "青年女性",
+            "ageGroup": "青年",
+            "faceShape": "瓜子脸",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "ponytail",
+                "long_wavy",
+                "messy"
+              ],
+              "outfit": [
+                "fitted_jacket",
+                "medic",
+                "tactical_vest"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "青年女性"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/fem_young_angry.webp",
+            "喜悦": "./bases/fem_young_happy.webp",
+            "警惕": "./bases/fem_young_wary.webp"
+          }
+        },
+        {
+          "id": "fem_scarred",
+          "label": "废土女战士 · 颊侧旧疤",
+          "src": "./bases/fem_scarred.webp",
+          "keywords": [
+            "废土女战士",
+            "颊侧旧疤",
+            "女战士",
+            "疤痕女",
+            "赏金猎人"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "废土女战士",
+            "ageGroup": "青年",
+            "faceShape": "颊侧旧疤",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "wolf_cut",
+                "messy",
+                "bob"
+              ],
+              "outfit": [
+                "fem_raider_leather",
+                "tactical_vest",
+                "fitted_jacket"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "废土女战士"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/fem_scarred_angry.webp",
+            "喜悦": "./bases/fem_scarred_happy.webp",
+            "警惕": "./bases/fem_scarred_wary.webp"
+          }
+        },
+        {
+          "id": "fem_tough_tomboy",
+          "label": "英气女工兵 · 剑眉爽朗",
+          "src": "./bases/fem_tough_tomboy.webp",
+          "keywords": [
+            "英气女工兵",
+            "剑眉爽朗",
+            "女工兵",
+            "假小子",
+            "英气女",
+            "女技师"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "英气女工兵",
+            "ageGroup": "青年",
+            "faceShape": "剑眉爽朗",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "pixie_short",
+                "bob",
+                "ponytail"
+              ],
+              "outfit": [
+                "fem_field_goggles",
+                "fitted_jacket",
+                "knit_sweater"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "英气女工兵"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/fem_tough_tomboy_angry.webp",
+            "喜悦": "./bases/fem_tough_tomboy_happy.webp",
+            "警惕": "./bases/fem_tough_tomboy_wary.webp"
+          }
+        },
+        {
+          "id": "fem_cool",
+          "label": "清冷研究员 · 丹凤冷眸",
+          "src": "./bases/fem_cool.webp",
+          "keywords": [
+            "清冷研究员",
+            "丹凤冷眸",
+            "研究员",
+            "清冷",
+            "科学家"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "清冷研究员",
+            "ageGroup": "青年",
+            "faceShape": "丹凤冷眸",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "long_straight",
+                "ponytail",
+                "twin_braid"
+              ],
+              "outfit": [
+                "medic",
+                "knit_sweater",
+                "scout"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "清冷研究员"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/fem_cool_angry.webp",
+            "喜悦": "./bases/fem_cool_happy.webp",
+            "警惕": "./bases/fem_cool_wary.webp"
+          }
+        },
+        {
+          "id": "fem_gentle",
+          "label": "温柔圆眼女 · 暖棕杏眸",
+          "src": "./bases/fem_gentle.webp",
+          "keywords": [
+            "温柔圆眼女",
+            "暖棕杏眸",
+            "温柔",
+            "圆眼"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "温柔圆眼女",
+            "ageGroup": "青年",
+            "faceShape": "暖棕杏眸",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "bob",
+                "twin_braid",
+                "long_straight"
+              ],
+              "outfit": [
+                "knit_sweater",
+                "scout",
+                "work_overalls"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "温柔圆眼女"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/fem_gentle_angry.webp",
+            "喜悦": "./bases/fem_gentle_happy.webp",
+            "警惕": "./bases/fem_gentle_wary.webp"
+          }
+        },
+        {
+          "id": "fem_mature",
+          "label": "冷艳御姐 · 锐利灰蓝眸",
+          "src": "./bases/fem_mature.webp",
+          "keywords": [
+            "冷艳御姐",
+            "锐利灰蓝眸",
+            "御姐",
+            "成熟女",
+            "女队长"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "冷艳御姐",
+            "ageGroup": "壮年",
+            "faceShape": "锐利灰蓝眸",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "long_wavy",
+                "long_straight",
+                "hair_bun"
+              ],
+              "outfit": [
+                "fem_trench_scarf",
+                "work_overalls",
+                "hoodie_worn"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "壮年",
+            "瓜子脸",
+            "冷艳御姐"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/fem_mature_angry.webp",
+            "喜悦": "./bases/fem_mature_happy.webp",
+            "警惕": "./bases/fem_mature_wary.webp"
+          }
+        },
+        {
+          "id": "fem_youth",
+          "label": "灵动少女 · 琥珀清澈眼",
+          "src": "./bases/fem_youth.webp",
+          "keywords": [
+            "灵动少女",
+            "琥珀清澈眼"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "灵动少女",
+            "ageGroup": "少女",
+            "faceShape": "琥珀清澈眼",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "ponytail",
+                "hair_bun",
+                "wolf_cut"
+              ],
+              "outfit": [
+                "fitted_jacket",
+                "hoodie_worn",
+                "survivor_rags"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "少女",
+            "瓜子脸",
+            "灵动少女"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/fem_youth_angry.webp",
+            "喜悦": "./bases/fem_youth_happy.webp",
+            "警惕": "./bases/fem_youth_wary.webp"
+          }
+        },
+        {
+          "id": "fem_weathered",
+          "label": "干练资深女队长 · 沉稳细纹",
+          "src": "./bases/fem_weathered.webp",
+          "keywords": [
+            "干练资深女队长",
+            "沉稳细纹"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "干练资深女队长",
+            "ageGroup": "中老年",
+            "faceShape": "沉稳细纹",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "hair_bun",
+                "wolf_cut",
+                "twintails"
+              ],
+              "outfit": [
+                "fem_officer_coat",
+                "survivor_rags",
+                "mechanic_jumpsuit"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "中老年",
+            "瓜子脸",
+            "干练资深女队长",
+            "older"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/fem_weathered_angry.webp",
+            "喜悦": "./bases/fem_weathered_happy.webp",
+            "警惕": "./bases/fem_weathered_wary.webp"
+          }
+        },
+        {
+          "id": "fem_stoic_soldier",
+          "label": "冷面女兵 · 锐利墨绿眸",
+          "src": "./bases/fem_stoic_soldier.webp",
+          "keywords": [
+            "冷面女兵",
+            "锐利墨绿眸"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "冷面女兵",
+            "ageGroup": "青年",
+            "faceShape": "锐利墨绿眸",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "ponytail",
+                "twintails",
+                "hime_cut"
+              ],
+              "outfit": [
+                "fitted_jacket",
+                "mechanic_jumpsuit",
+                "nurse_field"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "冷面女兵"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/fem_stoic_soldier_angry.webp",
+            "喜悦": "./bases/fem_stoic_soldier_happy.webp",
+            "警惕": "./bases/fem_stoic_soldier_wary.webp"
+          }
+        },
+        {
+          "id": "fem_freckles",
+          "label": "雀斑拾荒妹 · 琥珀眸",
+          "src": "./bases/fem_freckles.webp",
+          "keywords": [
+            "雀斑拾荒妹",
+            "琥珀眸"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "雀斑拾荒妹",
+            "ageGroup": "青年",
+            "faceShape": "琥珀眸",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "ponytail",
+                "hime_cut",
+                "side_braid"
+              ],
+              "outfit": [
+                "fitted_jacket",
+                "nurse_field",
+                "fem_trench_scarf"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "雀斑拾荒妹"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/fem_freckles_angry.webp",
+            "喜悦": "./bases/fem_freckles_happy.webp",
+            "警惕": "./bases/fem_freckles_wary.webp"
+          }
+        },
+        {
+          "id": "fem_melancholy",
+          "label": "忧郁泪痣女 · 浅灰垂眼",
+          "src": "./bases/fem_melancholy.webp",
+          "keywords": [
+            "忧郁泪痣女",
+            "浅灰垂眼"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "忧郁泪痣女",
+            "ageGroup": "青年",
+            "faceShape": "浅灰垂眼",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "ponytail",
+                "side_braid",
+                "pixie_short"
+              ],
+              "outfit": [
+                "fitted_jacket",
+                "fem_trench_scarf",
+                "fem_winter_parka"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "忧郁泪痣女"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/fem_melancholy_angry.webp",
+            "喜悦": "./bases/fem_melancholy_happy.webp",
+            "警惕": "./bases/fem_melancholy_wary.webp"
+          }
+        },
+        {
+          "id": "fem_smirk_rogue",
+          "label": "黑市女掮客 · 金褐猫眼",
+          "src": "./bases/fem_smirk_rogue.webp",
+          "keywords": [
+            "黑市女掮客",
+            "金褐猫眼"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "黑市女掮客",
+            "ageGroup": "青年",
+            "faceShape": "金褐猫眼",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "ponytail",
+                "pixie_short",
+                "fem_low_ponytail"
+              ],
+              "outfit": [
+                "fitted_jacket",
+                "fem_winter_parka",
+                "fem_raider_leather"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "黑市女掮客"
+          ]
+        },
+        {
+          "id": "fem_tired_medic",
+          "label": "战地女医 · 疲惫温柔",
+          "src": "./bases/fem_tired_medic.webp",
+          "keywords": [
+            "战地女医",
+            "疲惫温柔"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "战地女医",
+            "ageGroup": "青年",
+            "faceShape": "疲惫温柔",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "fem_low_ponytail",
+                "fem_half_up"
+              ],
+              "outfit": [
+                "medic",
+                "fem_raider_leather",
+                "fem_officer_coat"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "战地女医"
+          ]
+        },
+        {
+          "id": "fem_fierce_bandit",
+          "label": "掠夺者女头目 · 眉骨浅疤",
+          "src": "./bases/fem_fierce_bandit.webp",
+          "keywords": [
+            "掠夺者女头目",
+            "眉骨浅疤"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "掠夺者女头目",
+            "ageGroup": "青年",
+            "faceShape": "眉骨浅疤",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "ponytail",
+                "fem_half_up",
+                "fem_short_bob_clip"
+              ],
+              "outfit": [
+                "fitted_jacket",
+                "fem_officer_coat",
+                "fem_exo_armor"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "掠夺者女头目"
+          ]
+        },
+        {
+          "id": "fem_sleepy_tech",
+          "label": "慵懒机修员 · 半眯困倦蓝灰眸",
+          "src": "./bases/fem_sleepy_tech.webp",
+          "keywords": [
+            "慵懒机修员",
+            "半眯困倦蓝灰眸"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "慵懒机修员",
+            "ageGroup": "青年",
+            "faceShape": "半眯困倦蓝灰眸",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "ponytail",
+                "fem_short_bob_clip",
+                "fem_double_bun"
+              ],
+              "outfit": [
+                "fitted_jacket",
+                "fem_exo_armor",
+                "fem_wanderer_cloak"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "慵懒机修员"
+          ]
+        },
+        {
+          "id": "fem_sharp_sniper",
+          "label": "冷血女狙击手 · 冰蓝锐眼",
+          "src": "./bases/fem_sharp_sniper.webp",
+          "keywords": [
+            "冷血女狙击手",
+            "冰蓝锐眼"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "冷血女狙击手",
+            "ageGroup": "青年",
+            "faceShape": "冰蓝锐眼",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "ponytail",
+                "fem_double_bun",
+                "fem_curly_shoulder"
+              ],
+              "outfit": [
+                "fitted_jacket",
+                "fem_wanderer_cloak",
+                "fem_field_goggles"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "冷血女狙击手"
+          ]
+        },
+        {
+          "id": "fem_warm_nurse",
+          "label": "避难所护理员 · 榛褐弯眸",
+          "src": "./bases/fem_warm_nurse.webp",
+          "keywords": [
+            "避难所护理员",
+            "榛褐弯眸"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "避难所护理员",
+            "ageGroup": "青年",
+            "faceShape": "榛褐弯眸",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "bob",
+                "fem_curly_shoulder",
+                "fem_tactical_bandana"
+              ],
+              "outfit": [
+                "nurse_field",
+                "fem_field_goggles",
+                "fem_clinic_apron"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "避难所护理员"
+          ]
+        },
+        {
+          "id": "fem_noble_remnant",
+          "label": "旧世界遗孤 · 深紫灰挑眼",
+          "src": "./bases/fem_noble_remnant.webp",
+          "keywords": [
+            "旧世界遗孤",
+            "深紫灰挑眼"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "旧世界遗孤",
+            "ageGroup": "青年",
+            "faceShape": "深紫灰挑眼",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "ponytail",
+                "fem_tactical_bandana",
+                "long_wavy"
+              ],
+              "outfit": [
+                "fitted_jacket",
+                "fem_clinic_apron",
+                "medic"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "旧世界遗孤"
+          ]
+        },
+        {
+          "id": "fem_bandaid_scout",
+          "label": "女斥候 · 鼻梁创可贴翠绿眸",
+          "src": "./bases/fem_bandaid_scout.webp",
+          "keywords": [
+            "女斥候",
+            "鼻梁创可贴翠绿眸"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "女斥候",
+            "ageGroup": "青年",
+            "faceShape": "鼻梁创可贴翠绿眸",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "ponytail",
+                "long_wavy",
+                "messy"
+              ],
+              "outfit": [
+                "fitted_jacket",
+                "medic",
+                "tactical_vest"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "女斥候"
+          ]
+        },
+        {
+          "id": "fem_heterochromia",
+          "label": "异瞳学者 · 冷灰与浅琥珀眸",
+          "src": "./bases/fem_heterochromia.webp",
+          "keywords": [
+            "异瞳学者",
+            "冷灰与浅琥珀眸"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "异瞳学者",
+            "ageGroup": "青年",
+            "faceShape": "冷灰与浅琥珀眸",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "ponytail",
+                "messy",
+                "bob"
+              ],
+              "outfit": [
+                "fitted_jacket",
+                "tactical_vest"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "异瞳学者"
+          ]
+        },
+        {
+          "id": "fem_sharp_broker",
+          "label": "商队掌柜 · 深棕丹凤眼与唇痣",
+          "src": "./bases/fem_sharp_broker.webp",
+          "keywords": [
+            "商队掌柜",
+            "深棕丹凤眼与唇痣"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "商队掌柜",
+            "ageGroup": "青年",
+            "faceShape": "深棕丹凤眼与唇痣",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "ponytail",
+                "bob"
+              ],
+              "outfit": [
+                "fitted_jacket",
+                "knit_sweater"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "商队掌柜"
+          ]
+        },
+        {
+          "id": "fem_innocent_survivor",
+          "label": "单纯幸存者 · 浅灰蓝眸",
+          "src": "./bases/fem_innocent_survivor.webp",
+          "keywords": [
+            "单纯幸存者",
+            "浅灰蓝眸"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "单纯幸存者",
+            "ageGroup": "青年",
+            "faceShape": "浅灰蓝眸",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "ponytail",
+                "twin_braid"
+              ],
+              "outfit": [
+                "fitted_jacket",
+                "knit_sweater",
+                "scout"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "单纯幸存者"
+          ]
+        },
+        {
+          "id": "fem_sunburned_nomad",
+          "label": "游牧女猎手 · 焦糖金眸",
+          "src": "./bases/fem_sunburned_nomad.webp",
+          "keywords": [
+            "游牧女猎手",
+            "焦糖金眸"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "游牧女猎手",
+            "ageGroup": "青年",
+            "faceShape": "焦糖金眸",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "ponytail",
+                "twin_braid",
+                "long_straight"
+              ],
+              "outfit": [
+                "fitted_jacket",
+                "scout",
+                "work_overalls"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "游牧女猎手"
+          ]
+        },
+        {
+          "id": "fem_cold_beauty_mole",
+          "label": "清冷情报员 · 烟灰蓝细眼与泪痣",
+          "src": "./bases/fem_cold_beauty_mole.webp",
+          "keywords": [
+            "清冷情报员",
+            "烟灰蓝细眼与泪痣"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "shortLabel": "清冷情报员",
+            "ageGroup": "青年",
+            "faceShape": "烟灰蓝细眼与泪痣",
+            "anchors": {
+              "eyeY": 306,
+              "shoulderY": 535,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "ponytail",
+                "long_straight",
+                "hair_bun"
+              ],
+              "outfit": [
+                "fitted_jacket",
+                "work_overalls",
+                "hoodie_worn"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "青年",
+            "瓜子脸",
+            "清冷情报员"
+          ]
+        },
+        {
+          "id": "fem_petite_flat",
+          "label": "娇小少女",
+          "src": "./bases/fem_petite_flat.webp",
+          "keywords": [
+            "娇小少女",
+            "小女孩",
+            "小姑娘",
+            "儿童",
+            "娇小",
+            "女童"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_petite",
+            "shortLabel": "娇小少女",
+            "ageGroup": "少女",
+            "faceShape": "鹅蛋脸",
+            "anchors": {
+              "eyeY": 313,
+              "shoulderY": 510,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "fp_twin_braid",
+                "fp_bob"
+              ],
+              "outfit": [
+                "fp_hoodie",
+                "fp_overalls"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "少女",
+            "鹅蛋脸",
+            "娇小少女",
+            "child"
+          ],
+          "excludes": [
+            "tag:exposure"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/fem_petite_flat_angry.webp",
+            "喜悦": "./bases/fem_petite_flat_happy.webp",
+            "警惕": "./bases/fem_petite_flat_wary.webp"
+          }
+        },
+        {
+          "id": "fp_freckles",
+          "label": "雀斑少女",
+          "src": "./bases/fp_freckles.webp",
+          "keywords": [
+            "雀斑少女"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_petite",
+            "shortLabel": "雀斑少女",
+            "ageGroup": "少女",
+            "faceShape": "鹅蛋脸",
+            "anchors": {
+              "eyeY": 313,
+              "shoulderY": 510,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "fp_twin_braid",
+                "fp_bob",
+                "fp_twintails"
+              ],
+              "outfit": [
+                "fp_hoodie",
+                "fp_overalls",
+                "fp_scout_poncho"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "少女",
+            "鹅蛋脸",
+            "雀斑少女",
+            "child"
+          ],
+          "excludes": [
+            "tag:exposure"
+          ]
+        },
+        {
+          "id": "fp_shy",
+          "label": "害羞少女",
+          "src": "./bases/fp_shy.webp",
+          "keywords": [
+            "害羞少女"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_petite",
+            "shortLabel": "害羞少女",
+            "ageGroup": "少女",
+            "faceShape": "鹅蛋脸",
+            "anchors": {
+              "eyeY": 313,
+              "shoulderY": 510,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "fp_twin_braid",
+                "fp_twintails",
+                "fp_ponytail"
+              ],
+              "outfit": [
+                "fp_hoodie",
+                "fp_scout_poncho",
+                "fp_sweater"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "少女",
+            "鹅蛋脸",
+            "害羞少女",
+            "child"
+          ],
+          "excludes": [
+            "tag:exposure"
+          ]
+        },
+        {
+          "id": "fp_stubborn",
+          "label": "倔强少女",
+          "src": "./bases/fp_stubborn.webp",
+          "keywords": [
+            "倔强少女"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_petite",
+            "shortLabel": "倔强少女",
+            "ageGroup": "少女",
+            "faceShape": "鹅蛋脸",
+            "anchors": {
+              "eyeY": 313,
+              "shoulderY": 510,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "fp_twin_braid",
+                "fp_ponytail",
+                "fp_messy_short"
+              ],
+              "outfit": [
+                "fp_hoodie",
+                "fp_sweater",
+                "fp_rags"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "少女",
+            "鹅蛋脸",
+            "倔强少女",
+            "child"
+          ],
+          "excludes": [
+            "tag:exposure"
+          ]
+        },
+        {
+          "id": "fp_sleepy",
+          "label": "困倦少女",
+          "src": "./bases/fp_sleepy.webp",
+          "keywords": [
+            "困倦少女"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_petite",
+            "shortLabel": "困倦少女",
+            "ageGroup": "少女",
+            "faceShape": "鹅蛋脸",
+            "anchors": {
+              "eyeY": 313,
+              "shoulderY": 510,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "fp_twin_braid",
+                "fp_messy_short",
+                "fp_bun"
+              ],
+              "outfit": [
+                "fp_hoodie",
+                "fp_rags",
+                "fp_parka"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "少女",
+            "鹅蛋脸",
+            "困倦少女",
+            "child"
+          ],
+          "excludes": [
+            "tag:exposure"
+          ]
+        },
+        {
+          "id": "fp_bandaid",
+          "label": "创可贴少女",
+          "src": "./bases/fp_bandaid.webp",
+          "keywords": [
+            "创可贴少女"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_petite",
+            "shortLabel": "创可贴少女",
+            "ageGroup": "少女",
+            "faceShape": "鹅蛋脸",
+            "anchors": {
+              "eyeY": 313,
+              "shoulderY": 510,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "fp_twin_braid",
+                "fp_bun"
+              ],
+              "outfit": [
+                "fp_hoodie",
+                "fp_parka"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "少女",
+            "鹅蛋脸",
+            "创可贴少女",
+            "child"
+          ],
+          "excludes": [
+            "tag:exposure"
+          ]
+        },
+        {
+          "id": "fem_older",
+          "label": "干练中年女",
+          "src": "./bases/fem_older.webp",
+          "keywords": [
+            "干练中年女",
+            "中年女",
+            "阿姨",
+            "年长女",
+            "四十",
+            "大姐"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_older",
+            "shortLabel": "干练中年女",
+            "ageGroup": "中年",
+            "faceShape": "端正脸",
+            "anchors": {
+              "eyeY": 301,
+              "shoulderY": 545,
+              "neckY": 448
+            },
+            "recommended": {
+              "hair": [
+                "fo_bun",
+                "fo_short_wave"
+              ],
+              "outfit": [
+                "fo_trench",
+                "fo_medic",
+                "fo_parka"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "中年",
+            "端正脸",
+            "干练中年女",
+            "older"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/fem_older_angry.webp",
+            "警惕": "./bases/fem_older_wary.webp"
+          }
+        },
+        {
+          "id": "fem_elder",
+          "label": "慈祥长者",
+          "src": "./bases/fem_elder.webp",
+          "keywords": [
+            "慈祥长者",
+            "老奶奶",
+            "老太太",
+            "老妪",
+            "婆婆",
+            "老年女"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_older",
+            "shortLabel": "慈祥长者",
+            "ageGroup": "老年",
+            "faceShape": "端正脸",
+            "anchors": {
+              "eyeY": 301,
+              "shoulderY": 545,
+              "neckY": 448
+            },
+            "recommended": {
+              "hair": [
+                "fo_braid_bun",
+                "fo_short_wave",
+                "fo_low_pony"
+              ],
+              "outfit": [
+                "fo_sweater",
+                "fo_parka"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "老年",
+            "端正脸",
+            "慈祥长者",
+            "elder"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/fem_elder_angry.webp",
+            "喜悦": "./bases/fem_elder_happy.webp"
+          }
+        },
+        {
+          "id": "fo_warden",
+          "label": "女管理员",
+          "src": "./bases/fo_warden.webp",
+          "keywords": [
+            "女管理员"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_older",
+            "shortLabel": "女管理员",
+            "ageGroup": "中年",
+            "faceShape": "端正脸",
+            "anchors": {
+              "eyeY": 301,
+              "shoulderY": 545,
+              "neckY": 448
+            },
+            "recommended": {
+              "hair": [
+                "fo_bun",
+                "fo_low_pony",
+                "fo_ear_bob"
+              ],
+              "outfit": [
+                "fo_trench",
+                "fo_sweater"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "中年",
+            "端正脸",
+            "女管理员",
+            "older"
+          ]
+        },
+        {
+          "id": "fo_doc",
+          "label": "资深女医师",
+          "src": "./bases/fo_doc.webp",
+          "keywords": [
+            "资深女医师"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_older",
+            "shortLabel": "资深女医师",
+            "ageGroup": "中年",
+            "faceShape": "端正脸",
+            "anchors": {
+              "eyeY": 301,
+              "shoulderY": 545,
+              "neckY": 448
+            },
+            "recommended": {
+              "hair": [
+                "fo_short_wave",
+                "fo_ear_bob",
+                "fo_side_part"
+              ],
+              "outfit": [
+                "fo_medic",
+                "fo_trench",
+                "fo_workwear"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "中年",
+            "端正脸",
+            "资深女医师",
+            "older"
+          ]
+        },
+        {
+          "id": "fo_matron",
+          "label": "营地女管家",
+          "src": "./bases/fo_matron.webp",
+          "keywords": [
+            "营地女管家"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_older",
+            "shortLabel": "营地女管家",
+            "ageGroup": "中年",
+            "faceShape": "端正脸",
+            "anchors": {
+              "eyeY": 301,
+              "shoulderY": 545,
+              "neckY": 448
+            },
+            "recommended": {
+              "hair": [
+                "fo_bun",
+                "fo_side_part",
+                "fo_braid_bun"
+              ],
+              "outfit": [
+                "fo_trench",
+                "fo_workwear",
+                "fo_nurse"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "中年",
+            "端正脸",
+            "营地女管家",
+            "older"
+          ]
+        },
+        {
+          "id": "fo_vet",
+          "label": "退役女兵",
+          "src": "./bases/fo_vet.webp",
+          "keywords": [
+            "退役女兵"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_older",
+            "shortLabel": "退役女兵",
+            "ageGroup": "中年",
+            "faceShape": "端正脸",
+            "anchors": {
+              "eyeY": 301,
+              "shoulderY": 545,
+              "neckY": 448
+            },
+            "recommended": {
+              "hair": [
+                "fo_bun",
+                "fo_braid_bun"
+              ],
+              "outfit": [
+                "fo_trench",
+                "fo_nurse",
+                "fo_medic"
+              ]
+            }
+          },
+          "tags": [
+            "fem",
+            "中年",
+            "端正脸",
+            "退役女兵",
+            "older"
+          ]
+        },
+        {
+          "id": "masc_young",
+          "label": "青年男性 · 俊朗棱角脸",
+          "src": "./bases/masc_young.webp",
+          "keywords": [
+            "青年男性",
+            "俊朗棱角脸",
+            "男青年",
+            "青年男",
+            "小伙",
+            "精干",
+            "工兵"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "青年男性",
+            "ageGroup": "青年",
+            "faceShape": "俊朗棱角脸",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "short",
+                "masc_slick"
+              ],
+              "outfit": [
+                "engineer",
+                "parka"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "青年",
+            "棱角脸",
+            "青年男性"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/masc_young_angry.webp",
+            "喜悦": "./bases/masc_young_happy.webp",
+            "警惕": "./bases/masc_young_wary.webp"
+          }
+        },
+        {
+          "id": "masc_scholar",
+          "label": "斯文男学者 · 书卷脸",
+          "src": "./bases/masc_scholar.webp",
+          "keywords": [
+            "斯文男学者",
+            "书卷脸",
+            "男医生",
+            "斯文男",
+            "书生",
+            "学者"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "斯文男学者",
+            "ageGroup": "青年",
+            "faceShape": "书卷脸",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "masc_curtain",
+                "masc_slick",
+                "masc_spiky"
+              ],
+              "outfit": [
+                "masc_medic_coat",
+                "parka",
+                "hazmat"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "青年",
+            "棱角脸",
+            "斯文男学者"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/masc_scholar_angry.webp",
+            "喜悦": "./bases/masc_scholar_happy.webp",
+            "警惕": "./bases/masc_scholar_wary.webp"
+          }
+        },
+        {
+          "id": "masc_veteran",
+          "label": "退伍硬汉 · 坚毅短胡茬",
+          "src": "./bases/masc_veteran.webp",
+          "keywords": [
+            "退伍硬汉",
+            "坚毅短胡茬",
+            "退伍老兵",
+            "退伍军人"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "退伍硬汉",
+            "ageGroup": "壮年",
+            "faceShape": "坚毅短胡茬",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "masc_buzz_fade",
+                "masc_spiky",
+                "older_short"
+              ],
+              "outfit": [
+                "guard_uniform",
+                "hazmat",
+                "raider_armor"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "壮年",
+            "棱角脸",
+            "退伍硬汉"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/masc_veteran_angry.webp",
+            "喜悦": "./bases/masc_veteran_happy.webp",
+            "警惕": "./bases/masc_veteran_wary.webp"
+          }
+        },
+        {
+          "id": "masc_std_raider",
+          "label": "刀疤废土老兵 · 凶悍斜疤",
+          "src": "./bases/masc_std_raider.webp",
+          "keywords": [
+            "刀疤废土老兵",
+            "凶悍斜疤"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "刀疤废土老兵",
+            "ageGroup": "壮年",
+            "faceShape": "凶悍斜疤",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "masc_spiky",
+                "older_short",
+                "masc_long_tied"
+              ],
+              "outfit": [
+                "raider_armor",
+                "trench_coat"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "壮年",
+            "棱角脸",
+            "刀疤废土老兵"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/masc_std_raider_angry.webp",
+            "喜悦": "./bases/masc_std_raider_happy.webp",
+            "警惕": "./bases/masc_std_raider_wary.webp"
+          }
+        },
+        {
+          "id": "masc_std_older",
+          "label": "沧桑中年大叔 · 稳重短须",
+          "src": "./bases/masc_std_older.webp",
+          "keywords": [
+            "沧桑中年大叔",
+            "稳重短须"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "沧桑中年大叔",
+            "ageGroup": "中老年",
+            "faceShape": "稳重短须",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "older_short",
+                "masc_long_tied",
+                "masc_curtain"
+              ],
+              "outfit": [
+                "trench_coat",
+                "guard_uniform"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "中老年",
+            "棱角脸",
+            "沧桑中年大叔",
+            "older"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/masc_std_older_angry.webp",
+            "喜悦": "./bases/masc_std_older_happy.webp",
+            "警惕": "./bases/masc_std_older_wary.webp"
+          }
+        },
+        {
+          "id": "masc_std_youth",
+          "label": "清爽少年 · 澄澈灰眸",
+          "src": "./bases/masc_std_youth.webp",
+          "keywords": [
+            "清爽少年",
+            "澄澈灰眸"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "清爽少年",
+            "ageGroup": "少年",
+            "faceShape": "澄澈灰眸",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "short",
+                "masc_curtain",
+                "masc_wolf"
+              ],
+              "outfit": [
+                "engineer",
+                "guard_uniform",
+                "military_officer"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "少年",
+            "棱角脸",
+            "清爽少年"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/masc_std_youth_angry.webp",
+            "喜悦": "./bases/masc_std_youth_happy.webp",
+            "警惕": "./bases/masc_std_youth_wary.webp"
+          }
+        },
+        {
+          "id": "masc_cold",
+          "label": "冷峻狙击手 · 锐利寒眸",
+          "src": "./bases/masc_cold.webp",
+          "keywords": [
+            "冷峻狙击手",
+            "锐利寒眸",
+            "狙击手",
+            "冷峻"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "冷峻狙击手",
+            "ageGroup": "青年",
+            "faceShape": "锐利寒眸",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "masc_side_part",
+                "masc_wolf",
+                "masc_messy_fringe"
+              ],
+              "outfit": [
+                "masc_sniper_ghillie",
+                "military_officer",
+                "priest_robe"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "青年",
+            "棱角脸",
+            "冷峻狙击手"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/masc_cold_angry.webp",
+            "喜悦": "./bases/masc_cold_happy.webp",
+            "警惕": "./bases/masc_cold_wary.webp"
+          }
+        },
+        {
+          "id": "masc_std_elder",
+          "label": "避难所银须长老 · 威严沧桑",
+          "src": "./bases/masc_std_elder.webp",
+          "keywords": [
+            "避难所银须长老",
+            "威严沧桑"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "避难所银须长老",
+            "ageGroup": "老年",
+            "faceShape": "威严沧桑",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "older_short",
+                "masc_messy_fringe",
+                "masc_side_part"
+              ],
+              "outfit": [
+                "priest_robe",
+                "formal_tattered"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "老年",
+            "棱角脸",
+            "避难所银须长老",
+            "elder"
+          ],
+          "moodVariants": {
+            "愤怒": "./bases/masc_std_elder_angry.webp",
+            "喜悦": "./bases/masc_std_elder_happy.webp",
+            "警惕": "./bases/masc_std_elder_wary.webp"
+          }
+        },
+        {
+          "id": "masc_cynical_broker",
+          "label": "黑市掮客 · 狐狸细眼",
+          "src": "./bases/masc_cynical_broker.webp",
+          "keywords": [
+            "黑市掮客",
+            "狐狸细眼"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "黑市掮客",
+            "ageGroup": "青年",
+            "faceShape": "狐狸细眼",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "short",
+                "masc_side_part",
+                "masc_buzz_fade"
+              ],
+              "outfit": [
+                "engineer",
+                "formal_tattered",
+                "heavy_exo_vest"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "青年",
+            "棱角脸",
+            "黑市掮客"
+          ]
+        },
+        {
+          "id": "masc_tired_doctor",
+          "label": "值班军医 · 温和浅棕眸",
+          "src": "./bases/masc_tired_doctor.webp",
+          "keywords": [
+            "值班军医",
+            "温和浅棕眸"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "值班军医",
+            "ageGroup": "青年",
+            "faceShape": "温和浅棕眸",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "masc_slick",
+                "masc_buzz_fade",
+                "masc_comma"
+              ],
+              "outfit": [
+                "masc_medic_coat",
+                "heavy_exo_vest"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "青年",
+            "棱角脸",
+            "值班军医"
+          ]
+        },
+        {
+          "id": "masc_stoic_guard",
+          "label": "沉默守卫 · 浓眉深灰眸",
+          "src": "./bases/masc_stoic_guard.webp",
+          "keywords": [
+            "沉默守卫",
+            "浓眉深灰眸"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "沉默守卫",
+            "ageGroup": "青年",
+            "faceShape": "浓眉深灰眸",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "short",
+                "masc_comma",
+                "masc_long_loose"
+              ],
+              "outfit": [
+                "engineer",
+                "masc_medic_coat",
+                "masc_scout_poncho"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "青年",
+            "棱角脸",
+            "沉默守卫"
+          ]
+        },
+        {
+          "id": "masc_wild_scavenger",
+          "label": "荒原拾荒客 · 雀斑琥珀眸",
+          "src": "./bases/masc_wild_scavenger.webp",
+          "keywords": [
+            "荒原拾荒客",
+            "雀斑琥珀眸"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "荒原拾荒客",
+            "ageGroup": "青年",
+            "faceShape": "雀斑琥珀眸",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "short",
+                "masc_long_loose",
+                "masc_top_knot"
+              ],
+              "outfit": [
+                "engineer",
+                "masc_scout_poncho",
+                "masc_biker_leather"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "青年",
+            "棱角脸",
+            "荒原拾荒客"
+          ]
+        },
+        {
+          "id": "masc_blind_scar",
+          "label": "独眼猎手 · 左眼淡白旧疤",
+          "src": "./bases/masc_blind_scar.webp",
+          "keywords": [
+            "独眼猎手",
+            "左眼淡白旧疤"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "独眼猎手",
+            "ageGroup": "青年",
+            "faceShape": "左眼淡白旧疤",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "short",
+                "masc_top_knot",
+                "masc_swept_eye"
+              ],
+              "outfit": [
+                "engineer",
+                "masc_biker_leather",
+                "masc_knit_scarf"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "青年",
+            "棱角脸",
+            "独眼猎手"
+          ]
+        },
+        {
+          "id": "masc_gentle_brother",
+          "label": "可靠大哥 · 温柔暖棕眸",
+          "src": "./bases/masc_gentle_brother.webp",
+          "keywords": [
+            "可靠大哥",
+            "温柔暖棕眸"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "可靠大哥",
+            "ageGroup": "青年",
+            "faceShape": "温柔暖棕眸",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "short",
+                "masc_swept_eye",
+                "masc_textured_crop"
+              ],
+              "outfit": [
+                "engineer",
+                "masc_knit_scarf",
+                "masc_hoodie_vest"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "青年",
+            "棱角脸",
+            "可靠大哥"
+          ]
+        },
+        {
+          "id": "masc_sleepy_hacker",
+          "label": "电台技师 · 困倦灰蓝眼",
+          "src": "./bases/masc_sleepy_hacker.webp",
+          "keywords": [
+            "电台技师",
+            "困倦灰蓝眼"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "电台技师",
+            "ageGroup": "青年",
+            "faceShape": "困倦灰蓝眼",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "short",
+                "masc_textured_crop",
+                "masc_headband_messy"
+              ],
+              "outfit": [
+                "engineer",
+                "masc_hoodie_vest",
+                "masc_sniper_ghillie"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "青年",
+            "棱角脸",
+            "电台技师"
+          ]
+        },
+        {
+          "id": "masc_sharp_assassin",
+          "label": "暗巷刺客 · 细长深绿眸",
+          "src": "./bases/masc_sharp_assassin.webp",
+          "keywords": [
+            "暗巷刺客",
+            "细长深绿眸"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "暗巷刺客",
+            "ageGroup": "青年",
+            "faceShape": "细长深绿眸",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "short",
+                "masc_headband_messy"
+              ],
+              "outfit": [
+                "engineer",
+                "masc_sniper_ghillie",
+                "masc_mechanic_goggles"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "青年",
+            "棱角脸",
+            "暗巷刺客"
+          ]
+        },
+        {
+          "id": "masc_bandaid_mechanic",
+          "label": "机修小伙 · 鼻梁创可贴亮棕眸",
+          "src": "./bases/masc_bandaid_mechanic.webp",
+          "keywords": [
+            "机修小伙",
+            "鼻梁创可贴亮棕眸"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "机修小伙",
+            "ageGroup": "青年",
+            "faceShape": "鼻梁创可贴亮棕眸",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "short",
+                "masc_slick"
+              ],
+              "outfit": [
+                "engineer",
+                "masc_mechanic_goggles",
+                "masc_warden_greatcoat"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "青年",
+            "棱角脸",
+            "机修小伙"
+          ]
+        },
+        {
+          "id": "masc_noble_officer",
+          "label": "世家青年军官 · 冰蓝灰眸",
+          "src": "./bases/masc_noble_officer.webp",
+          "keywords": [
+            "世家青年军官",
+            "冰蓝灰眸"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "世家青年军官",
+            "ageGroup": "青年",
+            "faceShape": "冰蓝灰眸",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "short",
+                "masc_slick",
+                "masc_spiky"
+              ],
+              "outfit": [
+                "engineer",
+                "masc_warden_greatcoat"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "青年",
+            "棱角脸",
+            "世家青年军官"
+          ]
+        },
+        {
+          "id": "masc_smirk_mercenary",
+          "label": "不羁雇佣兵 · 断眉浅疤琥珀眸",
+          "src": "./bases/masc_smirk_mercenary.webp",
+          "keywords": [
+            "不羁雇佣兵",
+            "断眉浅疤琥珀眸"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "不羁雇佣兵",
+            "ageGroup": "青年",
+            "faceShape": "断眉浅疤琥珀眸",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "short",
+                "masc_spiky",
+                "older_short"
+              ],
+              "outfit": [
+                "engineer",
+                "parka"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "青年",
+            "棱角脸",
+            "不羁雇佣兵"
+          ]
+        },
+        {
+          "id": "masc_quiet_monk",
+          "label": "苦行青年 · 温和浅灰垂眸",
+          "src": "./bases/masc_quiet_monk.webp",
+          "keywords": [
+            "苦行青年",
+            "温和浅灰垂眸"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "苦行青年",
+            "ageGroup": "青年",
+            "faceShape": "温和浅灰垂眸",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "short",
+                "older_short",
+                "masc_long_tied"
+              ],
+              "outfit": [
+                "engineer",
+                "parka",
+                "hazmat"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "青年",
+            "棱角脸",
+            "苦行青年"
+          ]
+        },
+        {
+          "id": "masc_intense_zealot",
+          "label": "废土狂信徒 · 暗红褐深眸",
+          "src": "./bases/masc_intense_zealot.webp",
+          "keywords": [
+            "废土狂信徒",
+            "暗红褐深眸"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "废土狂信徒",
+            "ageGroup": "青年",
+            "faceShape": "暗红褐深眸",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "short",
+                "masc_long_tied",
+                "masc_curtain"
+              ],
+              "outfit": [
+                "engineer",
+                "hazmat",
+                "raider_armor"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "青年",
+            "棱角脸",
+            "废土狂信徒"
+          ]
+        },
+        {
+          "id": "masc_mole_intel",
+          "label": "冷静情报员 · 深蓝灰眸与泪痣",
+          "src": "./bases/masc_mole_intel.webp",
+          "keywords": [
+            "冷静情报员",
+            "深蓝灰眸与泪痣"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "冷静情报员",
+            "ageGroup": "青年",
+            "faceShape": "深蓝灰眸与泪痣",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "short",
+                "masc_curtain",
+                "masc_wolf"
+              ],
+              "outfit": [
+                "engineer",
+                "raider_armor",
+                "trench_coat"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "青年",
+            "棱角脸",
+            "冷静情报员"
+          ]
+        },
+        {
+          "id": "masc_rugged_scout",
+          "label": "风霜斥候 · 胡茬橄榄绿眸",
+          "src": "./bases/masc_rugged_scout.webp",
+          "keywords": [
+            "风霜斥候",
+            "胡茬橄榄绿眸"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "风霜斥候",
+            "ageGroup": "青年",
+            "faceShape": "胡茬橄榄绿眸",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "short",
+                "masc_wolf",
+                "masc_messy_fringe"
+              ],
+              "outfit": [
+                "engineer",
+                "trench_coat",
+                "guard_uniform"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "青年",
+            "棱角脸",
+            "风霜斥候"
+          ]
+        },
+        {
+          "id": "masc_bright_rookie",
+          "label": "新兵青年 · 剑眉黑褐眸",
+          "src": "./bases/masc_bright_rookie.webp",
+          "keywords": [
+            "新兵青年",
+            "剑眉黑褐眸"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "shortLabel": "新兵青年",
+            "ageGroup": "青年",
+            "faceShape": "剑眉黑褐眸",
+            "anchors": {
+              "eyeY": 299,
+              "shoulderY": 554,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "short",
+                "masc_messy_fringe",
+                "masc_side_part"
+              ],
+              "outfit": [
+                "engineer",
+                "guard_uniform",
+                "military_officer"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "青年",
+            "棱角脸",
+            "新兵青年"
+          ]
+        },
+        {
+          "id": "youth_slim",
+          "label": "清瘦少年",
+          "src": "./bases/youth_slim.webp",
+          "keywords": [
+            "清瘦少年",
+            "阿七",
+            "少年",
+            "男孩",
+            "清瘦男",
+            "十几岁",
+            "学徒"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_youth",
+            "shortLabel": "清瘦少年",
+            "ageGroup": "少年",
+            "faceShape": "清秀少年脸",
+            "anchors": {
+              "eyeY": 321,
+              "shoulderY": 544,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "my_messy",
+                "my_short"
+              ],
+              "outfit": [
+                "my_hoodie",
+                "my_scout"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "少年",
+            "清秀少年脸",
+            "清瘦少年",
+            "child"
+          ],
+          "excludes": [
+            "tag:exposure"
+          ]
+        },
+        {
+          "id": "my_freckles",
+          "label": "雀斑拾荒少年",
+          "src": "./bases/my_freckles.webp",
+          "keywords": [
+            "雀斑拾荒少年"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_youth",
+            "shortLabel": "雀斑拾荒少年",
+            "ageGroup": "少年",
+            "faceShape": "清秀少年脸",
+            "anchors": {
+              "eyeY": 321,
+              "shoulderY": 544,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "my_messy",
+                "my_short",
+                "my_curtain"
+              ],
+              "outfit": [
+                "my_hoodie",
+                "my_scout",
+                "my_engineer"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "少年",
+            "清秀少年脸",
+            "雀斑拾荒少年",
+            "child"
+          ],
+          "excludes": [
+            "tag:exposure"
+          ]
+        },
+        {
+          "id": "my_stubborn",
+          "label": "倔强孤儿",
+          "src": "./bases/my_stubborn.webp",
+          "keywords": [
+            "倔强孤儿"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_youth",
+            "shortLabel": "倔强孤儿",
+            "ageGroup": "少年",
+            "faceShape": "清秀少年脸",
+            "anchors": {
+              "eyeY": 321,
+              "shoulderY": 544,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "my_messy",
+                "my_curtain",
+                "my_wolf"
+              ],
+              "outfit": [
+                "my_hoodie",
+                "my_engineer",
+                "my_overalls"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "少年",
+            "清秀少年脸",
+            "倔强孤儿",
+            "child"
+          ],
+          "excludes": [
+            "tag:exposure"
+          ]
+        },
+        {
+          "id": "my_bright",
+          "label": "爽朗学徒",
+          "src": "./bases/my_bright.webp",
+          "keywords": [
+            "爽朗学徒"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_youth",
+            "shortLabel": "爽朗学徒",
+            "ageGroup": "少年",
+            "faceShape": "清秀少年脸",
+            "anchors": {
+              "eyeY": 321,
+              "shoulderY": 544,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "my_short",
+                "my_wolf",
+                "my_headband"
+              ],
+              "outfit": [
+                "my_overalls",
+                "my_rags"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "少年",
+            "清秀少年脸",
+            "爽朗学徒",
+            "child"
+          ],
+          "excludes": [
+            "tag:exposure"
+          ]
+        },
+        {
+          "id": "my_sleepy",
+          "label": "困倦电台员",
+          "src": "./bases/my_sleepy.webp",
+          "keywords": [
+            "困倦电台员"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_youth",
+            "shortLabel": "困倦电台员",
+            "ageGroup": "少年",
+            "faceShape": "清秀少年脸",
+            "anchors": {
+              "eyeY": 321,
+              "shoulderY": 544,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "my_messy",
+                "my_headband",
+                "my_wavy_short"
+              ],
+              "outfit": [
+                "my_hoodie",
+                "my_rags",
+                "my_parka"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "少年",
+            "清秀少年脸",
+            "困倦电台员",
+            "child"
+          ],
+          "excludes": [
+            "tag:exposure"
+          ]
+        },
+        {
+          "id": "my_bandaid",
+          "label": "创可贴小斥候",
+          "src": "./bases/my_bandaid.webp",
+          "keywords": [
+            "创可贴小斥候"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_youth",
+            "shortLabel": "创可贴小斥候",
+            "ageGroup": "少年",
+            "faceShape": "清秀少年脸",
+            "anchors": {
+              "eyeY": 321,
+              "shoulderY": 544,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "my_messy",
+                "my_wavy_short"
+              ],
+              "outfit": [
+                "my_hoodie",
+                "my_parka"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "少年",
+            "清秀少年脸",
+            "创可贴小斥候",
+            "child"
+          ],
+          "excludes": [
+            "tag:exposure"
+          ]
+        },
+        {
+          "id": "masc_broad",
+          "label": "方颌胡茬硬汉",
+          "src": "./bases/masc_broad.webp",
+          "keywords": [
+            "方颌胡茬硬汉",
+            "壮汉",
+            "魁梧",
+            "结实",
+            "宽肩",
+            "肌肉",
+            "硬汉",
+            "方颌"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad",
+            "shortLabel": "方颌胡茬硬汉",
+            "ageGroup": "壮年",
+            "faceShape": "方颌宽脸",
+            "anchors": {
+              "eyeY": 303,
+              "shoulderY": 556,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "mb_buzz",
+                "mb_spiky"
+              ],
+              "outfit": [
+                "mb_guard_uniform",
+                "mb_heavy_exo",
+                "mb_raider_armor"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "壮年",
+            "方颌宽脸",
+            "方颌胡茬硬汉"
+          ]
+        },
+        {
+          "id": "masc_raider",
+          "label": "刀疤老兵",
+          "src": "./bases/masc_raider.webp",
+          "keywords": [
+            "刀疤老兵",
+            "铁锈帮",
+            "暴徒",
+            "匪徒",
+            "疤面",
+            "掠夺者",
+            "铁锈帮暴徒"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad",
+            "shortLabel": "刀疤老兵",
+            "ageGroup": "壮年",
+            "faceShape": "方颌宽脸",
+            "anchors": {
+              "eyeY": 303,
+              "shoulderY": 556,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "mb_spiky",
+                "mb_buzz",
+                "mb_slick"
+              ],
+              "outfit": [
+                "mb_raider_armor",
+                "mb_guard_uniform"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "壮年",
+            "方颌宽脸",
+            "刀疤老兵"
+          ]
+        },
+        {
+          "id": "mb_stoic_tank",
+          "label": "重装守卫",
+          "src": "./bases/mb_stoic_tank.webp",
+          "keywords": [
+            "重装守卫"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad",
+            "shortLabel": "重装守卫",
+            "ageGroup": "壮年",
+            "faceShape": "方颌宽脸",
+            "anchors": {
+              "eyeY": 303,
+              "shoulderY": 556,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "mb_short",
+                "mb_slick"
+              ],
+              "outfit": [
+                "mb_heavy_exo",
+                "mb_guard_uniform",
+                "mb_engineer_goggles"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "壮年",
+            "方颌宽脸",
+            "重装守卫"
+          ]
+        },
+        {
+          "id": "mb_one_eye",
+          "label": "独眼铁锈帮头目",
+          "src": "./bases/mb_one_eye.webp",
+          "keywords": [
+            "独眼铁锈帮头目"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad",
+            "shortLabel": "独眼铁锈帮头目",
+            "ageGroup": "壮年",
+            "faceShape": "方颌宽脸",
+            "anchors": {
+              "eyeY": 303,
+              "shoulderY": 556,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "mb_buzz",
+                "mb_short",
+                "mb_messy"
+              ],
+              "outfit": [
+                "mb_guard_uniform",
+                "mb_engineer_goggles",
+                "mb_parka"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "壮年",
+            "方颌宽脸",
+            "独眼铁锈帮头目"
+          ]
+        },
+        {
+          "id": "mb_blacksmith",
+          "label": "大胡子铁匠",
+          "src": "./bases/mb_blacksmith.webp",
+          "keywords": [
+            "大胡子铁匠"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad",
+            "shortLabel": "大胡子铁匠",
+            "ageGroup": "壮年",
+            "faceShape": "方颌宽脸",
+            "anchors": {
+              "eyeY": 303,
+              "shoulderY": 556,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "mb_messy",
+                "mb_wolf"
+              ],
+              "outfit": [
+                "mb_engineer_goggles",
+                "mb_parka",
+                "mb_officer"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "壮年",
+            "方颌宽脸",
+            "大胡子铁匠"
+          ]
+        },
+        {
+          "id": "mb_merc",
+          "label": "雇佣兵队长",
+          "src": "./bases/mb_merc.webp",
+          "keywords": [
+            "雇佣兵队长"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad",
+            "shortLabel": "雇佣兵队长",
+            "ageGroup": "壮年",
+            "faceShape": "方颌宽脸",
+            "anchors": {
+              "eyeY": 303,
+              "shoulderY": 556,
+              "neckY": 464
+            },
+            "recommended": {
+              "hair": [
+                "mb_buzz",
+                "mb_wolf",
+                "mb_spiky"
+              ],
+              "outfit": [
+                "mb_guard_uniform",
+                "mb_officer",
+                "mb_trench_scarf"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "壮年",
+            "方颌宽脸",
+            "雇佣兵队长"
+          ]
+        },
+        {
+          "id": "masc_older",
+          "label": "沧桑大叔",
+          "src": "./bases/masc_older.webp",
+          "keywords": [
+            "沧桑大叔",
+            "老陶",
+            "老周",
+            "大叔",
+            "老人",
+            "五十",
+            "敦实",
+            "老伯"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_older",
+            "shortLabel": "沧桑大叔",
+            "ageGroup": "中老年",
+            "faceShape": "沧桑方脸",
+            "anchors": {
+              "eyeY": 297,
+              "shoulderY": 545,
+              "neckY": 472
+            },
+            "recommended": {
+              "hair": [
+                "mo_older_short",
+                "mo_slick"
+              ],
+              "outfit": [
+                "mo_engineer",
+                "mo_parka",
+                "mo_trench"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "中老年",
+            "沧桑方脸",
+            "沧桑大叔",
+            "older"
+          ]
+        },
+        {
+          "id": "masc_elder_sage",
+          "label": "银须长老",
+          "src": "./bases/masc_elder_sage.webp",
+          "keywords": [
+            "银须长老",
+            "老爷爷",
+            "老爷子",
+            "老村长",
+            "长老",
+            "六十",
+            "七十",
+            "银须"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_older",
+            "shortLabel": "银须长老",
+            "ageGroup": "老年",
+            "faceShape": "沧桑方脸",
+            "anchors": {
+              "eyeY": 297,
+              "shoulderY": 545,
+              "neckY": 472
+            },
+            "recommended": {
+              "hair": [
+                "mo_tied_long",
+                "mo_slick",
+                "mo_buzz"
+              ],
+              "outfit": [
+                "mo_priest",
+                "mo_trench",
+                "mo_engineer"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "老年",
+            "沧桑方脸",
+            "银须长老",
+            "elder"
+          ]
+        },
+        {
+          "id": "mo_craftsman",
+          "label": "老工匠",
+          "src": "./bases/mo_craftsman.webp",
+          "keywords": [
+            "老工匠"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_older",
+            "shortLabel": "老工匠",
+            "ageGroup": "中老年",
+            "faceShape": "沧桑方脸",
+            "anchors": {
+              "eyeY": 297,
+              "shoulderY": 545,
+              "neckY": 472
+            },
+            "recommended": {
+              "hair": [
+                "mo_older_short",
+                "mo_buzz",
+                "mo_messy"
+              ],
+              "outfit": [
+                "mo_engineer",
+                "mo_priest"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "中老年",
+            "沧桑方脸",
+            "老工匠",
+            "older"
+          ]
+        },
+        {
+          "id": "mo_commander",
+          "label": "老指挥官",
+          "src": "./bases/mo_commander.webp",
+          "keywords": [
+            "老指挥官"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_older",
+            "shortLabel": "老指挥官",
+            "ageGroup": "中老年",
+            "faceShape": "沧桑方脸",
+            "anchors": {
+              "eyeY": 297,
+              "shoulderY": 545,
+              "neckY": 472
+            },
+            "recommended": {
+              "hair": [
+                "mo_slick",
+                "mo_messy",
+                "mo_tied_long"
+              ],
+              "outfit": [
+                "mo_officer",
+                "mo_priest"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "中老年",
+            "沧桑方脸",
+            "老指挥官",
+            "older"
+          ]
+        },
+        {
+          "id": "mo_merchant",
+          "label": "老行商",
+          "src": "./bases/mo_merchant.webp",
+          "keywords": [
+            "老行商"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_older",
+            "shortLabel": "老行商",
+            "ageGroup": "中老年",
+            "faceShape": "沧桑方脸",
+            "anchors": {
+              "eyeY": 297,
+              "shoulderY": 545,
+              "neckY": 472
+            },
+            "recommended": {
+              "hair": [
+                "mo_slick",
+                "mo_tied_long",
+                "mo_older_short"
+              ],
+              "outfit": [
+                "mo_trench",
+                "mo_officer",
+                "mo_sweater"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "中老年",
+            "沧桑方脸",
+            "老行商",
+            "older"
+          ]
+        },
+        {
+          "id": "mo_old_doc",
+          "label": "老军医",
+          "src": "./bases/mo_old_doc.webp",
+          "keywords": [
+            "老军医"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_older",
+            "shortLabel": "老军医",
+            "ageGroup": "中老年",
+            "faceShape": "沧桑方脸",
+            "anchors": {
+              "eyeY": 297,
+              "shoulderY": 545,
+              "neckY": 472
+            },
+            "recommended": {
+              "hair": [
+                "mo_older_short",
+                "mo_slick"
+              ],
+              "outfit": [
+                "mo_engineer",
+                "mo_sweater",
+                "mo_parka"
+              ]
+            }
+          },
+          "tags": [
+            "masc",
+            "中老年",
+            "沧桑方脸",
+            "老军医",
+            "older"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "outfit",
+      "label": "服装",
+      "zIndex": 20,
+      "required": true,
+      "tintable": false,
+      "parts": [
+        {
+          "id": "medic",
+          "label": "战地白大褂与听诊器",
+          "src": "./outfits/medic.webp",
+          "keywords": [
+            "战地白大褂与听诊器",
+            "医生",
+            "医护",
+            "急救",
+            "药",
+            "诊所",
+            "护士",
+            "白大褂",
+            "听诊器",
+            "林医生"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "anchors": {
+              "neckY": 589
+            }
+          },
+          "tags": [
+            "exposure"
+          ]
+        },
+        {
+          "id": "tactical_vest",
+          "label": "修身暗绿战术背心与束带",
+          "src": "./outfits/tactical_vest.webp",
+          "keywords": [
+            "修身暗绿战术背心与束带",
+            "战术背心",
+            "修身",
+            "束带",
+            "轻甲",
+            "女兵",
+            "女斥候",
+            "干练"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "anchors": {
+              "neckY": 491
+            }
+          },
+          "tags": [
+            "exposure"
+          ]
+        },
+        {
+          "id": "fitted_jacket",
+          "label": "做旧短款机车皮夹克",
+          "src": "./outfits/fitted_jacket.webp",
+          "keywords": [
+            "做旧短款机车皮夹克",
+            "短款夹克",
+            "修身皮衣",
+            "女皮夹克",
+            "机车",
+            "御姐",
+            "飒爽"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "anchors": {
+              "neckY": 495
+            }
+          }
+        },
+        {
+          "id": "knit_sweater",
+          "label": "粗针高领毛衣与斜挎带",
+          "src": "./outfits/knit_sweater.webp",
+          "keywords": [
+            "粗针高领毛衣与斜挎带",
+            "毛衣",
+            "高领",
+            "针织",
+            "柔和",
+            "丰满",
+            "居家",
+            "避难所",
+            "长者"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "anchors": {
+              "neckY": 517
+            }
+          }
+        },
+        {
+          "id": "scout",
+          "label": "荒原斥候防风斗篷与胸挂",
+          "src": "./outfits/scout.webp",
+          "keywords": [
+            "荒原斥候防风斗篷与胸挂",
+            "斥候",
+            "侦察",
+            "斗篷",
+            "拾荒",
+            "轻装",
+            "潜行",
+            "狙击手"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "anchors": {
+              "neckY": 527
+            }
+          }
+        },
+        {
+          "id": "work_overalls",
+          "label": "避难所帆布工装背带衫",
+          "src": "./outfits/work_overalls.webp",
+          "keywords": [
+            "避难所帆布工装背带衫",
+            "农夫",
+            "木工",
+            "工装",
+            "背带裤",
+            "拆柴",
+            "菜圃",
+            "后勤",
+            "平民"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "anchors": {
+              "neckY": 550
+            }
+          }
+        },
+        {
+          "id": "hoodie_worn",
+          "label": "破旧连帽卫衣与斜挎包",
+          "src": "./outfits/hoodie_worn.webp",
+          "keywords": [
+            "破旧连帽卫衣与斜挎包",
+            "卫衣",
+            "连帽衫",
+            "平民",
+            "学生",
+            "少年",
+            "拾荒者",
+            "流民"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "anchors": {
+              "neckY": 567
+            }
+          }
+        },
+        {
+          "id": "survivor_rags",
+          "label": "拾荒流民拼布防风披肩",
+          "src": "./outfits/survivor_rags.webp",
+          "keywords": [
+            "拾荒流民拼布防风披肩",
+            "拾荒者",
+            "流民",
+            "难民",
+            "破旧",
+            "拼布",
+            "平民",
+            "底层"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "anchors": {
+              "neckY": 516
+            }
+          }
+        },
+        {
+          "id": "mechanic_jumpsuit",
+          "label": "避难所油污连体机修服",
+          "src": "./outfits/mechanic_jumpsuit.webp",
+          "keywords": [
+            "避难所油污连体机修服",
+            "机修",
+            "连体服",
+            "电工",
+            "工程师",
+            "发电厂",
+            "修车",
+            "技师"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "anchors": {
+              "neckY": 577
+            }
+          }
+        },
+        {
+          "id": "nurse_field",
+          "label": "营地蓝灰急救护理服",
+          "src": "./outfits/nurse_field.webp",
+          "keywords": [
+            "营地蓝灰急救护理服",
+            "护士",
+            "护理",
+            "急救员",
+            "医务",
+            "诊所",
+            "后勤",
+            "医疗"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "anchors": {
+              "neckY": 529
+            }
+          }
+        },
+        {
+          "id": "fem_trench_scarf",
+          "label": "卡其旅人长风衣与防尘围巾",
+          "src": "./outfits/fem_trench_scarf.webp",
+          "keywords": [
+            "卡其旅人长风衣与防尘围巾"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "fem_winter_parka",
+          "label": "毛领军绿防寒派克与战术胸带",
+          "src": "./outfits/fem_winter_parka.webp",
+          "keywords": [
+            "毛领军绿防寒派克与战术胸带"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "fem_raider_leather",
+          "label": "铁锈帮不对称护肩铆钉皮甲",
+          "src": "./outfits/fem_raider_leather.webp",
+          "keywords": [
+            "铁锈帮不对称护肩铆钉皮甲"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "fem_officer_coat",
+          "label": "旧世界深灰军官大衣与肩章",
+          "src": "./outfits/fem_officer_coat.webp",
+          "keywords": [
+            "旧世界深灰军官大衣与肩章"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "fem_exo_armor",
+          "label": "避难所暗灰轻量防爆护胸",
+          "src": "./outfits/fem_exo_armor.webp",
+          "keywords": [
+            "避难所暗灰轻量防爆护胸"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "fem_wanderer_cloak",
+          "label": "暗褐编织披风与皮革挂包带",
+          "src": "./outfits/fem_wanderer_cloak.webp",
+          "keywords": [
+            "暗褐编织披风与皮革挂包带"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "fem_field_goggles",
+          "label": "机修工装马甲与挂颈黄铜风镜",
+          "src": "./outfits/fem_field_goggles.webp",
+          "keywords": [
+            "机修工装马甲与挂颈黄铜风镜"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "fem_clinic_apron",
+          "label": "诊所皮革工具围裙与急救挂袋",
+          "src": "./outfits/fem_clinic_apron.webp",
+          "keywords": [
+            "诊所皮革工具围裙与急救挂袋"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "fp_hoodie",
+          "label": "连帽卫衣",
+          "src": "./outfits/fp_hoodie.webp",
+          "keywords": [
+            "连帽卫衣"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_petite"
+          }
+        },
+        {
+          "id": "fp_overalls",
+          "label": "背带工装",
+          "src": "./outfits/fp_overalls.webp",
+          "keywords": [
+            "背带工装"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_petite"
+          }
+        },
+        {
+          "id": "fp_scout_poncho",
+          "label": "斥候斗篷",
+          "src": "./outfits/fp_scout_poncho.webp",
+          "keywords": [
+            "斥候斗篷"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_petite"
+          }
+        },
+        {
+          "id": "fp_sweater",
+          "label": "针织毛衣",
+          "src": "./outfits/fp_sweater.webp",
+          "keywords": [
+            "针织毛衣"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_petite"
+          }
+        },
+        {
+          "id": "fp_rags",
+          "label": "拼布披肩",
+          "src": "./outfits/fp_rags.webp",
+          "keywords": [
+            "拼布披肩"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_petite"
+          }
+        },
+        {
+          "id": "fp_parka",
+          "label": "防寒派克",
+          "src": "./outfits/fp_parka.webp",
+          "keywords": [
+            "防寒派克"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_petite"
+          }
+        },
+        {
+          "id": "fo_medic",
+          "label": "医师白大褂",
+          "src": "./outfits/fo_medic.webp",
+          "keywords": [
+            "医师白大褂"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_older"
+          }
+        },
+        {
+          "id": "fo_parka",
+          "label": "防寒派克",
+          "src": "./outfits/fo_parka.webp",
+          "keywords": [
+            "防寒派克"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_older"
+          }
+        },
+        {
+          "id": "fo_sweater",
+          "label": "针织毛衣",
+          "src": "./outfits/fo_sweater.webp",
+          "keywords": [
+            "针织毛衣"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_older"
+          }
+        },
+        {
+          "id": "fo_trench",
+          "label": "长风衣",
+          "src": "./outfits/fo_trench.webp",
+          "keywords": [
+            "长风衣"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_older"
+          }
+        },
+        {
+          "id": "fo_workwear",
+          "label": "工装夹克",
+          "src": "./outfits/fo_workwear.webp",
+          "keywords": [
+            "工装夹克"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_older"
+          }
+        },
+        {
+          "id": "fo_nurse",
+          "label": "护理制服",
+          "src": "./outfits/fo_nurse.webp",
+          "keywords": [
+            "护理制服"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_older"
+          }
+        },
+        {
+          "id": "engineer",
+          "label": "做旧机修工装皮夹克",
+          "src": "./outfits/engineer.webp",
+          "keywords": [
+            "做旧机修工装皮夹克",
+            "工兵",
+            "技师",
+            "机械",
+            "木工",
+            "老陶",
+            "皮夹克",
+            "工装",
+            "扳手"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "anchors": {
+              "neckY": 528
+            }
+          }
+        },
+        {
+          "id": "parka",
+          "label": "厚绒防寒求生派克大衣",
+          "src": "./outfits/parka.webp",
+          "keywords": [
+            "厚绒防寒求生派克大衣",
+            "大衣",
+            "防寒",
+            "寒流",
+            "派克",
+            "厚棉",
+            "风雪",
+            "守卫",
+            "冲锋衣",
+            "防风衣",
+            "防水",
+            "水利"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "anchors": {
+              "neckY": 543
+            }
+          }
+        },
+        {
+          "id": "hazmat",
+          "label": "末日防辐射生化防护服",
+          "src": "./outfits/hazmat.webp",
+          "keywords": [
+            "末日防辐射生化防护服",
+            "防护服",
+            "生化",
+            "辐射",
+            "科研",
+            "研究员",
+            "化学",
+            "毒区",
+            "医疗"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "anchors": {
+              "neckY": 500
+            }
+          }
+        },
+        {
+          "id": "raider_armor",
+          "label": "铁锈帮废土护肩铆钉皮甲",
+          "src": "./outfits/raider_armor.webp",
+          "keywords": [
+            "铁锈帮废土护肩铆钉皮甲",
+            "铁锈帮",
+            "掠夺者",
+            "暴徒",
+            "皮甲",
+            "护肩",
+            "匪徒",
+            "雇佣兵",
+            "强盗"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "anchors": {
+              "neckY": 520
+            }
+          }
+        },
+        {
+          "id": "trench_coat",
+          "label": "荒原行商长款风衣与围巾领",
+          "src": "./outfits/trench_coat.webp",
+          "keywords": [
+            "荒原行商长款风衣与围巾领",
+            "行商",
+            "商人",
+            "商队",
+            "风衣",
+            "侦探",
+            "学者",
+            "情报",
+            "流浪者"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "anchors": {
+              "neckY": 522
+            }
+          }
+        },
+        {
+          "id": "guard_uniform",
+          "label": "旧世界战术防弹守卫服",
+          "src": "./outfits/guard_uniform.webp",
+          "keywords": [
+            "旧世界战术防弹守卫服",
+            "守卫",
+            "警卫",
+            "保安",
+            "士兵",
+            "哨兵",
+            "巡逻",
+            "防弹衣",
+            "军装",
+            "队长"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "anchors": {
+              "neckY": 531
+            }
+          }
+        },
+        {
+          "id": "military_officer",
+          "label": "旧世界军官呢绒大衣与肩章",
+          "src": "./outfits/military_officer.webp",
+          "keywords": [
+            "旧世界军官呢绒大衣与肩章",
+            "军官",
+            "指挥官",
+            "营地首领",
+            "军大衣",
+            "派系",
+            "领袖",
+            "将军"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "anchors": {
+              "neckY": 519
+            }
+          }
+        },
+        {
+          "id": "priest_robe",
+          "label": "末日苦行教士灰褐披袍",
+          "src": "./outfits/priest_robe.webp",
+          "keywords": [
+            "末日苦行教士灰褐披袍",
+            "教士",
+            "牧师",
+            "祭司",
+            "苦行",
+            "教派",
+            "神秘",
+            "长老",
+            "占卜"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "anchors": {
+              "neckY": 543
+            }
+          }
+        },
+        {
+          "id": "formal_tattered",
+          "label": "黑市掮客做旧西装马甲",
+          "src": "./outfits/formal_tattered.webp",
+          "keywords": [
+            "黑市掮客做旧西装马甲",
+            "掮客",
+            "黑市",
+            "西装",
+            "马甲",
+            "商人",
+            "情报",
+            "政客",
+            "旧世界"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "anchors": {
+              "neckY": 544
+            }
+          }
+        },
+        {
+          "id": "heavy_exo_vest",
+          "label": "重装防爆护胸战甲",
+          "src": "./outfits/heavy_exo_vest.webp",
+          "keywords": [
+            "重装防爆护胸战甲",
+            "重装",
+            "防爆",
+            "精英兵",
+            "战甲",
+            "守卫",
+            "BOSS",
+            "雇佣兵",
+            "武装"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std",
+            "anchors": {
+              "neckY": 539
+            }
+          }
+        },
+        {
+          "id": "masc_medic_coat",
+          "label": "战地白大褂与挂颈听诊器",
+          "src": "./outfits/masc_medic_coat.webp",
+          "keywords": [
+            "战地白大褂与挂颈听诊器",
+            "军医",
+            "医生",
+            "白大褂"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_scout_poncho",
+          "label": "斥候迷彩防风斗篷与防尘面巾",
+          "src": "./outfits/masc_scout_poncho.webp",
+          "keywords": [
+            "斥候迷彩防风斗篷与防尘面巾"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_biker_leather",
+          "label": "黑棕机车皮夹克与挂颈风镜",
+          "src": "./outfits/masc_biker_leather.webp",
+          "keywords": [
+            "黑棕机车皮夹克与挂颈风镜"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_knit_scarf",
+          "label": "深灰粗针高领毛衣与斜挎皮带",
+          "src": "./outfits/masc_knit_scarf.webp",
+          "keywords": [
+            "深灰粗针高领毛衣与斜挎皮带"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_hoodie_vest",
+          "label": "破旧卫衣叠穿战术马甲与肩麦",
+          "src": "./outfits/masc_hoodie_vest.webp",
+          "keywords": [
+            "破旧卫衣叠穿战术马甲与肩麦"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_sniper_ghillie",
+          "label": "狙击手伪装披肩与弹匣胸挂",
+          "src": "./outfits/masc_sniper_ghillie.webp",
+          "keywords": [
+            "狙击手伪装披肩与弹匣胸挂"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_mechanic_goggles",
+          "label": "油污深蓝连体机修服与挂颈风镜",
+          "src": "./outfits/masc_mechanic_goggles.webp",
+          "keywords": [
+            "油污深蓝连体机修服与挂颈风镜"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_warden_greatcoat",
+          "label": "守望者厚呢长风衣与高领围巾",
+          "src": "./outfits/masc_warden_greatcoat.webp",
+          "keywords": [
+            "守望者厚呢长风衣与高领围巾"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "my_hoodie",
+          "label": "斜挎包旧卫衣",
+          "src": "./outfits/my_hoodie.webp",
+          "keywords": [
+            "斜挎包旧卫衣"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_youth"
+          }
+        },
+        {
+          "id": "my_scout",
+          "label": "斥候斗篷",
+          "src": "./outfits/my_scout.webp",
+          "keywords": [
+            "斥候斗篷"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_youth"
+          }
+        },
+        {
+          "id": "my_engineer",
+          "label": "机修小夹克",
+          "src": "./outfits/my_engineer.webp",
+          "keywords": [
+            "机修小夹克"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_youth"
+          }
+        },
+        {
+          "id": "my_overalls",
+          "label": "帆布背带工装",
+          "src": "./outfits/my_overalls.webp",
+          "keywords": [
+            "帆布背带工装"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_youth"
+          }
+        },
+        {
+          "id": "my_rags",
+          "label": "拼布披肩",
+          "src": "./outfits/my_rags.webp",
+          "keywords": [
+            "拼布披肩"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_youth"
+          }
+        },
+        {
+          "id": "my_parka",
+          "label": "防寒短派克",
+          "src": "./outfits/my_parka.webp",
+          "keywords": [
+            "防寒短派克"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_youth"
+          }
+        },
+        {
+          "id": "mb_heavy_exo",
+          "label": "防爆护胸战甲",
+          "src": "./outfits/mb_heavy_exo.webp",
+          "keywords": [
+            "防爆护胸战甲"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad"
+          }
+        },
+        {
+          "id": "mb_raider_armor",
+          "label": "铆钉皮甲",
+          "src": "./outfits/mb_raider_armor.webp",
+          "keywords": [
+            "铆钉皮甲",
+            "铁锈帮",
+            "暴徒",
+            "皮甲"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad"
+          }
+        },
+        {
+          "id": "mb_guard_uniform",
+          "label": "防弹守卫服",
+          "src": "./outfits/mb_guard_uniform.webp",
+          "keywords": [
+            "防弹守卫服",
+            "守卫",
+            "防弹"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad"
+          }
+        },
+        {
+          "id": "mb_engineer_goggles",
+          "label": "重型机修夹克",
+          "src": "./outfits/mb_engineer_goggles.webp",
+          "keywords": [
+            "重型机修夹克"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad"
+          }
+        },
+        {
+          "id": "mb_parka",
+          "label": "厚绒派克",
+          "src": "./outfits/mb_parka.webp",
+          "keywords": [
+            "厚绒派克"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad"
+          }
+        },
+        {
+          "id": "mb_officer",
+          "label": "军官大衣",
+          "src": "./outfits/mb_officer.webp",
+          "keywords": [
+            "军官大衣"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad"
+          }
+        },
+        {
+          "id": "mb_trench_scarf",
+          "label": "风衣围巾",
+          "src": "./outfits/mb_trench_scarf.webp",
+          "keywords": [
+            "风衣围巾"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad"
+          }
+        },
+        {
+          "id": "mb_tactical_rig",
+          "label": "重型战术胸挂",
+          "src": "./outfits/mb_tactical_rig.webp",
+          "keywords": [
+            "重型战术胸挂"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad"
+          }
+        },
+        {
+          "id": "mo_parka",
+          "label": "厚绒派克",
+          "src": "./outfits/mo_parka.webp",
+          "keywords": [
+            "厚绒派克"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_older"
+          }
+        },
+        {
+          "id": "mo_trench",
+          "label": "行商风衣",
+          "src": "./outfits/mo_trench.webp",
+          "keywords": [
+            "行商风衣"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_older"
+          }
+        },
+        {
+          "id": "mo_engineer",
+          "label": "老机修夹克",
+          "src": "./outfits/mo_engineer.webp",
+          "keywords": [
+            "老机修夹克",
+            "机修",
+            "夹克"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_older"
+          }
+        },
+        {
+          "id": "mo_priest",
+          "label": "苦行教士披袍",
+          "src": "./outfits/mo_priest.webp",
+          "keywords": [
+            "苦行教士披袍"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_older"
+          }
+        },
+        {
+          "id": "mo_officer",
+          "label": "军官大衣",
+          "src": "./outfits/mo_officer.webp",
+          "keywords": [
+            "军官大衣"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_older"
+          }
+        },
+        {
+          "id": "mo_sweater",
+          "label": "针织毛衣",
+          "src": "./outfits/mo_sweater.webp",
+          "keywords": [
+            "针织毛衣"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_older"
+          }
+        }
+      ]
+    },
+    {
+      "id": "hair",
+      "label": "发型",
+      "zIndex": 30,
+      "required": true,
+      "tintable": true,
+      "paletteKey": "hair",
+      "parts": [
+        {
+          "id": "long_wavy",
+          "label": "披散大波浪长发",
+          "src": "./hair_front/long_wavy.webp",
+          "keywords": [
+            "披散大波浪长发",
+            "长发",
+            "波浪",
+            "卷发",
+            "大波浪",
+            "披散",
+            "御姐",
+            "丰满"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "linkedPart": {
+              "hair_back": "long_wavy_back"
+            }
+          }
+        },
+        {
+          "id": "messy",
+          "label": "风尘凌乱碎发",
+          "src": "./hair_front/messy.webp",
+          "keywords": [
+            "风尘凌乱碎发",
+            "凌乱",
+            "碎发",
+            "蓬乱",
+            "拾荒",
+            "阿七",
+            "少年",
+            "斥候"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "bob",
+          "label": "齐肩微乱波波头",
+          "src": "./hair_front/bob.webp",
+          "keywords": [
+            "齐肩微乱波波头",
+            "齐肩",
+            "中发",
+            "披肩",
+            "波波头",
+            "少女",
+            "女"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "ponytail",
+          "label": "利落高马尾",
+          "src": "./hair_front/ponytail.webp",
+          "keywords": [
+            "利落高马尾",
+            "马尾",
+            "束发",
+            "高马尾",
+            "林医生",
+            "女兵",
+            "干练女"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "twin_braid",
+          "label": "双麻花辫（空气刘海）",
+          "src": "./hair_front/twin_braid.webp",
+          "keywords": [
+            "双麻花辫（空气刘海）",
+            "麻花辫",
+            "双辫",
+            "辫子",
+            "少女",
+            "娇小"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "long_straight",
+          "label": "柔顺中分长直发",
+          "src": "./hair_front/long_straight.webp",
+          "keywords": [
+            "柔顺中分长直发",
+            "长直发",
+            "黑长直",
+            "中分",
+            "直发",
+            "清冷",
+            "御姐"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "hair_bun",
+          "label": "利落盘发丸子头",
+          "src": "./hair_front/hair_bun.webp",
+          "keywords": [
+            "利落盘发丸子头",
+            "盘发",
+            "丸子头",
+            "发髻",
+            "医护",
+            "中年女",
+            "长者",
+            "端庄"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "wolf_cut",
+          "label": "野性狼尾中长碎发",
+          "src": "./hair_front/wolf_cut.webp",
+          "keywords": [
+            "野性狼尾中长碎发",
+            "狼尾",
+            "中长发",
+            "不羁",
+            "叛逆",
+            "女战士",
+            "斥候",
+            "少年"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std",
+            "linkedPart": {
+              "hair_back": "wolf_cut_back"
+            }
+          }
+        },
+        {
+          "id": "twintails",
+          "label": "活力双马尾",
+          "src": "./hair_front/twintails.webp",
+          "keywords": [
+            "活力双马尾",
+            "双马尾",
+            "少女",
+            "娇小",
+            "活力",
+            "元气",
+            "拾荒妹"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "hime_cut",
+          "label": "冷艳姬发式公主切长发",
+          "src": "./hair_front/hime_cut.webp",
+          "keywords": [
+            "冷艳姬发式公主切长发",
+            "公主切",
+            "姬发式",
+            "长直发",
+            "大小姐",
+            "研究员",
+            "圣女",
+            "神秘"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "side_braid",
+          "label": "温柔侧编单麻花辫",
+          "src": "./hair_front/side_braid.webp",
+          "keywords": [
+            "温柔侧编单麻花辫",
+            "侧辫",
+            "单辫",
+            "麻花辫",
+            "温柔",
+            "大姐姐",
+            "护理",
+            "避难所"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "pixie_short",
+          "label": "飒爽精灵超短碎发",
+          "src": "./hair_front/pixie_short.webp",
+          "keywords": [
+            "飒爽精灵超短碎发",
+            "超短发",
+            "精灵短发",
+            "假小子",
+            "英气",
+            "女兵",
+            "干练",
+            "短发女"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "fem_low_ponytail",
+          "label": "慵懒低马尾与侧鬓",
+          "src": "./hair_front/fem_low_ponytail.webp",
+          "keywords": [
+            "慵懒低马尾与侧鬓"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "fem_half_up",
+          "label": "温柔半扎公主头长发",
+          "src": "./hair_front/fem_half_up.webp",
+          "keywords": [
+            "温柔半扎公主头长发"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "fem_short_bob_clip",
+          "label": "干练齐耳短波波与暗色一字发卡",
+          "src": "./hair_front/fem_short_bob_clip.webp",
+          "keywords": [
+            "干练齐耳短波波与暗色一字发卡"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "fem_double_bun",
+          "label": "废土双丸子发髻与细绑带",
+          "src": "./hair_front/fem_double_bun.webp",
+          "keywords": [
+            "废土双丸子发髻与细绑带"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "fem_curly_shoulder",
+          "label": "慵懒齐肩微卷发",
+          "src": "./hair_front/fem_curly_shoulder.webp",
+          "keywords": [
+            "慵懒齐肩微卷发"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "fem_tactical_bandana",
+          "label": "暗色额间发带束起的中短碎发",
+          "src": "./hair_front/fem_tactical_bandana.webp",
+          "keywords": [
+            "暗色额间发带束起的中短碎发"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_std"
+          }
+        },
+        {
+          "id": "fp_twin_braid",
+          "label": "双麻花辫",
+          "src": "./hair_front/fp_twin_braid.webp",
+          "keywords": [
+            "双麻花辫"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_petite",
+            "linkedPart": {
+              "hair_back": "fp_twin_braid_back"
+            }
+          }
+        },
+        {
+          "id": "fp_bob",
+          "label": "齐耳波波头",
+          "src": "./hair_front/fp_bob.webp",
+          "keywords": [
+            "齐耳波波头"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_petite"
+          }
+        },
+        {
+          "id": "fp_twintails",
+          "label": "双马尾",
+          "src": "./hair_front/fp_twintails.webp",
+          "keywords": [
+            "双马尾"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_petite"
+          }
+        },
+        {
+          "id": "fp_ponytail",
+          "label": "高马尾",
+          "src": "./hair_front/fp_ponytail.webp",
+          "keywords": [
+            "高马尾"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_petite"
+          }
+        },
+        {
+          "id": "fp_messy_short",
+          "label": "凌乱短发",
+          "src": "./hair_front/fp_messy_short.webp",
+          "keywords": [
+            "凌乱短发"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_petite"
+          }
+        },
+        {
+          "id": "fp_bun",
+          "label": "丸子头",
+          "src": "./hair_front/fp_bun.webp",
+          "keywords": [
+            "丸子头"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_petite"
+          }
+        },
+        {
+          "id": "fo_bun",
+          "label": "利落盘发",
+          "src": "./hair_front/fo_bun.webp",
+          "keywords": [
+            "利落盘发"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_older"
+          }
+        },
+        {
+          "id": "fo_short_wave",
+          "label": "微卷短发",
+          "src": "./hair_front/fo_short_wave.webp",
+          "keywords": [
+            "微卷短发"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_older"
+          }
+        },
+        {
+          "id": "fo_low_pony",
+          "label": "低马尾",
+          "src": "./hair_front/fo_low_pony.webp",
+          "keywords": [
+            "低马尾"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_older"
+          }
+        },
+        {
+          "id": "fo_ear_bob",
+          "label": "齐耳短发",
+          "src": "./hair_front/fo_ear_bob.webp",
+          "keywords": [
+            "齐耳短发"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_older"
+          }
+        },
+        {
+          "id": "fo_side_part",
+          "label": "偏分短发",
+          "src": "./hair_front/fo_side_part.webp",
+          "keywords": [
+            "偏分短发"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_older"
+          }
+        },
+        {
+          "id": "fo_braid_bun",
+          "label": "编辫发髻",
+          "src": "./hair_front/fo_braid_bun.webp",
+          "keywords": [
+            "编辫发髻"
+          ],
+          "meta": {
+            "gender": "fem",
+            "rig": "fem_older"
+          }
+        },
+        {
+          "id": "short",
+          "label": "干练层次短发",
+          "src": "./hair_front/short.webp",
+          "keywords": [
+            "干练层次短发",
+            "短发",
+            "利落",
+            "干练",
+            "精干",
+            "老陶",
+            "士兵"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_slick",
+          "label": "成熟偏分大背头",
+          "src": "./hair_front/masc_slick.webp",
+          "keywords": [
+            "成熟偏分大背头",
+            "背头",
+            "偏分",
+            "大背头",
+            "行商",
+            "首领",
+            "队长",
+            "成熟男"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_spiky",
+          "label": "硬朗短刺头",
+          "src": "./hair_front/masc_spiky.webp",
+          "keywords": [
+            "硬朗短刺头",
+            "刺头",
+            "寸头",
+            "硬汉",
+            "铁锈帮",
+            "暴徒",
+            "士兵",
+            "老兵"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "older_short",
+          "label": "沧桑微卷中短发",
+          "src": "./hair_front/older_short.webp",
+          "keywords": [
+            "沧桑微卷中短发",
+            "沧桑",
+            "微卷",
+            "年长",
+            "老陶",
+            "大叔",
+            "长者",
+            "阿姨"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_long_tied",
+          "label": "浪人半扎低马尾长发",
+          "src": "./hair_front/masc_long_tied.webp",
+          "keywords": [
+            "浪人半扎低马尾长发",
+            "男长发",
+            "低马尾",
+            "浪人",
+            "半扎发",
+            "独行侠",
+            "狙击手",
+            "神秘男"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_curtain",
+          "label": "斯文中分微分碎发",
+          "src": "./hair_front/masc_curtain.webp",
+          "keywords": [
+            "斯文中分微分碎发",
+            "中分",
+            "微分碎发",
+            "男医生",
+            "斯文男",
+            "青年男",
+            "学者",
+            "帅气"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_wolf",
+          "label": "野性凌乱中长狼尾碎发",
+          "src": "./hair_front/masc_wolf.webp",
+          "keywords": [
+            "野性凌乱中长狼尾碎发"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_messy_fringe",
+          "label": "少年感微乱层次碎刘海",
+          "src": "./hair_front/masc_messy_fringe.webp",
+          "keywords": [
+            "少年感微乱层次碎刘海"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_side_part",
+          "label": "冷峻三七偏分短发",
+          "src": "./hair_front/masc_side_part.webp",
+          "keywords": [
+            "冷峻三七偏分短发"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_buzz_fade",
+          "label": "硬核废土军旅短寸渐变",
+          "src": "./hair_front/masc_buzz_fade.webp",
+          "keywords": [
+            "硬核废土军旅短寸渐变"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_comma",
+          "label": "俊朗逗号刘海偏分中短发",
+          "src": "./hair_front/masc_comma.webp",
+          "keywords": [
+            "俊朗逗号刘海偏分中短发"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_long_loose",
+          "label": "颓废孤狼披肩中长碎发",
+          "src": "./hair_front/masc_long_loose.webp",
+          "keywords": [
+            "颓废孤狼披肩中长碎发"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_top_knot",
+          "label": "废土浪人高扎半丸子发揪",
+          "src": "./hair_front/masc_top_knot.webp",
+          "keywords": [
+            "废土浪人高扎半丸子发揪"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_swept_eye",
+          "label": "神秘感偏分斜刘海短发",
+          "src": "./hair_front/masc_swept_eye.webp",
+          "keywords": [
+            "神秘感偏分斜刘海短发"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_textured_crop",
+          "label": "干练前刺纹理战术短发",
+          "src": "./hair_front/masc_textured_crop.webp",
+          "keywords": [
+            "干练前刺纹理战术短发"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "masc_headband_messy",
+          "label": "暗色额间旧布带凌乱碎发",
+          "src": "./hair_front/masc_headband_messy.webp",
+          "keywords": [
+            "暗色额间旧布带凌乱碎发"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_std"
+          }
+        },
+        {
+          "id": "my_messy",
+          "label": "凌乱碎发",
+          "src": "./hair_front/my_messy.webp",
+          "keywords": [
+            "凌乱碎发",
+            "阿七",
+            "碎发"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_youth"
+          }
+        },
+        {
+          "id": "my_short",
+          "label": "少年短发",
+          "src": "./hair_front/my_short.webp",
+          "keywords": [
+            "少年短发"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_youth"
+          }
+        },
+        {
+          "id": "my_curtain",
+          "label": "中分碎发",
+          "src": "./hair_front/my_curtain.webp",
+          "keywords": [
+            "中分碎发"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_youth"
+          }
+        },
+        {
+          "id": "my_wolf",
+          "label": "小狼尾",
+          "src": "./hair_front/my_wolf.webp",
+          "keywords": [
+            "小狼尾"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_youth"
+          }
+        },
+        {
+          "id": "my_headband",
+          "label": "布带碎发",
+          "src": "./hair_front/my_headband.webp",
+          "keywords": [
+            "布带碎发"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_youth"
+          }
+        },
+        {
+          "id": "my_wavy_short",
+          "label": "微卷短发",
+          "src": "./hair_front/my_wavy_short.webp",
+          "keywords": [
+            "微卷短发"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_youth"
+          }
+        },
+        {
+          "id": "mb_spiky",
+          "label": "硬朗短刺头",
+          "src": "./hair_front/mb_spiky.webp",
+          "keywords": [
+            "硬朗短刺头"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad"
+          }
+        },
+        {
+          "id": "mb_buzz",
+          "label": "军旅短寸",
+          "src": "./hair_front/mb_buzz.webp",
+          "keywords": [
+            "军旅短寸"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad"
+          }
+        },
+        {
+          "id": "mb_slick",
+          "label": "偏分背头",
+          "src": "./hair_front/mb_slick.webp",
+          "keywords": [
+            "偏分背头"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad"
+          }
+        },
+        {
+          "id": "mb_short",
+          "label": "硬汉短发",
+          "src": "./hair_front/mb_short.webp",
+          "keywords": [
+            "硬汉短发"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad"
+          }
+        },
+        {
+          "id": "mb_messy",
+          "label": "野性碎发",
+          "src": "./hair_front/mb_messy.webp",
+          "keywords": [
+            "野性碎发"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad"
+          }
+        },
+        {
+          "id": "mb_wolf",
+          "label": "粗犷狼尾",
+          "src": "./hair_front/mb_wolf.webp",
+          "keywords": [
+            "粗犷狼尾"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_broad",
+            "linkedPart": {
+              "hair_back": "mb_wolf_back"
+            }
+          }
+        },
+        {
+          "id": "mo_older_short",
+          "label": "微卷中短发",
+          "src": "./hair_front/mo_older_short.webp",
+          "keywords": [
+            "微卷中短发",
+            "老陶",
+            "短发"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_older"
+          }
+        },
+        {
+          "id": "mo_slick",
+          "label": "花白背头",
+          "src": "./hair_front/mo_slick.webp",
+          "keywords": [
+            "花白背头"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_older"
+          }
+        },
+        {
+          "id": "mo_buzz",
+          "label": "军旅短寸",
+          "src": "./hair_front/mo_buzz.webp",
+          "keywords": [
+            "军旅短寸"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_older"
+          }
+        },
+        {
+          "id": "mo_messy",
+          "label": "长者碎发",
+          "src": "./hair_front/mo_messy.webp",
+          "keywords": [
+            "长者碎发"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_older"
+          }
+        },
+        {
+          "id": "mo_tied_long",
+          "label": "浪人低扎长发",
+          "src": "./hair_front/mo_tied_long.webp",
+          "keywords": [
+            "浪人低扎长发"
+          ],
+          "meta": {
+            "gender": "masc",
+            "rig": "masc_older",
+            "linkedPart": {
+              "hair_back": "mo_tied_long_back"
+            }
+          }
+        }
+      ]
+    }
+  ]
+};
+
+__igsDefine(exports, "WASTELAND_V3_MANIFEST", () => WASTELAND_V3_MANIFEST);
+});
 __igsRegister("src/survival/camp-arsenal.js", function(module, exports, require) {
 // 据点后勤反哺战斗纯函数引擎（Phase 2：借《生息演算》&《最后的咒语》）：
 // 1. 战前热餐（hot_meal）：消耗口粮+净水，赋予下一场战斗全员最大生命 +14 且首回合能量 +1 的一次性备战增益；
@@ -92906,7 +98335,7 @@ const { readMorale } = require("src/survival/morale.js");
 const { FAVOR_DROP_DAILY_MAX, favorTierLimits, stageOf } = require("src/scene/stats/stat-favor.js");
 const { getOccupationProfileTemplate } = require("src/survival/protagonist-profile.js");
 const { allyTacticalPassives } = require("src/survival/specialty-bonuses.js");
-const { buildTuku1TransitionKit, buildWastelandV1Kit, buildWastelandV2Kit } = require("src/survival/sprite/kits.js");
+const { buildTuku1TransitionKit, buildWastelandV1Kit, buildWastelandV2Kit, buildWastelandV3Kit } = require("src/survival/sprite/kits.js");
 const { describeSpriteRecipe, inferGenderFromText, normalizeSpriteGender, rollRecipe, sanitizeRecipeGender } = require("src/survival/sprite/recipe.js");
 const { appendChronicleEntry } = require("src/survival/camp-chronicles.js");
 const { hasCornerstone } = require("src/survival/camp-orders.js");
@@ -92917,10 +98346,11 @@ __igsDefine(exports, "ensureSurvivorVitals", () => ensureSurvivorVitals);
 __igsDefine(exports, "getSurvivorVitalTier", () => getSurvivorVitalTier);
 __igsDefine(exports, "adjustSurvivorVitals", () => adjustSurvivorVitals);
 const cachedSpriteKits = new Map();
-function getSpriteKitById(kitId = 'wasteland-v2') {
+function getSpriteKitById(kitId = 'wasteland-v3') {
     if (!cachedSpriteKits.has(kitId)) {
         const build = kitId === 'wasteland-v1' ? buildWastelandV1Kit
             : kitId === 'wasteland-v2' ? buildWastelandV2Kit
+            : kitId === 'wasteland-v3' ? buildWastelandV3Kit
             : kitId === 'tuku1-transition' ? buildTuku1TransitionKit : null;
         if (!build) return null;
         cachedSpriteKits.set(kitId, build());
@@ -92940,7 +98370,7 @@ function setSurvivorSprite(surv, recipe, gender) {
 // 不再把程序立绘描述硬拼进 AI 剧情外貌；保留 spriteDesc / rawAppearance / appearance 向后兼容读取。
 function attachFixedSpriteDescription(surv, kitIdOverride = '') {
     if (!surv || !surv.recipe) return surv;
-    const kitId = kitIdOverride || surv.recipe.kitId || 'wasteland-v2';
+    const kitId = kitIdOverride || surv.recipe.kitId || 'wasteland-v3';
     try {
         const kit = getSpriteKitById(kitId);
         if (!kit) return surv;
@@ -94661,9 +100091,10 @@ async function joinSurvivorNarrativeTable(survivorsState, readTableFn, options =
         unmatchedIds,
     };
 }
-function deriveCompanionRecipeFromText({ name = '', roleTitle = '', appearance = '', gender = null, seed = 'companion', kitId = 'wasteland-v2' } = {}) {
+function deriveCompanionRecipeFromText({ name = '', roleTitle = '', appearance = '', gender = null, seed = 'companion', kitId = 'wasteland-v3' } = {}) {
     const kit = getSpriteKitById(kitId) || getSpriteKitById();
-    const appearanceText = [roleTitle, appearance].filter(Boolean).join('，').replace(/[他她]/g, '');
+    const appearanceText = [kit.kitId === 'wasteland-v3' && name, roleTitle, appearance]
+        .filter(Boolean).join('，').replace(/[他她]/g, '');
     // rollRecipe 从实际清单取 kitVersion，不再用硬编码男装作跨套件兜底。
     return rollRecipe(kit, { seed: `${seed}|${name}|${roleTitle}`, gender, appearanceText }).recipe;
 }
@@ -94683,7 +100114,7 @@ function applyBodyCompanionTags(state, config, tags = [], ctx = {}) {
     const identity = companionIdentity(state, config, ctx);
     const leadName = String(identity.leadName || '').trim();
     const sessionSeed = String(state.startConfig?.seed || 'default');
-    const configuredKitId = config?.spriteKit?.id === 'wasteland-v1' ? 'wasteland-v1' : 'wasteland-v2';
+    const configuredKitId = config?.spriteKit?.id || 'wasteland-v3';
     const currentDay = Number(state.clock?.day) || 1;
 
     const countFormalMembers = () => Object.values(state.survivors.byId || {}).filter(
@@ -94834,6 +100265,7 @@ function applyBodyCompanionTags(state, config, tags = [], ctx = {}) {
     return { ok: true, joined, met, persuasionChecks, diagnostics };
 }
 
+__igsDefine(exports, "getSpriteKitById", () => getSpriteKitById);
 __igsDefine(exports, "attachFixedSpriteDescription", () => attachFixedSpriteDescription);
 __igsDefine(exports, "getSurvivorDisplayAppearance", () => getSurvivorDisplayAppearance);
 __igsDefine(exports, "getSurvivorSpriteAppearance", () => getSurvivorSpriteAppearance);
@@ -112179,7 +117611,7 @@ function hydrateStarterSurvivors(state, config, op) {
         ? [rawProtApp, rawProtBio && !rawProtApp.includes(rawProtBio) ? rawProtBio : ''].filter(Boolean)
         : [prot?.ageGroup, prot?.faceShape, heightLabel, buildLabel, bustLabel, rawProtApp, rawProtBio].filter(Boolean);
 
-    const activeKitId = config?.spriteKit?.id === 'wasteland-v1' ? 'wasteland-v1' : 'wasteland-v2';
+    const activeKitId = config?.spriteKit?.id || 'wasteland-v3';
     // 已有的捏人/预设配方由 ensureSurvivorRecord 校正冲突，不重抽合法选择。
     const starterSprite = (person, id) => ({
         gender: person?.gender,
@@ -116899,7 +122331,7 @@ __igsRegister("src/survival/expedition-planner.js", function(module, exports, re
 // 外出规划、本地遭遇战桥接与小队代行结算引擎（设计第 11 节 / 计划第 15 节）。
 // 严禁导入 visual、host、core；全部节点规划与代行结算均为纯函数，重放严格确定。
 const { applyCampAssign, applyResourceChange, getBuildingDefsMap, getResourceDefsMap } = require("src/survival/camp-engine.js");
-const { applySurvivorMeet, applySurvivorWounds, attachFixedSpriteDescription, buildSurvivorSkillCharacter, deriveDefaultAbilities, ensureSurvivorRecord } = require("src/survival/survivor-engine.js");
+const { applySurvivorMeet, applySurvivorWounds, attachFixedSpriteDescription, buildSurvivorSkillCharacter, deriveDefaultAbilities, ensureSurvivorRecord, getSpriteKitById } = require("src/survival/survivor-engine.js");
 const { computeExtractionAmbushChance, computeSpireTeamFingerprint, evaluateSpireGameOver, generateSpireMap, isSpireDowned, isSpirePrefetchStale, resolveSpireExtractionRoll, shouldTriggerSpirePrefetch } = require("src/survival/spire-map-engine.js");
 const { rallyAwayCampRaid } = require("src/survival/edict-raid-engine.js");
 const { adjustSurvivorVitals, getSurvivorVitalTier } = require("src/survival/survivor-vitals.js");
@@ -116908,7 +122340,6 @@ const { hasCornerstone } = require("src/survival/camp-orders.js");
 const { readMorale } = require("src/survival/morale.js");
 const { appendChronicleEntry, formatDelegatedExpeditionChronicle, formatLedExpeditionChronicle } = require("src/survival/camp-chronicles.js");
 const { TIME_SLOTS } = require("src/survival/clock.js");
-const { buildWastelandV1Kit, buildWastelandV2Kit } = require("src/survival/sprite/kits.js");
 const { rollRecipe } = require("src/survival/sprite/recipe.js");
 const { listUnlockedQuestDestinations, tryResolveQuestByExpedition } = require("src/survival/quest-chain-engine.js");
 const { getRegionTraitDefs } = require("src/survival/region-compiler.js");
@@ -117486,6 +122917,7 @@ const WASTELAND_VISITOR_POOL = Object.freeze([
         bio: '前变电站检修班长，对蓄电池、电台和电网维护手到擒来。',
         abilities: { str: 11, dex: 11, con: 13, int: 15, wis: 12, cha: 8 },
         picks: { base: 'masc_older', outfit: 'engineer', hair: 'short' },
+        v3Picks: { base: 'masc_older', outfit: 'mo_engineer', hair: 'mo_buzz' },
         palette: { hair: '#2f3237' },
         body: { height: 'tall', build: 'average' },
     },
@@ -117498,6 +122930,7 @@ const WASTELAND_VISITOR_POOL = Object.freeze([
         bio: '常年追踪辐射狼群与荒原商路的斥候，擅长远征开路与伏击预警。',
         abilities: { str: 11, dex: 15, con: 12, int: 10, wis: 13, cha: 10 },
         picks: { base: 'fem_young', outfit: 'scout', hair: 'short', gear: 'scarf' },
+        v3Picks: { base: 'fem_young', outfit: 'scout', hair: 'pixie_short' },
         palette: { hair: '#1f2226' },
         body: { height: 'tall', build: 'slim', bust: 'medium' },
     },
@@ -117510,6 +122943,7 @@ const WASTELAND_VISITOR_POOL = Object.freeze([
         bio: '曾在旧防线驻守的铁血老兵，守夜从不打盹，正面接敌极其可靠。',
         abilities: { str: 14, dex: 11, con: 15, int: 9, wis: 12, cha: 9 },
         picks: { base: 'masc_older', outfit: 'guard_uniform', hair: 'short' },
+        v3Picks: { base: 'masc_broad', outfit: 'mb_guard_uniform', hair: 'mb_buzz' },
         palette: { hair: '#55585e' },
         body: { height: 'tall', build: 'stocky' },
     },
@@ -117548,13 +122982,14 @@ function spawnWastelandVisitor(state, config, { seed = 'visitor', initialFavor =
     }
 
     const picked = pool[hashFnv1a(`pick-visitor|${seed}`) % pool.length];
-    const kitId = config?.spriteKit?.id === 'wasteland-v1' ? 'wasteland-v1' : 'wasteland-v2';
-    const kit = kitId === 'wasteland-v1' ? buildWastelandV1Kit() : buildWastelandV2Kit();
+    const kit = getSpriteKitById(config?.spriteKit?.id) || getSpriteKitById();
+    const kitId = kit.kitId;
+    const picks = kitId === 'wasteland-v3' && picked.v3Picks || picked.picks;
     const rolled = rollRecipe(kit, {
         seed: `${seed}|${picked.id}`,
         gender: picked.gender,
         appearanceText: picked.appearance || '',
-        overrides: picked.picks || {},
+        overrides: picks || {},
         paletteOverrides: picked.palette || {},
         bodyOverrides: picked.body || null,
     });
@@ -117562,7 +122997,7 @@ function spawnWastelandVisitor(state, config, { seed = 'visitor', initialFavor =
         kitId,
         kitVersion: kit.kitVersion,
         seed: `${seed}|${picked.id}`,
-        picks: picked.picks,
+        picks,
         palette: picked.palette,
         body: picked.body,
     };
@@ -117603,8 +123038,8 @@ function spawnWastelandVisitor(state, config, { seed = 'visitor', initialFavor =
     return surv;
 }
 
-// 确定性外出规划：planExpedition(dest, squad, clock, seed = turnId|expId, kitId = 'wasteland-v2', options = {})
-function planExpedition(dest, squad = [], clock = { day: 1, slotIndex: 0 }, seed = 't0|exp0', kitId = 'wasteland-v2', options = {}) {
+// 确定性外出规划：seed = turnId|expId
+function planExpedition(dest, squad = [], clock = { day: 1, slotIndex: 0 }, seed = 't0|exp0', kitId = 'wasteland-v3', options = {}) {
     if (!dest || typeof dest !== 'object') {
         return { ok: false, reason: 'destination-missing', nodes: [] };
     }
@@ -117661,7 +123096,7 @@ function planExpedition(dest, squad = [], clock = { day: 1, slotIndex: 0 }, seed
         const picked = SURVIVOR_NAME_POOL[Math.floor(rand() * SURVIVOR_NAME_POOL.length) % SURVIVOR_NAME_POOL.length];
         const name = typeof picked === 'string' ? picked : picked.name;
         const gender = typeof picked === 'object' && picked?.gender ? picked.gender : 'masc';
-        const kit = kitId === 'wasteland-v1' ? buildWastelandV1Kit() : buildWastelandV2Kit();
+        const kit = getSpriteKitById(kitId) || getSpriteKitById();
         const recipe = rollRecipe(kit, {
             seed: `${seedStr}|${survivorId}`,
             gender,
@@ -117849,7 +123284,7 @@ function applyExpeditionDepart(state, config, op, ctx = {}) {
         ? String(op.seed)
         : (ctx.sessionId ? `${ctx.sessionId}|${op.expId}` : `${ctx.turnId || 't0'}|${op.expId}`);
     const seed = seedPrefix;
-    const plan = spire ? null : planExpedition(dest, squad, state.clock, seed, config?.spriteKit?.id || 'wasteland-v2', { state });
+    const plan = spire ? null : planExpedition(dest, squad, state.clock, seed, config?.spriteKit?.id, { state });
     const isDelegated = op.leader !== 'lead';
     const nowSlot = getSlotTotal(state.clock);
     const rawTravelSlots = Math.max(1, Number(dest.travelSlots) || 1);
@@ -127214,7 +132649,7 @@ function buildSampleSurvivalConfig() {
         scenarios: {
             shelter: { id: 'shelter', name: '旧火塘重启', startingMembers: 2, startingMorale: 62, startingDay: 1, unlockedRing: 1 },
         },
-        spriteKit: { id: 'wasteland-v1', version: 1, fallbackMode: 'silhouette' },
+        spriteKit: { id: 'wasteland-v3', version: 1, fallbackMode: 'silhouette' },
         rules: {
             moraleThresholds: [
                 { id: 'morale-low-warn', below: 40, title: '人心浮动', kind: 'warning', brief: '营地士气跌破 40，成员抱怨物资紧张。', workPenalty: 0.15 },
@@ -132883,146 +138318,146 @@ __igsRegister("src/visual/survival/camp-panel-icons.js", function(module, export
 
 const CAMP_ART_FILES = Object.freeze({
     // 2.5D 等距废土营地电影级厚涂底图（16:9 宽视角：昼昏主图 + 夜火光追调色图 + 7 大地形双态底图）
-    isoTerrain: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/iso-terrain.webp', import.meta.url).href,
-    isoTerrainNight: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/iso-terrain-night.webp', import.meta.url).href,
-    zoneFarmOil: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/zone-farm-oil.webp', import.meta.url).href,
-    zoneFarmDesk: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/zone-farm-desk.webp', import.meta.url).href,
-    zoneGateOil: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/zone-gate-oil.webp', import.meta.url).href,
-    zoneGateDesk: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/zone-gate-desk.webp', import.meta.url).href,
-    zoneWallOil: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/zone-wall-oil.webp', import.meta.url).href,
-    zoneWallDesk: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/zone-wall-desk.webp', import.meta.url).href,
-    zoneScrapyardOil: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/zone-scrapyard-oil.webp', import.meta.url).href,
-    zoneScrapyardDesk: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/zone-scrapyard-desk.webp', import.meta.url).href,
-    zoneRiverOil: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/zone-river-oil.webp', import.meta.url).href,
-    zoneRiverDesk: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/zone-river-desk.webp', import.meta.url).href,
-    zoneSubstationOil: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/zone-substation-oil.webp', import.meta.url).href,
-    zoneSubstationDesk: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/zone-substation-desk.webp', import.meta.url).href,
-    terrain: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/terrain-map.webp', import.meta.url).href,
+    isoTerrain: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/iso-terrain.webp', import.meta.url).href,
+    isoTerrainNight: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/iso-terrain-night.webp', import.meta.url).href,
+    zoneFarmOil: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/zone-farm-oil.webp', import.meta.url).href,
+    zoneFarmDesk: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/zone-farm-desk.webp', import.meta.url).href,
+    zoneGateOil: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/zone-gate-oil.webp', import.meta.url).href,
+    zoneGateDesk: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/zone-gate-desk.webp', import.meta.url).href,
+    zoneWallOil: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/zone-wall-oil.webp', import.meta.url).href,
+    zoneWallDesk: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/zone-wall-desk.webp', import.meta.url).href,
+    zoneScrapyardOil: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/zone-scrapyard-oil.webp', import.meta.url).href,
+    zoneScrapyardDesk: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/zone-scrapyard-desk.webp', import.meta.url).href,
+    zoneRiverOil: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/zone-river-oil.webp', import.meta.url).href,
+    zoneRiverDesk: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/zone-river-desk.webp', import.meta.url).href,
+    zoneSubstationOil: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/zone-substation-oil.webp', import.meta.url).href,
+    zoneSubstationDesk: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/zone-substation-desk.webp', import.meta.url).href,
+    terrain: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/terrain-map.webp', import.meta.url).href,
 
     // 定制 UI 质感与主视觉栅格素材（冷灰厚涂油画画布/笔触材质 / 冷枪铁底纹 / 地堡立绘影棚背板 / 宽屏废土主视觉 / 探索罗盘徽标）
-    uiOilCanvasDark: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/ui-oil-canvas-dark.webp', import.meta.url).href,
-    uiOilSurfaceCard: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/ui-oil-surface-card.webp', import.meta.url).href,
-    uiOilBrushLight: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/ui-oil-brush-light.webp', import.meta.url).href,
-    uiTexGunmetal: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/ui-tex-gunmetal.webp', import.meta.url).href,
-    uiPortraitBackdrop: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/ui-portrait-backdrop.webp', import.meta.url).href,
-    uiPbrPedestal: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/ui-pbr-pedestal-stage.webp', import.meta.url).href,
-    uiWelcomeHero: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/ui-welcome-hero.webp', import.meta.url).href,
-    uiIconExpedition: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/ui-icon-expedition.webp', import.meta.url).href,
+    uiOilCanvasDark: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/ui-oil-canvas-dark.webp', import.meta.url).href,
+    uiOilSurfaceCard: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/ui-oil-surface-card.webp', import.meta.url).href,
+    uiOilBrushLight: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/ui-oil-brush-light.webp', import.meta.url).href,
+    uiTexGunmetal: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/ui-tex-gunmetal.webp', import.meta.url).href,
+    uiPortraitBackdrop: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/ui-portrait-backdrop.webp', import.meta.url).href,
+    uiPbrPedestal: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/ui-pbr-pedestal-stage.webp', import.meta.url).href,
+    uiWelcomeHero: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/ui-welcome-hero.webp', import.meta.url).href,
+    uiIconExpedition: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/ui-icon-expedition.webp', import.meta.url).href,
 
     // 探索目的地与开局场景实景原画（由 build-survival.js 自动同步 app/assets/survival-bg/*.webp）
-    bgBrickKiln: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/bg-brick-kiln-camp.webp', import.meta.url).href,
-    bgAshHighway: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/bg-ash-highway.webp', import.meta.url).href,
-    bgRustedOutpost: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/bg-rusted-outpost.webp', import.meta.url).href,
-    bgClinic: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/bg-abandoned-clinic.webp', import.meta.url).href,
-    bgSupermarket: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/bg-ruined-supermarket.webp', import.meta.url).href,
-    bgRaiderAmbush: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/bg-raider-ambush.webp', import.meta.url).href,
-    bgForestRuins: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/bg-forest-ruins.webp', import.meta.url).href,
-    bgColdNight: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/bg-cold-night-shelter.webp', import.meta.url).href,
-    evtAcidRain: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/evt-acid-rain.webp', import.meta.url).href,
-    evtZombieDefense: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/evt-zombie-defense.webp', import.meta.url).href,
-    evtBeastHunt: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/evt-beast-hunt.webp', import.meta.url).href,
-    emotionDeathFarewell: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/emotion-death-farewell.webp', import.meta.url).href,
-    emotionGameOverShortage: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/emotion-gameover-shortage.webp', import.meta.url).href,
-    emotionGameOverBurnout: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/emotion-gameover-burnout.webp', import.meta.url).href,
+    bgBrickKiln: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/bg-brick-kiln-camp.webp', import.meta.url).href,
+    bgAshHighway: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/bg-ash-highway.webp', import.meta.url).href,
+    bgRustedOutpost: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/bg-rusted-outpost.webp', import.meta.url).href,
+    bgClinic: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/bg-abandoned-clinic.webp', import.meta.url).href,
+    bgSupermarket: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/bg-ruined-supermarket.webp', import.meta.url).href,
+    bgRaiderAmbush: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/bg-raider-ambush.webp', import.meta.url).href,
+    bgForestRuins: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/bg-forest-ruins.webp', import.meta.url).href,
+    bgColdNight: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/bg-cold-night-shelter.webp', import.meta.url).href,
+    evtAcidRain: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/evt-acid-rain.webp', import.meta.url).href,
+    evtZombieDefense: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/evt-zombie-defense.webp', import.meta.url).href,
+    evtBeastHunt: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/evt-beast-hunt.webp', import.meta.url).href,
+    emotionDeathFarewell: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/emotion-death-farewell.webp', import.meta.url).href,
+    emotionGameOverShortage: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/emotion-gameover-shortage.webp', import.meta.url).href,
+    emotionGameOverBurnout: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/emotion-gameover-burnout.webp', import.meta.url).href,
 
     // 事件与探险结果弹窗专属头图（17 张 16:9 厚涂油画，由 build-survival.js 自动同步 app/assets/survival-bg/*.webp）
-    outcomeCampGeneral: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/outcome-camp-general.webp', import.meta.url).href,
-    outcomeStrangerVisitor: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/outcome-stranger-visitor.webp', import.meta.url).href,
-    outcomeAcidRain: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/outcome-acid-rain.webp', import.meta.url).href,
-    outcomeHordeDefense: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/outcome-horde-defense.webp', import.meta.url).href,
-    outcomeBeastNightRaid: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/outcome-beast-night-raid.webp', import.meta.url).href,
-    outcomeColdSnap: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/outcome-cold-snap.webp', import.meta.url).href,
-    outcomeRaidClash: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/outcome-raid-clash.webp', import.meta.url).href,
-    outcomeMedicalCare: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/outcome-medical-care.webp', import.meta.url).href,
-    outcomeWaterFarm: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/outcome-water-farm.webp', import.meta.url).href,
-    outcomeSupplyTheft: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/outcome-supply-theft.webp', import.meta.url).href,
-    outcomeWorkshopCollapse: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/outcome-workshop-collapse.webp', import.meta.url).href,
-    outcomeCampDispute: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/outcome-camp-dispute.webp', import.meta.url).href,
-    outcomeExpeditionHaul: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/outcome-expedition-haul.webp', import.meta.url).href,
-    outcomeExpeditionRetreat: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/outcome-expedition-retreat.webp', import.meta.url).href,
-    outcomeExpeditionCombat: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/outcome-expedition-combat.webp', import.meta.url).href,
-    outcomeExpeditionRecruit: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/outcome-expedition-recruit.webp', import.meta.url).href,
-    outcomeExpeditionScavenge: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/outcome-expedition-scavenge.webp', import.meta.url).href,
+    outcomeCampGeneral: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/outcome-camp-general.webp', import.meta.url).href,
+    outcomeStrangerVisitor: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/outcome-stranger-visitor.webp', import.meta.url).href,
+    outcomeAcidRain: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/outcome-acid-rain.webp', import.meta.url).href,
+    outcomeHordeDefense: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/outcome-horde-defense.webp', import.meta.url).href,
+    outcomeBeastNightRaid: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/outcome-beast-night-raid.webp', import.meta.url).href,
+    outcomeColdSnap: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/outcome-cold-snap.webp', import.meta.url).href,
+    outcomeRaidClash: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/outcome-raid-clash.webp', import.meta.url).href,
+    outcomeMedicalCare: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/outcome-medical-care.webp', import.meta.url).href,
+    outcomeWaterFarm: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/outcome-water-farm.webp', import.meta.url).href,
+    outcomeSupplyTheft: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/outcome-supply-theft.webp', import.meta.url).href,
+    outcomeWorkshopCollapse: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/outcome-workshop-collapse.webp', import.meta.url).href,
+    outcomeCampDispute: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/outcome-camp-dispute.webp', import.meta.url).href,
+    outcomeExpeditionHaul: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/outcome-expedition-haul.webp', import.meta.url).href,
+    outcomeExpeditionRetreat: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/outcome-expedition-retreat.webp', import.meta.url).href,
+    outcomeExpeditionCombat: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/outcome-expedition-combat.webp', import.meta.url).href,
+    outcomeExpeditionRecruit: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/outcome-expedition-recruit.webp', import.meta.url).href,
+    outcomeExpeditionScavenge: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/outcome-expedition-scavenge.webp', import.meta.url).href,
 
     // 3D 等距建筑模型（Lv.1 基础版 + Lv.2 升级版 + 施工脚手架 + 封锁地块）
-    isoHearthLv1: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/iso-hearth-lv1.webp', import.meta.url).href,
-    isoHearthLv2: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/iso-hearth-lv2.webp', import.meta.url).href,
-    isoTentLv1: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/iso-tent-lv1.webp', import.meta.url).href,
-    isoTentLv2: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/iso-tent-lv2.webp', import.meta.url).href,
-    isoWellLv1: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/iso-well-lv1.webp', import.meta.url).href,
-    isoWellLv2: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/iso-well-lv2.webp', import.meta.url).href,
-    isoGardenLv1: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/iso-garden-lv1.webp', import.meta.url).href,
-    isoGardenLv2: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/iso-garden-lv2.webp', import.meta.url).href,
-    isoSalvageLv1: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/iso-salvage-lv1.webp', import.meta.url).href,
-    isoSalvageLv2: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/iso-salvage-lv2.webp', import.meta.url).href,
-    isoMedicalLv1: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/iso-medical-lv1.webp', import.meta.url).href,
-    isoMedicalLv2: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/iso-medical-lv2.webp', import.meta.url).href,
-    isoWallLv1: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/iso-wall-lv1.webp', import.meta.url).href,
-    isoWallLv2: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/iso-wall-lv2.webp', import.meta.url).href,
-    isoWatchtowerLv1: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/iso-watchtower-lv1.webp', import.meta.url).href,
-    isoWatchtowerLv2: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/iso-watchtower-lv2.webp', import.meta.url).href,
-    isoWorkshopLv1: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/iso-workshop-lv1.webp', import.meta.url).href,
-    isoWorkshopLv2: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/iso-workshop-lv2.webp', import.meta.url).href,
-    isoConstruction: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/iso-construction.webp', import.meta.url).href,
-    isoLockedPad: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/iso-locked-pad.webp', import.meta.url).href,
+    isoHearthLv1: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/iso-hearth-lv1.webp', import.meta.url).href,
+    isoHearthLv2: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/iso-hearth-lv2.webp', import.meta.url).href,
+    isoTentLv1: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/iso-tent-lv1.webp', import.meta.url).href,
+    isoTentLv2: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/iso-tent-lv2.webp', import.meta.url).href,
+    isoWellLv1: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/iso-well-lv1.webp', import.meta.url).href,
+    isoWellLv2: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/iso-well-lv2.webp', import.meta.url).href,
+    isoGardenLv1: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/iso-garden-lv1.webp', import.meta.url).href,
+    isoGardenLv2: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/iso-garden-lv2.webp', import.meta.url).href,
+    isoSalvageLv1: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/iso-salvage-lv1.webp', import.meta.url).href,
+    isoSalvageLv2: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/iso-salvage-lv2.webp', import.meta.url).href,
+    isoMedicalLv1: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/iso-medical-lv1.webp', import.meta.url).href,
+    isoMedicalLv2: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/iso-medical-lv2.webp', import.meta.url).href,
+    isoWallLv1: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/iso-wall-lv1.webp', import.meta.url).href,
+    isoWallLv2: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/iso-wall-lv2.webp', import.meta.url).href,
+    isoWatchtowerLv1: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/iso-watchtower-lv1.webp', import.meta.url).href,
+    isoWatchtowerLv2: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/iso-watchtower-lv2.webp', import.meta.url).href,
+    isoWorkshopLv1: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/iso-workshop-lv1.webp', import.meta.url).href,
+    isoWorkshopLv2: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/iso-workshop-lv2.webp', import.meta.url).href,
+    isoConstruction: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/iso-construction.webp', import.meta.url).href,
+    isoLockedPad: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/iso-locked-pad.webp', import.meta.url).href,
 
     // 方案 3 融合态：营长指挥桌手绘牛皮纸布防图 + 正片叠底（multiply）炭笔建筑草图
-    deskMapBg: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/desk-map-bg.webp', import.meta.url).href,
-    deskSketchHearth: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/desk-sketch-hearth.webp', import.meta.url).href,
-    deskSketchTent: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/desk-sketch-tent.webp', import.meta.url).href,
-    deskSketchWell: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/desk-sketch-well.webp', import.meta.url).href,
-    deskSketchGarden: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/desk-sketch-garden.webp', import.meta.url).href,
-    deskSketchSalvage: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/desk-sketch-salvage.webp', import.meta.url).href,
-    deskSketchMedical: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/desk-sketch-medical.webp', import.meta.url).href,
-    deskSketchWorkshop: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/desk-sketch-workshop.webp', import.meta.url).href,
-    deskSketchWall: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/desk-sketch-wall.webp', import.meta.url).href,
-    deskSketchWatchtower: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/desk-sketch-watchtower.webp', import.meta.url).href,
-    deskSketchConstruction: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/desk-sketch-construction.webp', import.meta.url).href,
-    deskSketchPen: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/desk-sketch-pen.webp', import.meta.url).href,
+    deskMapBg: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/desk-map-bg.webp', import.meta.url).href,
+    deskSketchHearth: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/desk-sketch-hearth.webp', import.meta.url).href,
+    deskSketchTent: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/desk-sketch-tent.webp', import.meta.url).href,
+    deskSketchWell: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/desk-sketch-well.webp', import.meta.url).href,
+    deskSketchGarden: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/desk-sketch-garden.webp', import.meta.url).href,
+    deskSketchSalvage: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/desk-sketch-salvage.webp', import.meta.url).href,
+    deskSketchMedical: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/desk-sketch-medical.webp', import.meta.url).href,
+    deskSketchWorkshop: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/desk-sketch-workshop.webp', import.meta.url).href,
+    deskSketchWall: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/desk-sketch-wall.webp', import.meta.url).href,
+    deskSketchWatchtower: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/desk-sketch-watchtower.webp', import.meta.url).href,
+    deskSketchConstruction: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/desk-sketch-construction.webp', import.meta.url).href,
+    deskSketchPen: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/desk-sketch-pen.webp', import.meta.url).href,
 
     // 末世农牧种养专属 45° 厚涂油画透明立牌（空畦 / 生长菜畦 / 防酸棚布菜畦 / 空畜栏 / 棚鸡 / 灰兔 / 荒原山羊）
-    hsCropEmpty: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/hs-crop-empty.webp', import.meta.url).href,
-    hsCropGrowing: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/hs-crop-growing.webp', import.meta.url).href,
-    hsCropTarp: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/hs-crop-tarp.webp', import.meta.url).href,
-    hsPenEmpty: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/hs-pen-empty.webp', import.meta.url).href,
-    hsPenChicken: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/hs-pen-chicken.webp', import.meta.url).href,
-    hsPenRabbit: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/hs-pen-rabbit.webp', import.meta.url).href,
-    hsPenGoat: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/hs-pen-goat.webp', import.meta.url).href,
+    hsCropEmpty: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/hs-crop-empty.webp', import.meta.url).href,
+    hsCropGrowing: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/hs-crop-growing.webp', import.meta.url).href,
+    hsCropTarp: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/hs-crop-tarp.webp', import.meta.url).href,
+    hsPenEmpty: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/hs-pen-empty.webp', import.meta.url).href,
+    hsPenChicken: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/hs-pen-chicken.webp', import.meta.url).href,
+    hsPenRabbit: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/hs-pen-rabbit.webp', import.meta.url).href,
+    hsPenGoat: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/hs-pen-goat.webp', import.meta.url).href,
 
     // 旧版建筑缩略图保留兜底兼容
-    core: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/b-core.webp', import.meta.url).href,
-    shelter: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/b-shelter.webp', import.meta.url).href,
-    well: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/b-well.webp', import.meta.url).href,
-    garden: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/b-garden.webp', import.meta.url).href,
-    medical: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/b-medical.webp', import.meta.url).href,
-    wall: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/b-wall.webp', import.meta.url).href,
-    defense: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/b-defense.webp', import.meta.url).href,
-    facility: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/b-facility.webp', import.meta.url).href,
+    core: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/b-core.webp', import.meta.url).href,
+    shelter: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/b-shelter.webp', import.meta.url).href,
+    well: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/b-well.webp', import.meta.url).href,
+    garden: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/b-garden.webp', import.meta.url).href,
+    medical: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/b-medical.webp', import.meta.url).href,
+    wall: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/b-wall.webp', import.meta.url).href,
+    defense: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/b-defense.webp', import.meta.url).href,
+    facility: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/b-facility.webp', import.meta.url).href,
 
     // 资源道具图标
-    food: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/res-food.webp', import.meta.url).href,
-    water: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/res-water.webp', import.meta.url).href,
-    wood: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/res-wood.webp', import.meta.url).href,
-    scrap: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/res-scrap.webp', import.meta.url).href,
-    medicine: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/res-medicine.webp', import.meta.url).href,
-    power: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/res-power.webp', import.meta.url).href,
+    food: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/res-food.webp', import.meta.url).href,
+    water: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/res-water.webp', import.meta.url).href,
+    wood: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/res-wood.webp', import.meta.url).href,
+    scrap: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/res-scrap.webp', import.meta.url).href,
+    medicine: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/res-medicine.webp', import.meta.url).href,
+    power: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/res-power.webp', import.meta.url).href,
 
     // 随身背包道具，与营地大宗资源图标分开查询
-    bagRation: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/bag-ration.webp', import.meta.url).href,
-    bagBandage: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/bag-bandage.webp', import.meta.url).href,
-    bagAntibiotic: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/bag-antibiotic.webp', import.meta.url).href,
-    bagFlashbang: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/bag-flashbang.webp', import.meta.url).href,
-    bagStim: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/bag-stim.webp', import.meta.url).href,
-    bagPurifier: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/bag-purifier.webp', import.meta.url).href,
+    bagRation: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/bag-ration.webp', import.meta.url).href,
+    bagBandage: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/bag-bandage.webp', import.meta.url).href,
+    bagAntibiotic: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/bag-antibiotic.webp', import.meta.url).href,
+    bagFlashbang: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/bag-flashbang.webp', import.meta.url).href,
+    bagStim: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/bag-stim.webp', import.meta.url).href,
+    bagPurifier: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/bag-purifier.webp', import.meta.url).href,
 
     // HUD 指标与地块状态
-    morale: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/ui-morale.webp', import.meta.url).href,
-    shield: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/ui-defense.webp', import.meta.url).href,
-    bed: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/ui-beds.webp', import.meta.url).href,
-    empty: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/tile-empty.webp', import.meta.url).href,
-    lock: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/tile-locked.webp', import.meta.url).href,
-    hammer: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/ui-build.webp', import.meta.url).href,
-    people: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/ui-worker.webp', import.meta.url).href,
+    morale: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/ui-morale.webp', import.meta.url).href,
+    shield: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/ui-defense.webp', import.meta.url).href,
+    bed: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/ui-beds.webp', import.meta.url).href,
+    empty: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/tile-empty.webp', import.meta.url).href,
+    lock: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/tile-locked.webp', import.meta.url).href,
+    hammer: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/ui-build.webp', import.meta.url).href,
+    people: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/ui-worker.webp', import.meta.url).href,
 });
 
 function escapeAttr(text) {
@@ -140611,9 +146046,9 @@ __igsRegister("src/survival/sprite/cache.js", function(module, exports, require)
 // IndexedDB 库名 surv-sprite-cache；缓存键严格包含 kitVersion，套件升级版本后旧缓存自动失效。
 const SPRITE_CACHE_DB_NAME = 'surv-sprite-cache';
 const STORE_NAME = 'sprites';
-// 无配方时仅标识裁切几何版本；所有实际配方使用合成版本，隔离旧的跨性别成图。
+// 无配方时仅标识裁切几何版本；实际配方使用合成版本，隔离旧的变形与跨骨架成图。
 const GEOMETRY_CACHE_REV = 4;
-const COMPOSER_CACHE_REV = 5;
+const COMPOSER_CACHE_REV = 6;
 
 function stableJson(obj) {
     if (obj === null || typeof obj !== 'object') return JSON.stringify(obj);
@@ -141022,7 +146457,7 @@ __igsRegister("src/survival/sprite/composer.js", function(module, exports, requi
 // - 支持保线稿明度着色（`ink-preserving` / `multiply` / `source-atop` / `none`）、逐层接触阴影、开领/卷袖智能裁切、
 //   女性胸型平滑曲线变形与可选整图画风色调统一（`style.toneGrade`）。
 const { BASE_TEMPLATE_META, OUTFIT_TEMPLATE_META } = require("src/survival/sprite/kits.js");
-const { isPartCompatibleWithGender, resolvePartGender, sanitizeRecipeGender } = require("src/survival/sprite/recipe.js");
+const { isPartCompatibleWithGender, isPartCompatibleWithRig, resolvePartGender, resolvePartRig, sanitizeRecipeGender } = require("src/survival/sprite/recipe.js");
 const { fetchAssetBlobWithMirrors, getPreloadedAssetBlob } = require("src/survival/asset-preloader.js");
 function clamp(v, lo, hi) {
     return Math.max(lo, Math.min(hi, v));
@@ -141116,6 +146551,7 @@ function resolveKitStyle(kit, width, height) {
     const sh = height / 640;
     const ref = s.referenceAnchors && typeof s.referenceAnchors === 'object' ? s.referenceAnchors : {};
     return {
+        composeMode: s.composeMode === 'pixel-locked' ? 'pixel-locked' : 'legacy',
         tintMode: s.tintMode || 'ink-preserving',
         inkLumThreshold: Number.isFinite(s.inkLumThreshold) ? s.inkLumThreshold : 0.14,
         hairSourceMidtone: Number.isFinite(s.hairSourceMidtone) ? s.hairSourceMidtone : 0.53,
@@ -141175,6 +146611,57 @@ function resolveOutfitMeta(kit, outfitPartId, width, baseMeta) {
             ? pm.intrinsicW
             : (builtin?.intrinsicW || (baseWidthClass === 'masc' ? 430 : 306)) * sw,
     };
+}
+
+// 在原画暖肤色范围内按 #f4dece 到目标色的通道比例着色，保留明暗与透明度。
+function applySkinToneTint(tctx, width, height, hexColor, { layerId, inkLumThreshold }) {
+    const rgb = parseHexRgb(hexColor);
+    if (!rgb) return;
+    let pixels;
+    try {
+        pixels = tctx.getImageData(0, 0, width, height);
+    } catch { return; } // 跨域素材不可读时保留原图，不整层覆色。
+    const { data } = pixels;
+    const [tr, tg, tb] = rgb;
+    const scaleR = tr / (244 / 255);
+    const scaleG = tg / (222 / 255);
+    const scaleB = tb / (206 / 255);
+    const inkLo = clamp(inkLumThreshold, 0, 0.45);
+    const inkSpan = Math.max(0.06, inkLo);
+    const outfit = layerId === 'outfit';
+    const maxS = outfit ? 0.40 : 0.52;
+    // 暖肤色区 v = r，服装同时要求 v >= 0.64、r >= 0.68，按较高的下限渐入。
+    const minV = outfit ? 0.68 : 0.44;
+
+    for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] < 2) continue;
+        const r = data[i] / 255;
+        const g = data[i + 1] / 255;
+        const b = data[i + 2] / 255;
+        // 2°..46° 仅可能在 HSV 的 r > g > b 扇区，故 v = r。
+        if (r <= g || g <= b) continue;
+        const v = r;
+        const s = (r - b) / v;
+        if (s < 0.06 || s > maxS || v < minV) continue;
+        const h = 60 * (g - b) / (r - b);
+        if (h <= 2 || h >= 46) continue;
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        const inkW = clamp((lum - inkLo) / inkSpan, 0, 1);
+        if (inkW <= 0.001) continue;
+
+        // 向色相、饱和度与明度边缘平滑衰减，避免腮红和阴影交界出现硬边。
+        const edge = Math.min(1, (h - 2) / 6, (46 - h) / 6, (s - 0.06) / 0.06,
+            (maxS - s) / 0.08, (v - minV) / 0.10);
+        const skinW = edge * edge * (3 - 2 * edge);
+        const w = skinW * inkW;
+        const nr = clamp(r * scaleR, 0, 1);
+        const ng = clamp(g * scaleG, 0, 1);
+        const nb = clamp(b * scaleB, 0, 1);
+        data[i] = Math.round((r + (nr - r) * w) * 255);
+        data[i + 1] = Math.round((g + (ng - g) * w) * 255);
+        data[i + 2] = Math.round((b + (nb - b) * w) * 255);
+    }
+    tctx.putImageData(pixels, 0, 0);
 }
 
 // 保线稿明度着色：完整保留暗线稿（按 kit.style.inkLumThreshold 适配不同 NAI/ChatGPT 线稿风格）
@@ -141274,7 +146761,6 @@ function applyFinalToneGrade(canvas, width, height, toneGrade, inkLumThreshold =
 
 // 计算每个图层相对于当前素体的精确比例与锚点偏移（完全数据驱动 + 支持部件级微调 offsetX/Y & scaleX/Y）
 function computeLayerTransform(kit, step, basePartId, body, width, height, style) {
-    const baseMeta = resolveBaseMeta(kit, basePartId, width, height);
     const partMeta = step.meta && typeof step.meta === 'object' ? step.meta : {};
     const scaleH = height / 640;
     const fineSx = Number.isFinite(partMeta.scaleX) ? partMeta.scaleX : 1.0;
@@ -141282,6 +146768,10 @@ function computeLayerTransform(kit, step, basePartId, body, width, height, style
     const fineDx = Number.isFinite(partMeta.offsetX) ? partMeta.offsetX : 0;
     const fineDy = Number.isFinite(partMeta.offsetY) ? partMeta.offsetY : 0;
 
+    if (style.composeMode === 'pixel-locked') {
+        return { scaleX: fineSx, scaleY: fineSy, offsetX: fineDx, offsetY: fineDy, pivotY: 0 };
+    }
+    const baseMeta = resolveBaseMeta(kit, basePartId, width, height);
     if (!baseMeta) {
         return { scaleX: fineSx, scaleY: fineSy, offsetX: fineDx, offsetY: fineDy, pivotY: Math.round(height * 0.32) };
     }
@@ -141394,6 +146884,25 @@ function applyChestBandContour(sourceCanvas, width, height, bustDelta, createCan
         octx.drawImage(sourceCanvas, 0, bandBot, width, height - bandBot, 0, bandBot, width, height - bandBot);
     }
     return out;
+}
+
+function resolveNeckCutY(kit, base, outfit) {
+    if (kit.style?.composeMode !== 'pixel-locked' || !base) return null;
+    // 旧款低领服装的实测接缝低于骨架颈线；按领口裁切，避免颈下断层。
+    const y = outfit?.meta?.anchors?.neckY ?? base.meta?.anchors?.neckY ?? kit.style.referenceAnchors?.neckY;
+    return Number.isFinite(y) && y > 0 ? y : null;
+}
+
+function fadeBaseBelowNeck(base, width, height, neckY) {
+    const ctx = base.getContext('2d');
+    const pixels = ctx.getImageData(0, 0, width, height);
+    const fade = 14;
+    for (let y = Math.ceil(neckY); y < height; y++) {
+        const alpha = Math.max(0, 1 - (y - neckY) / fade);
+        const end = (y + 1) * width * 4;
+        for (let i = y * width * 4 + 3; i < end; i += 4) pixels.data[i] *= alpha;
+    }
+    ctx.putImageData(pixels, 0, 0);
 }
 
 // 先按真实锁骨位置落领，不放大或横向拉伸素体皮肤。每行从中轴向两侧
@@ -141644,6 +147153,7 @@ function prepareLayer(img, tintColor, width, height, createCanvas, {
     kit = null,
     style = null,
     layerId = '',
+    skinTint = '',
     tintAlpha = 0.28,
     scaleX = 1.0,
     scaleY = 1.0,
@@ -141661,7 +147171,8 @@ function prepareLayer(img, tintColor, width, height, createCanvas, {
     const needsTransform = Math.abs(scaleX - 1.0) > 0.005 || Math.abs(scaleY - 1.0) > 0.005 || Math.abs(offsetX) >= 1 || Math.abs(offsetY) >= 1;
     const needsBustWarp = Math.abs(bustDelta) >= 0.01 && hasRealDims;
     const needsShadow = Boolean(shadow) && hasRealDims;
-    const needsTemp = Boolean(tintColor) || forceCanvas || clipHairForHat || needsTransform || needsBustWarp || needsShadow;
+    const needsSkinTint = skinTint && hasRealDims && style.tintMode !== 'none' && (layerId === 'base' || layerId === 'outfit');
+    const needsTemp = needsSkinTint || Boolean(tintColor) || forceCanvas || clipHairForHat || needsTransform || needsBustWarp || needsShadow;
 
     if (!needsTemp) return img;
 
@@ -141680,6 +147191,9 @@ function prepareLayer(img, tintColor, width, height, createCanvas, {
         tctx.drawImage(img, 0, 0, width, height);
     }
 
+    if (needsSkinTint) {
+        applySkinToneTint(tctx, width, height, skinTint, { layerId, inkLumThreshold: style.inkLumThreshold });
+    }
     const tintMode = style?.tintMode || 'ink-preserving';
     if (tintColor && tintMode !== 'none') {
         const isHairLayer = layerId === 'hair' || layerId === 'hair_back';
@@ -141834,9 +147348,11 @@ function resolveComposePlan(kit, recipe, { mood = '平和', wounds = [] } = {}) 
     // 先修复前发及素体，再决定帽子裁切和联动层，避免展开旧配方中的异性后发。
     const safeRecipe = sanitizeRecipeGender(kit, recipe, null, { firstSafe: true, diagnostics });
     const rawPicks = safeRecipe?.picks || {};
+    const base = findKitPart(kit, 'base', rawPicks.base);
+    const baseRig = resolvePartRig(base);
 
     // 检测本帧是否佩戴任意帽子（gearAnchor === 'crown'）：戴帽时自动隐藏后发并把前发裁切至前端刘海区域
-    const hasCrownHat = kit.layers.some((layer) => {
+    const hasCrownHat = kit.style?.composeMode !== 'pixel-locked' && kit.layers.some((layer) => {
         const pid = rawPicks[layer.id];
         if (!pid) return false;
         const part = layer.parts?.find((p) => p.id === pid);
@@ -141859,6 +147375,10 @@ function resolveComposePlan(kit, recipe, { mood = '平和', wounds = [] } = {}) 
                         diagnostics.push({ code: 'gender-mismatch', layerId: targetLayerId, partId: targetPartId, message: '已跳过性别冲突的联动部件' });
                         continue;
                     }
+                    if (target && !isPartCompatibleWithRig(target, baseRig)) {
+                        diagnostics.push({ code: 'rig-mismatch', layerId: targetLayerId, partId: targetPartId, message: '已跳过骨架冲突的联动部件' });
+                        continue;
+                    }
                     effectivePicks[targetLayerId] = targetPartId;
                 }
             }
@@ -141874,6 +147394,7 @@ function resolveComposePlan(kit, recipe, { mood = '平和', wounds = [] } = {}) 
         }
         const partId = effectivePicks[layer.id];
         if (!partId) {
+            if (layer.id === 'outfit' && resolveNeckCutY(kit, base)) continue;
             if (layer.required) {
                 missingRequired = true;
                 diagnostics.push({
@@ -141977,9 +147498,14 @@ async function composeSprite(kit, recipe, {
         };
     }
 
+    const width = kit.width || 512;
+    const height = kit.height || 640;
+    const style = resolveKitStyle(kit, width, height);
+    const skinTint = recipe?.palette?.skin || '';
+    const isPixelLocked = style.composeMode === 'pixel-locked';
     // 先加载帽子图：加载失败时去掉帽子重新规划，恢复后发与完整前发。
     const preloaded = new Map();
-    const hatStep = plan.steps.find((s) => isHatGearStep(s));
+    const hatStep = !isPixelLocked && plan.steps.find((s) => isHatGearStep(s));
     if (hatStep) {
         try {
             const hatImg = await loadImage(hatStep.src);
@@ -141999,7 +147525,8 @@ async function composeSprite(kit, recipe, {
         }
     }
 
-    if (kit.mode === 'single-layer' && plan.steps.length === 1 && !plan.steps[0].tint) {
+    if (kit.mode === 'single-layer' && plan.steps.length === 1 && !plan.steps[0].tint
+        && !(skinTint && style.tintMode !== 'none' && ['base', 'outfit'].includes(plan.steps[0].layerId))) {
         return {
             ok: true,
             url: plan.steps[0].src,
@@ -142010,8 +147537,6 @@ async function composeSprite(kit, recipe, {
         };
     }
 
-    const width = kit.width || 512;
-    const height = kit.height || 640;
     const canvas = createCanvas(width, height);
     const ctx = canvas && typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
     if (!canvas || !ctx) {
@@ -142028,19 +147553,20 @@ async function composeSprite(kit, recipe, {
     ctx.clearRect(0, 0, width, height);
     const drawnLayers = [];
     const outfitStep = plan.steps.find((s) => s.layerId === 'outfit') || null;
-    const hasHatStep = plan.steps.some((s) => isHatGearStep(s));
+    const hasHatStep = !isPixelLocked && plan.steps.some((s) => isHatGearStep(s));
     const outfitPartId = outfitStep?.partId || '';
-    const basePartId = plan.steps.find((s) => s.layerId === 'base')?.partId || '';
-    const style = resolveKitStyle(kit, width, height);
-    const baseMeta = resolveBaseMeta(kit, basePartId, width, height);
-    const clipMode = outfitStep ? resolveOutfitMeta(kit, outfitStep.partId, width, baseMeta).clipMode : 'none';
+    const baseStep = plan.steps.find((s) => s.layerId === 'base');
+    const basePartId = baseStep?.partId || '';
+    const neckCutY = outfitStep ? resolveNeckCutY(kit, baseStep, outfitStep) : null;
+    const baseMeta = isPixelLocked ? null : resolveBaseMeta(kit, basePartId, width, height);
+    const clipMode = !isPixelLocked && outfitStep ? resolveOutfitMeta(kit, outfitStep.partId, width, baseMeta).clipMode : 'none';
     const scaleH = height / 640;
 
     // 服装只解码/变换一次，素体遮罩和最终叠加共享这一份像素；绘制仍按原 zIndex。
     let preparedOutfit = null;
     let face = null;
     let backHair = null;
-    const deferOutfit = clipMode !== 'none';
+    const deferOutfit = clipMode !== 'none' || neckCutY !== null;
     const prepareOrder = deferOutfit
         ? [outfitStep, ...plan.steps]
         : plan.steps;
@@ -142076,6 +147602,7 @@ async function composeSprite(kit, recipe, {
             const layer = prepareLayer(img, step.tint, width, height, createCanvas, {
                 kit,
                 style,
+                skinTint,
                 layerId: step.layerId || '',
                 tintAlpha: (isHair || step.layerId === 'hair_back') ? 0.42 : (isOutfit ? 0.24 : 0.28),
                 scaleX: xf.scaleX,
@@ -142086,7 +147613,7 @@ async function composeSprite(kit, recipe, {
                 forceCanvas: (deferOutfit && (isBase || isOutfit)) || (baseMeta && (isBase || isHair)),
                 clipHairForHat: isHair && hasHatStep,
                 basePartId,
-                bustDelta: (isBase || isOutfit) ? resolveBustDelta(kit, basePartId, step.layerId, outfitPartId, recipe?.body, width, height) : 0,
+                bustDelta: !isPixelLocked && (isBase || isOutfit) ? resolveBustDelta(kit, basePartId, step.layerId, outfitPartId, recipe?.body, width, height) : 0,
                 bustCenterY: baseMeta?.bustY ?? null,
                 shadow,
             });
@@ -142095,7 +147622,8 @@ async function composeSprite(kit, recipe, {
                 continue;
             }
             if (isBase && layer !== img && preparedOutfit?.canClip) {
-                clipBaseCanvasForOutfit(layer, preparedOutfit.layer, width, height, baseMeta || style.ref, clipMode);
+                if (neckCutY !== null) fadeBaseBelowNeck(layer, width, height, neckCutY);
+                else clipBaseCanvasForOutfit(layer, preparedOutfit.layer, width, height, baseMeta || style.ref, clipMode);
             }
             if (isBase && layer !== img) face = layer;
             if (step.layerId === 'hair_back') backHair = { id: step.partId, layer };
@@ -142114,7 +147642,7 @@ async function composeSprite(kit, recipe, {
                 required: Boolean(step.required),
                 message: String(error?.message || error),
             });
-            if (step.required) {
+            if (step.required && !(step === outfitStep && neckCutY !== null)) {
                 return {
                     ok: true,
                     url: plan.silhouetteUrl || '',
@@ -142142,7 +147670,7 @@ async function composeSprite(kit, recipe, {
         applyFinalToneGrade(canvas, width, height, style.toneGrade, style.inkLumThreshold);
     }
 
-    const finalCanvas = applyBodyMetricsTransform(canvas, width, height, recipe?.body, createCanvas);
+    const finalCanvas = isPixelLocked ? canvas : applyBodyMetricsTransform(canvas, width, height, recipe?.body, createCanvas);
     const url = await exportCanvasDataUrl(finalCanvas);
     return {
         ok: true,
@@ -142171,10 +147699,12 @@ const inflightFetches = new Map();
 
 // 捏人页首屏与四出身男/女预设覆盖的核心部件 ID（保证进捏人切换性别/出身/配饰即时出图）
 const CORE_SPRITE_PART_IDS = Object.freeze({
-    base: new Set(['masc_young', 'fem_young', 'masc_broad', 'fem_mature_full']),
-    outfit: new Set(['engineer', 'medic', 'scout', 'parka', 'tactical_vest', 'fitted_jacket', 'knit_sweater']),
-    hair: new Set(['short', 'messy', 'ponytail', 'bob', 'long_wavy']),
-    hair_back: new Set(['long_wavy_back']),
+    base: new Set(['masc_young', 'fem_young', 'masc_broad', 'fem_mature_full', 'fem_petite_flat', 'fem_older', 'youth_slim', 'masc_older']),
+    outfit: new Set(['engineer', 'medic', 'scout', 'parka', 'tactical_vest', 'fitted_jacket', 'knit_sweater',
+        'masc_medic_coat', 'masc_scout_poncho', 'fp_hoodie', 'fo_medic', 'my_hoodie', 'mb_heavy_exo', 'mo_parka']),
+    hair: new Set(['short', 'messy', 'ponytail', 'bob', 'long_wavy', 'masc_messy_fringe',
+        'fp_twin_braid', 'fo_bun', 'my_messy', 'mb_spiky', 'mo_older_short']),
+    hair_back: new Set(['long_wavy_back', 'fp_twin_braid_back']),
     gear: new Set(['goggles', 'glasses', 'headset', 'scarf']),
 });
 
@@ -142305,7 +147835,7 @@ function collectSurvivalPreloadManifest({
     }
 
     // 3. 捏人页角色立绘核心部件（Tier 1）与其余扩展部件（Tier 2）
-    const defaultKitId = spriteProvider?.getDefaultKitId?.() || 'wasteland-v2';
+    const defaultKitId = spriteProvider?.getDefaultKitId?.() || 'wasteland-v3';
     const kit = spriteProvider?.getKit?.(defaultKitId) || null;
     if (kit && Array.isArray(kit.layers)) {
         for (const layer of kit.layers) {
@@ -142824,7 +148354,7 @@ function createSpriteKitRegistry({
     cache = null,
     storage = null,
     fetchImpl = typeof fetch === 'function' ? fetch : null,
-    builtinKitIds = ['wasteland-v2', 'wasteland-v1', 'tuku1-transition'],
+    builtinKitIds = ['wasteland-v3', 'wasteland-v2', 'wasteland-v1', 'tuku1-transition'],
     onChange = null,
 } = {}) {
     const builtinSet = new Set(builtinKitIds);
@@ -142955,7 +148485,8 @@ function createSpriteKitRegistry({
         spriteProvider?.unregisterKit?.(id);
         persistCustomEntries();
         if (getActiveKitId() === id) {
-            const fallbackKitId = spriteProvider?.getKit?.('wasteland-v2')?.kitId === 'wasteland-v2' ? 'wasteland-v2' : 'wasteland-v1';
+            const fallbackKitId = [...builtinSet].find(key => spriteProvider?.getKit?.(key)?.kitId === key)
+                || 'wasteland-v1';
             setActiveKit(fallbackKitId, { persist: true });
         } else {
             notifyChange('kit-removed', { kitId: id });
@@ -143032,8 +148563,8 @@ __igsRegister("src/visual/survival/sprite-editor-panel.js", function(module, exp
 // 幸存者立绘捏脸与外观定制面板（计划第 14 节 / v3 多脸型与女性胸型配套）：
 // 支持按层重抽、切换多脸型/女性胸型素体与服装/发型/配饰、一键套用脸型推荐配套、调整配色 tint、实时预览，
 // 确认后生成 recipe-edit op 写入本地 draftsStore（纯程序即时生效）。
-const { BASE_TEMPLATE_META } = require("src/survival/sprite/kits.js");
-const { checkPartConstraints, filterPartsForGender, normalizeSpriteGender, resolvePartGender, rollRecipe, sanitizeRecipeGender, validateRecipeConstraints } = require("src/survival/sprite/recipe.js");
+const { BASE_TEMPLATE_META, groupBasesByRig } = require("src/survival/sprite/kits.js");
+const { DEFAULT_SKIN_PALETTE, skinToneName, checkPartConstraints, filterPartsForGender, filterPartsForRig, normalizeSpriteGender, resolvePartGender, resolvePartRig, rollRecipe, sanitizeRecipeGender, validateRecipeConstraints } = require("src/survival/sprite/recipe.js");
 const { getPbrPedestalUrl, getUiMetalTexUrl, shelterCrestImg } = require("src/visual/survival/camp-panel-icons.js");
 const { IGS_UI_FONT_SANS, IGS_UI_FONT_SERIF } = require("src/styles/ui-material.js");
 const SPRITE_EDITOR_STYLE_ID = 'igs-survival-sprite-editor-style';
@@ -143306,6 +148837,7 @@ function createSpriteEditorPanel({
         return {
             id: partId,
             gender: resolvePartGender(part, 'base'),
+            rig: resolvePartRig(part),
             shortLabel: pm?.shortLabel || builtin?.shortLabel || part?.label || partId,
             defaultHeight: pm?.defaultHeight || builtin?.defaultHeight || 'average',
             defaultBuild: pm?.defaultBuild || builtin?.defaultBuild || 'average',
@@ -143315,8 +148847,15 @@ function createSpriteEditorPanel({
         };
     }
 
+    function showGear() {
+        return currentKit.style?.composeMode !== 'pixel-locked'
+            && currentKit.layers.some(l => l.id === 'gear' && Array.isArray(l.parts) && l.parts.length > 0);
+    }
+
     async function refreshPreview() {
-        if (!spriteProvider || !currentKit || !draftRecipe) return;
+        if (!currentKit || !draftRecipe) return;
+        if (!showGear()) delete draftRecipe.picks.gear;
+        if (!spriteProvider) return;
         const request = ++previewSeq;
         const res = await spriteProvider.resolveAsync(currentSurvivorName || currentSurvivorId, '平和', {
             kitId: currentKit.kitId,
@@ -143335,7 +148874,26 @@ function createSpriteEditorPanel({
         const baseMeta = resolveBaseMetaForId(draftRecipe.picks?.base);
         const isFem = draftRecipe.gender === 'fem';
         const kits = spriteKits?.list?.() || spriteProvider?.listKits?.() || [];
-        const layerRows = currentKit.layers.filter((layer) => !layer.hiddenInUi).map((layer) => {
+        const isPixelLocked = currentKit.style?.composeMode === 'pixel-locked';
+        const visibleLayers = currentKit.layers.filter(layer => !layer.hiddenInUi
+            && (layer.id !== 'gear' || showGear())
+            && !(isPixelLocked && layer.id === 'hair_back'));
+        if (isPixelLocked) {
+            const order = { base: 0, hair: 1, outfit: 2 };
+            visibleLayers.sort((a, b) => (order[a.id] ?? 3) - (order[b.id] ?? 3));
+        }
+        function swatches(id, colors) {
+            const activeColor = draftRecipe.palette?.[id] || '';
+            const clearBtn = id === 'outfit' || id === 'skin'
+                ? `<button type="button" class="igs-se-btn" style="height:22px;padding:0 6px;font-size:11px;" data-se-action="pick-color" data-layer-id="${id}" data-color="" data-active="${!activeColor ? '1' : '0'}">原色</button>`
+                : '';
+            return `<div class="igs-se-swatches">${id === 'skin' ? '<span>肤色</span>' : ''}${clearBtn}${colors.map((c) => (
+                `<button type="button" class="igs-se-swatch" data-se-action="pick-color" data-layer-id="${escapeHtml(id)}" data-color="${escapeHtml(c)}" data-active="${c === activeColor ? '1' : '0'}" style="background:${escapeHtml(c)}" title="${escapeHtml(id === 'skin' ? skinToneName(c) || c : c)}"></button>`
+            )).join('')}</div>`;
+        }
+
+        const skinColors = currentKit.palettes?.skin?.length ? currentKit.palettes.skin : DEFAULT_SKIN_PALETTE;
+        const layerRows = visibleLayers.map((layer) => {
             const curPart = draftRecipe.picks?.[layer.id] || '';
             const emptyLabel = layer.id === 'outfit' ? '贴身背心' : '无';
             const options = parts => parts.map(p => {
@@ -143343,36 +148901,32 @@ function createSpriteEditorPanel({
                 return `<option value="${escapeHtml(p.id)}" ${p.id === curPart ? 'selected' : ''} ${allowed ? '' : 'disabled'}>${escapeHtml(p.label)}${allowed ? '' : '（当前素体不可用）'}</option>`;
             }).join('');
             let opts = layer.required ? '' : `<option value="" ${!curPart ? 'selected' : ''}>${emptyLabel}</option>`;
-            if (layer.id === 'base' || layer.id === 'portrait') {
+            if (isPixelLocked && layer.id === 'base') {
+                const bases = filterPartsForGender(layer.parts, draftRecipe.gender, layer.id);
+                for (const { label, parts } of groupBasesByRig(bases)) {
+                    opts += `<optgroup label="${escapeHtml(label)}">${options(parts)}</optgroup>`;
+                }
+            } else if (layer.id === 'base' || layer.id === 'portrait') {
                 const male = filterPartsForGender(layer.parts, 'masc', layer.id);
                 const female = filterPartsForGender(layer.parts, 'fem', layer.id);
                 if (male.length) opts += `<optgroup label="男性素体">${options(male)}</optgroup>`;
                 if (female.length) opts += `<optgroup label="女性素体">${options(female)}</optgroup>`;
                 if (!male.length && !female.length && !draftRecipe.gender) opts += options(layer.parts);
             } else {
-                opts += options(filterPartsForGender(layer.parts, draftRecipe.gender, layer.id));
+                opts += options(filterPartsForRig(filterPartsForGender(layer.parts, draftRecipe.gender, layer.id), baseMeta?.rig));
             }
 
-            let swatchHtml = '';
-            if (layer.tintable) {
-                const colors = currentKit.palettes?.[layer.paletteKey || layer.id] || [];
-                const activeColor = draftRecipe.palette?.[layer.id] || '';
-                const clearBtn = layer.id === 'outfit'
-                    ? `<button type="button" class="igs-se-btn" style="height:22px;padding:0 6px;font-size:11px;" data-se-action="pick-color" data-layer-id="outfit" data-color="">原色</button>`
-                    : '';
-                swatchHtml = `<div class="igs-se-swatches">${clearBtn}${colors.map((c) => (
-                    `<button type="button" class="igs-se-swatch" data-se-action="pick-color" data-layer-id="${escapeHtml(layer.id)}" data-color="${escapeHtml(c)}" data-active="${c === activeColor ? '1' : '0'}" style="background:${escapeHtml(c)}" title="${escapeHtml(c)}"></button>`
-                )).join('')}</div>`;
-            }
+            const swatchHtml = layer.tintable ? swatches(layer.id, currentKit.palettes?.[layer.paletteKey || layer.id] || []) : '';
 
             return `
               <div class="igs-se-layer-row">
                 <div class="igs-se-layer-top">
-                  <span>${escapeHtml(layer.label)}${layer.required ? ' *' : ''}</span>
+                  <span>${isPixelLocked && layer.id === 'base' ? '五官 / 脸型' : escapeHtml(layer.label)}${layer.required ? ' *' : ''}</span>
                   <button type="button" class="igs-se-btn" data-se-action="reroll-layer" data-layer-id="${escapeHtml(layer.id)}">重抽</button>
                 </div>
                 <select class="igs-se-select" data-se-layer-select="${escapeHtml(layer.id)}">${opts}</select>
                 ${swatchHtml}
+                ${layer.id === 'base' ? swatches('skin', skinColors) : ''}
               </div>
             `;
         }).join('');
@@ -143380,7 +148934,7 @@ function createSpriteEditorPanel({
         const curH = draftRecipe.body?.height || 'average';
         const curB = draftRecipe.body?.build || 'average';
         const curBust = draftRecipe.body?.bust || baseMeta?.defaultBust || 'medium';
-        const bodyRow = `
+        const bodyRow = isPixelLocked ? '' : `
           <div class="igs-se-layer-row">
             <div class="igs-se-layer-top">
               <span>身高与体型${isFem ? ' · 胸型' : ''}</span>
@@ -143491,7 +149045,9 @@ function createSpriteEditorPanel({
         let nextBody = draftRecipe.body ? { ...draftRecipe.body } : { height: 'average', build: 'average' };
         if (layerId === 'base' || layerId === 'portrait') {
             const selected = currentKit.layers.find(l => l.id === layerId)?.parts.find(p => p.id === val);
-            gender = normalizeSpriteGender(resolvePartGender(selected, layerId)) || gender;
+            const nextGender = normalizeSpriteGender(resolvePartGender(selected, layerId));
+            if (currentKit.style?.composeMode === 'pixel-locked' && gender && nextGender !== gender) return render();
+            gender = nextGender || gender;
             const nextMeta = resolveBaseMetaForId(val);
             if (nextMeta) {
                 nextBody = {
@@ -143575,7 +149131,7 @@ function createSpriteEditorPanel({
         if (action === 'reroll-layer' && currentKit && draftRecipe) {
             const layerId = target.getAttribute('data-layer-id');
             rollCounter += 1;
-            const overrides = { ...(draftRecipe.picks || {}) };
+            const overrides = { ...draftRecipe.picks, skin: draftRecipe.palette?.skin };
             delete overrides[layerId];
             const rolled = rollRecipe(currentKit, {
                 gender: draftRecipe.gender,
@@ -143642,7 +149198,7 @@ function createSpriteEditorPanel({
         if (!el) return { ok: false, reason: 'document-unavailable' };
         currentSurvivorId = String(survivorId || 'lead');
         currentSurvivorName = String(survivorName || currentSurvivorId);
-        const targetKitId = String(kitId || recipe?.kitId || spriteKits?.getActiveKitId?.() || spriteProvider?.getDefaultKitId?.() || 'wasteland-v2');
+        const targetKitId = String(kitId || recipe?.kitId || spriteKits?.getActiveKitId?.() || spriteProvider?.getDefaultKitId?.() || 'wasteland-v3');
         currentKit = spriteProvider?.getKit?.(targetKitId) || null;
         if (!currentKit) return { ok: false, reason: 'kit-not-found' };
         draftRecipe = recipe && recipe.picks
@@ -146424,8 +151980,8 @@ __igsRegister("src/visual/survival/protagonist-creator.js", function(module, exp
 // 主角档案：实时多层立绘与职业六维预览。
 // 点击开场白「开始求生」后进入；实时调用 spriteProvider.resolveAsync 缝合脸型/年纪/胸型素体 + 身高体型 + 服装 + 发型发色 + 配饰；
 // 确认后提交 start (prologue: true, protagonist) 并直接跳转全屏 IGS 序章寻址流程。
-const { BASE_TEMPLATE_META, buildWastelandV2Kit } = require("src/survival/sprite/kits.js");
-const { checkPartConstraints, filterPartsForGender, normalizeSpriteGender, resolvePartGender, rollRecipe, sanitizeRecipeGender } = require("src/survival/sprite/recipe.js");
+const { BASE_TEMPLATE_META, buildWastelandV3Kit, groupBasesByRig } = require("src/survival/sprite/kits.js");
+const { DEFAULT_SKIN_PALETTE, skinToneName, checkPartConstraints, filterPartsForGender, filterPartsForRig, normalizeSpriteGender, resolvePartGender, resolvePartRig, rollRecipe, sanitizeRecipeGender } = require("src/survival/sprite/recipe.js");
 const { buildProtagonistProfile } = require("src/survival/protagonist-profile.js");
 const { describeOccupationStarterPreview } = require("src/survival/survival-starter-deck.js");
 const { describeEffects } = require("src/visual/igs-ui/combat-card-art.js");
@@ -146451,6 +152007,7 @@ const OCCUPATIONS = Object.freeze([
         desc: '熟悉创伤清创与药剂调配，能稳住伤员与营地士气。',
         defaultBio: '曾在灾区流动急救站值守，随身绷带与消毒酒精从不离手。',
         preset: { outfit: 'parka', gear: 'glasses', hair: 'short' },
+        v3Preset: { outfit: 'masc_medic_coat', hair: 'short' },
         femPreset: { outfit: 'medic', gear: 'glasses', hair: 'bob' },
     },
     {
@@ -146460,6 +152017,7 @@ const OCCUPATIONS = Object.freeze([
         desc: '惯走旧国道与废墟暗巷，擅长寻址侦察与避险搜刮。',
         defaultBio: '常年独行于旧国道与废弃站台之间，靠听风辨路活了下来。',
         preset: { outfit: 'engineer', gear: 'headset', hair: 'messy' },
+        v3Preset: { outfit: 'masc_scout_poncho', hair: 'masc_messy_fringe' },
         femPreset: { outfit: 'fitted_jacket', gear: 'headset', hair: 'ponytail' },
     },
     {
@@ -146592,7 +152150,7 @@ const CREATOR_CSS = `
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-stage img {
   width: 100%; height: 100%; object-fit: contain; object-position: center top;
   filter: contrast(1.04) drop-shadow(0 18px 42px rgba(0,0,0,.65));
-  mask-image: linear-gradient(black 54%, rgba(0,0,0,.82) 69%, rgba(0,0,0,.15) 84%, transparent 96%);
+  mask-image: linear-gradient(black 74%, rgba(0,0,0,.82) 81%, rgba(0,0,0,.15) 90%, transparent 96%);
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-appearance {
   position: relative; display: grid; grid-template-columns: 1fr 1fr; gap: 12px 7%; margin: 0 4%;
@@ -146610,6 +152168,14 @@ const CREATOR_CSS = `
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-appearance .igs-pc-section {
   position: absolute; inset: auto -4% calc(100% + 6px); max-height: 52vh; overflow: auto; padding: 14px 4%;
   background: linear-gradient(110deg, rgba(10,14,19,.97), rgba(15,23,32,.92)); backdrop-filter: blur(12px);
+}
+/* 桌面展开选项时借用右栏，避免分组和色板遮住实时半身预览。 */
+@media (min-width: 851px) {
+  #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-preview-col:has(details[open]) { z-index: 1; }
+  #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-appearance .igs-pc-section {
+    inset: auto auto calc(100% + 6px) calc(105% + 3.2vw);
+    width: min(140%, 50vw);
+  }
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-group-box { padding: 8px 0; background: var(--rule); }
 #${PROTAGONIST_CREATOR_ROOT_ID} :is(.igs-pc-chips, .igs-pc-swatches, .igs-pc-body-options) {
@@ -146700,8 +152266,8 @@ function createProtagonistCreatorPanel({
     let importStatus = '';
     let rollSeq = 0;
 
-    const defaultKitId = spriteKits?.getActiveKitId?.() || spriteProvider?.getDefaultKitId?.() || 'wasteland-v2';
-    const activeKit = spriteProvider?.getKit?.(defaultKitId) || buildWastelandV2Kit();
+    const defaultKitId = spriteKits?.getActiveKitId?.() || spriteProvider?.getDefaultKitId?.() || 'wasteland-v3';
+    const activeKit = spriteProvider?.getKit?.(defaultKitId) || buildWastelandV3Kit();
     const form = {
         scenario: 'open_wasteland',
         difficulty: 'standard',
@@ -146709,7 +152275,10 @@ function createProtagonistCreatorPanel({
         occupation: '退役工兵',
         bio: '灰烬历前在工程抢修队服役，习惯先看水源与承重墙。',
         kitId: activeKit.kitId,
-        recipe: rollRecipe(activeKit, { seed: 'protagonist-init' }).recipe,
+        recipe: rollRecipe(activeKit, {
+            seed: 'protagonist-init',
+            overrides: activeKit.kitId === 'wasteland-v3' ? { base: 'masc_young', ...OCCUPATIONS[0].preset } : {},
+        }).recipe,
     };
     let statusMessage = '';
     let bioManuallyEdited = false;
@@ -146812,6 +152381,7 @@ function createProtagonistCreatorPanel({
         return {
             id: part.id,
             gender: resolvePartGender(part, 'base'),
+            rig: resolvePartRig(part),
             shortLabel: pm?.shortLabel || builtin?.shortLabel || part.label || part.id,
             ageGroup: pm?.ageGroup || builtin?.ageGroup || part.label || '青年',
             faceShape: pm?.faceShape || builtin?.faceShape || '标准脸型',
@@ -146868,9 +152438,7 @@ function createProtagonistCreatorPanel({
         return [
             baseMeta.ageGroup,
             baseMeta.faceShape,
-            `身高${hLabel}`,
-            bLabel,
-            bustLabel,
+            ...(kit.style?.composeMode === 'pixel-locked' ? [] : [`身高${hLabel}`, bLabel, bustLabel]),
             hairPart?.label || '',
             outfitPart?.label ? `身穿${outfitPart.label}` : '身穿贴身背心',
             gearPart?.label ? `佩戴${gearPart.label}` : '',
@@ -146884,10 +152452,14 @@ function createProtagonistCreatorPanel({
         const baseLayer = kit?.layers?.find((l) => l.id === 'base');
         const outfitLayer = kit?.layers?.find((l) => l.id === 'outfit');
         const hairLayer = kit?.layers?.find((l) => l.id === 'hair');
-        const gearLayer = kit?.layers?.find((l) => l.id === 'gear');
-        const extraLayers = (kit?.layers || []).filter((l) => !l.hiddenInUi && !['base', 'outfit', 'hair', 'gear'].includes(l.id));
-        const hairColors = kit?.palettes?.hair || [];
-        const outfitColors = kit?.palettes?.outfit || [];
+        const isPixelLocked = kit?.style?.composeMode === 'pixel-locked';
+        const gearLayer = !isPixelLocked && kit?.layers?.find((l) => l.id === 'gear' && Array.isArray(l.parts) && l.parts.length);
+        if (!gearLayer) delete form.recipe.picks.gear;
+        const extraLayers = (kit?.layers || []).filter((l) => !l.hiddenInUi && !['base', 'outfit', 'hair', 'gear'].includes(l.id)
+            && !(isPixelLocked && l.id === 'hair_back'));
+        const skinColors = kit?.palettes?.skin?.length ? kit.palettes.skin : DEFAULT_SKIN_PALETTE;
+        const hairColors = kit?.palettes?.[hairLayer?.paletteKey || 'hair'] || [];
+        const outfitColors = kit?.palettes?.[outfitLayer?.paletteKey || 'outfit'] || [];
 
         const gender = form.recipe.gender;
         const bodyLayer = baseLayer || kit?.layers?.find(l => l.id === 'portrait');
@@ -146897,7 +152469,10 @@ function createProtagonistCreatorPanel({
         const scenNames = { open_wasteland: '开放式废土序章', shelter: '旧砖窑营火', caravan: '翻覆商队残部', ruin_outpost: '旧哨站废墟' };
         const diffNames = { relaxed: '休整模式', standard: '标准求生', hard: '焦土硬核' };
         const baseMeta = getCurrentBaseMeta();
+        const candidates = (layer) => filterPartsForRig(filterPartsForGender(layer.parts, gender, layer.id), baseMeta.rig);
         const isFem = baseMeta.gender === 'fem';
+        const baseGroups = isPixelLocked ? groupBasesByRig(bases)
+            : [{ label: isFem ? '女性素体' : '男性素体', parts: bases }];
         const isChild = isChildBase(kit, form.recipe.picks.base);
         const curBust = form.recipe.body?.bust || baseMeta.defaultBust || 'medium';
 
@@ -146937,7 +152512,7 @@ function createProtagonistCreatorPanel({
                   <strong data-pc-preview-name>${escapeHtml(form.name || '未命名')}</strong> · ${escapeHtml(buildAppearanceSummary())}
                 </div>
                 <details name="igs-pc-appearance" id="igs-pc-body">
-                  <summary>体型<span>${escapeHtml(baseMeta.shortLabel)}</span></summary>
+                  <summary>${isPixelLocked ? '五官 / 脸型' : '体型'}<span>${escapeHtml(baseMeta.shortLabel)}</span></summary>
                   <div class="igs-pc-section">
                   ${genders.length ? `
                     <div class="igs-pc-group-box">
@@ -146949,15 +152524,27 @@ function createProtagonistCreatorPanel({
                     </div>
                   ` : ''}
                   ${bases.length ? `
+                    ${baseGroups.map(({ label, parts }) => `
                     <div class="igs-pc-group-box">
-                      <div class="igs-pc-sub-label">${isFem ? '女性' : '男性'}素体</div>
+                      <div class="igs-pc-sub-label">${escapeHtml(label)}</div>
                       <div class="igs-pc-chips">
-                        ${bases.map((m) => `
+                        ${parts.map((m) => `
                           <button type="button" class="igs-pc-chip" data-pc-action="pick-part" data-layer="base" data-part="${escapeHtml(m.id)}" data-active="${form.recipe.picks.base === m.id ? '1' : '0'}">${escapeHtml(m.shortLabel)}</button>
                         `).join('')}
                       </div>
                     </div>
+                    `).join('')}
+                    <div class="igs-pc-group-box">
+                      <div class="igs-pc-sub-label">肤色</div>
+                      <div class="igs-pc-swatches">
+                        <button type="button" class="igs-pc-chip" data-pc-action="pick-color" data-layer="skin" data-color="" data-active="${!form.recipe.palette?.skin ? '1' : '0'}">原色</button>
+                        ${skinColors.map((c) => `
+                          <button type="button" class="igs-pc-swatch" data-pc-action="pick-color" data-layer="skin" data-color="${escapeHtml(c)}" data-active="${form.recipe.palette?.skin === c ? '1' : '0'}" style="background:${escapeHtml(c)}" title="${escapeHtml(skinToneName(c) || c)}"></button>
+                        `).join('')}
+                      </div>
+                    </div>
                   ` : ''}
+                  ${isPixelLocked ? '' : `
                   <div class="igs-pc-group-box">
                     <div class="igs-pc-sub-label">体格参数</div>
                     <div class="igs-pc-body-options">
@@ -146980,6 +152567,7 @@ function createProtagonistCreatorPanel({
                       ` : ''}
                     </div>
                   </div>
+                  `}
                   </div>
                 </details>
                 ${hairLayer ? `
@@ -146987,17 +152575,17 @@ function createProtagonistCreatorPanel({
                   <summary>发型<span>${escapeHtml(partLabel(hairLayer) || '默认')}</span></summary>
                   <div class="igs-pc-section">
                     <div class="igs-pc-group-box">
-                      <div class="igs-pc-sub-label">发型 & 发色</div>
+                      <div class="igs-pc-sub-label">${hairLayer.tintable === false ? '发型' : '发型 & 发色'}</div>
                       <div class="igs-pc-chips">
-                        ${filterPartsForGender(hairLayer.parts, gender, hairLayer.id).map((p) => `
+                        ${candidates(hairLayer).map((p) => `
                           <button type="button" class="igs-pc-chip" data-pc-action="pick-part" data-layer="hair" data-part="${escapeHtml(p.id)}" data-active="${form.recipe.picks.hair === p.id ? '1' : '0'}">${escapeHtml(p.label)}</button>
                         `).join('')}
                       </div>
-                      <div class="igs-pc-swatches">
+                      ${hairLayer.tintable === false ? '' : `<div class="igs-pc-swatches">
                         ${hairColors.map((c) => `
                           <button type="button" class="igs-pc-swatch" data-pc-action="pick-color" data-layer="hair" data-color="${escapeHtml(c)}" data-active="${form.recipe.palette?.hair === c ? '1' : '0'}" style="background:${escapeHtml(c)}" title="${escapeHtml(c)}"></button>
                         `).join('')}
-                      </div>
+                      </div>`}
                     </div>
                   </div>
                 </details>` : ''}
@@ -147006,33 +152594,33 @@ function createProtagonistCreatorPanel({
                   <summary>服装<span>${escapeHtml(partLabel(outfitLayer) || '贴身背心')}</span></summary>
                   <div class="igs-pc-section">
                     <div class="igs-pc-group-box">
-                      <div class="igs-pc-sub-label">服装 & 服色</div>
+                      <div class="igs-pc-sub-label">${outfitLayer.tintable === false ? '服装' : '服装 & 服色'}</div>
                       <div class="igs-pc-chips">
-                        <button type="button" class="igs-pc-chip" data-pc-action="pick-part" data-layer="outfit" data-part="" data-active="${!form.recipe.picks.outfit ? '1' : '0'}">贴身背心</button>
-                        ${filterPartsForGender(outfitLayer.parts, gender, outfitLayer.id).map((p) => {
+                        ${isPixelLocked && outfitLayer.required ? '' : `<button type="button" class="igs-pc-chip" data-pc-action="pick-part" data-layer="outfit" data-part="" data-active="${!form.recipe.picks.outfit ? '1' : '0'}">贴身背心</button>`}
+                        ${candidates(outfitLayer).map((p) => {
                           const allowed = isPartAllowedInCreator(kit, form.recipe.picks, 'outfit', p);
                           return `<button type="button" class="igs-pc-chip" data-pc-action="pick-part" data-layer="outfit" data-part="${escapeHtml(p.id)}" data-active="${form.recipe.picks.outfit === p.id ? '1' : '0'}" ${allowed ? '' : 'disabled title="当前素体不可选用"'}>${escapeHtml(p.label)}</button>`;
                         }).join('')}
                       </div>
-                      <div class="igs-pc-swatches">
+                      ${outfitLayer.tintable === false ? '' : `<div class="igs-pc-swatches">
                         <button type="button" class="igs-pc-chip" style="height:22px;padding:0 8px;font-size:11px;" data-pc-action="pick-color" data-layer="outfit" data-color="" data-active="${!form.recipe.palette?.outfit ? '1' : '0'}">原色</button>
                         ${outfitColors.map((c) => `
                           <button type="button" class="igs-pc-swatch" data-pc-action="pick-color" data-layer="outfit" data-color="${escapeHtml(c)}" data-active="${form.recipe.palette?.outfit === c ? '1' : '0'}" style="background:${escapeHtml(c)}" title="${escapeHtml(c)}"></button>
                         `).join('')}
-                      </div>
+                      </div>`}
                     </div>
                   </div>
                 </details>` : ''}
                 ${gearLayer || extraLayers.length ? `
-                <details name="igs-pc-appearance" id="igs-pc-gear">
-                  <summary>配饰<span>${escapeHtml(partLabel(gearLayer) || '无配饰')}</span></summary>
+                <details name="igs-pc-appearance" id="${gearLayer ? 'igs-pc-gear' : 'igs-pc-extra'}">
+                  <summary>${gearLayer ? '配饰' : '其他'}<span>${escapeHtml(gearLayer ? partLabel(gearLayer) || '无配饰' : partLabel(extraLayers[0]) || '')}</span></summary>
                   <div class="igs-pc-section">
                   ${gearLayer ? `
                     <div class="igs-pc-group-box">
                       <div class="igs-pc-sub-label">配饰</div>
                       <div class="igs-pc-chips">
                         <button type="button" class="igs-pc-chip" data-pc-action="pick-part" data-layer="gear" data-part="" data-active="${!form.recipe.picks.gear ? '1' : '0'}">无配饰</button>
-                        ${filterPartsForGender(gearLayer.parts, gender, gearLayer.id).map((p) => `
+                        ${candidates(gearLayer).map((p) => `
                           <button type="button" class="igs-pc-chip" data-pc-action="pick-part" data-layer="gear" data-part="${escapeHtml(p.id)}" data-active="${form.recipe.picks.gear === p.id ? '1' : '0'}">${escapeHtml(p.label)}</button>
                         `).join('')}
                       </div>
@@ -147043,7 +152631,7 @@ function createProtagonistCreatorPanel({
                       <div class="igs-pc-sub-label">${escapeHtml(layer.label)}</div>
                       <div class="igs-pc-chips">
                         ${layer.required ? '' : `<button type="button" class="igs-pc-chip" data-pc-action="pick-part" data-layer="${escapeHtml(layer.id)}" data-part="" data-active="${!form.recipe.picks[layer.id] ? '1' : '0'}">无</button>`}
-                        ${filterPartsForGender(layer.parts, gender, layer.id).map((p) => `
+                        ${candidates(layer).map((p) => `
                           <button type="button" class="igs-pc-chip" data-pc-action="pick-part" data-layer="${escapeHtml(layer.id)}" data-part="${escapeHtml(p.id)}" data-active="${form.recipe.picks[layer.id] === p.id ? '1' : '0'}">${escapeHtml(p.label)}</button>
                         `).join('')}
                       </div>
@@ -147259,7 +152847,10 @@ function createProtagonistCreatorPanel({
                     form.bio = occ.defaultBio || occ.desc || form.bio;
                 }
                 const isFem = getCurrentBaseMeta().gender === 'fem';
-                if (kit.layers.some(l => l.id === 'base')) form.recipe.picks = sanitizeCreatorPicks(kit, { ...form.recipe.picks, ...(isFem && occ.femPreset ? occ.femPreset : occ.preset) });
+                if (kit.layers.some(l => l.id === 'base')) {
+                    const preset = isFem ? occ.femPreset : (kit.kitId === 'wasteland-v3' && occ.v3Preset) || occ.preset;
+                    form.recipe.picks = sanitizeCreatorPicks(kit, { ...form.recipe.picks, ...preset });
+                }
                 render();
                 await refreshPreview();
             }
@@ -147294,7 +152885,7 @@ function createProtagonistCreatorPanel({
                     build: meta.defaultBuild,
                     ...(form.recipe.gender === 'fem' ? { bust: meta.defaultBust || 'medium' } : {}),
                 };
-                if (part === 'masc_older') form.recipe.palette = { ...(form.recipe.palette || {}), hair: '#7f8389' };
+                if (part === 'masc_older') form.recipe.palette = { ...(form.recipe.palette || {}), hair: kit.kitId === 'wasteland-v3' ? '#a9b0ba' : '#7f8389' };
                 form.recipe.picks = sanitizeCreatorPicks(kit, form.recipe.picks);
                 previewUrl = '';
             }
@@ -147995,18 +153586,18 @@ function describeEffectParts(effects, marks, base, { root = 'effects', offset = 
 // 方案 A（全卡统一冷灰厚涂意象油画）：10 张无具象物体的抽象油画意象画 + 原有 88 种精细纹样冷银浮雕叠印，
 // 既保证全部开局卡、295 张战利品卡与 AI 动态新卡 100% 风格统一、永不撞死物，又保留无图时回退纯 SVG 纹样。
 const CARD_MOOD_URLS = Object.freeze({
-    'strike-crimson': new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-cards/mood-strike-crimson.webp', import.meta.url).href,
-    'heavy-impact': new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-cards/mood-heavy-impact.webp', import.meta.url).href,
-    'ranged-pierce': new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-cards/mood-ranged-pierce.webp', import.meta.url).href,
-    'toxin-shadow': new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-cards/mood-toxin-shadow.webp', import.meta.url).href,
-    'fortify-bastion': new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-cards/mood-fortify-bastion.webp', import.meta.url).href,
-    'medic-calm': new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-cards/mood-medic-calm.webp', import.meta.url).href,
-    'tactic-wind': new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-cards/mood-tactic-wind.webp', import.meta.url).href,
-    'surge-overdrive': new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-cards/mood-surge-overdrive.webp', import.meta.url).href,
-    'entropy-rift': new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-cards/mood-entropy-rift.webp', import.meta.url).href,
-    'resolve-aura': new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-cards/mood-resolve-aura.webp', import.meta.url).href,
+    'strike-crimson': new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-cards/mood-strike-crimson.webp', import.meta.url).href,
+    'heavy-impact': new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-cards/mood-heavy-impact.webp', import.meta.url).href,
+    'ranged-pierce': new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-cards/mood-ranged-pierce.webp', import.meta.url).href,
+    'toxin-shadow': new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-cards/mood-toxin-shadow.webp', import.meta.url).href,
+    'fortify-bastion': new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-cards/mood-fortify-bastion.webp', import.meta.url).href,
+    'medic-calm': new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-cards/mood-medic-calm.webp', import.meta.url).href,
+    'tactic-wind': new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-cards/mood-tactic-wind.webp', import.meta.url).href,
+    'surge-overdrive': new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-cards/mood-surge-overdrive.webp', import.meta.url).href,
+    'entropy-rift': new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-cards/mood-entropy-rift.webp', import.meta.url).href,
+    'resolve-aura': new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-cards/mood-resolve-aura.webp', import.meta.url).href,
 });
-const CARD_BACK_ART_URL = new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-cards/card-back.webp', import.meta.url).href;
+const CARD_BACK_ART_URL = new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-cards/card-back.webp', import.meta.url).href;
 
 const MOTIF_TO_MOOD = Object.freeze({
     // 1. 斩击 / 近战锋刃
@@ -153724,7 +159315,7 @@ function hashRaiderName(str) {
 function isMonsterEnemyArtKey(artKey) {
     return MONSTER_ENEMY_ART_KEYS.has(String(artKey || '').trim());
 }
-function buildWastelandRaiderRecipe(name, foe = null) {
+function buildWastelandRaiderRecipe(name, foe = null, kit = null) {
     const clean = String(name || '废土暴徒').trim() || '废土暴徒';
     const artKey = enemyArtKeyFor({ art: foe?.art, name: clean, tier: foe?.tier });
     const isFemale = artKey.endsWith('-f');
@@ -153748,9 +159339,21 @@ function buildWastelandRaiderRecipe(name, foe = null) {
         gear: preset.gear,
         ...(preset.hair === 'wolf_cut' ? { hair_back: 'wolf_cut_back' } : {}),
     };
+    // 保留旧版独立调用契约；仅在宿主启用 v3 时切换为同骨架自带装备的部件。
+    const useV3 = kit?.kitId === 'wasteland-v3';
+    if (useV3) {
+        delete picks.gear;
+        if (picks.base === 'masc_older') {
+            picks.outfit = 'mo_officer';
+            picks.hair = 'mo_messy';
+        } else if (picks.base === 'masc_raider' || picks.base === 'masc_broad') {
+            picks.outfit = { engineer: 'mb_engineer_goggles', trench_coat: 'mb_trench_scarf' }[picks.outfit] || `mb_${picks.outfit}`;
+            picks.hair = { masc_spiky: 'mb_spiky', older_short: 'mb_buzz' }[picks.hair] || `mb_${picks.hair}`;
+        }
+    }
     return {
-        kitId: 'wasteland-v2',
-        kitVersion: '1.1.1',
+        kitId: useV3 ? kit.kitId : 'wasteland-v2',
+        kitVersion: useV3 ? kit.kitVersion : '1.1.1',
         seed: `raider:${clean}`,
         gender: isFemale ? 'fem' : 'masc',
         picks,
@@ -154193,7 +159796,7 @@ function createSurvivalCombatHost({
             const artKey = enemyArtKeyFor({ art: foe?.art, name, tier: foe?.tier });
             if (isMonsterEnemyArtKey(artKey)) continue;
             if (spriteProvider && typeof spriteProvider.resolveAsync === 'function') {
-                const recipe = buildWastelandRaiderRecipe(name, foe);
+                const recipe = buildWastelandRaiderRecipe(name, foe, spriteProvider.getKit?.(spriteProvider.getDefaultKitId?.()));
                 enemyRecipeMap.set(name, recipe);
                 resolveOne(name, '愤怒', { recipe, gender: recipe.gender, ignoreManual: true });
             }
@@ -164718,17 +170321,17 @@ __igsRegister("src/visual/igs-ui/combat-vfx-themes.js", function(module, exports
 // 必须保留完整字面量路径，供 app/scripts/build.js 识别并同步输出至 dist/combat-vfx/。
 const COMBAT_VFX_PACKS = Object.freeze({
     veil: Object.freeze({
-        slash: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/combat-vfx/veil/slash.webp', import.meta.url).href,
-        burst: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/combat-vfx/veil/burst.webp', import.meta.url).href,
-        shield: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/combat-vfx/veil/shield.webp', import.meta.url).href,
-        shatter: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/combat-vfx/veil/shatter.webp', import.meta.url).href,
-        aura: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/combat-vfx/veil/aura.webp', import.meta.url).href,
+        slash: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/combat-vfx/veil/slash.webp', import.meta.url).href,
+        burst: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/combat-vfx/veil/burst.webp', import.meta.url).href,
+        shield: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/combat-vfx/veil/shield.webp', import.meta.url).href,
+        shatter: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/combat-vfx/veil/shatter.webp', import.meta.url).href,
+        aura: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/combat-vfx/veil/aura.webp', import.meta.url).href,
     }),
 });
 const COMBAT_VFX_COMMON = Object.freeze({
-    poison: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/combat-vfx/common/poison.webp', import.meta.url).href,
-    confused: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/combat-vfx/common/confused.webp', import.meta.url).href,
-    lightning: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/combat-vfx/common/lightning.webp', import.meta.url).href,
+    poison: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/combat-vfx/common/poison.webp', import.meta.url).href,
+    confused: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/combat-vfx/common/confused.webp', import.meta.url).href,
+    lightning: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/combat-vfx/common/lightning.webp', import.meta.url).href,
 });
 
 // 初始方案的特效效果模型：包含配色、质感滤镜、顿帧倍率与动画节奏系数。
@@ -171018,9 +176621,9 @@ const ENEMY_ATLAS_REASONS = Object.freeze({
 // 与默认背景素材包同一条路：构建时改写为 ./enemy-atlas/<文件名> 并复制到 dist/enemy-atlas/，随 bundle 当前的加载地址取图。
 // 必须保留完整字面量路径，构建脚本按字面量识别。
 const BUNDLED_ATLAS = Object.freeze({
-    western: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/enemy-atlas/western.webp', import.meta.url).href,
-    urban: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/enemy-atlas/urban.webp', import.meta.url).href,
-    wuxia: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/enemy-atlas/wuxia.webp', import.meta.url).href,
+    western: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/enemy-atlas/western.webp', import.meta.url).href,
+    urban: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/enemy-atlas/urban.webp', import.meta.url).href,
+    wuxia: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/enemy-atlas/wuxia.webp', import.meta.url).href,
 });
 function enemyAtlasUrl(theme, tag = ENEMY_ATLAS_TAG) {
     return `https://cdn.jsdmirror.com/gh/${REPOSITORY}@${tag}/app/assets/combat-enemy-atlas/${theme}.webp`;
@@ -171469,10 +177072,10 @@ __igsDefine(exports, "createLegacyImageRecovery", () => createLegacyImageRecover
 });
 __igsRegister("src/visual/igs-ui/combat-panel-style.js", function(module, exports, require) {
 const { IGS_UI_BLUR, IGS_UI_EDGE_NIGHT, IGS_UI_ELEVATION, IGS_UI_FILL, IGS_UI_FONT_SANS, IGS_UI_FONT_SERIF, IGS_UI_INK, IGS_UI_NIGHT_RGB, IGS_UI_RADIUS, IGS_UI_THICKNESS, igsUiSurface } = require("src/styles/ui-material.js");
-const OIL_DARK_URL = new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/ui-oil-canvas-dark.webp', import.meta.url).href;
-const OIL_CARD_URL = new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/ui-oil-surface-card.webp', import.meta.url).href;
-const OIL_LIGHT_URL = new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-camp/ui-oil-brush-light.webp', import.meta.url).href;
-const CARD_BACK_URL = new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-cards/card-back.webp', import.meta.url).href;
+const OIL_DARK_URL = new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/ui-oil-canvas-dark.webp', import.meta.url).href;
+const OIL_CARD_URL = new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/ui-oil-surface-card.webp', import.meta.url).href;
+const OIL_LIGHT_URL = new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-camp/ui-oil-brush-light.webp', import.meta.url).href;
+const CARD_BACK_URL = new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-cards/card-back.webp', import.meta.url).href;
 const { COMBAT_CUTIN_ART_FONT, COMBAT_CUTIN_STYLE_TEXT } = require("src/visual/igs-ui/combat-cutin-style.js");
 const { COMBAT_HIT_STYLE_TEXT } = require("src/visual/igs-ui/combat-hit-fx-style.js");
 const { COMBAT_IMPACT_FX_STYLE_TEXT } = require("src/visual/igs-ui/combat-impact-fx.js");
@@ -202725,187 +208328,187 @@ const SURVIVAL_BG_MANIFEST = Object.freeze([
         file: "bg-abandoned-clinic.webp",
         hash: "efd8337b41bf",
         bytes: 113668,
-        url: new URL("https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/bg-abandoned-clinic.webp", import.meta.url).href,
+        url: new URL("https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/bg-abandoned-clinic.webp", import.meta.url).href,
     }),
     Object.freeze({
         file: "bg-ash-highway.webp",
         hash: "ee690ba12cf9",
         bytes: 117102,
-        url: new URL("https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/bg-ash-highway.webp", import.meta.url).href,
+        url: new URL("https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/bg-ash-highway.webp", import.meta.url).href,
     }),
     Object.freeze({
         file: "bg-brick-kiln-camp.webp",
         hash: "695a8310483c",
         bytes: 155378,
-        url: new URL("https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/bg-brick-kiln-camp.webp", import.meta.url).href,
+        url: new URL("https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/bg-brick-kiln-camp.webp", import.meta.url).href,
     }),
     Object.freeze({
         file: "bg-cold-night-shelter.webp",
         hash: "1835358daf64",
         bytes: 115596,
-        url: new URL("https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/bg-cold-night-shelter.webp", import.meta.url).href,
+        url: new URL("https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/bg-cold-night-shelter.webp", import.meta.url).href,
     }),
     Object.freeze({
         file: "bg-forest-ruins.webp",
         hash: "82984e4e89f9",
         bytes: 187232,
-        url: new URL("https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/bg-forest-ruins.webp", import.meta.url).href,
+        url: new URL("https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/bg-forest-ruins.webp", import.meta.url).href,
     }),
     Object.freeze({
         file: "bg-raider-ambush.webp",
         hash: "a3b1429eafbf",
         bytes: 124548,
-        url: new URL("https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/bg-raider-ambush.webp", import.meta.url).href,
+        url: new URL("https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/bg-raider-ambush.webp", import.meta.url).href,
     }),
     Object.freeze({
         file: "bg-ruined-supermarket.webp",
         hash: "9b15ff75957f",
         bytes: 157412,
-        url: new URL("https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/bg-ruined-supermarket.webp", import.meta.url).href,
+        url: new URL("https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/bg-ruined-supermarket.webp", import.meta.url).href,
     }),
     Object.freeze({
         file: "bg-rusted-outpost.webp",
         hash: "bc9b95d96493",
         bytes: 169140,
-        url: new URL("https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/bg-rusted-outpost.webp", import.meta.url).href,
+        url: new URL("https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/bg-rusted-outpost.webp", import.meta.url).href,
     }),
     Object.freeze({
         file: "emotion-death-farewell.webp",
         hash: "b2f9e19a36f4",
         bytes: 75968,
-        url: new URL("https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/emotion-death-farewell.webp", import.meta.url).href,
+        url: new URL("https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/emotion-death-farewell.webp", import.meta.url).href,
     }),
     Object.freeze({
         file: "emotion-gameover-burnout.webp",
         hash: "d3875e935544",
         bytes: 145666,
-        url: new URL("https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/emotion-gameover-burnout.webp", import.meta.url).href,
+        url: new URL("https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/emotion-gameover-burnout.webp", import.meta.url).href,
     }),
     Object.freeze({
         file: "emotion-gameover-shortage.webp",
         hash: "250c4b09dc04",
         bytes: 116744,
-        url: new URL("https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/emotion-gameover-shortage.webp", import.meta.url).href,
+        url: new URL("https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/emotion-gameover-shortage.webp", import.meta.url).href,
     }),
     Object.freeze({
         file: "evt-acid-rain.webp",
         hash: "4622b50eb8f7",
         bytes: 189268,
-        url: new URL("https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/evt-acid-rain.webp", import.meta.url).href,
+        url: new URL("https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/evt-acid-rain.webp", import.meta.url).href,
     }),
     Object.freeze({
         file: "evt-beast-hunt.webp",
         hash: "e8f6f5a35085",
         bytes: 116494,
-        url: new URL("https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/evt-beast-hunt.webp", import.meta.url).href,
+        url: new URL("https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/evt-beast-hunt.webp", import.meta.url).href,
     }),
     Object.freeze({
         file: "evt-zombie-defense.webp",
         hash: "1e5bf1369273",
         bytes: 181988,
-        url: new URL("https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/evt-zombie-defense.webp", import.meta.url).href,
+        url: new URL("https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/evt-zombie-defense.webp", import.meta.url).href,
     }),
     Object.freeze({
         file: "outcome-acid-rain.webp",
         hash: "64b0db38fca7",
         bytes: 112474,
-        url: new URL("https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/outcome-acid-rain.webp", import.meta.url).href,
+        url: new URL("https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/outcome-acid-rain.webp", import.meta.url).href,
     }),
     Object.freeze({
         file: "outcome-beast-night-raid.webp",
         hash: "7740b860547f",
         bytes: 127730,
-        url: new URL("https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/outcome-beast-night-raid.webp", import.meta.url).href,
+        url: new URL("https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/outcome-beast-night-raid.webp", import.meta.url).href,
     }),
     Object.freeze({
         file: "outcome-camp-dispute.webp",
         hash: "67fed266aec0",
         bytes: 96066,
-        url: new URL("https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/outcome-camp-dispute.webp", import.meta.url).href,
+        url: new URL("https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/outcome-camp-dispute.webp", import.meta.url).href,
     }),
     Object.freeze({
         file: "outcome-camp-general.webp",
         hash: "edc6243062a3",
         bytes: 127724,
-        url: new URL("https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/outcome-camp-general.webp", import.meta.url).href,
+        url: new URL("https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/outcome-camp-general.webp", import.meta.url).href,
     }),
     Object.freeze({
         file: "outcome-cold-snap.webp",
         hash: "b59f34e8f96f",
         bytes: 185762,
-        url: new URL("https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/outcome-cold-snap.webp", import.meta.url).href,
+        url: new URL("https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/outcome-cold-snap.webp", import.meta.url).href,
     }),
     Object.freeze({
         file: "outcome-expedition-combat.webp",
         hash: "ee37a0275677",
         bytes: 141212,
-        url: new URL("https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/outcome-expedition-combat.webp", import.meta.url).href,
+        url: new URL("https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/outcome-expedition-combat.webp", import.meta.url).href,
     }),
     Object.freeze({
         file: "outcome-expedition-haul.webp",
         hash: "f109ca6f791c",
         bytes: 114918,
-        url: new URL("https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/outcome-expedition-haul.webp", import.meta.url).href,
+        url: new URL("https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/outcome-expedition-haul.webp", import.meta.url).href,
     }),
     Object.freeze({
         file: "outcome-expedition-recruit.webp",
         hash: "afc3e8d4e72a",
         bytes: 160058,
-        url: new URL("https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/outcome-expedition-recruit.webp", import.meta.url).href,
+        url: new URL("https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/outcome-expedition-recruit.webp", import.meta.url).href,
     }),
     Object.freeze({
         file: "outcome-expedition-retreat.webp",
         hash: "a785a0d45377",
         bytes: 147848,
-        url: new URL("https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/outcome-expedition-retreat.webp", import.meta.url).href,
+        url: new URL("https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/outcome-expedition-retreat.webp", import.meta.url).href,
     }),
     Object.freeze({
         file: "outcome-expedition-scavenge.webp",
         hash: "230521d741dc",
         bytes: 124540,
-        url: new URL("https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/outcome-expedition-scavenge.webp", import.meta.url).href,
+        url: new URL("https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/outcome-expedition-scavenge.webp", import.meta.url).href,
     }),
     Object.freeze({
         file: "outcome-horde-defense.webp",
         hash: "44c941c88e6e",
         bytes: 98956,
-        url: new URL("https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/outcome-horde-defense.webp", import.meta.url).href,
+        url: new URL("https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/outcome-horde-defense.webp", import.meta.url).href,
     }),
     Object.freeze({
         file: "outcome-medical-care.webp",
         hash: "74546d665ad2",
         bytes: 126328,
-        url: new URL("https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/outcome-medical-care.webp", import.meta.url).href,
+        url: new URL("https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/outcome-medical-care.webp", import.meta.url).href,
     }),
     Object.freeze({
         file: "outcome-raid-clash.webp",
         hash: "3749a079d1b4",
         bytes: 144158,
-        url: new URL("https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/outcome-raid-clash.webp", import.meta.url).href,
+        url: new URL("https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/outcome-raid-clash.webp", import.meta.url).href,
     }),
     Object.freeze({
         file: "outcome-stranger-visitor.webp",
         hash: "4d3a0b119de0",
         bytes: 96046,
-        url: new URL("https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/outcome-stranger-visitor.webp", import.meta.url).href,
+        url: new URL("https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/outcome-stranger-visitor.webp", import.meta.url).href,
     }),
     Object.freeze({
         file: "outcome-supply-theft.webp",
         hash: "d24167b5d60e",
         bytes: 111448,
-        url: new URL("https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/outcome-supply-theft.webp", import.meta.url).href,
+        url: new URL("https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/outcome-supply-theft.webp", import.meta.url).href,
     }),
     Object.freeze({
         file: "outcome-water-farm.webp",
         hash: "49a1f4c9e9a0",
         bytes: 142742,
-        url: new URL("https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/outcome-water-farm.webp", import.meta.url).href,
+        url: new URL("https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/outcome-water-farm.webp", import.meta.url).href,
     }),
     Object.freeze({
         file: "outcome-workshop-collapse.webp",
         hash: "ddefcc948781",
         bytes: 133096,
-        url: new URL("https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/survival-bg/outcome-workshop-collapse.webp", import.meta.url).href,
+        url: new URL("https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/survival-bg/outcome-workshop-collapse.webp", import.meta.url).href,
     }),
 ]);
 
@@ -243108,7 +248711,7 @@ const DIALOG_SKIN_ASSET_TIMEOUT_MS = 4000;
 const ANCHOR_STYLE_ID = 'igs-overlay-style';
 
 // 构建脚本把这一基址改写成 dist/skins/，源码运行时直接指向 assets/dialog-themes/。
-const SKIN_ASSET_BASE = new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/skins/', import.meta.url).href;
+const SKIN_ASSET_BASE = new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/skins/', import.meta.url).href;
 const SKIN_ASSET_TOKEN_RE = /__IGS_ASSET__([a-z0-9-]+)\/([a-z0-9-]+\.(?:png|webp))__/g;
 
 // 素材加载失败时的纯色/渐变底：颜色取自各素材中段的实测均色，保证正文墨色仍可读。
@@ -254646,8 +260249,8 @@ const { STICKER_SETS, pickSticker } = require("src/stickers/sticker-catalog.js")
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 const BASES = Object.freeze({
-    daimao: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/stickers/daimao/', import.meta.url),
-    nga: new URL('https://cdn.jsdmirror.com/gh/AlbusKen/igs-survival-assets@b9450a16440ac9b4d02977d41360e1a5d5105f29/stickers/nga/', import.meta.url),
+    daimao: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/stickers/daimao/', import.meta.url),
+    nga: new URL('https://cdn.jsdelivr.net/gh/AlbusKen/igs-survival-assets@baf17c0df059bcaec2aa4fa619a129406ebb23cd/stickers/nga/', import.meta.url),
 });
 function stickerPlaceholderSvg(name) {
     const text = esc(name);
