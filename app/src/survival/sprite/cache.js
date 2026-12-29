@@ -3,9 +3,9 @@
 
 export const SPRITE_CACHE_DB_NAME = 'surv-sprite-cache';
 const STORE_NAME = 'sprites';
-// 无配方时仅标识裁切几何版本；所有实际配方使用合成版本，隔离旧的跨性别成图。
+// 无配方时仅标识裁切几何版本；实际配方使用合成版本，隔离旧的变形与跨骨架成图。
 const GEOMETRY_CACHE_REV = 4;
-const COMPOSER_CACHE_REV = 5;
+const COMPOSER_CACHE_REV = 6;
 
 function stableJson(obj) {
     if (obj === null || typeof obj !== 'object') return JSON.stringify(obj);
