@@ -13,6 +13,7 @@ import {
 import { hasCornerstone } from './camp-orders.js';
 import { getZoneBiomeRule, isBuildingAllowedInBiome } from './zone-biome-rules.js';
 import { adjustSurvivorVitals, getSurvivorVitalTier } from './survivor-vitals.js';
+import { getBuildingSpecialtyBonus } from './specialty-bonuses.js';
 import { compileInitialCampTerrain } from './region-compiler.js';
 import {
     computeLotModBonuses,
@@ -335,14 +336,13 @@ export function recomputeCampDerived(camp, config, context = {}) {
 
                 beds += Number(eff.capacity?.beds) || 0;
                 storageCap += (Number(lvDef.storageCapBonus ?? bDef.storageCapBonus) || 0) + modBonus.storageCapBonus;
-                defense += Math.round(((Number(eff.defense) || 0) + modBonus.defense) * (Number(biomeRule.defenseMult) || 1) * wallSpecMult * durMult * powerMult * (lotPowerOn ? 1 : 0.4));
-                healPower += Math.round(((Number(eff.heal) || 0) + modBonus.heal) * (Number(biomeRule.healMult) || 1) * durMult * powerMult);
                 moraleBonus += (Number(eff.morale) || 0) + modBonus.morale + (adjInfo?.moraleDelta || 0) + (lot.ring > 0 ? (Number(biomeRule.moraleBonusPerBuilding) || 0) : 0);
 
                 // 岗位效率 = 基础 × 六维倍率 × 体力精力倍率 × 耐久系数 × 电力加成 × 排班修正 × 基石班组修正 × 插件/邻接修正 × 初始地形加成
                 const modAdjMult = Math.max(0.5, 1 + modBonus.effMult + (adjInfo?.effDelta || 0) + ((zoneSpec?.bonuses?.prodMult || 1) - 1));
                 const terrainOutMult = computeTerrainLotOutputMult(bDef.id, lvDef, terrainBonuses);
                 const slots = Number(lvDef.workerSlots) || 0;
+                let stationBonus = 0;
                 if (slots <= 0) {
                     lot.efficiencyMult = round2(1 * durMult * powerMult * edictWorkMult * crewSynergyMult * modAdjMult * terrainOutMult);
                 } else if (prodWorkers.length === 0) {
@@ -350,16 +350,23 @@ export function recomputeCampDerived(camp, config, context = {}) {
                 } else {
                     const activeWorkers = prodWorkers.slice(0, slots);
                     const curDay = Number(context.currentDay ?? context.day) || 1;
+                    const facility = { id: bDef.id, category: bDef.category, effects: eff };
                     let sumMult = 0;
                     for (const wId of activeWorkers) {
                         const score = getWorkerAbilityScore(wId, bDef.ability || 'str', context);
                         const wSurv = context.survivors?.byId?.[wId];
                         const vitalMult = wSurv ? getSurvivorVitalTier(wSurv).workMult : 1;
                         const motivatedBonus = (Number(wSurv?.motivatedUntilDay) || 0) >= curDay ? 1.25 : 1;
-                        sumMult += abilityEfficiencyMultiplier(score) * vitalMult * motivatedBonus;
+                        const { mult } = getBuildingSpecialtyBonus(wSurv, facility);
+                        // 六维上限 1.8 × 单项专精最高 1.25；只加成该成员贡献的岗位份额。
+                        sumMult += abilityEfficiencyMultiplier(score) * mult * vitalMult * motivatedBonus;
+                        stationBonus += (mult - 1) / slots;
                     }
                     lot.efficiencyMult = round2((sumMult / slots) * durMult * powerMult * edictWorkMult * crewSynergyMult * modAdjMult * terrainOutMult);
                 }
+                // 常驻防线和面板治疗力原本不随空岗下降，保留基础值，只加对口增量。
+                defense += Math.round(((Number(eff.defense) || 0) + modBonus.defense) * (Number(biomeRule.defenseMult) || 1) * wallSpecMult * durMult * powerMult * (lotPowerOn ? 1 : 0.4) * (1 + stationBonus));
+                healPower += Math.round(((Number(eff.heal) || 0) + modBonus.heal) * (Number(biomeRule.healMult) || 1) * durMult * powerMult * (1 + stationBonus));
             } else {
                 lot.efficiencyMult = 1;
             }
@@ -376,7 +383,8 @@ export function recomputeCampDerived(camp, config, context = {}) {
                 const strScore = getWorkerAbilityScore(wId, 'str', context);
                 const wSurv = context.survivors?.byId?.[wId];
                 const vitalMult = wSurv ? getSurvivorVitalTier(wSurv).workMult : 1;
-                totalPower += baseBuildPower * abilityEfficiencyMultiplier(strScore) * vitalMult + edictBuildBonus;
+                const { mult } = getBuildingSpecialtyBonus(wSurv, bDefs.get(lot.project.buildingId), { isConstruction: true });
+                totalPower += baseBuildPower * abilityEfficiencyMultiplier(strScore) * mult * vitalMult + edictBuildBonus;
             }
             lot.project.buildPower = round2(totalPower);
         }

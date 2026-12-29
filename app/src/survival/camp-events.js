@@ -166,6 +166,7 @@ const URGENT_TEMPLATES = Object.freeze([
                 outcomeText: '你屏息伏在墙影里盯清了外围黑影的往返路线，不仅摸准了来路，还提前敲定了一处反制伏击位。',
                 effects: { morale: 1, raidWeaken: 2 },
                 check: {
+                    tags: ['recon'],
                     stat: 'wis',
                     dc: 12,
                     grantsThreatClue: true,
@@ -266,6 +267,7 @@ const URGENT_TEMPLATES = Object.freeze([
                 cost: { food: 3 },
                 effects: { raidWeaken: 5, morale: 1 },
                 check: {
+                    tags: ['social'],
                     stat: 'cha',
                     dc: 12,
                     grantsThreatClue: true,
@@ -428,6 +430,7 @@ const NPC_VISIT_TEMPLATES = Object.freeze([
                 outcomeText: '你没有急着打断，顺着话尾轻声宽慰，对方终于敞开心扉，还道出了近日巡逻时察觉的隐秘动静。',
                 effects: { favorDelta: 5, morale: 3 },
                 check: {
+                    tags: ['social'],
                     stat: 'wis',
                     dc: 12,
                     grantsThreatClue: true,
@@ -467,6 +470,7 @@ const ANOMALY_TEMPLATES = Object.freeze([
                 outcomeText: '指尖微调旋钮稳住波段，一段夹杂方位代号的告警从滋啦电流里清晰浮现，给防务赢得了宝贵先手。',
                 effects: { raidWeaken: 4, morale: 2 },
                 check: {
+                    tags: ['recon'],
                     stat: 'int',
                     dc: 12,
                     grantsThreatClue: true,
@@ -527,6 +531,7 @@ const ANOMALY_TEMPLATES = Object.freeze([
                 cost: { food: 2 },
                 effects: { raidWeaken: 5, morale: 2 },
                 check: {
+                    tags: ['social'],
                     stat: 'cha',
                     dc: 12,
                     grantsThreatClue: true,
@@ -1102,6 +1107,8 @@ export function applyEventResolveOp(state, config, op, ctx = {}) {
             ? ((Number(state.survivors?.byId?.[ev.npcId]?.dims?.好感) || 0) >= 35 ? 2 : 0)
             : 0;
         const resCheck = runCampSkillCheck({
+            state,
+            tags: choice.check.tags,
             stat: choice.check.stat,
             dc: Number(choice.check.dc) || 12,
             score,

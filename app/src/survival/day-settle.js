@@ -10,6 +10,7 @@
 // 确定性种子：sessionId|day（派生各阶段子种子），结果完全由重放得出，不落库。
 
 import { hasCornerstone } from './camp-orders.js';
+import { getBuildingSpecialtyBonus } from './specialty-bonuses.js';
 import { getBiomeResourceMultiplier, getZoneBiomeRule } from './zone-biome-rules.js';
 import { ensureSurvivorVitals, adjustSurvivorVitals } from './survivor-vitals.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
@@ -160,7 +161,14 @@ function defaultSettleBuild(state, config) {
             delayed.push({ lotId, buildingId: proj.buildingId, targetLevel: proj.targetLevel, progress: proj.progress, buildDays: proj.buildDays });
             continue;
         }
-        const power = Number.isFinite(proj.buildPower) ? proj.buildPower : Math.max(basePower, workers * basePower);
+        // 正常日结已由 recomputeCampDerived 计入六维和专精；仅缺少派生值时补算。
+        let power = proj.buildPower;
+        if (!Number.isFinite(power)) {
+            power = Math.max(basePower, workers * basePower);
+            for (const id of Array.isArray(proj.workers) ? proj.workers : []) {
+                power += basePower * (getBuildingSpecialtyBonus(state.survivors?.byId?.[id], null, { isConstruction: true }).mult - 1);
+            }
+        }
         proj.progress = Math.round(((Number(proj.progress) || 0) + power) * 100) / 100;
         if (proj.progress >= (Number(proj.buildDays) || 1)) {
             const projectWorkers = Array.isArray(proj.workers) ? proj.workers.slice() : [];
@@ -192,6 +200,19 @@ export function classifyShortageKind(shortages) {
     return null;
 }
 
+function dailyEfficiency(state, lot, bDef, lvDef, fallback) {
+    if (Number.isFinite(lot.efficiencyMult)) return lot.efficiencyMult;
+    const slots = Number(lvDef?.workerSlots) || 0;
+    if (!slots || !Array.isArray(lot.workers)) return fallback;
+    const facility = { id: lot.building.buildingId, category: bDef?.category, effects: lvDef.effects };
+    let bonus = 0;
+    for (const id of lot.workers.slice(0, slots)) {
+        bonus += (getBuildingSpecialtyBonus(state.survivors?.byId?.[id], facility).mult - 1) / slots;
+    }
+    return bonus ? 1 + bonus : fallback;
+}
+
+
 function defaultSettleProduce(state, config, resDefs, bDefs, diff, { gridReport = null, customRegistry = null, isV2Mode = false } = {}) {
     const produced = {};
     const resourceMult = Number(diff?.resourceMult) || 1;
@@ -209,7 +230,7 @@ function defaultSettleProduce(state, config, resDefs, bDefs, diff, { gridReport 
         const lvDef = getEffectiveBuildingLevelDef(lot.building.buildingId, lot.building.level || 1, lot.building.branch || null, config, customRegistry);
         const prod = lvDef?.effects?.produce;
         if (!prod) continue;
-        const effMult = Number.isFinite(lot.efficiencyMult) ? lot.efficiencyMult : 1;
+        const effMult = dailyEfficiency(state, lot, bDefs.get(lot.building.buildingId), lvDef, 1);
         const modBonus = computeLotModBonuses(lot, customRegistry);
         const gridEntry = gridReport?.lotPowerMap?.[lot.id];
         const powerMult = (isV2Mode && gridEntry) ? gridEntry.powerMult : 1;
@@ -558,7 +579,8 @@ function defaultSettleInjury(state, config, bDefs, shortages, rng, nextDay = 1) 
         if (baseHeal <= 0) continue;
         const biomeRule = getZoneBiomeRule(lot.biome || 'yard');
         const slots = Number(lvDef?.workerSlots) || 0;
-        const eff = slots > 0 ? Math.max(0.3, Number(lot.efficiencyMult) || 0) : Math.max(0.5, Number(lot.efficiencyMult) || 1);
+        const efficiency = dailyEfficiency(state, lot, bDef, lvDef, Number(lot.efficiencyMult) || 0);
+        const eff = slots > 0 ? Math.max(0.3, efficiency) : Math.max(0.5, efficiency || 1);
         healPower += Math.round(baseHeal * eff * (Number(biomeRule.healMult) || 1));
     }
 

@@ -13,7 +13,23 @@ import { buildWastelandV1Kit, buildWastelandV2Kit } from './sprite/kits.js';
 import { rollRecipe } from './sprite/recipe.js';
 import { listUnlockedQuestDestinations, tryResolveQuestByExpedition } from './quest-chain-engine.js';
 import { getRegionTraitDefs } from './region-compiler.js';
-import { hasProtagonistSpecialty } from './protagonist-profile.js';
+import {
+    getExpeditionPartySpecialtyBonuses,
+    specialtyInjuryAmount,
+    specialtyScavengeAmount,
+    specialtySurvivorChance,
+    triageExpeditionWound,
+} from './specialty-bonuses.js';
+
+function expeditionParty(state, squad) {
+    return (Array.isArray(squad) ? squad : [])
+        .map((id) => typeof id === 'object' ? id : state?.survivors?.byId?.[id])
+        .filter((member) => member && member.status !== 'dead' && member.status !== 'left');
+}
+
+function specialtyBrief(bonuses) {
+    return bonuses.labels.length ? ` 小队专精：${bonuses.labels.join('、')}。` : '';
+}
 
 function hashFnv1a(str) {
     let h = 2166136261 >>> 0;
@@ -428,7 +444,7 @@ export function applyRegionProgressUpdate(state, {
     };
 }
 
-function finalizeExpeditionRegionRewards(state, config, exp, dest, { isLed = false, succeeded = true } = {}) {
+function finalizeExpeditionRegionRewards(state, config, exp, dest, bonuses, { isLed = false, succeeded = true } = {}) {
     if (!exp || exp._regionRewardsSettled) return null;
     exp._regionRewardsSettled = true;
 
@@ -501,7 +517,7 @@ function finalizeExpeditionRegionRewards(state, config, exp, dest, { isLed = fal
     }
 
     // 探索度累积（带队/快速探索 +50%，外派代行 +35%）并检测 50%/100% 线索触发
-    const progressDelta = isLed ? 50 : 35;
+    const progressDelta = (isLed ? 50 : 35) * bonuses.clueProgressMult;
     const regionProgress = applyRegionProgressUpdate(state, {
         destId,
         dest,
@@ -743,9 +759,6 @@ export function planExpedition(dest, squad = [], clock = { day: 1, slotIndex: 0 
         if (earlyPityActive) {
             survChance = Math.max(survChance, 0.65);
         }
-        if (Array.isArray(squad) && squad.includes('lead') && state && hasProtagonistSpecialty(state, 'recon')) {
-            survChance = clamp(survChance + 0.12, 0.05, 0.95);
-        }
         const totalExp = opt.totalExpeditions !== undefined
             ? Number(opt.totalExpeditions)
             : Math.max(
@@ -754,6 +767,8 @@ export function planExpedition(dest, squad = [], clock = { day: 1, slotIndex: 0 
             );
         mustGuaranteeSurvivor = opt.forceGuaranteeSurvivor === true || totalExp < 2;
     }
+
+    survChance = specialtySurvivorChance(survChance, getExpeditionPartySpecialtyBonuses(expeditionParty(state, squad)));
 
     const buildSurvivorNode = (index, tagSuffix = '') => {
         const sHash = hashFnv1a(`${seedStr}|surv|${index}${tagSuffix}`).toString(36).slice(0, 6);
@@ -1034,8 +1049,9 @@ function advanceExpeditionNode(state, expedition, config = null) {
     if (nextIdx >= expedition.nodes.length) {
         expedition.status = 'returned';
         const dest = resolveDestinationById(state, config, expedition.destId);
-        finalizeExpeditionRegionRewards(state, config, expedition, dest, { isLed: true, succeeded: true });
-        expedition.summary = `完成${expedition.destName}探索并安全归队。`;
+        const bonuses = getExpeditionPartySpecialtyBonuses(expeditionParty(state, expedition.squad));
+        finalizeExpeditionRegionRewards(state, config, expedition, dest, bonuses, { isLed: true, succeeded: true });
+        expedition.summary = `完成${expedition.destName}探索并安全归队。${specialtyBrief(bonuses)}`;
         if (!state.pendingBriefLines) state.pendingBriefLines = [];
         state.pendingBriefLines.push(expedition.summary);
         restoreExpeditionPosts(state, config, expedition);
@@ -1069,7 +1085,9 @@ export function applyExpeditionChoice(state, config, op, ctx = {}) {
     const choice = String(op.choice || '').trim();
     if (node.kind === 'loot') {
         if (choice !== 'skip') {
-            for (const [resId, amt] of Object.entries(node.loot || {})) {
+            const bonuses = getExpeditionPartySpecialtyBonuses(expeditionParty(state, exp.squad));
+            for (const [resId, raw] of Object.entries(node.loot || {})) {
+                const amt = specialtyScavengeAmount(raw, resId, bonuses);
                 const mappedKey = resolveLootResourceKey(state.camp, config, resId);
                 applyResourceChange(state.camp, config, mappedKey, amt);
                 exp.collectedLoot[mappedKey] = (exp.collectedLoot[mappedKey] || 0) + amt;
@@ -1186,7 +1204,10 @@ export function applyExpeditionQuickStep(state, config, op, ctx = {}) {
     }
 
     const actor = pickBestSquadActorForStat(state, exp, stat, ctx.getAbilityScore || null);
+    const party = expeditionParty(state, exp.squad);
+    const bonuses = getExpeditionPartySpecialtyBonuses(party);
     const checkRes = runCampSkillCheck({
+        party,
         stat,
         dc,
         score: actor.score,
@@ -1204,7 +1225,7 @@ export function applyExpeditionQuickStep(state, config, op, ctx = {}) {
 
     const grantLoot = (bundle) => {
         for (const [resId, rawAmt] of Object.entries(bundle || {})) {
-            const amt = Math.round(Number(rawAmt) || 0);
+            const amt = specialtyScavengeAmount(Math.round(Number(rawAmt) || 0), resId, bonuses);
             if (amt <= 0) continue;
             const mappedKey = resolveLootResourceKey(state.camp, config, resId);
             applyResourceChange(state.camp, config, mappedKey, amt);
@@ -1249,7 +1270,7 @@ export function applyExpeditionQuickStep(state, config, op, ctx = {}) {
             vitalsCost = { stamina: -10, energy: -8 };
             node.outcome = 'breakout-bruised';
             if (actor.survivor && actor.survivor.status === 'member') {
-                const injuryDelta = 10;
+                const injuryDelta = specialtyInjuryAmount(10, bonuses);
                 actor.survivor.injury = Math.min(99, (Number(actor.survivor.injury) || 0) + injuryDelta);
                 riskNotes.push(`${actor.name}突围擦伤（伤势 +${injuryDelta}）`);
             }
@@ -1300,6 +1321,7 @@ export function applyExpeditionQuickStep(state, config, op, ctx = {}) {
             : (dest ? rollLootBundle(dest, rand, 1) : {});
         const scaled = {};
         for (const [resId, rawAmt] of Object.entries(baseBundle)) {
+            if (!(Number(rawAmt) > 0)) continue;
             const amt = Math.max(1, Math.round((Number(rawAmt) || 0) * lootMult));
             if (amt > 0) scaled[resId] = amt;
         }
@@ -1307,8 +1329,9 @@ export function applyExpeditionQuickStep(state, config, op, ctx = {}) {
         if (!checkRes.passed) {
             vitalsCost = { stamina: -7, energy: -5 };
             if (danger >= 2 && rand() < 0.45 && actor.survivor && actor.survivor.status === 'member') {
-                actor.survivor.injury = Math.min(99, (Number(actor.survivor.injury) || 0) + 6);
-                riskNotes.push(`${actor.name}翻拣废墟时被锈铁划伤（伤势 +6）`);
+                const injuryDelta = specialtyInjuryAmount(6, bonuses);
+                actor.survivor.injury = Math.min(99, (Number(actor.survivor.injury) || 0) + injuryDelta);
+                riskNotes.push(`${actor.name}翻拣废墟时被锈铁划伤（伤势 +${injuryDelta}）`);
             } else {
                 riskNotes.push('翻检遇塌方碎石，多耗费了些体力');
             }
@@ -1318,6 +1341,8 @@ export function applyExpeditionQuickStep(state, config, op, ctx = {}) {
         summary = `【节点 ${nodeIndex + 1}/${exp.nodes.length} · 拾荒搜寻】${actor.name}带队搜检「${exp.destName}」（${checkRes.outcomeBadge}），收获 ${lootStr}。`;
         shouldAdvance = true;
     }
+
+    if (checkRes.specialtyName) summary += ` 专精加持：${checkRes.specialtyName}。`;
 
     // 酸雾滞留带特质：首次进入时额外叠加体精消耗 +10
     if (traitMods.extraStaminaCost > 0 && !exp._acidHazeApplied) {
@@ -1349,7 +1374,7 @@ export function applyExpeditionQuickStep(state, config, op, ctx = {}) {
             if (Object.keys(exp.collectedLoot || {}).length === 0 && dest) {
                 grantLoot(rollLootBundle(dest, rand, 0.8));
             }
-            regionRewardSummary = finalizeExpeditionRegionRewards(state, config, exp, dest, { isLed: true, succeeded: true });
+            regionRewardSummary = finalizeExpeditionRegionRewards(state, config, exp, dest, bonuses, { isLed: true, succeeded: true });
             exp.status = 'returned';
             exp.outcome = 'returned';
             exp.pendingEncounter = null;
@@ -1357,7 +1382,7 @@ export function applyExpeditionQuickStep(state, config, op, ctx = {}) {
             const squadNames = resolveSquadDisplayNames(state, exp.squad);
             const totalLootText = formatLootStr(exp.collectedLoot) || '零散补给';
             const firstTag = regionRewardSummary?.firstExploreBonus ? '（含首探×1.4富矿红利）' : '';
-            exp.summary = `${squadNames.join('、')}完成「${exp.destName}」全部节点探索并安全归队（总计带回：${totalLootText}${firstTag}）。`;
+            exp.summary = `${squadNames.join('、')}完成「${exp.destName}」全部节点探索并安全归队（总计带回：${totalLootText}${firstTag}）。${specialtyBrief(bonuses)}`;
             if (!state.pendingBriefLines) state.pendingBriefLines = [];
             state.pendingBriefLines.push(exp.summary);
             restoreExpeditionPosts(state, config, exp);
@@ -1405,6 +1430,7 @@ export function applyExpeditionQuickStep(state, config, op, ctx = {}) {
             dc: checkRes.dc,
             roll: checkRes.roll,
             total: checkRes.total,
+            ...(checkRes.specialtyBonus ? { specialtyBonus: checkRes.specialtyBonus, specialtyName: checkRes.specialtyName } : {}),
             passed: checkRes.passed,
             tier: checkRes.tier,
             outcomeBadge: checkRes.outcomeBadge,
@@ -1453,26 +1479,40 @@ export function applyExpeditionQuickStep(state, config, op, ctx = {}) {
 }
 
 // 3. combat-report: 回写参战幸存者伤势，并闭环对应 enemy 节点与战利品
-export function applyCombatReportOp(state, config, op, ctx = {}) {
-    // 1) 回写参战幸存者伤势（支持数组 [{ survivorId, label, severity, dead }] 或映射 { s_id: [...] }）
-    const wounds = op.wounds;
+function applyReportWounds(state, wounds, expedition) {
+    const party = expeditionParty(state, expedition?.squad);
+    let triageLeft = party.length ? getExpeditionPartySpecialtyBonuses(party).medicalTriageLevel : 0;
+    const record = (id, labels, dead, severity) => {
+        if (!dead && triageLeft && labels.length && expedition.squad.includes(id)) {
+            const first = typeof labels[0] === 'string' ? { label: labels[0], severity } : labels[0];
+            const treated = triageExpeditionWound(first);
+            labels = treated ? [treated, ...labels.slice(1)] : labels.slice(1);
+            triageLeft -= 1;
+            if (!state.pendingBriefLines) state.pendingBriefLines = [];
+            state.pendingBriefLines.push(`战地急救：${state.survivors.byId[id]?.name || id}的战伤已${treated ? '减轻' : '清创'}。`);
+        }
+        applySurvivorWounds(state, id, labels, { dead });
+    };
+
     if (Array.isArray(wounds)) {
         for (const item of wounds) {
             if (item && typeof item === 'object' && item.survivorId) {
-                applySurvivorWounds(state, item.survivorId, [item.label || item.kind || '战伤'], { dead: Boolean(item.dead) });
+                record(item.survivorId, [item.label || item.kind || '战伤'], Boolean(item.dead), item.severity);
             }
         }
     } else if (wounds && typeof wounds === 'object') {
         for (const [survId, info] of Object.entries(wounds)) {
             if (Array.isArray(info)) {
-                applySurvivorWounds(state, survId, info, { dead: false });
+                record(survId, info, false);
             } else if (info && typeof info === 'object') {
-                applySurvivorWounds(state, survId, info.labels || [info.label || '战伤'], { dead: Boolean(info.dead) });
+                record(survId, info.labels || [info.label || '战伤'], Boolean(info.dead), info.severity);
             }
         }
     }
+}
 
-    // 2) 若 combatId 命中任何活跃探索的 enemy 节点（或正文触发的 story_ 遭遇），推进节点并发放战利品
+export function applyCombatReportOp(state, config, op, ctx = {}) {
+    // 先匹配探索再回写伤势，避免非远征战斗或其他小队共享急救。
     let matchedExp = null;
     for (const exp of Object.values(state.expeditions?.byId || {})) {
         if (exp.status !== 'active') continue;
@@ -1485,6 +1525,7 @@ export function applyCombatReportOp(state, config, op, ctx = {}) {
         );
         if (!isPlannedMatch && !isStoryCombatMatch) continue;
         matchedExp = exp;
+        applyReportWounds(state, op.wounds, exp);
         if (isStoryCombatMatch) {
             exp.lastStoryCombatId = op.combatId;
             if (exp.pendingEncounter && exp.pendingEncounter.combatId === op.combatId) {
@@ -1543,6 +1584,7 @@ export function applyCombatReportOp(state, config, op, ctx = {}) {
         break;
     }
 
+    if (!matchedExp) applyReportWounds(state, op.wounds, null);
     return { ok: true, matchedExpedition: matchedExp };
 }
 
@@ -1603,24 +1645,32 @@ export function settleSingleDelegatedExpedition(state, config, exp, { getAbility
     const salvageMult = hasCornerstone(state, 'cs_salvage_masters') ? 1.25 : 1;
     const victoryTraitMult = succeeded ? traitMods.victoryLootMult : 1;
     const lootMult = (succeeded ? Math.min(1.5, 0.75 + ratio * 0.35) * victoryTraitMult : 0.35) * salvageMult;
+    const bonuses = getExpeditionPartySpecialtyBonuses(expeditionParty(state, exp.squad));
     const loot = dest ? rollLootBundle(dest, rand, lootMult) : {};
-    for (const [resId, amt] of Object.entries(loot)) {
+    for (const [resId, raw] of Object.entries(loot)) {
+        const amt = specialtyScavengeAmount(raw, resId, bonuses);
+        loot[resId] = amt;
         const mappedKey = resolveLootResourceKey(state.camp, config, resId);
         applyResourceChange(state.camp, config, mappedKey, amt);
         exp.collectedLoot[mappedKey] = (exp.collectedLoot[mappedKey] || 0) + amt;
     }
 
-    const regionRewardSummary = finalizeExpeditionRegionRewards(state, config, exp, dest, { isLed: false, succeeded });
+    const regionRewardSummary = finalizeExpeditionRegionRewards(state, config, exp, dest, bonuses, { isLed: false, succeeded });
     for (const [resId, bonusAmt] of Object.entries(regionRewardSummary?.firstExploreBonusLoot || {})) {
         loot[resId] = (loot[resId] || 0) + bonusAmt;
     }
 
     // 伤亡由程序按危险度与战力比确定性掷定
     const casualties = [];
+    let triageLeft = bonuses.medicalTriageLevel;
     const woundRisk = Math.max(0.05, Math.min(0.75, (succeeded ? 0.12 : 0.45) + (danger - ratio) * 0.1 + traitMods.encounterRateDelta * 0.5));
     for (const mId of exp.squad) {
         if (rand() < woundRisk) {
             const lethal = !succeeded && danger >= 4 && rand() < 0.25;
+            if (!lethal && triageLeft > 0) {
+                triageLeft -= 1;
+                continue;
+            }
             applySurvivorWounds(state, mId, [lethal ? '重创身亡' : '外出负伤'], { dead: lethal });
             casualties.push({ survivorId: mId, dead: lethal });
         }
@@ -1634,7 +1684,7 @@ export function settleSingleDelegatedExpedition(state, config, exp, { getAbility
         const recruitRollChance = memberCount <= 2 && wildCount === 0
             ? 0.65
             : clamp(Math.max(Number(dest?.survivorChance) || 0.35, 0.38) + traitMods.survivorChanceDelta, 0.1, 0.95);
-        if (wildCount < 2 && rand() < recruitRollChance) {
+        if (wildCount < 2 && rand() < specialtySurvivorChance(recruitRollChance, bonuses)) {
             broughtVisitor = spawnWastelandVisitor(state, config, {
                 seed: `deleg-vis|${exp.seed}|${exp.etaSlot}`,
                 initialFavor: 12,
@@ -1654,7 +1704,7 @@ export function settleSingleDelegatedExpedition(state, config, exp, { getAbility
     const visSummary = broughtVisitor
         ? `，并带回在野访客「${broughtVisitor.name}」（${broughtVisitor.roleTitle}，可在成员页互动招募）`
         : '';
-    exp.summary = `外派小队（${squadNames.join('、')}）从${exp.destName}归队（${succeeded ? '顺利' : '遇险'}，带回：${lootSummary}，${casSummary}${visSummary}）。`;
+    exp.summary = `外派小队（${squadNames.join('、')}）从${exp.destName}归队（${succeeded ? '顺利' : '遇险'}，带回：${lootSummary}，${casSummary}${visSummary}）。${specialtyBrief(bonuses)}`;
     if (!state.pendingBriefLines) state.pendingBriefLines = [];
     state.pendingBriefLines.push(exp.summary);
     restoreExpeditionPosts(state, config, exp);
@@ -1726,9 +1776,11 @@ function settleLedExpeditionReturn(state, config, exp, { outcome = 'returned', r
     const resDefs = getResourceDefsMap(config);
     const dest = resolveDestinationById(state, config, exp.destId);
     const settledLoot = {};
+    const bonuses = getExpeditionPartySpecialtyBonuses(expeditionParty(state, exp.squad));
 
     if (bonusLoot && typeof bonusLoot === 'object') {
-        for (const [resId, amt] of Object.entries(bonusLoot)) {
+        for (const [resId, raw] of Object.entries(bonusLoot)) {
+            const amt = specialtyScavengeAmount(Number(raw), resId, bonuses);
             if (Number(amt) > 0) {
                 const mappedKey = resolveLootResourceKey(state.camp, config, resId);
                 applyResourceChange(state.camp, config, mappedKey, Number(amt));
@@ -1740,7 +1792,8 @@ function settleLedExpeditionReturn(state, config, exp, { outcome = 'returned', r
         // 若正文尚未通过 [surv:res] 结算，按目的地补给表保底结算一轮基础收益
         const rand = createPrng(`led-return|${exp.seed}|${state.clock?.day || 1}`);
         const baseLoot = rollLootBundle(dest, rand, 1.0);
-        for (const [resId, amt] of Object.entries(baseLoot)) {
+        for (const [resId, raw] of Object.entries(baseLoot)) {
+            const amt = specialtyScavengeAmount(raw, resId, bonuses);
             const mappedKey = resolveLootResourceKey(state.camp, config, resId);
             applyResourceChange(state.camp, config, mappedKey, amt);
             exp.collectedLoot[mappedKey] = (exp.collectedLoot[mappedKey] || 0) + amt;
@@ -1749,7 +1802,7 @@ function settleLedExpeditionReturn(state, config, exp, { outcome = 'returned', r
     }
 
     const isRetreatOrFail = outcome === 'failed' || outcome === 'retreated';
-    const regionRewardSummary = finalizeExpeditionRegionRewards(state, config, exp, dest, { isLed: true, succeeded: !isRetreatOrFail });
+    const regionRewardSummary = finalizeExpeditionRegionRewards(state, config, exp, dest, bonuses, { isLed: true, succeeded: !isRetreatOrFail });
     for (const [resId, bonusAmt] of Object.entries(regionRewardSummary?.firstExploreBonusLoot || {})) {
         settledLoot[resId] = (settledLoot[resId] || 0) + bonusAmt;
     }
@@ -1764,7 +1817,7 @@ function settleLedExpeditionReturn(state, config, exp, { outcome = 'returned', r
             const traitMods = computeRegionTraitModifiers(dest);
             const ledRand = createPrng(`led-vis|${exp.seed}|d${day}`);
             const pityChance = clamp(Math.max(0.65, (Number(dest?.survivorChance) || 0.25) + traitMods.survivorChanceDelta), 0.65, 0.95);
-            if (ledRand() < pityChance) {
+            if (ledRand() < specialtySurvivorChance(pityChance, bonuses)) {
                 broughtVisitor = spawnWastelandVisitor(state, config, {
                     seed: `led-vis|${exp.seed}|d${day}`,
                     initialFavor: 12,
@@ -1799,6 +1852,7 @@ function settleLedExpeditionReturn(state, config, exp, { outcome = 'returned', r
         : (returnNote
             ? `${squadNames.join('、')}从${exp.destName}返营：${returnNote}${lootText ? `（收益：${lootText}）` : ''}`
             : `${squadNames.join('、')}完成${exp.destName}探险并安全返回据点${lootText ? `（收益：${lootText}）` : ''}。`);
+    if (!isRetreatOrFail) exp.summary += specialtyBrief(bonuses);
     if (!state.pendingBriefLines) state.pendingBriefLines = [];
     state.pendingBriefLines.push(exp.summary);
     restoreExpeditionPosts(state, config, exp);

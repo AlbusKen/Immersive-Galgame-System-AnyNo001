@@ -79,6 +79,7 @@ import {
 import { buildContextualFallbackChatterPool } from '../../survival/camp-chatter-director.js';
 import { buildCombatTacticalPackage, evaluateThreatReadiness, previewThreatAutoDefense } from '../../survival/tactical-check-engine.js';
 import { previewCampSkillCheck, resolveProtagonistStatScore } from '../../survival/camp-skill-check.js';
+import { getBuildingSpecialtyBonus } from '../../survival/specialty-bonuses.js';
 import {
     evaluateLotAdjacency,
     evaluateZoneSpecialization,
@@ -96,6 +97,7 @@ import {
 import {
     FACILITY_MODS_CATALOG,
     getDurabilityStatus,
+    getEffectiveBuildingLevelDef,
     getFacilityModDef,
     getProductionRecipe,
     INDUSTRY_RESOURCES_V2,
@@ -6164,6 +6166,19 @@ export function createCampPanel({
             return rank(pa) - rank(pb) || (a.id === 'lead' ? 1 : -1);
         });
 
+        const construction = lot.project?.status === 'building';
+        const building = construction ? lot.project : lot.building;
+        const def = bDefs.get(building?.buildingId);
+        const facility = !construction && def ? {
+            id: def.id, category: def.category,
+            effects: getEffectiveBuildingLevelDef(def.id, building.level || 1, building.branch, config, preview.customRegistry)?.effects,
+        } : def;
+        const specialtyLabel = (id) => {
+            const { bonusLabel } = getBuildingSpecialtyBonus(preview.survivors?.byId?.[id], facility, { isConstruction: construction });
+            return bonusLabel ? ` · 专精对口 · ${bonusLabel}` : '';
+        };
+
+
         // R18/R28：下拉按岗位恢复玩家的选择；默认跳过体力归零、重伤及以上的成员；选项写明体力 / 精力 / 透支状态
         const renderAssignSelect = (post, candidates, describeSkill) => {
             const rows = candidates.map((m) => {
@@ -6183,7 +6198,7 @@ export function createCampPanel({
                 const state = [`体${Math.round(r.vitals.stamina)}/精${Math.round(r.vitals.energy)}`];
                 if (r.vitalTier.tier !== 'fresh') state.push(r.vitalTier.label);
                 if (r.injuryVal > 0) state.push(`${r.injuryTier.label}${r.injuryVal}%`);
-                return `<option value="${escapeHtml(r.m.id)}"${r === chosen ? ' selected' : ''}>${escapeHtml(`${r.m.name} · ${describeSkill(r.m)} · ${state.join(' ')} ${cur}`)}</option>`;
+                return `<option value="${escapeHtml(r.m.id)}"${r === chosen ? ' selected' : ''}>${escapeHtml(`${r.m.name} · ${describeSkill(r.m)}${specialtyLabel(r.m.id)} · ${state.join(' ')} ${cur}`)}</option>`;
             }).join('');
             const chosenPrevPost = chosen ? (assignments[chosen.m.id] || '') : '';
             const reassignHint = `<div class="igs-camp-reason" data-camp-reassign-hint="${escapeHtml(post)}"${chosenPrevPost ? '' : ' style="display:none;"'}>${chosenPrevPost ? `⚠ 将从原岗位「${escapeHtml(formatAssignmentLabel(chosenPrevPost, camp, config))}」撤下` : ''}</div>`;
@@ -6284,7 +6299,7 @@ export function createCampPanel({
                     const mult = abilityEfficiencyMultiplier(score);
                     return `
                       <div class="igs-camp-worker-row">
-                        <span class="igs-camp-worker-info">${uiArtImg('hammer', 22, 'igs-camp-mini-art')} <strong>${escapeHtml(m.name)}</strong> <span class="igs-camp-tag">STR ${score} · ×${mult.toFixed(2)}</span></span>
+                        <span class="igs-camp-worker-info">${uiArtImg('hammer', 22, 'igs-camp-mini-art')} <strong>${escapeHtml(m.name)}</strong> <span class="igs-camp-tag">STR ${score} · ×${mult.toFixed(2)}${escapeHtml(specialtyLabel(wId))}</span></span>
                         <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="unassign-worker" data-survivor-id="${escapeHtml(wId)}">撤回</button>
                       </div>
                     `;
@@ -6364,7 +6379,7 @@ export function createCampPanel({
                         const mult = abilityEfficiencyMultiplier(score);
                         return `
                           <div class="igs-camp-worker-row">
-                            <span class="igs-camp-worker-info">${uiArtImg('people', 22, 'igs-camp-mini-art')} <strong>${escapeHtml(m.name)}</strong> <span class="igs-camp-tag">${ABILITY_LABEL[abKey] || abKey} ${score} · ×${mult.toFixed(2)}</span></span>
+                            <span class="igs-camp-worker-info">${uiArtImg('people', 22, 'igs-camp-mini-art')} <strong>${escapeHtml(m.name)}</strong> <span class="igs-camp-tag">${ABILITY_LABEL[abKey] || abKey} ${score} · ×${mult.toFixed(2)}${escapeHtml(specialtyLabel(wId))}</span></span>
                             <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="unassign-worker" data-survivor-id="${escapeHtml(wId)}">撤回</button>
                           </div>
                         `;
