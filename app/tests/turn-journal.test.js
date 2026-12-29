@@ -266,6 +266,7 @@ test('ops-schema.js: validates all 17 v1 ops and rejects unknown fields, unknown
             },
         },
         { v: 1, op: 'region-progress', destId: 'ruined-gas', delta: 50, exploreCountDelta: 1, clueText: '发现旧国道北段坐标' },
+        { v: 1, op: 'radio-respond', callId: 'radio_1', choiceId: 'trade' },
         { v: 1, op: 'spire-move', expId: 'run', nodeId: 'f1_1' },
         { v: 1, op: 'spire-story-settle', expId: 'run', nodeId: 'f5_0', outcomeText: '带走了药箱。', items: ['药箱'] },
         { v: 1, op: 'spire-extract', expId: 'run', mode: 'attempt' },
