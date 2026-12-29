@@ -151455,12 +151455,14 @@ const HOST_WRAPPER_CSS = `
   pointer-events: none;
   white-space: nowrap;
 }
+${PANEL} .igs-fx-battle-vignette { display: none; }
 ${SETTLEMENT} {
   --igs-cb-ink:#f0ebe1; --igs-cb-ink-soft:#a5b1bd; --igs-cb-warm:#9ec2d8;
   --gutter:clamp(16px,4vw,64px);
   background:radial-gradient(ellipse at 40% 20%,transparent,rgba(5,8,12,.64)),
     linear-gradient(180deg,rgba(9,12,16,.78),#0b0f14 62%);
 }
+${SETTLEMENT} :is(.igs-fx-battle-plate, .igs-fx-battle-encounter, .igs-combat-opening) { display: none; }
 ${SETTLEMENT} .igs-combat-head { background:none; padding-inline:var(--gutter); }
 ${SETTLEMENT} .igs-combat-title { font-size:12px; color:#96a2ae; font-weight:400; }
 ${SETTLEMENT} .igs-combat-icon-btn { font:14px ${IGS_UI_FONT_SERIF}; background:none; }
@@ -152639,6 +152641,14 @@ function createCombatPanelController(doc, options = {}) {
         // 减少动态效果：结算标题与光芒静态显示、不放粒子（样式层按根节点的 data-igs-combat-reduced 停动画）。
         if (reduced()) root.setAttribute?.('data-igs-combat-reduced', ''); else root.removeAttribute?.('data-igs-combat-reduced');
         const view = snapshot();
+        // 快速结算可能跳过战斗演出收尾；手动击杀的结果横幅仍在淡出时不能清场。
+        if (stage && (view.status === 'ended' || view.status === 'send-failed') && !view.settling && !live) {
+            cancelBattleFx(stage);
+            for (const node of stage.querySelectorAll('.igs-combat-opening')) {
+                node.remove();
+                cutinNodes.delete(node);
+            }
+        }
         if (view.flip?.status === 'ready') view.flip = freshFlip(view.flip, session()?.state().combatId);
         // 结算入场：根节点 data-igs-combat-result-in 期间样式层播入场动画，--igs-cb-result-t 为负的已过毫秒（重绘时动画与光芒旋转接着播，不从头来）；减少动态效果时不播。
         if (view.status === 'ended' && view.battle && view.end && !view.settling) {
@@ -154279,11 +154289,13 @@ function createCombatPanelController(doc, options = {}) {
                 }
                 render();
                 if (r.ok) {
-                    // 开战过场走完再播开局演出与初始发牌；过场期间已有新动作（hitGen 变了）或面板已关闭时不再补播。
+                    // 过场期间可能直接自动结算而未改变 hitGen，仍在战斗中才播放开局演出与初始发牌。
                     const my = token;
                     const gen = hitGen;
                     const playStart = () => {
                         if (my !== token || gen !== hitGen) return;
+                        const state = s.state();
+                        if (state?.status !== 'battle' || state.battle?.outcome) return;
                         playFx(r.events, { start: true });
                         if (startMotion?.drawn?.length) runDrawMotion(startMotion.drawn, startMotion.drawSource);
                     };
