@@ -130,6 +130,96 @@ function measureAlphaYBounds(rgbaCanvas, alphaThreshold = 10) {
     return { minY, maxY };
 }
 
+test('real v2 collars meet both neck edges, keep ears, hide broad shoulders and reach the bottom', async () => {
+    const kit = buildWastelandV2Kit();
+    // Isolate the actual base/outfit alpha: hair and cast shadows must not conceal seams.
+    kit.layers = kit.layers.filter(l => ['base', 'outfit'].includes(l.id));
+    kit.style.shadowOpacity = 0;
+    const { width, height } = kit;
+    const cx = width / 2;
+    for (const [base, outfit] of [
+        ['fem_mature_full', 'raider_armor'], ['masc_elder_sage', 'engineer'],
+        ['fem_petite_flat', 'priest_robe'], ['youth_slim', 'medic'],
+        ['fem_young', 'mechanic_jumpsuit'], ['masc_broad', 'scout'],
+    ]) {
+        let output;
+        const layers = [];
+        const result = await composeSprite(kit, { picks: { base, outfit } }, {
+            loadImage: loadRealV2Image,
+            createCanvas(w, h) {
+                const canvas = createRgbaCanvas(w, h);
+                if (!output) {
+                    output = canvas;
+                    const ctx = canvas.getContext('2d');
+                    const draw = ctx.drawImage;
+                    ctx.drawImage = (src, ...args) => { layers.push(src); draw(src, ...args); };
+                    canvas.getContext = () => ctx;
+                }
+                return canvas;
+            },
+        });
+        assert.deepEqual(result.drawnLayers, ['base', 'outfit']);
+        const alpha = (canvas, x, y) => canvas._data[(y * width + x) * 4 + 3];
+        const [skin, coat] = layers;
+        const source = await loadRealV2Image(`survival-sprite-v2/bases/${base}.png`);
+        for (let y = 280; y < 380; y++) {
+            for (let x = cx - 145; x <= cx + 145; x++) assert.equal(alpha(skin, x, y), alpha(source, x, y));
+        }
+        for (let y = 420; y < 680; y++) {
+            // The fitted coat may hide a pixel but must not stretch or recolor the neck outline.
+            for (let x = cx - 100; x <= cx + 100; x++) {
+                const i = (y * width + x) * 4;
+                if (skin._data[i + 3] < 128) continue;
+                for (let c = 0; c < 4; c++) assert.equal(skin._data[i + c], source._data[i + c]);
+            }
+            assert.ok(alpha(output, cx, y) >= 128, `${base}/${outfit}: center y=${y}`);
+            for (const dir of [-1, 1]) {
+                let x = cx;
+                while (x >= 0 && x < width && alpha(coat, x, y) < 128) x += dir;
+                if (x < 0 || x >= width) continue;
+                for (let i = cx; i !== x; i += dir) {
+                    assert.ok(alpha(output, i, y) >= 128, `${base}/${outfit}: gap ${i},${y}`);
+                }
+                if (y < 550) continue;
+                let edge = dir < 0 ? 0 : width - 1;
+                while (edge !== x && alpha(coat, edge, y) < 128) {
+                    assert.ok(alpha(skin, edge, y) < 128, `${base}/${outfit}: exposed shoulder`);
+                    edge -= dir;
+                }
+            }
+        }
+        assert.equal(measureAlphaYBounds(output).maxY, height - 1);
+        if (outfit === 'scout') assert.ok(alpha(output, cx, height - 1) >= 128);
+    }
+});
+
+test('v2 side hair does not erase ears or bite into the jaw, even without an outfit', async () => {
+    const kit = buildWastelandV2Kit();
+    kit.style.shadowOpacity = 0;
+    for (const [base, hair] of [['fem_mature_full', 'wolf_cut'], ['masc_broad', 'bob'], ['fem_young', 'hime_cut']]) {
+        const source = await loadRealV2Image(`survival-sprite-v2/bases/${base}.png`);
+        let output;
+        const res = await composeSprite(kit, { picks: { base, hair } }, {
+            loadImage: loadRealV2Image,
+            createCanvas(w, h) {
+                const canvas = createRgbaCanvas(w, h);
+                output ??= canvas;
+                return canvas;
+            },
+        });
+        assert.equal(res.fallback, false);
+        assert.ok(res.drawnLayers.includes('hair'));
+        const { eyeY } = kit.layers.find(l => l.id === 'base').parts.find(p => p.id === base).meta.anchors;
+        for (let y = eyeY - 15; y <= eyeY + 108; y++) {
+            for (let x = 230; x < 540; x++) {
+                const i = (kit.width * y + x) * 4;
+                if (source._data[i + 3] !== 255) continue;
+                for (let c = 0; c < 3; c++) assert.equal(output._data[i + c], source._data[i + c]);
+            }
+        }
+    }
+});
+
 test('T5-P3: tall fem_scarred with high-top hairs (ponytail, hair_bun, messy, pixie_short) & tactical_helmet never crops top or floats bottom', async () => {
     const kit = buildWastelandV2Kit();
     const cases = [
