@@ -5,6 +5,7 @@ import { validateSpriteKit } from '../src/survival/sprite/kit-schema.js';
 import { buildSpriteCacheKey } from '../src/survival/sprite/cache.js';
 import { composeSprite, resolveComposePlan } from '../src/survival/sprite/composer.js';
 import {
+    DEFAULT_SKIN_PALETTE,
     checkPartConstraints, describeSpriteRecipe, filterPartsForRig, isPartCompatibleWithRig,
     resolvePartRig, rollRecipe, sanitizeRecipeGender,
 } from '../src/survival/sprite/recipe.js';
@@ -108,6 +109,26 @@ test('无性别标注的套件仍按 rig 修复', () => {
     assert.deepEqual(sanitizeRecipeGender(kit, stale).picks, picks('fem_std'));
 });
 
+test('肤色仅取明示覆盖或外貌关键词，不改变同种子的部件与发色', () => {
+    const kit = manifest();
+    kit.palettes.hair.push('#231f20', '#8c694a');
+    const original = rollRecipe(kit).recipe;
+    assert.ok(!('skin' in original.palette));
+    for (const [text, color, label] of [
+        ['白皙', '#fff3ea', '冷白'], ['自然暖肤色', '#f5dbc8', '自然暖'],
+        ['小麦', '#e6bd9d', '小麦'], ['晒黑', '#cc966e', '荒原晒棕'], ['黝黑', '#a36e4c', '深古铜'],
+    ]) {
+        const { recipe } = rollRecipe(kit, { appearanceText: text });
+        assert.deepEqual(recipe.picks, original.picks);
+        assert.deepEqual(recipe.palette, { ...original.palette, skin: color });
+        assert.ok(describeSpriteRecipe(kit, recipe).includes(`${label}肤色`));
+        assert.notEqual(buildSpriteCacheKey({ recipe }), buildSpriteCacheKey({ recipe: original }));
+    }
+    const roll = skin => rollRecipe(kit, { appearanceText: '古铜', overrides: { skin } }).recipe;
+    assert.equal(roll('#ffeecc').palette.skin, '#ffeecc');
+    assert.deepEqual(roll(''), original);
+});
+
 // 只实现本测试使用的 1:1 source-over；任何位移、拉伸或逐行变形均使绘制失败。
 function canvas(width, height) {
     const data = new Uint8ClampedArray(width * height * 4);
@@ -170,6 +191,48 @@ test('合成画布逐像素保留颈部、前发透明度和原色服装，联�
     }
 });
 
+test('深古铜同步面部和衣层裸臂，保留阴影、眼白、瞳色、线稿与衣料', async () => {
+    const kit = validateSpriteKit(manifest()).value;
+    const recipe = { picks: picks('fem_std'), palette: { skin: '#a36e4c' } };
+    const face = canvas(64, 64);
+    const coat = canvas(64, 64);
+    const blank = canvas(64, 64);
+    const skin = [244, 222, 206, 255];
+    const bronze = [163, 110, 76, 255];
+    const eye = [250, 250, 250, 255];
+    const ink = [20, 18, 18, 255];
+    const iris = [90, 150, 180, 255];
+    // 饱和度 0.09 位于低饱和度过渡带正中，肤色权重为 0.5。
+    const edge = [200, 190, 182, 255];
+    const fabrics = [[82, 56, 38, 255], [242, 242, 244, 255], [104, 119, 66, 255], [70, 70, 70, 255]];
+    const faceRow = [skin, [195, 178, 165, 192], edge, eye, ink, iris];
+    const tintedFace = [bronze, [130, 88, 61, 192], [167, 142, 125, 255], eye, ink, iris];
+    const coatRow = [skin, ...fabrics];
+    face.data.set(faceRow.flat());
+    coat.data.set(coatRow.flat(), 64 * 4);
+    for (const mode of ['ink-preserving', 'none']) {
+        kit.style.tintMode = mode;
+        let output;
+        const result = await composeSprite(kit, recipe, {
+            loadImage(src) {
+                if (src === recipe.picks.base) return face;
+                if (src === recipe.picks.outfit) return coat;
+                return blank;
+            },
+            createCanvas(w, h) {
+                const layer = canvas(w, h);
+                output ??= layer;
+                return layer;
+            },
+        });
+        assert.deepEqual(result.diagnostics, []);
+        const expected = canvas(64, 64);
+        expected.data.set((mode === 'none' ? faceRow : tintedFace).flat());
+        expected.data.set((mode === 'none' ? coatRow : [bronze, ...fabrics]).flat(), 64 * 4);
+        assert.deepEqual(output.data, expected.data);
+    }
+});
+
 test('像素锁定仅在服装就绪时从颈线渐隐素体，袖外不残留手臂', async () => {
     const raw = manifest();
     raw.style.referenceAnchors = { neckY: 30 };
@@ -216,6 +279,48 @@ test('像素锁定仅在服装就绪时从颈线渐隐素体，袖外不残留�
             expected.set(sleeve, sleeveIndex);
         }
         assert.deepEqual(output.data, expected);
+    }
+});
+
+test('建档和编辑器可选肤色、恢复原色并刷新预览，换脸和单层重抽不清除肤色', async t => {
+    const { window } = new JSDOM('<!doctype html><body></body>');
+    const kit = manifest();
+    const env = { global: window, spriteProvider: {
+        getKit: () => kit, getDefaultKitId: () => kit.kitId,
+        resolveAsync: async (_, mood, { recipe }) => ({ url: recipe.palette?.skin || 'original' }),
+    } };
+    const creator = createProtagonistCreatorPanel(env);
+    const editor = createSpriteEditorPanel(env);
+    t.after(() => { creator.destroy(); editor.destroy(); window.close(); });
+    const doc = window.document;
+    await creator.open();
+    await editor.open({ recipe: { picks: picks('fem_std') } });
+    for (const [selector, preview, getRecipe] of [
+        ['#igs-pc-body [data-layer="skin"]', '[data-pc-preview-img]', () => creator.getState().form.recipe],
+        ['.igs-se-layer-row [data-layer-id="skin"]', '.igs-se-preview-img', () => editor.getRecipe()],
+    ]) {
+        const swatches = doc.querySelectorAll(selector);
+        assert.deepEqual([...swatches].map(b => b.dataset.color), ['', ...DEFAULT_SKIN_PALETTE]);
+        swatches[5].click();
+        await Promise.resolve();
+        assert.equal(getRecipe().palette.skin, '#a36e4c');
+        assert.equal(doc.querySelector(preview).getAttribute('src'), '#a36e4c');
+        if (selector.startsWith('#igs-pc')) {
+            doc.querySelector('[data-gender="fem"]').click();
+            doc.querySelector('[data-part="face_fem_alt"]').click();
+            await Promise.resolve();
+            assert.equal(getRecipe().palette.skin, '#a36e4c');
+        } else {
+            for (const id of ['base', 'hair', 'outfit']) {
+                doc.querySelector(`[data-se-action="reroll-layer"][data-layer-id="${id}"]`).click();
+                await Promise.resolve();
+                assert.equal(getRecipe().palette.skin, '#a36e4c');
+            }
+        }
+        doc.querySelector(`${selector}[data-color=""]`).click();
+        await Promise.resolve();
+        assert.ok(!('skin' in getRecipe().palette));
+        assert.equal(doc.querySelector(preview).getAttribute('src'), 'original');
     }
 });
 

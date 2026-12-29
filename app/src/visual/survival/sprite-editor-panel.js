@@ -4,6 +4,7 @@
 
 import { BASE_TEMPLATE_META } from '../../survival/sprite/kits.js';
 import {
+    DEFAULT_SKIN_PALETTE, skinToneName,
     checkPartConstraints, filterPartsForGender, filterPartsForRig, normalizeSpriteGender,
     resolvePartGender, resolvePartRig, rollRecipe, sanitizeRecipeGender, validateRecipeConstraints,
 } from '../../survival/sprite/recipe.js';
@@ -327,6 +328,17 @@ export function createSpriteEditorPanel({
             const order = { base: 0, hair: 1, outfit: 2 };
             visibleLayers.sort((a, b) => (order[a.id] ?? 3) - (order[b.id] ?? 3));
         }
+        function swatches(id, colors) {
+            const activeColor = draftRecipe.palette?.[id] || '';
+            const clearBtn = id === 'outfit' || id === 'skin'
+                ? `<button type="button" class="igs-se-btn" style="height:22px;padding:0 6px;font-size:11px;" data-se-action="pick-color" data-layer-id="${id}" data-color="" data-active="${!activeColor ? '1' : '0'}">原色</button>`
+                : '';
+            return `<div class="igs-se-swatches">${id === 'skin' ? '<span>肤色</span>' : ''}${clearBtn}${colors.map((c) => (
+                `<button type="button" class="igs-se-swatch" data-se-action="pick-color" data-layer-id="${escapeHtml(id)}" data-color="${escapeHtml(c)}" data-active="${c === activeColor ? '1' : '0'}" style="background:${escapeHtml(c)}" title="${escapeHtml(id === 'skin' ? skinToneName(c) || c : c)}"></button>`
+            )).join('')}</div>`;
+        }
+
+        const skinColors = currentKit.palettes?.skin?.length ? currentKit.palettes.skin : DEFAULT_SKIN_PALETTE;
         const layerRows = visibleLayers.map((layer) => {
             const curPart = draftRecipe.picks?.[layer.id] || '';
             const emptyLabel = layer.id === 'outfit' ? '贴身背心' : '无';
@@ -345,17 +357,7 @@ export function createSpriteEditorPanel({
                 opts += options(filterPartsForRig(filterPartsForGender(layer.parts, draftRecipe.gender, layer.id), baseMeta?.rig));
             }
 
-            let swatchHtml = '';
-            if (layer.tintable) {
-                const colors = currentKit.palettes?.[layer.paletteKey || layer.id] || [];
-                const activeColor = draftRecipe.palette?.[layer.id] || '';
-                const clearBtn = layer.id === 'outfit'
-                    ? `<button type="button" class="igs-se-btn" style="height:22px;padding:0 6px;font-size:11px;" data-se-action="pick-color" data-layer-id="outfit" data-color="">原色</button>`
-                    : '';
-                swatchHtml = `<div class="igs-se-swatches">${clearBtn}${colors.map((c) => (
-                    `<button type="button" class="igs-se-swatch" data-se-action="pick-color" data-layer-id="${escapeHtml(layer.id)}" data-color="${escapeHtml(c)}" data-active="${c === activeColor ? '1' : '0'}" style="background:${escapeHtml(c)}" title="${escapeHtml(c)}"></button>`
-                )).join('')}</div>`;
-            }
+            const swatchHtml = layer.tintable ? swatches(layer.id, currentKit.palettes?.[layer.paletteKey || layer.id] || []) : '';
 
             return `
               <div class="igs-se-layer-row">
@@ -365,6 +367,7 @@ export function createSpriteEditorPanel({
                 </div>
                 <select class="igs-se-select" data-se-layer-select="${escapeHtml(layer.id)}">${opts}</select>
                 ${swatchHtml}
+                ${layer.id === 'base' ? swatches('skin', skinColors) : ''}
               </div>
             `;
         }).join('');
@@ -567,7 +570,7 @@ export function createSpriteEditorPanel({
         if (action === 'reroll-layer' && currentKit && draftRecipe) {
             const layerId = target.getAttribute('data-layer-id');
             rollCounter += 1;
-            const overrides = { ...(draftRecipe.picks || {}) };
+            const overrides = { ...draftRecipe.picks, skin: draftRecipe.palette?.skin };
             delete overrides[layerId];
             const rolled = rollRecipe(currentKit, {
                 gender: draftRecipe.gender,

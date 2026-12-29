@@ -229,6 +229,22 @@ const HEIGHT_VALUES = new Set(['short', 'average', 'tall']);
 const BUILD_VALUES = new Set(['slim', 'average', 'stocky']);
 const BUST_VALUES = new Set(['flat', 'medium', 'full']);
 
+export const DEFAULT_SKIN_PALETTE = Object.freeze(['#fff3ea', '#f5dbc8', '#e6bd9d', '#cc966e', '#a36e4c']);
+const SKIN_NAMES = ['冷白', '自然暖', '小麦', '荒原晒棕', '深古铜'];
+
+export function skinToneName(color) {
+    return SKIN_NAMES[DEFAULT_SKIN_PALETTE.indexOf(String(color || '').toLowerCase())] || '';
+}
+
+function inferSkinTone(text) {
+    if (/古铜|黝黑/.test(text)) return DEFAULT_SKIN_PALETTE[4];
+    if (/晒棕|晒黑/.test(text)) return DEFAULT_SKIN_PALETTE[3];
+    if (/小麦/.test(text)) return DEFAULT_SKIN_PALETTE[2];
+    if (/自然暖肤色/.test(text)) return DEFAULT_SKIN_PALETTE[1];
+    if (/白皙|冷白/.test(text)) return DEFAULT_SKIN_PALETTE[0];
+    return '';
+}
+
 const HAIR_COLOR_NAME_MAP = Object.freeze({
     '#231f20': '乌黑',
     '#2c2520': '深黑',
@@ -282,6 +298,8 @@ export function describeSpriteRecipe(kit, recipe, { includeBody = true } = {}) {
     const parts = [];
     if (baseMeta?.ageGroup) parts.push(baseMeta.ageGroup);
     if (baseMeta?.faceShape) parts.push(baseMeta.faceShape);
+    const skin = skinToneName(recipe.palette?.skin);
+    if (skin) parts.push(`${skin}肤色`);
 
     if (includeBody && recipe.body) {
         const hMap = { short: '身材偏矮', average: '身高中等', tall: '身材高挑' };
@@ -566,6 +584,9 @@ export function rollRecipe(kit, {
             }
         }
     }
+
+    const skin = overrides?.skin ?? inferSkinTone(appearanceText);
+    if (skin) palette.skin = skin;
 
     const body = inferBodyMetrics({
         appearanceText,
