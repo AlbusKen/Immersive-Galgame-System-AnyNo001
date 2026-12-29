@@ -235,9 +235,66 @@ test('opening DOM excludes locked rows, hidden panes, future tech, pending deriv
     assert(root.querySelector('[data-building-id="tent"]'));
     assert.ok(root.querySelector('[data-bill-recipe-select] option[value="charcoal_fuel"]'));
     assert.ok(root.querySelector('[data-tech-id="eng_manual_salvage"]'));
-    assert.doesNotMatch(root.querySelector('[data-camp-tech-drawer]').textContent, /AI 衍生科技|混合科技树|当前无在研项目/);
+    assert.doesNotMatch(root.querySelector('[data-camp-tech-drawer]').textContent, /衍生科技|混合科技树|当前无在研项目/);
     assert.equal(root.querySelector('[data-camp-tech-drawer] [data-state="locked"], [data-camp-zeitgeist-section], [data-camp-relic-section], [data-camp-blueprint-section]'), null);
     assert.doesNotMatch(root.innerHTML, /未开放蓝图|前置未达成|待挂载科技|思潮|hidden_bill|assemble_core_cell|eng_dc_microgrid|eng_precision_machining|machine_shop|auto_turret|精密机床|自动哨戒塔/);
+});
+
+test('空抽屉保留可用操作，隐藏教学与空列表', async (t) => {
+    const { root } = await mount(t, start());
+    const orders = root.querySelector('[data-camp-orders-section="1"][data-camp-orders-empty="1"]');
+    assert.equal(orders.textContent.replace(/\s+/g, ''), '阶段指令暂无指令');
+    const industry = root.querySelector('[data-camp-industry-drawer]');
+    assert.deepEqual([...industry.querySelectorAll('.igs-camp-section-title')].map(el => el.textContent),
+        ['生产工单', '电网', '气候与热网', '噪音']);
+    assert.equal(industry.querySelector('[data-camp-action="bill-add"]').textContent, '添加');
+    assert.doesNotMatch(industry.textContent, /尚未配置|跨日自动执行|拉闸错峰|当前营地静默/);
+    const blueprints = root.querySelector('[data-camp-blueprints-drawer]');
+    assert.equal(blueprints.querySelectorAll('.igs-camp-section').length, 1);
+    assert.equal(blueprints.querySelector('.igs-camp-section-title').textContent, '蓝图拟定');
+    assert.equal(blueprints.querySelector('[data-camp-action="bp-request-draft"]').textContent, '起草');
+    assert.ok(blueprints.querySelector('[data-camp-action="bp-apply-preset"]'));
+    assert.doesNotMatch(blueprints.textContent, /快捷示例|已批蓝图|个人图鉴/);
+    assert.doesNotMatch(root.querySelector('[data-strat-outposts]').textContent, /尚未设立外围前哨站/);
+});
+
+test('制作抽屉仅显示实际库存与加成，开局建造目录优先保留同名配置建筑', async (t) => {
+    const state = start();
+    const { root, panel } = await mount(t, state);
+    const arsenal = () => root.querySelector('[data-drawer-pane="arsenal"]');
+    const stock = () => arsenal().querySelector('[data-camp-arsenal-section] .igs-camp-section-head .igs-camp-tag');
+    assert.doesNotMatch(root.innerHTML, /兵工厂/);
+    assert.doesNotMatch(root.textContent, /永久军械锻造|下场战斗注入预览|暂无军械属性加成|将自动注入战斗牌库|下场生效|战术包 0/);
+    assert.equal(stock(), null);
+    assert.equal(arsenal().querySelector('[data-camp-combat-bridge], #igs-armory-slots'), null);
+    assert.equal(arsenal().querySelector('[data-camp-armory-forge] .igs-camp-section-head .igs-camp-tag').textContent, '0/3');
+    const club = arsenal().querySelector('[data-armory-gear-id="wooden_club"]');
+    assert.match(club.textContent, /削尖木棒/);
+    assert.equal(club.textContent.match(/攻击\+1/g)?.length, 1);
+    assert.equal(club.querySelector('.igs-camp-craft-tag').textContent, '木棒敲击 · 攻击+1');
+    for (const recipe of ARMORY_FORGE_RECIPES) assert.equal(recipe.shortTag, recipe.card.name, recipe.id);
+    const lot = root.querySelector('[data-drawer-pane="lot"]');
+    assert.equal(lot.textContent.match(/废土菜圃/g)?.length, 1);
+    assert.ok(lot.querySelector('[data-camp-build-option="farm"] [data-camp-action="build-start"]'));
+    root.querySelector('[data-camp-action="toggle-drawer"][data-drawer="arsenal"]').click();
+    assert.equal(arsenal().dataset.active, '1');
+    assert.equal(root.querySelector('[data-camp-action="open-drawer"][data-drawer="arsenal"]').textContent, '制作');
+    assert.doesNotMatch(arsenal().innerHTML, /兵工厂|军械|锻造/);
+    assert.equal(arsenal().querySelector('[data-camp-arsenal-section] .igs-camp-section-title').textContent.trim(), '消耗品');
+    assert.equal(arsenal().querySelector('#igs-armory-title').textContent, '装备');
+    assert.equal(arsenal().querySelector('[data-gear-id="wooden_club"]').textContent, '打造');
+
+    assert.ok(applyCampCraft(state, config, { recipeId: 'hot_meal' }).ok);
+    assert.ok(applyCampCraft(state, config, { recipeId: 'cloth_bandage' }).ok);
+    assert.ok(applyArmoryForgeOp(state, config, { gearId: 'wooden_club' }).ok);
+    await panel.refresh();
+    assert.equal(stock().textContent, '热餐 · 1');
+    assert.match(arsenal().querySelector('[data-recipe-id="hot_meal"]').textContent, /已备好/);
+    assert.match(arsenal().querySelector('[data-forged="1"]').textContent, /已装备/);
+    assert.equal(arsenal().querySelector('[data-gear-id="wooden_club"]').textContent, '已打造');
+    const bonus = arsenal().querySelector('[data-camp-combat-bridge="1"]');
+    assert.match(bonus.textContent, /作战加成[\s\S]*攻击\s*\+1[\s\S]*木棒敲击/);
+    assert.doesNotMatch(arsenal().textContent, /永久|注入/);
 });
 
 test('tech, blueprints and relics appear on acquisition; production also waits for the facility', async (t) => {
