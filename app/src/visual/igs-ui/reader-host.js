@@ -1280,6 +1280,23 @@ export function createIgsReaderHost(options = {}) {
         return '';
     }
 
+    // 酒馆用户名也是默认主角别名。真实同伴同名时，让楼层点名和立绘解析都优先使用名册身份。
+    function survivalCastForReader(sceneAssets, userName) {
+        const cast = options.getSurvivalCast?.(sceneAssets);
+        const leadName = cast?.lead?.name;
+        if (!leadName || !userName || userName === leadName || !cast.characterAliases?.[userName]) return cast;
+        const companion = options.getSurvivalPeople?.().find(p => !p.isLead && p.name === userName);
+        if (!companion) return cast;
+        return {
+            ...cast,
+            companion,
+            characterAliases: {
+                ...cast.characterAliases,
+                [leadName]: cast.characterAliases[leadName].filter(alias => alias !== userName),
+            },
+        };
+    }
+
     // 资料页（人际关系 / 好感总览）角色默认立绘：按当前素材库解析角色默认立绘（主角优先查「设为User立绘」）。
     function resolveRecordPersonPortrait(name) {
         const current = state.activeReader;
@@ -1292,14 +1309,17 @@ export function createIgsReaderHost(options = {}) {
         const stCtx = getSillyTavernContext(options.global || globalThis);
         const userName = String(stCtx?.name1 || '').trim();
         const userChar = String(sceneAssets.userCharacter || '').trim();
-        const lead = options.getSurvivalCast?.(sceneAssets)?.lead || null;
+        const cast = survivalCastForReader(sceneAssets, userName);
+        const lead = cast?.lead;
         if (lead) {
             const leadName = String(lead.name || '').trim();
             if (raw === leadName || raw === '主角' || raw === 'lead' || raw === '我' || raw === '你') {
                 return concreteReaderAssetUrl(options.survivalSpriteResolve(leadName, '平和', { survivor: lead }).url, 'high');
             }
-            // 生存模式已有自建主角时，严禁把主角立绘张冠李戴给不存在的酒馆 userName。
-            if (userName && userName !== leadName && raw === userName) return '';
+            if (raw === userName) {
+                if (!cast.companion) return '';
+                return concreteReaderAssetUrl(options.survivalSpriteResolve(raw, '平和', { survivor: cast.companion }).url, 'high');
+            }
         }
         const isHeroTarget = lead
             ? false
@@ -5234,8 +5254,9 @@ ${row.key}`;
         const extracted = cached.value || buildIgsTextPayload(liveMessage, parseOptions);
         const chatId = typeof options.getCurrentChatId === 'function' ? options.getCurrentChatId() : '';
         tableData.useFloor(`${chatId}|${payload.messageId ?? ''}`);
-        const userName = String((getSillyTavernContext(options.global || globalThis) || {}).name1 || '');
-        const survivalCast = options.getSurvivalCast?.(readerSettings._sceneAssets);
+        const tavernName = String((getSillyTavernContext(options.global || globalThis) || {}).name1 || '');
+        const survivalCast = survivalCastForReader(readerSettings._sceneAssets, tavernName.trim());
+        const userName = survivalCast?.companion ? survivalCast.lead.name : tavernName;
         const prepared = sourceCache.prepare(sourceSignature, [
             scene.text, scene.formattedText, scene.speaker, payload.formattedText, payload.textSegments, payload.raw,
             payload.inheritedSceneState, payload.inheritedOutfits, payload.inheritedDread,
@@ -5352,7 +5373,11 @@ ${row.key}`;
             chatId,
             sceneAssets,
             survivalLead: survivalCast?.lead,
-            survivalSpriteResolve: options.survivalSpriteResolve,
+            survivalSpriteResolve: survivalCast?.companion
+                ? (name, mood, ctx, outfit) => options.survivalSpriteResolve(name, mood,
+                    name === survivalCast.companion.name ? { ...ctx, survivor: survivalCast.companion } : ctx,
+                    outfit)
+                : options.survivalSpriteResolve,
             generatedAssets: sceneAssets && sceneAssets.generated,
             imageAvailability: readerSpriteAvailability,
             strict: readerSettings._strictBackgroundMatch === true,
