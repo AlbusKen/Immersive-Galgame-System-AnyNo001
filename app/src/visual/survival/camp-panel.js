@@ -3242,6 +3242,8 @@ export function createCampPanel({
         }
 
         if (target.getAttribute('data-camp-action') !== 'toggle-t2-resources') t2ResourcesExpanded = false;
+        const tools = root?.querySelector?.('.igs-camp-tools[open]');
+        if (tools && target.getAttribute('data-camp-action') !== 'clock-speed') tools.open = false;
         const selectLot = target.getAttribute('data-camp-select-lot');
         if (selectLot) {
             highlightedBuildId = null;
@@ -6213,7 +6215,7 @@ export function createCampPanel({
         const lotTopRepairRunning = lotTopCanRepair
             && (camp.workQueue || []).some((j) => j && j.status === 'running' && j.kind === 'repair' && j.targetId === lot.id);
         const lotTopRepairBtnHtml = lotTopCanRepair
-            ? `<button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-lot-top-repair="1" data-direct-repair="1" data-camp-action="start-camp-work" data-work-kind="repair" data-target-id="${escapeHtml(lot.id)}" ${lotTopRepairRunning ? 'disabled' : ''}>${lotTopRepairRunning ? '抢修中…' : `🔧 抢修 (${lotTopDur}%)`}</button>`
+            ? `<button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-lot-top-repair="1" data-direct-repair="1" data-camp-action="start-camp-work" data-work-kind="repair" data-target-id="${escapeHtml(lot.id)}" ${lotTopRepairRunning ? 'disabled' : ''}>${lotTopRepairRunning ? '抢修中…' : `抢修 (${lotTopDur}%)`}</button>`
             : '';
 
         const lotHeader = `
@@ -6248,7 +6250,7 @@ export function createCampPanel({
                   </div>
                 </div>
                 <div style="display:flex;justify-content:flex-end;">
-                  <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="lot-clear" data-lot-id="${escapeHtml(lot.id)}">⛏ 立即清障拓地</button>
+                  <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="lot-clear" data-lot-id="${escapeHtml(lot.id)}">立即清障拓地</button>
                 </div>
               </div>
             `;
@@ -6553,9 +6555,9 @@ export function createCampPanel({
                   ${curDur < 98
                       ? (mapViewMode === 'desk'
                           ? `<button type="button" class="igs-camp-btn" data-size="sm" data-variant="primary" data-camp-action="start-camp-work" data-work-kind="repair" data-target-id="${escapeHtml(lot.id)}" ${repRunning ? 'disabled' : ''}>${repRunning ? '抢修中…' : '安排抢修 (现实 30s · 木3 铁2)'}</button>`
-                          : `<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-desk-lot" data-lot-id="${escapeHtml(lot.id)}">切布防图纸修缮 →</button>`)
+                          : `<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-desk-lot" data-lot-id="${escapeHtml(lot.id)}">切布防图纸修缮</button>`)
                       : (mapViewMode === 'oil'
-                          ? `<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-desk-threat">切布防图纸布防 →</button>`
+                          ? `<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-desk-threat">切布防图纸布防</button>`
                           : '<span style="font-size:10.5px;color:#8e968e;">结构完好</span>')}
                 </div>
                 <div class="igs-work-bar-track"><div class="igs-work-bar-fill" style="width:${curDur}%;background:${curDur < 40 ? '#e06666' : (curDur < 80 ? '#9aaef0' : '#6fd19c')};"></div></div>
@@ -7965,12 +7967,12 @@ export function createCampPanel({
         if (isPregenGenerating) {
             return '';
         }
-        const canGoNow = !blockedByOther && !isFailed && !isForceResolvePending && !isProcessing && !isPregenGenerating;
+        const canGoNow = (pregenReady || isEngaged) && !blockedByOther && !isFailed && !isForceResolvePending && !isProcessing;
         const handleBtnLabel = blockedByOther
             ? (leadBusyLock?.kind === 'expedition' ? '主角外出中' : '主角忙碌中')
             : (isProcessing
                 ? '进行中'
-                : (isPregenGenerating ? '准备中' : (isEngaged ? '继续观看' : '前往')));
+                : (isEngaged ? '继续观看' : (pregenReady ? '前往' : '准备中')));
 
         const evCurDay = Math.max(1, Number(view?.preview?.clock?.day) || 1);
         const evWindow = formatEventWindowRemainText(ev, evCurDay);
@@ -8503,7 +8505,7 @@ export function createCampPanel({
         const oilRepRunning = oilCanTopRepair
             && (camp.workQueue || []).some((j) => j && j.status === 'running' && j.kind === 'repair' && j.targetId === lot.id);
         const oilTopRepairBtnHtml = oilCanTopRepair
-            ? `<button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-lot-top-repair="1" data-direct-repair="1" data-camp-action="start-camp-work" data-work-kind="repair" data-target-id="${escapeHtml(lot.id)}" ${oilRepRunning ? 'disabled' : ''}>${oilRepRunning ? '抢修中…' : '🔧 抢修'}</button>`
+            ? `<button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-lot-top-repair="1" data-direct-repair="1" data-camp-action="start-camp-work" data-work-kind="repair" data-target-id="${escapeHtml(lot.id)}" ${oilRepRunning ? 'disabled' : ''}>${oilRepRunning ? '抢修中…' : '抢修'}</button>`
             : '';
         return `
           <div class="igs-threat-drawer igs-oil-use-drawer">
@@ -11185,7 +11187,7 @@ export function createCampPanel({
             <button type="button" class="igs-camp-tab" data-camp-action="switch-tab" data-tab="survivors" data-active="0">关系</button>
           </nav>`;
         el.innerHTML = `
-          <div class="igs-camp-shell" data-camp-day="${clock.day}" data-camp-slot="${clock.slotIndex}" data-view-mode="${activeTab === 'build' ? mapViewMode : 'oil'}" data-page="${escapeHtml(activeTab)}">
+          <div class="igs-camp-shell" data-camp-day="${clock.day}" data-camp-slot="${slotIdx}" data-view-mode="${activeTab === 'build' ? mapViewMode : 'oil'}" data-page="${escapeHtml(activeTab)}">
             ${activeTab === 'build' ? campHud : ''}
             ${activeTab === 'expedition' ? '' : controlsHtml}
             ${activeTab === 'survivors' ? '<button class="igs-hub-back" type="button" data-camp-action="switch-tab" data-tab="build" data-camp-tab-mode="oil">返回营地</button>' : ''}

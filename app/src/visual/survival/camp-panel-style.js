@@ -6645,6 +6645,10 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
 #${CAMP_PANEL_ROOT_ID} .igs-phase-goal span { margin-left: 14px; font: 11px ${FONT_SANS}; color: var(--rust); }
 #${CAMP_PANEL_ROOT_ID} .igs-phase-goal small { display: block; margin-top: 4px; font: 11.5px/1.45 ${FONT_SANS}; color: #cad2daad; letter-spacing: .05em; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-objectives :is(.igs-threat-strip,.igs-quest-case-strip,.igs-camp-quest-strip)::before { content: none; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-objectives .igs-threat-strip :is(.igs-threat-badge,.igs-threat-intel-pill) { padding: 0; background: none; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-objectives .igs-threat-action-btn { color: var(--ice); }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-map-hud-top .igs-zone-switcher { gap: 12px; color: #bec9d4; font: 12px var(--song); }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-zone-switcher .igs-zone-tab-pill[data-active="1"] { color: var(--paper); }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-camp-plot {
   position: absolute; transform: translate(-50%,-50%); width: 13%; aspect-ratio: 1.72; pointer-events: auto; opacity: 0; transition: opacity .2s; font: 13px var(--song);
 }
@@ -6653,9 +6657,8 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   transform: scaleY(.577) rotate(45deg) scale(.71,1.22); box-shadow: inset 0 0 22px #9ec2d866;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-plot span { position: relative; text-shadow: 0 2px 8px #000; }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-body[data-building="1"] .igs-camp-plot,
+#${CAMP_PANEL_ROOT_ID} .igs-camp-body[data-building="1"] .igs-camp-map-pane .igs-camp-plot,
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell .igs-camp-map-pane .igs-camp-plot:is(:hover,:focus-visible) { opacity: 1; }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-body[data-building="1"] .igs-camp-map-pane .igs-camp-plot { opacity: 1; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-plot[data-selected="1"]::before { background: #e0a86055; outline-color: #e0a860; box-shadow: inset 0 0 24px #e0a86088; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage[data-view-mode="oil"] .igs-camp-lot-node .igs-oil-pip { display: none; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage[data-view-mode="oil"] .igs-camp-lot-node .igs-painterly-plate {

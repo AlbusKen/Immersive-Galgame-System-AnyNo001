@@ -17,7 +17,6 @@ import {
     getZoneTerrainUrl,
     isoBuildingArtImg,
     resolveBuildingKind,
-    uiArtImg,
 } from './camp-panel-icons.js';
 import { getKitbashShellFallbackUrl } from './camp-kitbash-renderer.js';
 
@@ -363,7 +362,7 @@ export function renderImmersiveEventStatusBarHtml(rec) {
               <em>${escapeHtml(subText)}</em>
             </span>
             <div class="igs-camp-evbar-actions">
-              <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="open-immersive-event" data-mode="continue" data-event-id="${escapeHtml(id)}">继续观看 →</button>
+              <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="open-immersive-event" data-mode="continue" data-event-id="${escapeHtml(id)}">继续观看</button>
             </div>
           </div>
         `;
@@ -515,7 +514,7 @@ export function renderRingMapHtml({
 
         if (needsClear) {
             pipStatus = 'locked';
-            modelHtml = `<span class="igs-desk-debris-mark" aria-hidden="true"><span>⛏</span></span>`;
+            modelHtml = `<span class="igs-desk-debris-mark" aria-hidden="true"><span>清障</span></span>`;
             const costBits = Object.entries(lot.clearCost || { wood: 4, scrap: 2 })
                 .filter(([, v]) => Number(v) > 0)
                 .map(([k, v]) => `${k === 'wood' ? '木' : (k === 'scrap' ? '铁' : k)}${v}`)
@@ -907,7 +906,7 @@ export function renderRingMapHtml({
                     ${hasEncounter ? 'style="background:linear-gradient(135deg,rgba(148,38,44,0.95),rgba(72,20,26,0.95));color:#ffe4e6;box-shadow:0 8px 22px rgba(0,0,0,0.52),0 0 16px rgba(224,102,102,0.42);"' : ''}
                   >
                     <span class="igs-iso-exp-pulse" ${hasEncounter ? 'style="background:#ff7661;"' : ''} aria-hidden="true"></span>
-                    <span>${hasEncounter ? '⚔ 剧情遭遇 · 进入现场' : '⚡ 小队需要指挥 · 进入决策 →'} · ${escapeHtml(exp.destName)}${escapeHtml(elapsedTag)}</span>
+                    <span>${hasEncounter ? '剧情遭遇 · 进入现场' : '小队需要指挥 · 进入决策'} · ${escapeHtml(exp.destName)}${escapeHtml(elapsedTag)}</span>
                   </button>
                 `;
             }
@@ -1106,7 +1105,7 @@ export function renderRingMapHtml({
                 `;
             }).join('')}
             ${isDesk && Array.isArray(expandableFrontiers) && expandableFrontiers.length > 0
-                ? `<button type="button" class="igs-zone-tab-pill igs-zone-expand-pill" data-camp-action="open-drawer" data-drawer="zones" title="拓疆开辟新连通分区">+ 拓疆</button>`
+                ? `<button type="button" class="igs-zone-tab-pill igs-zone-expand-pill" data-camp-action="open-drawer" data-drawer="zones" title="拓疆开辟新连通分区">拓疆</button>`
                 : ''}
           </div>
         `
@@ -1330,14 +1329,14 @@ export function renderRingMapHtml({
         questCaseStripHtml = `
           <div class="igs-quest-case-strip" data-rescue-ready="${isRescueReady ? '1' : '0'}">
             <button type="button" class="igs-quest-case-main" data-camp-action="open-drawer" data-drawer="quests">
-              <span class="igs-quest-case-badge">${isRescueReady ? '⚡ 搜救' : `◆ ${escapeHtml(primaryQuest.shortLabel || '调查')}`}</span>
+              <span class="igs-quest-case-badge">${isRescueReady ? '搜救' : escapeHtml(primaryQuest.shortLabel || '调查')}</span>
               <span class="igs-quest-case-title">${escapeHtml(primaryQuest.title)}</span>
               <span class="igs-quest-case-meta">${escapeHtml(statusText)}</span>
             </button>
             ${isRescueReady
                 ? (runningQuestExp
-                    ? `<button type="button" class="igs-quest-case-go" data-camp-action="command-expedition" data-exp-id="${escapeHtml(runningQuestExp.expId)}">进现场 →</button>`
-                    : `<button type="button" class="igs-quest-case-go" data-camp-action="switch-tab" data-tab="expedition">出征 →</button>`)
+                    ? `<button type="button" class="igs-quest-case-go" data-camp-action="command-expedition" data-exp-id="${escapeHtml(runningQuestExp.expId)}">进现场</button>`
+                    : `<button type="button" class="igs-quest-case-go" data-camp-action="switch-tab" data-tab="expedition">出征</button>`)
                 : ''}
           </div>
         `;
@@ -1346,12 +1345,12 @@ export function renderRingMapHtml({
     const threatActionLabels = threatHud ? (threatHud.actionLabels || getThreatActionLabels(threatHud)) : null;
     const threatStripBtnLabel = threatHud?.arrived
         ? (threatActionLabels?.stripLabel || '遭遇')
-        : (isDesk ? '布防' : '布防图 →');
+        : (isDesk ? '布防' : '布防图');
     const threatStripHtml = threatHud
         ? `
           <div class="igs-threat-strip" data-camp-threat-strip="1" data-urgency="${escapeHtml(threatHud.urgencyTier || 'normal')}" data-intel-stage="${threatHud.intelStage || 0}">
             <div class="igs-threat-strip-main">
-              <span class="igs-threat-badge">${threatHud.arrived ? '⚡ 压境' : '⚠ 预警'}</span>
+              <span class="igs-threat-badge">${threatHud.arrived ? '压境' : '预警'}</span>
               <span class="igs-threat-title">${escapeHtml(threatHud.displayTitle)}</span>
               <span class="igs-threat-countdown" data-live-threat-countdown="1" title="尾部为现实剩余时间，有作业进行时随现实流逝倒计时">${threatHud.arrived ? '已抵近防线' : `${escapeHtml(threatHud.timing.gameText)} · ${escapeHtml(threatHud.timing.realRemainText || `现实剩余 ${threatHud.timing.realText}`)}`}</span>
               <span class="igs-threat-intel-pill">${threatHud.intelLevel}/${threatHud.maxIntel}</span>
@@ -1384,9 +1383,9 @@ export function renderRingMapHtml({
     const heatmapSwitchHtml = `
       <div class="igs-camp-heatmap-switch" data-camp-heatmap-bar="1" role="group" aria-label="地图热力层">
         <button type="button" class="igs-camp-heatmap-pill" data-camp-action="switch-heatmap" data-heatmap="none" data-active="${activeHeatmap === 'none' ? '1' : '0'}">实景</button>
-        <button type="button" class="igs-camp-heatmap-pill" data-camp-action="switch-heatmap" data-heatmap="power" data-active="${activeHeatmap === 'power' ? '1' : '0'}">⚡电网</button>
-        <button type="button" class="igs-camp-heatmap-pill" data-camp-action="switch-heatmap" data-heatmap="thermal" data-active="${activeHeatmap === 'thermal' ? '1' : '0'}">🔥热网</button>
-        <button type="button" class="igs-camp-heatmap-pill" data-camp-action="switch-heatmap" data-heatmap="adjacency" data-active="${activeHeatmap === 'adjacency' ? '1' : '0'}">🔗邻接</button>
+        <button type="button" class="igs-camp-heatmap-pill" data-camp-action="switch-heatmap" data-heatmap="power" data-active="${activeHeatmap === 'power' ? '1' : '0'}">电网</button>
+        <button type="button" class="igs-camp-heatmap-pill" data-camp-action="switch-heatmap" data-heatmap="thermal" data-active="${activeHeatmap === 'thermal' ? '1' : '0'}">热网</button>
+        <button type="button" class="igs-camp-heatmap-pill" data-camp-action="switch-heatmap" data-heatmap="adjacency" data-active="${activeHeatmap === 'adjacency' ? '1' : '0'}">邻接</button>
       </div>
     `;
 

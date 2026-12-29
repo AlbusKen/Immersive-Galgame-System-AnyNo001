@@ -6,7 +6,10 @@ import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/surviv
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
 import { replayJournal } from '../src/survival/turn-journal/replay.js';
 import { bootstrapSurvivalIGS } from '../src/core/bootstrap-survival.js';
-import { CAMP_LAUNCHER_ID, CAMP_PANEL_ROOT_ID } from '../src/visual/survival/camp-panel-style.js';
+import { createDraftsStore } from '../src/survival/turn-journal/drafts-store.js';
+import { createCampPanel } from '../src/visual/survival/camp-panel.js';
+import { CAMP_LAUNCHER_ID, CAMP_PANEL_CSS, CAMP_PANEL_ROOT_ID } from '../src/visual/survival/camp-panel-style.js';
+import { createExpeditionPanel, EXPEDITION_PANEL_ROOT_ID } from '../src/visual/survival/expedition-panel.js';
 
 function getSampleConfig() {
     const res = validateSurvivalConfig(buildSampleSurvivalConfig());
@@ -66,6 +69,103 @@ function makeFakeZeroLayerEnv(initialStatus = 'published') {
     };
     return { api, turns };
 }
+
+test('camp panorama keeps five supplies, folds the depot, and limits the roster to the current zone', async () => {
+    const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost/' });
+    const config = getSampleConfig();
+    const { turns } = makeFakeZeroLayerEnv();
+    const scope = { sessionId: 'sess-panel', branchId: 'main', headTurnId: 't-1' };
+    const preview = replayJournal(turns, config, scope);
+    const { camp, survivors, zones, expeditions } = preview;
+    zones.byId.farm_slope.unlocked = true;
+    for (const [id, name] of Object.entries({ lead: '林野', local: '老陶', farm: '阿七', away: '苏野' })) {
+        survivors.byId[id] = { id, name, status: 'member', roleTitle: '幸存者', stamina: 80, energy: 90 };
+    }
+    camp.lots['lot-1a'].building = { buildingId: 'well', level: 1 };
+    camp.lots['lot-1a'].workers = ['local'];
+    camp.lots['lot-1b'].zoneId = 'farm_slope';
+    camp.lots['lot-1b'].project = { buildingId: 'tent', status: 'building', workers: ['farm'], progress: 0, buildDays: 1 };
+    camp.assignments = { local: 'lot-1a', farm: 'build:lot-1b', away: 'lot-1a' };
+    expeditions.byId.scout = { expId: 'scout', mode: 'delegated', status: 'active', destName: '旧城医院', squad: ['away'], nodes: [], currentNodeIndex: 0 };
+    camp.resources.scrip = 7;
+    const replayCampWithDrafts = async () => ({
+        ok: true, config, scope, preview, authoritative: preview, pendingItems: [], pendingOps: [], snapshot: { status: 'published', turns },
+    });
+    const panel = createCampPanel({
+        global: dom.window, replayCampWithDrafts, draftsStore: createDraftsStore({ indexedDB: null }),
+        spriteProvider: { resolveAsync: async () => ({ url: 'portrait.webp' }) },
+    });
+    const expedition = createExpeditionPanel({ global: dom.window, replayCampWithDrafts });
+    try {
+        await panel.open();
+        const root = dom.window.document.getElementById(CAMP_PANEL_ROOT_ID);
+        const get = (selector) => root.querySelector(selector);
+        const ledger = () => [...root.querySelectorAll('.igs-ledger [data-camp-res]')].map((item) => item.dataset.campRes);
+        const expected = ['food', 'water', 'wood', 'scrap', 'meds'];
+        assert.deepEqual(ledger(), expected);
+        assert.equal(get('.igs-camp-side-pane').dataset.open, '0');
+        const depot = '[data-camp-action="toggle-t2-resources"]';
+        assert.equal(get(depot).textContent, '仓库');
+        assert.equal(get('.igs-depot').hidden, true);
+        get(depot).click();
+        assert.deepEqual(ledger(), expected);
+        assert.equal(get('.igs-depot').hidden, false);
+        assert.equal(get('.igs-depot [data-camp-res="scrip"] .igs-chip-val').textContent, '7');
+        assert.ok(get('.igs-depot [data-camp-res="power"]'));
+        get(depot).click();
+        assert.equal(get('.igs-depot').hidden, true);
+
+        const roster = () => get('[data-camp-zone-roster]');
+        const ids = () => [...roster().querySelectorAll('[data-survivor-id]')].map((row) => row.dataset.survivorId);
+        assert.deepEqual(ids(), ['lead', 'local']);
+        assert.match(roster().textContent, /当前区域 · 旧砖窑内院\s*2人/);
+        assert.doesNotMatch(roster().textContent, /苏野|阿七|区外|其他区域/);
+        assert.equal(roster().querySelectorAll('button[data-camp-action="interact-survivor"] img').length, 2);
+        get('[data-camp-action="switch-zone"][data-zone-id="farm_slope"]').click();
+        assert.deepEqual(ids(), ['lead', 'farm']);
+        assert.equal(roster().dataset.campZoneRoster, 'farm_slope');
+        assert.match(roster().textContent, /施工 · 帆布帐篷/);
+        assert.doesNotMatch(roster().textContent, /老陶|苏野|区外|其他区域/);
+
+        assert.match(get('.igs-camp-objectives').textContent, /剩余 3 日/);
+        for (const goal of root.querySelectorAll('.igs-camp-objectives, .igs-camp-objectives > *')) {
+            assert.equal(parseFloat(dom.window.getComputedStyle(goal).borderLeftWidth) || 0, 0);
+        }
+        assert.doesNotMatch(CAMP_PANEL_CSS, /\.(?:igs-phase-goal|igs-camp-objectives)::before\s*\{/);
+        assert.equal(get('.igs-advance').textContent, '推进时段');
+        assert.match(CAMP_PANEL_CSS, /button\.igs-advance\s*\{[^}]*18\.5px/);
+        assert.equal(get('.igs-advance img, .igs-camp-orders img'), null);
+        get('[data-camp-action="switch-zone"][data-zone-id="kiln_yard"]').click();
+        get('.igs-camp-orders [data-camp-action="build-on-map"]').click();
+        assert.equal(get('.igs-camp-body').dataset.building, '1');
+        get('.igs-camp-plot[data-camp-select-lot="lot-1c"]').click();
+        assert.ok(get('[data-camp-action="build-start"][data-lot-id="lot-1c"]'));
+        get('[data-camp-action="close-drawer"]').click();
+        assert.equal(get('.igs-camp-side-pane').dataset.open, '0');
+        assert.equal(get('.igs-camp-body').dataset.building, '0');
+
+        get('.igs-camp-orders [data-tab="expedition"]').click();
+        assert.ok(get('.igs-exp-plan .igs-exp-landscape img:not([hidden])'));
+        assert.equal(get('[data-camp-action="exp-depart-squad"]').textContent, '率队出发');
+        get('.igs-exp-site[aria-pressed="false"]').click();
+        assert.equal(get('[data-camp-action="exp-depart-squad"]').dataset.destId, get('.igs-exp-site[aria-pressed="true"]').dataset.destCard);
+        get('.igs-exp-launch [data-tab="build"]').click();
+        assert.ok(get('.igs-camp-map-pane'));
+
+        await expedition.open();
+        const planner = dom.window.document.getElementById(EXPEDITION_PANEL_ROOT_ID);
+        assert.ok(planner.querySelector('.igs-exp-plan .igs-exp-headline'));
+        assert.equal(planner.querySelector('[data-exp-action="depart-led"]').textContent, '率队出发');
+        planner.querySelector('[data-exp-action="toggle-member"][data-member-id="local"]').click();
+        assert.equal(planner.querySelector('[data-member-id="local"]').dataset.selected, '1');
+        planner.querySelector('[data-exp-action="close"]').click();
+        assert.equal(planner.dataset.open, '0');
+    } finally {
+        expedition.destroy();
+        panel.destroy();
+        dom.window.close();
+    }
+});
 
 test('camp-panel: ring lots, build/assign/clock drafts apply instantly and match replayJournal roundtrip', async () => {
     const cfg = getSampleConfig();
