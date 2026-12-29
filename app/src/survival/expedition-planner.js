@@ -2,7 +2,12 @@
 // 严禁导入 visual、host、core；全部节点规划与代行结算均为纯函数，重放严格确定。
 
 import { applyCampAssign, applyResourceChange, getBuildingDefsMap, getResourceDefsMap } from './camp-engine.js';
-import { applySurvivorMeet, applySurvivorWounds, attachFixedSpriteDescription, buildSurvivorSkillCharacter, deriveDefaultAbilities } from './survivor-engine.js';
+import { applySurvivorMeet, applySurvivorWounds, attachFixedSpriteDescription, buildSurvivorSkillCharacter, deriveDefaultAbilities, ensureSurvivorRecord } from './survivor-engine.js';
+import {
+    computeExtractionAmbushChance, computeSpireTeamFingerprint, evaluateSpireGameOver, generateSpireMap,
+    isSpireDowned, isSpirePrefetchStale, resolveSpireExtractionRoll, shouldTriggerSpirePrefetch,
+} from './spire-map-engine.js';
+import { rallyAwayCampRaid } from './edict-raid-engine.js';
 import { adjustSurvivorVitals, getSurvivorVitalTier } from './survivor-vitals.js';
 import { resolveProtagonistStatScore, runCampSkillCheck } from './camp-skill-check.js';
 import { hasCornerstone } from './camp-orders.js';
@@ -918,10 +923,16 @@ export function applyExpeditionDepart(state, config, op, ctx = {}) {
     }
 
     const squad = Array.from(new Set([op.leader, ...(Array.isArray(op.squad) ? op.squad : [])].filter(Boolean)));
+    const spire = op.leader === 'lead' && op.spire === true;
+    if (squad.includes('lead') && Object.values(state.expeditions.byId).some(e =>
+        e.status === 'active' && e.squad.includes('lead') && (spire || e.spire))) {
+        return { ok: false, reason: 'member-already-on-expedition' };
+    }
     // 校验出征成员状态（非 lead 的已登记角色必须是存活 member 且未在另一支在途小队）
     for (const mId of squad) {
         if (mId === 'lead') continue;
         const surv = state.survivors?.byId?.[mId];
+        if (spire && (!surv || isSpireDowned(surv))) return { ok: false, reason: 'spire-member-unavailable' };
         if (surv && surv.status !== 'member') {
             return { ok: false, reason: 'expedition-non-member', message: `${surv.name} 不是营地成员，无法派遣` };
         }
@@ -957,7 +968,7 @@ export function applyExpeditionDepart(state, config, op, ctx = {}) {
         ? String(op.seed)
         : (ctx.sessionId ? `${ctx.sessionId}|${op.expId}` : `${ctx.turnId || 't0'}|${op.expId}`);
     const seed = seedPrefix;
-    const plan = planExpedition(dest, squad, state.clock, seed, config?.spriteKit?.id || 'wasteland-v2', { state });
+    const plan = spire ? null : planExpedition(dest, squad, state.clock, seed, config?.spriteKit?.id || 'wasteland-v2', { state });
     const isDelegated = op.leader !== 'lead';
     const nowSlot = getSlotTotal(state.clock);
     const rawTravelSlots = Math.max(1, Number(dest.travelSlots) || 1);
@@ -997,11 +1008,22 @@ export function applyExpeditionDepart(state, config, op, ctx = {}) {
         ring: Number(dest.ring) || 1,
         traitIds: Array.isArray(dest.traitIds) ? dest.traitIds.slice() : [],
         currentNodeIndex: 0,
-        nodes: plan.nodes,
+        nodes: plan?.nodes || [],
+        ...(op.carriedSupplies ? { broughtSupplies: { ...op.carriedSupplies } } : {}),
         collectedLoot: {},
         pendingEncounter: null,
         summary: '',
     };
+
+    if (spire) {
+        // 旧剧本可能只有主角档案而没有成员记录，参战前补入同一伤亡名册。
+        if (!state.survivors.byId.lead) ensureSurvivorRecord(state, 'lead', { ...state.protagonist, status: 'member' });
+        Object.assign(record, {
+            spire: true, spireMap: generateSpireMap({ seed, destId: dest.id, destName: dest.name, biome: dest.biome, ring: record.ring }),
+            currentFloor: 0, currentNodeId: null, currentNodeIndex: -1, bagLoot: {}, bagItems: [],
+            pendingStory: null, pendingAmbush: null,
+        });
+    }
 
     // 若为主角亲征且首节点是 enemy，立即准备本地遭遇战上下文（附带助战成员 skill-character）
     if (!isDelegated && record.nodes[0]?.kind === 'enemy') {
@@ -1025,7 +1047,7 @@ export function buildEncounterContext(state, expedition, node) {
     for (const mId of expedition.squad || []) {
         if (mId === 'lead') continue;
         const surv = state?.survivors?.byId?.[mId];
-        if (!surv || surv.status !== 'member') continue;
+        if (!surv || surv.status !== 'member' || (expedition.spire && isSpireDowned(surv))) continue;
         const built = buildSurvivorSkillCharacter(surv);
         if (built.ok) allies.push(built.profile);
     }
@@ -1041,6 +1063,176 @@ export function buildEncounterContext(state, expedition, node) {
         allies,
         resolved: false,
     };
+}
+
+export function activeSpire(state) {
+    return Object.values(state.expeditions.byId).find(e => e.spire && e.status === 'active');
+}
+
+function packLoot(exp, bundle) {
+    for (const [key, amount] of Object.entries(bundle || {})) {
+        exp.bagLoot[key] = (exp.bagLoot[key] || 0) + amount;
+    }
+}
+
+// 自由 RP 与固定剧情使用同一物品记录。单件 id 在丢弃后也不重用。
+export function packStoryItems(state, exp, items) {
+    const owner = exp || state.protagonist;
+    const bag = owner.bagItems ??= [];
+    for (const raw of items) {
+        const item = typeof raw === 'string' ? { name: raw } : raw;
+        owner.itemSeq = (owner.itemSeq || 0) + 1;
+        const id = item.id || `${exp?.expId || 'lead'}_item_${owner.itemSeq}`;
+        bag.push({ ...item, id });
+    }
+}
+
+function finishSpire(state, config, exp, outcome, note) {
+    if (outcome !== 'failed') packStoryItems(state, null, exp.bagItems);
+    const bonusLoot = outcome === 'failed' ? {} : exp.bagLoot;
+    exp.bagLoot = {};
+    exp.bagItems = [];
+    exp.pendingStory = null;
+    exp.pendingAmbush = null;
+    rallyAwayCampRaid(state);
+    return settleLedExpeditionReturn(state, config, exp, { outcome, returnNote: note, bonusLoot });
+}
+
+function checkSpireLoss(state, exp) {
+    const loss = evaluateSpireGameOver(state, exp);
+    if (!loss.gameOver) return false;
+    state.gameOver = loss;
+    state.camp.gameOver = { ...loss, title: '荒野绝响' };
+    exp.status = 'failed';
+    exp.summary = loss.summary;
+    exp.pendingEncounter = null;
+    state.pendingBriefLines.push(loss.summary);
+    return true;
+}
+
+function resolveSpireRoom(state, exp, node) {
+    node.resolved = true;
+    const target = shouldTriggerSpirePrefetch(exp);
+    if (target) exp.prefetch = { ...target, fingerprint: computeSpireTeamFingerprint(state, exp) };
+}
+
+function spireEncounter(state, exp, node, combat = null) {
+    const elite = node.kind === 'elite';
+    const enemyName = combat?.enemyName || (elite ? '重装掠夺者' : '荒原游荡者');
+    const enemyTier = combat?.enemyTier || (elite ? 'elite' : 'normal');
+    const danger = { normal: 2, elite: 3, boss: 4 }[enemyTier] || 1;
+    const combatId = `spire_${computeExpeditionCombatId(`${exp.seed}|${node.id}`, exp.expId, node.index)}`;
+    return { ...buildEncounterContext(state, exp, { index: node.index, combatId, enemyName, enemyTier, danger }),
+        nodeId: node.id, threat: node.threat || danger * 10 };
+}
+
+function moveSpire(state, config, exp, op, advanceSlot) {
+    // 从下一行取候选，而非按外部传入的层数跳转。nodes 仅保存实际走过的路线。
+    const candidate = exp.spireMap.floors[exp.currentFloor]?.find(n => n.id === op.nodeId);
+    if (!candidate || (exp.currentNodeId && !candidate.prevIds.includes(exp.currentNodeId))) {
+        return { ok: false, reason: 'spire-invalid-edge' };
+    }
+    const node = { ...candidate, index: exp.currentFloor, resolved: false, optionId: op.optionId || null };
+    exp.nodes.push(node);
+    exp.currentNodeId = node.id;
+    exp.currentNodeIndex = node.index;
+    exp.currentFloor = node.floor;
+    if (node.floor % 2 === 0) advanceSlot();
+    if (checkSpireLoss(state, exp)) return { ok: true };
+    if (node.threat) {
+        exp.pendingEncounter = spireEncounter(state, exp, node);
+    } else if (node.kind === 'story' || node.kind === 'story-finale') {
+        const fingerprint = computeSpireTeamFingerprint(state, exp);
+        exp.pendingStory = { nodeId: node.id, floor: node.floor, fingerprint,
+            stale: isSpirePrefetchStale(exp.prefetch?.fingerprint, fingerprint) };
+    } else {
+        if (node.kind === 'scavenge') {
+            const dest = resolveDestinationById(state, config, exp.destId);
+            node.loot = rollLootBundle(dest, createPrng(`spire-loot|${exp.seed}|${node.id}`), node.floor > 5 ? 1.3 : 1);
+            if (!Object.keys(node.loot).length) node.loot.scrap = 2;
+            packLoot(exp, node.loot);
+        } else if (node.kind === 'rest') {
+            for (const member of expeditionParty(state, exp.squad)) {
+                if (!isSpireDowned(member)) adjustSurvivorVitals(member, { staminaDelta: 12, energyDelta: 10 });
+            }
+        } else if (node.kind === 'scout') exp.scouted = true;
+        resolveSpireRoom(state, exp, node);
+    }
+    return { ok: true, node };
+}
+
+function settleSpireStory(state, config, exp, op, advanceSlot) {
+    if (exp.pendingStory?.nodeId !== op.nodeId) return { ok: false, reason: 'spire-story-mismatch' };
+    const node = exp.nodes[exp.currentNodeIndex];
+    exp.pendingStory = null;
+    advanceSlot();
+    if (checkSpireLoss(state, exp)) return { ok: true };
+    node.outcomeText = op.outcomeText || '';
+    if (node.outcomeText) (exp.storyLogs ??= []).push(node.outcomeText);
+    packLoot(exp, op.resources);
+    if (op.items) packStoryItems(state, exp, op.items);
+    if (op.combat) {
+        exp.pendingEncounter = spireEncounter(state, exp, node, op.combat);
+    } else {
+        resolveSpireRoom(state, exp, node);
+        if (node.floor === 10) return finishSpire(state, config, exp, 'returned', node.outcomeText);
+    }
+    return { ok: true, node };
+}
+
+function extractSpire(state, config, exp, mode) {
+    const attempt = mode === 'attempt';
+    if (attempt === Boolean(exp.pendingAmbush)) return { ok: false, reason: 'spire-ambush-mismatch' };
+    const risk = exp.pendingAmbush || computeExtractionAmbushChance(state, exp);
+    if (attempt) {
+        const cover = risk.factors.find(f => f.itemId)?.itemId;
+        if (cover) {
+            const bag = exp.broughtSupplies?.[cover] ? exp.broughtSupplies : exp.tacticalBag;
+            bag[cover]--;
+        }
+    }
+    const result = resolveSpireExtractionRoll(exp.seed, exp, risk.chance, { useDecoyDrop: mode === 'decoy-drop' });
+    if (attempt && result.ambushed) {
+        exp.pendingAmbush = { ...risk, roll: result.roll, enemyName: result.pendingEncounter.enemyName };
+        return { ok: true };
+    }
+    exp.pendingAmbush = null;
+    if (result.pendingEncounter) {
+        const encounter = result.pendingEncounter;
+        exp.pendingEncounter = { ...encounter, ...buildEncounterContext(state, exp, { ...encounter, index: encounter.nodeIndex }) };
+        return { ok: true };
+    }
+    exp.bagLoot = result.bagLoot;
+    exp.droppedLoot = result.dropped;
+    return finishSpire(state, config, exp, 'retreated');
+}
+
+function discardSpire(exp, { resources = {}, itemIds = [] }) {
+    const entries = Object.entries(resources);
+    if (entries.some(([key, count]) => count > (exp.bagLoot[key] || 0))
+        || itemIds.some(id => !exp.bagItems.some(item => item.id === id))) {
+        return { ok: false, reason: 'spire-insufficient-loot' };
+    }
+    for (const [key, count] of entries) {
+        exp.bagLoot[key] -= count;
+        if (!exp.bagLoot[key]) delete exp.bagLoot[key];
+    }
+    exp.bagItems = exp.bagItems.filter(item => !itemIds.includes(item.id));
+    return { ok: true };
+}
+
+export function applySpireOp(state, config, op, advanceSlot) {
+    const exp = state.expeditions.byId[op.expId];
+    if (!exp?.spire || exp.status !== 'active') return { ok: false, reason: 'spire-not-active' };
+    if (exp.pendingEncounter || (exp.pendingStory && op.op !== 'spire-story-settle')
+        || (exp.pendingAmbush && op.op !== 'spire-extract')) return { ok: false, reason: 'spire-pending' };
+    switch (op.op) {
+        case 'spire-move': return moveSpire(state, config, exp, op, advanceSlot);
+        case 'spire-story-settle': return settleSpireStory(state, config, exp, op, advanceSlot);
+        case 'spire-extract': return extractSpire(state, config, exp, op.mode);
+        case 'spire-discard': return discardSpire(exp, op);
+        default: return { ok: false, reason: 'unknown-op' };
+    }
 }
 
 function advanceExpeditionNode(state, expedition, config = null) {
@@ -1075,6 +1267,7 @@ export function applyExpeditionChoice(state, config, op, ctx = {}) {
     if (!exp) return { ok: false, reason: 'expedition-not-found', message: `外出任务不存在：${op.expId}` };
     if (exp.status !== 'active') return { ok: false, reason: 'expedition-not-active', message: '该探索任务已结束' };
     if (exp.mode !== 'led') return { ok: false, reason: 'expedition-is-delegated', message: '小队代行任务到点自动结算，不支持手动节点选择' };
+    if (exp.spire) return { ok: false, reason: 'spire-move-required' };
     if (op.index !== exp.currentNodeIndex) {
         return { ok: false, reason: 'expedition-node-mismatch', message: `当前节点为 #${exp.currentNodeIndex}，请求为 #${op.index}` };
     }
@@ -1173,6 +1366,7 @@ export function applyExpeditionQuickStep(state, config, op, ctx = {}) {
     const exp = state?.expeditions?.byId?.[targetId];
     if (!exp) return { ok: false, reason: 'expedition-not-found', message: `外出任务不存在：${targetId}` };
     if (exp.status !== 'active') return { ok: false, reason: 'expedition-not-active', message: '该探索任务已结束' };
+    if (exp.spire) return { ok: false, reason: 'spire-move-required' };
     if (!Array.isArray(exp.nodes) || exp.nodes.length === 0) {
         return { ok: false, reason: 'expedition-no-nodes', message: '该探索任务缺少可推进节点' };
     }
@@ -1482,7 +1676,13 @@ export function applyExpeditionQuickStep(state, config, op, ctx = {}) {
 function applyReportWounds(state, wounds, expedition) {
     const party = expeditionParty(state, expedition?.squad);
     let triageLeft = party.length ? getExpeditionPartySpecialtyBonuses(party).medicalTriageLevel : 0;
-    const record = (id, labels, dead, severity) => {
+    const record = (id, labels, dead, severity, downed) => {
+        if (expedition?.spire) {
+            if (!expedition.squad.includes(id)) return;
+            // 实战引擎用「重伤倒地」+ dead:false 表达失去战斗能力，先于急救判定。
+            dead ||= downed || isSpireDowned({ wounds: labels });
+            if (severity) labels = labels.map(w => typeof w === 'string' ? { label: w, severity } : w);
+        }
         if (!dead && triageLeft && labels.length && expedition.squad.includes(id)) {
             const first = typeof labels[0] === 'string' ? { label: labels[0], severity } : labels[0];
             const treated = triageExpeditionWound(first);
@@ -1497,7 +1697,7 @@ function applyReportWounds(state, wounds, expedition) {
     if (Array.isArray(wounds)) {
         for (const item of wounds) {
             if (item && typeof item === 'object' && item.survivorId) {
-                record(item.survivorId, [item.label || item.kind || '战伤'], Boolean(item.dead), item.severity);
+                record(item.survivorId, [item.label || item.kind || '战伤'], Boolean(item.dead), item.severity, item.downed);
             }
         }
     } else if (wounds && typeof wounds === 'object') {
@@ -1505,17 +1705,41 @@ function applyReportWounds(state, wounds, expedition) {
             if (Array.isArray(info)) {
                 record(survId, info, false);
             } else if (info && typeof info === 'object') {
-                record(survId, info.labels || [info.label || '战伤'], Boolean(info.dead), info.severity);
+                record(survId, info.labels || [info.label || '战伤'], Boolean(info.dead), info.severity, info.downed);
             }
         }
     }
+}
+
+export function applySpireCombatReport(state, config, exp, op) {
+    if (op.outcome === 'cancelled' || op.outcome === 'draw') return { ok: true };
+    const encounter = exp.pendingEncounter;
+    exp.pendingEncounter = null;
+    applyReportWounds(state, op.wounds, exp);
+    if (checkSpireLoss(state, exp)) return { ok: true, gameOver: state.gameOver };
+    if (op.outcome !== 'victory') {
+        return finishSpire(state, config, exp, op.outcome === 'flee' ? 'retreated' : 'failed', '战斗失利');
+    }
+    packLoot(exp, op.spoils);
+    if (encounter?.extraction) return finishSpire(state, config, exp, 'retreated');
+    if (exp.pendingStory) {
+        // Gal 自由 RP 中间战斗，仍等待会话结案。
+        exp.lastStoryCombatId = op.combatId;
+        return { ok: true };
+    }
+    const node = exp.nodes[exp.currentNodeIndex];
+    node.reportId = op.reportId;
+    node.outcome = op.outcome;
+    resolveSpireRoom(state, exp, node);
+    if (node.floor === 10) return finishSpire(state, config, exp, 'returned', node.outcomeText);
+    return { ok: true, node };
 }
 
 export function applyCombatReportOp(state, config, op, ctx = {}) {
     // 先匹配探索再回写伤势，避免非远征战斗或其他小队共享急救。
     let matchedExp = null;
     for (const exp of Object.values(state.expeditions?.byId || {})) {
-        if (exp.status !== 'active') continue;
+        if (exp.status !== 'active' || exp.spire) continue;
         const node = exp.nodes[exp.currentNodeIndex];
         const isPlannedMatch = Boolean(node && node.kind === 'enemy' && node.combatId === op.combatId);
         const isStoryCombatMatch = Boolean(
@@ -1758,6 +1982,7 @@ export function applyExpeditionReturnOp(state, config, op, { getAbilityScore = n
     const exp = state.expeditions?.byId?.[op.expId];
     if (!exp) return { ok: false, reason: 'expedition-not-found', message: `外出任务不存在：${op.expId}` };
     if (exp.status !== 'active') return { ok: true, expedition: exp, alreadyReturned: true };
+    if (exp.spire) return { ok: false, reason: 'spire-extract-required' };
 
     if (exp.mode === 'delegated') {
         const settled = settleSingleDelegatedExpedition(state, config, exp, { getAbilityScore });
@@ -1780,7 +2005,7 @@ function settleLedExpeditionReturn(state, config, exp, { outcome = 'returned', r
 
     if (bonusLoot && typeof bonusLoot === 'object') {
         for (const [resId, raw] of Object.entries(bonusLoot)) {
-            const amt = specialtyScavengeAmount(Number(raw), resId, bonuses);
+            const amt = exp.spire ? Number(raw) : specialtyScavengeAmount(Number(raw), resId, bonuses);
             if (Number(amt) > 0) {
                 const mappedKey = resolveLootResourceKey(state.camp, config, resId);
                 applyResourceChange(state.camp, config, mappedKey, Number(amt));
@@ -1893,7 +2118,7 @@ export function applyBodyExpeditionReturnTags(state, config, tags) {
         const [ref = '', note = ''] = tag.parts || [];
         const activeLed = Object.values(state.expeditions?.byId || {}).filter((e) => e && e.status === 'active' && e.mode === 'led');
         const target = activeLed.find((e) => e.expId === ref || e.destName === ref || e.destId === ref) || activeLed[0];
-        if (!target) continue;
+        if (!target || target.spire) continue;
         const res = settleLedExpeditionReturn(state, config, target, {
             outcome: 'returned',
             returnNote: note,
@@ -2077,7 +2302,7 @@ export function buildLedExpeditionDepartPrompt({
         `${rosterHeader}\n${memberLines}`,
         String(recalledChroniclesPrompt || '').trim(),
         `上下文隔离规则：本轮只聚焦本次「${destName}」外部探险本身与上述 ${count} 名实际参与人员的行动；不要带入或混写据点内其他突发事件、其他小队探险或留守营地人员的无关剧情。`,
-        `输出规则：本轮只写小队抵达并展开初步搜寻/探索时遇到的局面，在关键抉择处收尾等待营长下一步指令；**除非小队已经决定返回且成功抵达据点，否则不要输出 [surv:exp-return|...]**。凡同伴开口均用 [igs-char:角色全名|表情|对白]。请按本次赶路与探查实际耗时在文末附 [surv:time|+1段|赶路与初步勘查]（每段=6小时，长途或鏖战可写 +2段）。若中途获得/消耗物资按实际附 [surv:res|资源|±数量|原因]；若现场明确爆发敌对冲突需要交战，请在文末附 [igs-combat-start|遭遇名|敌人名×数量|normal]（玩家看完本轮剧情后会弹窗确认进入战斗）；仅当最终成功返回据点时才附 [surv:exp-return|${expedition?.expId || 'exp'}|返营简述] 与 [surv:chronicle|第${day}天·${destName}探险纪要|一句话核心概要|经过详情（2~3句）|物资与人员变动]。`,
+        `输出规则：本轮只写小队抵达并展开初步搜寻/探索时遇到的局面，在关键抉择处收尾等待营长下一步指令；**除非小队已经决定返回且成功抵达据点，否则不要输出 [surv:exp-return|...]**。凡同伴开口均用 [igs-char:角色全名|表情|对白]。请按本次赶路与探查实际耗时在文末附 [surv:time|+1段|赶路与初步勘查]（每段=6小时，长途或鏖战可写 +2段）。若中途获得/消耗物资按实际附 [surv:res|资源|±数量|原因]；若现场明确爆发敌对冲突需要交战，请在文末附 [igs-combat:start|遭遇名|敌人名×数量|无|normal]（玩家看完本轮剧情后会弹窗确认进入战斗）；仅当最终成功返回据点时才附 [surv:exp-return|${expedition?.expId || 'exp'}|返营简述] 与 [surv:chronicle|第${day}天·${destName}探险纪要|一句话核心概要|经过详情（2~3句）|物资与人员变动]。`,
     ].filter(Boolean).join('\n');
 }
 
@@ -2134,7 +2359,7 @@ export function buildLedExpeditionCommandPrompt({
         `任务编号：${expedition?.expId || ''}｜当前所在外部地点：${destName}（尚未返回「${campName}」）${elapsedText}｜${rosterSpec}`,
         ...missionBlockLines,
         `强空间锁定与上下文隔离：本轮剧情必须发生在「${destName}」现场（[igs-scene:${destName}|${slotName}|...]），严禁在未撤离前突然切回「${campName}」描写留守营地人员或营地杂事！严格限定上述 ${count} 人在场，所有对话与动作须紧扣上述任务目标。`,
-        `输出规则：承接上一轮探险局势执行营长指令；请按本轮搜寻/交锋/跋涉实际耗时在文末附 [surv:time|+1段|原因]（每段=6小时，耗时较长可写 +2段），基地时间将严格随探险耗时同步流逝。若现场爆发需要进入战斗的敌对冲突，请附 [igs-combat-start|遭遇名|敌人名×数量|normal]；**只有当小队明确决定撤离并已安全回到「${campName}」基地时**，才在文末输出 [surv:exp-return|${expedition?.expId || 'exp'}|安全返营简述] 与 [surv:chronicle|第${day}天·${destName}探险纪要|一句话核心概要|经过详情（2~3句）|物资与人员变动]，并按实际收获附 [surv:res|资源|±数量|原因]、[surv:favor|角色名|上升/大涨/下降|原因]、[surv:morale|±数值|原因]。`,
+        `输出规则：承接上一轮探险局势执行营长指令；请按本轮搜寻/交锋/跋涉实际耗时在文末附 [surv:time|+1段|原因]（每段=6小时，耗时较长可写 +2段），基地时间将严格随探险耗时同步流逝。若现场爆发需要进入战斗的敌对冲突，请附 [igs-combat:start|遭遇名|敌人名×数量|无|normal]；**只有当小队明确决定撤离并已安全回到「${campName}」基地时**，才在文末输出 [surv:exp-return|${expedition?.expId || 'exp'}|安全返营简述] 与 [surv:chronicle|第${day}天·${destName}探险纪要|一句话核心概要|经过详情（2~3句）|物资与人员变动]，并按实际收获附 [surv:res|资源|±数量|原因]、[surv:favor|角色名|上升/大涨/下降|原因]、[surv:morale|±数值|原因]。`,
     ].filter(Boolean).join('\n');
 
     const turnPrompts = [

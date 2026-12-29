@@ -90,6 +90,11 @@ function isProtagonistShape(value) {
     return true;
 }
 
+function isSpireBundle(value) {
+    return isPlainObject(value) && Object.entries(value).every(([key, count]) =>
+        isNonEmptyString(key, 64) && !Object.hasOwn(Object.prototype, key) && isPosInt(count, 1, 9999));
+}
+
 function isResourceMap(value) {
     if (!isPlainObject(value)) return false;
     const entries = Object.entries(value);
@@ -296,12 +301,59 @@ const OP_SPECS = Object.freeze({
         },
     },
     'expedition-depart': {
-        allowed: ['v', 'op', 'expId', 'leader', 'squad', 'destId'],
+        allowed: ['v', 'op', 'expId', 'leader', 'squad', 'destId', 'spire', 'carriedSupplies'],
         validate(raw) {
             if (!isNonEmptyString(raw.expId, 64)) return 'expId';
             if (!isNonEmptyString(raw.leader, 64)) return 'leader';
             if (!isStringArray(raw.squad, { min: 0, max: 12 })) return 'squad';
             if (!isNonEmptyString(raw.destId, 64)) return 'destId';
+            if (raw.spire !== undefined && typeof raw.spire !== 'boolean') return 'spire';
+            if (raw.carriedSupplies !== undefined && !isSpireBundle(raw.carriedSupplies)) return 'carriedSupplies';
+            return null;
+        },
+    },
+    'spire-move': {
+        allowed: ['v', 'op', 'expId', 'nodeId', 'optionId'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.expId, 64)) return 'expId';
+            if (!isNonEmptyString(raw.nodeId, 64)) return 'nodeId';
+            if (raw.optionId !== undefined && !isNonEmptyString(raw.optionId, 64)) return 'optionId';
+            return null;
+        },
+    },
+    'spire-story-settle': {
+        allowed: ['v', 'op', 'expId', 'nodeId', 'outcomeText', 'resources', 'items', 'combat', 'completeExpedition'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.expId, 64)) return 'expId';
+            if (!isNonEmptyString(raw.nodeId, 64)) return 'nodeId';
+            if (!isOptionalString(raw.outcomeText, 1200)) return 'outcomeText';
+            if (raw.resources !== undefined && !isSpireBundle(raw.resources)) return 'resources';
+            if (raw.items !== undefined && (!Array.isArray(raw.items) || raw.items.length > 24 || !raw.items.every(item =>
+                isNonEmptyString(item, 80) || (isPlainObject(item) && isNonEmptyString(item.name, 80)
+                    && (item.id === undefined || isNonEmptyString(item.id, 128))
+                    && (item.weight === undefined || Number.isFinite(item.weight) && item.weight >= 0)
+                    && (item.count === undefined || isPosInt(item.count, 1, 9999)))))) return 'items';
+            if (raw.combat !== undefined && typeof raw.combat !== 'boolean' && !(isPlainObject(raw.combat)
+                && isOptionalString(raw.combat.enemyName, 80) && isOptionalString(raw.combat.enemyTier, 32))) return 'combat';
+            if (raw.completeExpedition !== undefined && typeof raw.completeExpedition !== 'boolean') return 'completeExpedition';
+            return null;
+        },
+    },
+    'spire-extract': {
+        allowed: ['v', 'op', 'expId', 'mode'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.expId, 64)) return 'expId';
+            if (!['attempt', 'decoy-drop', 'fight-ambush'].includes(raw.mode)) return 'mode';
+            return null;
+        },
+    },
+    'spire-discard': {
+        allowed: ['v', 'op', 'expId', 'resources', 'itemIds'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.expId, 64)) return 'expId';
+            if (raw.resources !== undefined && !isSpireBundle(raw.resources)) return 'resources';
+            if (raw.itemIds !== undefined && (!isStringArray(raw.itemIds) || new Set(raw.itemIds).size !== raw.itemIds.length)) return 'itemIds';
+            if (!Object.keys(raw.resources || {}).length && !raw.itemIds?.length) return 'resources';
             return null;
         },
     },
