@@ -1,6 +1,6 @@
 // 电脑侧决策：同伴（AI 控制的卡牌单位）怎么出牌、敌人下回合出什么技能、「选牌」类效果的自动选择。
 // 纯函数，不改 state。随机数由调用方给（chooseSkillIntent 的 roll）。
-import { canPlay, cardView, conditionHolds, effectsNeedTarget, estimateBlock, estimateDamage, livingIds, opposite, weakestId } from './battle-state.js';
+import { canPlay, cardView, conditionHolds, effectsNeedTarget, estimateBlock, estimateDamage, livingIds, lowestRatioId, opposite, weakestId } from './battle-state.js';
 import { estimateBattleEffectsValue } from './rules.js';
 import { isScriptCondition, scriptConditionHolds } from './script-conditions.js';
 
@@ -205,6 +205,47 @@ export function nextScriptStep(script, index) {
     return index + 1 < script.cycle.length ? index + 1 : (script.loopFrom ?? 0);
 }
 
+// 生存战斗的携行补给与普通道具共用库存；旧战备袋别名由建局端标注，不在通用引擎硬编码。
+export function tacticalItem(state, itemId) {
+    return state.items?.list.find((item) => item.count > 0 && (item.itemId === itemId || item.supplyType === itemId));
+}
+
+function tacticalIntent(state, unit, roll, fallback) {
+    const order = state.allyOrder || 'balanced';
+    const patient = state.units[lowestRatioId(state, unit.side)];
+    const hurt = patient && patient.hp < patient.maxHp;
+    const crowd = livingIds(state, 'enemy').length > 1;
+    const choices = unit.skills.filter((skill) => skillHasUses(unit, skill)
+        && (!skill.consumesItem || (!fallback && order !== 'conserve' && tacticalItem(state, skill.consumesItem)))
+        && (skill.role !== 'heal-item' || hurt));
+    const byRole = (role) => choices.find((skill) => skill.role === role);
+    const attack = byRole('basic-attack');
+    const defend = byRole('basic-defend');
+    let skill;
+    switch (order) {
+        case 'offense': skill = byRole('firearm') || attack; break;
+        case 'defend': skill = defend; break;
+        case 'heal': skill = byRole('heal-item') || defend; break;
+        case 'throw': skill = byRole('throw') || attack; break;
+        default: {
+            // 均衡：重伤优先救护，单敌不浪费群攻；库存紧张时降低射击权重。
+            const critical = hurt && patient.hp <= patient.maxHp * 0.5;
+            const weights = {
+                'basic-attack': 4, 'basic-defend': critical ? 7 : 3,
+                firearm: tacticalItem(state, 'ammo')?.count > 1 ? 5 : 2,
+                throw: crowd ? 3 : 0, 'heal-item': hurt && patient.hp <= patient.maxHp * 0.75 ? 5 : 0,
+            };
+            skill = (critical && byRole('heal-item')) || pickWeighted(choices.filter((s) => weights[s.role]), roll, (s) => weights[s.role]);
+        }
+    }
+    skill ||= attack || defend;
+    if (!skill) return null;
+    let targetId = effectsNeedTarget(skill.effects) ? weakestId(state, opposite(unit.side)) : null;
+    if (skill.role === 'heal-item') targetId = patient.id;
+    if (skill.role === 'basic-defend') targetId = state.units[state.controlledId]?.alive ? state.controlledId : patient.id;
+    return { skillId: skill.id, targetId };
+}
+
 // 敌人下回合的意图。阶段改写的意图（pendingIntent，执行前一直保留）优先；其次带脚本且脚本有可用技能时按脚本，
 // cycle 的步号随意图记下（step），出手时据此推进，不受规划后局面变化影响；否则按权重随机（roll 取 0~1），
 // 避开冷却中的技能与连用达到上限的技能，大招可用时必出。
@@ -213,6 +254,9 @@ export function nextScriptStep(script, index) {
 export function chooseSkillIntent(state, unitId, roll, opts = {}) {
     const unit = state.units[unitId];
     if (!unit?.alive || !unit.skills?.length) return null;
+    if (unit.side === 'ally' && (unit.tacticalPassives || unit.skills.some((s) => s.consumesItem))) {
+        return tacticalIntent(state, unit, roll, opts.fallback);
+    }
     const targetOf = (skill) => (effectsNeedTarget(skill.effects) ? weakestId(state, opposite(unit.side)) : null);
     // 睡眠（M4，规则 v5 起）：持有 asleep 期间只用睡眠技能。
     const sleepSkill = state.rulesVersion >= 5 && (unit.statuses?.asleep || 0) > 0 && unit.script?.sleep

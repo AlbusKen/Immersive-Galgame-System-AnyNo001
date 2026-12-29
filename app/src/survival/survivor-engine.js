@@ -9,6 +9,7 @@ import {
     stageOf,
 } from '../scene/stats/stat-favor.js';
 import { getOccupationProfileTemplate } from './protagonist-profile.js';
+import { allyTacticalPassives } from './specialty-bonuses.js';
 import { buildWastelandV1Kit, buildWastelandV2Kit } from './sprite/kits.js';
 import { describeSpriteRecipe, rollRecipe } from './sprite/recipe.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
@@ -1352,7 +1353,7 @@ export function evaluatePersonalQuests(state) {
     return completedNow;
 }
 
-// Phase 6：信任 ≥ 30 同伴参战时为主角提供专属羁绊被动；信任 ≥ 60 时同伴助战技能倍率 ×1.35
+// 信任 ≥ 30 同伴参战时为主角提供专属羁绊被动；≥ 60 提升同伴生命与普攻。
 export function buildAllyBondPassive(survivor) {
     if (!survivor || survivor.id === 'lead' || survivor.status !== 'member') return null;
     const favor = Number(survivor.dims?.好感) || 0;
@@ -1402,15 +1403,27 @@ export function buildSurvivorSkillCharacter(survivor, { bondBoost = false } = {}
     const wis = Number(ab.wis) || 10;
     const avg = (str + dex + con + int + wis + (Number(ab.cha) || 10)) / 6;
     const favor = Number(survivor.dims?.好感) || 0;
-    const mult = (bondBoost || favor >= 60) ? 1.35 : 1;
+    const bonded = bondBoost || favor >= 60;
     const tier = avg >= 13.5 ? 'ace' : (avg >= 10.5 ? 'peer' : 'support');
-    const hp = clamp(Math.round((40 + con * 3.5) * (mult > 1 ? 1.12 : 1)), 35, 130);
+    const hp = clamp(Math.round((40 + con * 3.5) * (bonded ? 1.12 : 1)), 35, 120);
     const speed = clamp(Math.round(70 + dex * 4), 40, 200);
-    const strikeDmg = clamp(Math.round((6 + str * 0.7) * mult), 6, 30);
-    const guardAmt = clamp(Math.round((6 + con * 0.65) * mult), 6, 28);
-    const aidAmt = clamp(Math.round((5 + wis * 0.6) * mult), 5, 25);
-
-    const safeId = `surv_${String(survivor.id).replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+    const tacticalPassives = allyTacticalPassives(survivor, ab);
+    const safeId = `surv_${String(survivor.id).replace(/[^a-zA-Z0-9_-]/g, '_')}`.slice(0, 48);
+    const action = (role, name, intent, effect, consumesItem) => ({
+        id: `${safeId}_${consumesItem || role}`, role, name, intent, effects: [effect],
+        ...(consumesItem ? { consumesItem, description: `消耗 1 份${name}` } : {}),
+    });
+    const tacticalSkills = [
+        action('basic-attack', '普通攻击', 'attack', { op: 'damage', amount: bonded ? 6 : 5, target: 'enemy' }),
+        action('basic-defend', '掩护防御', 'defend', { op: 'block', amount: 6, target: 'ally' }),
+        action('firearm', '枪械射击', 'attack', { op: 'damage', amount: 11, target: 'enemy' }, 'ammo'),
+        action('throw', '投掷手雷', 'attack', { op: 'damage', amount: 8, target: 'all-enemies' }, 'grenade'),
+        action('throw', '投掷闪光弹', 'debuff', { op: 'status', status: 'weak', stacks: 2, target: 'all-enemies' }, 'flashbang'),
+        ...[['bandage', '绷带', 7], ['meds', '药品', 10], ['stim', '止痛针', 9]].map(([item, label, amount]) =>
+            action('heal-item', `战地救护·${label}`, 'heal', { op: 'heal', amount, target: 'ally' }, item)),
+    ];
+    const pct = (mult) => Math.round((mult - 1) * 100);
+    const p = tacticalPassives;
     const profile = {
         kind: 'skill-character',
         v: 1,
@@ -1420,37 +1433,20 @@ export function buildSurvivorSkillCharacter(survivor, { bondBoost = false } = {}
         className: String(survivor.roleTitle || '废土协战者').slice(0, 12),
         tier,
         base: { hp, speed },
-        skills: [
-            {
-                id: `${safeId}_strike`,
-                name: '废土突击',
-                intent: 'attack',
-                effects: [{ op: 'damage', amount: strikeDmg, target: 'enemy' }],
-            },
-            {
-                id: `${safeId}_cover`,
-                name: '掩体掩护',
-                intent: 'defend',
-                effects: [{ op: 'block', amount: guardAmt, target: 'ally' }],
-            },
-            {
-                id: `${safeId}_aid`,
-                name: '应急包扎',
-                intent: 'heal',
-                effects: [{ op: 'heal', amount: aidAmt, target: 'ally' }],
-            },
-        ],
+        // IGS 档案有严格字段白名单，战术元数据只随下方战斗载荷传给引擎。
+        skills: tacticalSkills.map(({ role, consumesItem, ...skill }) => skill),
         passives: [
             {
                 id: `${safeId}_grit`,
                 name: '废土韧性',
                 trigger: 'battle-start',
-                effects: [{ op: 'block', amount: Math.max(4, Math.round(guardAmt * 0.6)), target: 'self' }],
+                description: `普攻+${pct(p.basicAttackMult)}% 防御+${pct(p.defendMult)}% 射击+${pct(p.firearmMult)}% 投掷+${pct(p.throwMult)}% 救护+${pct(p.healMult)}% 省弹率${Math.round(p.ammoSaveChance * 100)}%`,
+                effects: [{ op: 'block', amount: 4, target: 'self' }],
             },
         ],
     };
 
-    return { ok: true, profile };
+    return { ok: true, profile, tacticalSkills, tacticalPassives };
 }
 
 const SURVIVOR_ABILITY_DISPLAY_ORDER = Object.freeze([

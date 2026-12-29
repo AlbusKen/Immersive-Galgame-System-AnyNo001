@@ -10,6 +10,7 @@ import { BATTLE_FX_STYLE_TEXT } from '../igs-ui/fx-battle.js';
 import { CLASH_STYLE_TEXT } from '../igs-ui/fx-clash.js';
 import { RESULT_FX_STYLE_TEXT } from '../igs-ui/fx-result.js';
 import { createSurvivalCombatSession } from '../../survival/survival-combat-session.js';
+import { validateOp } from '../../survival/turn-journal/ops-schema.js';
 import { matchSurvivalBackground } from '../../survival/survival-bg-catalog.js';
 import { enemyArtKeyFor } from '../../combat/enemy-art.js';
 import { rewardCardView } from '../../combat/reward-cards.js';
@@ -120,6 +121,24 @@ const HOST_WRAPPER_CSS = `
 }
 #${SURVIVAL_COMBAT_HOST_ID} .igs-combat-side.is-enemy {
   margin-top: 8px;
+}
+${PANEL} .igs-ally-orders {
+  display:flex; flex:none; justify-content:center; align-items:center;
+  background:linear-gradient(90deg,transparent,rgba(7,12,17,.72) 36% 64%,transparent);
+  font:400 clamp(12px,1.6cqw,15px)/1.5 ${IGS_UI_FONT_SERIF}; color:#7f909e;
+}
+${PANEL} .igs-ally-orders button {
+  appearance:none; border:none; border-radius:0; background:none; box-shadow:none;
+  font:inherit; color:#c2d0da; letter-spacing:.06em; cursor:pointer;
+  padding:6px clamp(4px,1.2cqw,16px); min-width:0; width:auto; white-space:nowrap;
+}
+${PANEL} .igs-ally-orders button:is(:hover,:focus-visible) { color:#e0edf6; }
+${PANEL} .igs-ally-orders button[aria-pressed="true"] {
+  color:#edc189; background:linear-gradient(90deg,transparent,currentColor,transparent) center bottom 2px / 90% 1px no-repeat;
+}
+${PANEL} .igs-ally-plan {
+  color:#c4d6e3; font:400 12px/1.5 ${IGS_UI_FONT_SERIF}; text-shadow:0 1px 5px #06101a;
+  white-space:nowrap; align-self:center; pointer-events:none;
 }
 #${SURVIVAL_COMBAT_HOST_ID} #igs-combat-panel .igs-combat-hand {
   position: relative;
@@ -524,6 +543,8 @@ export function createSurvivalCombatHost({
         battleBuff = null,
         tacticalBag = null,
         tacticalPackage = null,
+        supplies = null,
+        tacticalSupplies = null,
         combatBridge = null,
         highDanger = false,
         threatId = null,
@@ -582,6 +603,8 @@ export function createSurvivalCombatHost({
             battleBuff,
             tacticalBag,
             tacticalPackage,
+            supplies,
+            tacticalSupplies,
             combatBridge,
             highDanger,
             cornerstones,
@@ -609,7 +632,10 @@ export function createSurvivalCombatHost({
                             } catch { /* ignore rollback error */ }
                         }
                     };
-                    const enq = await draftsStore.enqueueOp(scope, reportOp, { source: 'survival-combat-frontend' });
+                    // 旧 v1 日志拒收新字段；只在写入边界降级，战报回调与 outbox 保留实际消耗。
+                    const { consumedSupplies, ...legacyReport } = reportOp;
+                    const journalOp = consumedSupplies && validateOp(reportOp).field === 'consumedSupplies' ? legacyReport : reportOp;
+                    const enq = await draftsStore.enqueueOp(scope, journalOp, { source: 'survival-combat-frontend' });
                     if (enq && enq.ok === false) return enq;
                     if (enq?.id) committedIds.push(enq.id);
 

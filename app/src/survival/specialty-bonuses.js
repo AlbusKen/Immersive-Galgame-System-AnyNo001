@@ -131,10 +131,32 @@ export function triageExpeditionWound(wound) {
     return null;
 }
 
-export function buildAllySpecialtyCombatPassive(survivor) {
+// 只让头号擅长触发原有战场效果；同类训练不叠乘。六维以 10 为基准，感知用 WIS。
+export function allyTacticalPassives(survivor, abilities = survivor?.abilities || {}, specialties = resolveSurvivorSpecialties(survivor)) {
+    const trained = (...keys) => specialties.some((spec) => matches(spec, keys));
+    const text = [survivor?.roleTitle, survivor?.occupation, ...specialties.map((s) => s.name)].join(' ');
+    const medic = trained('medical', 'heal', 'medicine') || /医|急救|护理/.test(text);
+    const gunner = trained('firearm', 'firearms', 'shooting', 'military') || /工兵|军|枪|射击|狙击|警察/.test(text);
+    const bomber = trained('throw', 'explosives', 'demolition') || /爆破|投掷|工兵/.test(text);
+    const defender = trained('engineering', 'defense', 'construction', 'maintenance') || /护卫|守卫|防御/.test(text);
+    const fighter = trained('melee', 'survival', 'combat') || /格斗|近战/.test(text);
+    const bonus = (key) => Math.max(0, Math.min(10, (Number(abilities[key]) || 10) - 10));
+    const { str, dex, con, int, wis, cha } = Object.fromEntries(['str', 'dex', 'con', 'int', 'wis', 'cha'].map((key) => [key, bonus(key)]));
+    const mult = (percent) => 1 + Math.min(50, percent) / 100;
+    return {
+        basicAttackMult: mult(2 * str + dex + (fighter ? 10 : 0)),
+        defendMult: mult(2 * con + dex + cha + (defender ? 15 : 0)),
+        firearmMult: mult(2 * dex + wis + (gunner ? 12 : 0)),
+        throwMult: mult(str + 2 * dex + (bomber ? 18 : 0)),
+        healMult: mult(2 * wis + int + (medic ? 35 : 0)),
+        ammoSaveChance: gunner ? Math.min(40, 25 + dex + wis) / 100 : 0,
+    };
+}
+
+export function buildAllySpecialtyCombatPassive(survivor, tacticalPassives = allyTacticalPassives(survivor)) {
     const [first] = resolveSurvivorSpecialties(survivor);
     if (!first) return null;
-    const passive = { id: 'ally_specialty', name: first.name, trigger: 'battle-start' };
+    const passive = { id: 'ally_specialty', name: first.name, trigger: 'battle-start', tacticalPassives };
     if (matches(first, ['engineering', 'defense', 'construction', 'maintenance'])) {
         return { ...passive, effects: [{ op: 'block', amount: 5, target: 'all-allies' }] };
     }
@@ -147,5 +169,5 @@ export function buildAllySpecialtyCombatPassive(survivor) {
     if (matches(first, ['scavenge', 'salvage', 'social', 'survival'])) {
         return { ...passive, effects: [{ op: 'status', status: 'strength', stacks: 1, target: 'self' }] };
     }
-    return null;
+    return { ...passive, effects: [] };
 }

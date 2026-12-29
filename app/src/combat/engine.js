@@ -17,7 +17,7 @@ import {
     LOW_HP_RATIO, canAfford, canPlay, cardCountKey, cardView, computeBlock, computeDamage, conditionHolds, playBlock,
     effectsNeedTarget, effectsPickAlly, livingIds, lowestRatioId, opposite, radianceOf, targetSpec, weakestId,
 } from './battle-state.js';
-import { chooseAllyPlay, chooseSkillIntent, isScriptOpener, nextScriptStep, pickCards, scriptNodeSkills, scriptPlan, skillHasUses } from './policy.js';
+import { chooseAllyPlay, chooseSkillIntent, isScriptOpener, nextScriptStep, pickCards, scriptNodeSkills, scriptPlan, skillHasUses, tacticalItem } from './policy.js';
 import { SCRIPT_CONDITION_MAX, SCRIPT_MISSING_HP_CONDITIONS, SCRIPT_MISSING_HP_MAX, SCRIPT_STATUS_CONDITIONS, isScriptCondition } from './script-conditions.js';
 import { INSERT_MAX, INTERRUPT_EVENTS, INTERRUPT_MAX, INTERRUPT_SEQ_MAX, INTERRUPT_THEN, REBIRTH_CLEAR, SKILL_USES_MAX, SLEEP_HURT_MODES, SLEEP_SHED_MAX, STATUSES, normalizeEffect, normalizeEnemyTemplate, normalizeKinFields } from './schema.js';
 import { kinUnitDefinition } from './kin.js';
@@ -43,7 +43,10 @@ const AV_SCALE = 1e6;
 const MAX_DEPTH = 2;
 const SIDES = Object.freeze(['ally', 'enemy']);
 const UNIT_KINDS = Object.freeze(['deck', 'skill']);
-const ACTION_TYPES = Object.freeze(['play', 'end-turn', 'escape', 'hero-skill', 'awaken', 'item', 'choose']);
+const ACTION_TYPES = Object.freeze(['play', 'end-turn', 'escape', 'hero-skill', 'awaken', 'item', 'choose', 'ally-order']);
+const ALLY_ORDERS = Object.freeze(['balanced', 'offense', 'defend', 'heal', 'throw', 'conserve']);
+const isTacticalAlly = (unit) => unit.side === 'ally' && unit.kind === 'skill' && Boolean(unit.tacticalPassives);
+const hasTacticalAlly = (state) => state.allyOrder && state.order.some((id) => state.units[id].alive && isTacticalAlly(state.units[id]));
 // 一回合里 buff/被动触发的总次数上限。
 const BUS_TRIGGER_LIMIT = 40;
 const GROW_MAX = 20;
@@ -362,11 +365,11 @@ function awakenInvalid(awaken) {
     return awaken.line !== undefined && (typeof awaken.line !== 'string' || awaken.line.length > COMBAT_RULES.awakenLineMax);
 }
 
-function itemsInvalid(items) {
-    if (!Array.isArray(items) || items.length > 12) return true;
+function itemsInvalid(items, tactical) {
+    if (!Array.isArray(items) || items.length > (tactical ? 20 : 12)) return true;
     const seen = new Set();
     for (const item of items) {
-        if (!item || !validId(item.itemId) || seen.has(item.itemId) || !intInRange(item.count, 1, 99) || !Array.isArray(item.effects) || !item.effects.length) return true;
+        if (!item || !validId(item.itemId) || seen.has(item.itemId) || !intInRange(item.count, 1, 99) || !Array.isArray(item.effects) || (!item.effects.length && !(tactical && item.equipment))) return true;
         seen.add(item.itemId);
     }
     return false;
@@ -380,7 +383,7 @@ function validateSetup(setup) {
     if (setup.cardUpgradeRules !== undefined && (setup.cardUpgradeRules !== CARD_UPGRADE_RULES || !(setup.rulesVersion >= 7))) return { reason: 'invalid-card-upgrade-rules' };
     if (setup.exhaustRules !== undefined && (setup.exhaustRules !== 1 || !(setup.rulesVersion >= 7))) return { reason: 'invalid-exhaust-rules' };
     if (setup.awaken !== undefined && awakenInvalid(setup.awaken)) return { reason: 'invalid-awaken' };
-    if (setup.items !== undefined && itemsInvalid(setup.items)) return { reason: 'invalid-items' };
+    if (setup.items !== undefined && itemsInvalid(setup.items, setup.tacticalSupplies === true)) return { reason: 'invalid-items' };
     if (setup.overkill !== undefined && typeof setup.overkill !== 'boolean') return { reason: 'invalid-setup' };
     if (setup.wipe !== undefined && typeof setup.wipe !== 'boolean') return { reason: 'invalid-setup' };
     // openingCharged（v0.39.2）：开局先手计入操控角色的行动条；randomTargets（v0.39.2）：敌人随机选攻击对象。旧 setup 不带时规则不变。
@@ -1668,8 +1671,7 @@ function attackTargetId(ctx, unit) {
 
 // 为技能单位规划下一次行动；没有可选技能则清掉意图。带概率插招（M4，规则 v5 起）的单位每次规划另取一个随机数判定插招；
 // 不带的单位随机数消耗与旧版一致。avoid 为受击重掷时要避开的技能。
-function planIntent(ctx, unit, avoid = null) {
-    const roll = rollFloat(ctx.state);
+function planIntent(ctx, unit, avoid = null, roll = rollFloat(ctx.state)) {
     const opts = {};
     if (ctx.state.rulesVersion >= 5 && unit.script?.inserts) opts.chance = rollFloat(ctx.state);
     if (avoid) opts.avoid = avoid;
@@ -1683,16 +1685,64 @@ function planIntent(ctx, unit, avoid = null) {
     emit(ctx, { type: 'intent', unitId: unit.id, skillId: intent.skillId, targetId: intent.targetId });
 }
 
+// 每轮每人只抽一个意图随机数，反复改令不推进洗牌、敌人意图与省弹随机流。
+function orderAllies(ctx, order, newTurn = false) {
+    const state = ctx.state;
+    state.allyOrder = order;
+    for (const id of state.order) {
+        const unit = state.units[id];
+        if (!unit.alive || !isTacticalAlly(unit)) continue;
+        if (newTurn) unit.orderRoll = rollFloat(state);
+        planIntent(ctx, unit, null, unit.orderRoll);
+    }
+}
+
+const TACTICAL_MULT = {
+    'basic-attack': 'basicAttackMult', 'basic-defend': 'defendMult',
+    firearm: 'firearmMult', throw: 'throwMult', 'heal-item': 'healMult',
+};
+
+function tacticalSkill(ctx, unit, skill) {
+    const state = ctx.state;
+    if (skill.consumesItem) {
+        const item = tacticalItem(state, skill.consumesItem);
+        const patient = skill.role === 'heal-item' && state.units[lowestRatioId(state, unit.side)];
+        if (!item || state.allyOrder === 'conserve' || (patient && patient.hp >= patient.maxHp)) {
+            const fallback = chooseSkillIntent(state, unit.id, unit.orderRoll, { fallback: true });
+            skill = unit.skills.find((s) => s.id === fallback?.skillId);
+            if (!skill) return null;
+        } else {
+            const chance = unit.tacticalPassives.ammoSaveChance;
+            const saved = skill.consumesItem === 'ammo' && chance > 0 && rollFloat(state) < chance;
+            if (!saved) consumeItem(state, item);
+            emit(ctx, { type: saved ? 'ammo-saved' : 'supply-consumed', unitId: unit.id, itemId: item.itemId, remaining: item.count });
+        }
+    }
+    const mult = unit.tacticalPassives[TACTICAL_MULT[skill.role]] || 1;
+    const effects = skill.effects.map((effect) => {
+        const field = effect.op === 'status' ? 'stacks' : 'amount';
+        return { ...effect, [field]: Math.max(1, Math.round(effect[field] * mult)) };
+    });
+    return { ...skill, effects };
+}
+
 // 技能单位出手：执行已定意图（目标倒下则改打最弱的敌人），更新冷却与历史，再规划下一次。
 function takeSkillTurn(ctx, unit) {
     const state = ctx.state;
     const intent = state.intents[unit.id];
-    const skill = intent && unit.skills.find((item) => item.id === intent.skillId);
+    let skill = intent && unit.skills.find((item) => item.id === intent.skillId);
     if (!skill || !skillHasUses(unit, skill)) {
         planIntent(ctx, unit);
         return;
     }
     let targetId = intent.targetId ?? null;
+    if (isTacticalAlly(unit)) {
+        skill = tacticalSkill(ctx, unit, skill);
+        if (!skill) return;
+        if (skill.role === 'heal-item') targetId = lowestRatioId(state, unit.side);
+        else if (skill.role === 'basic-defend') targetId = state.controlledId;
+        else if (skill.id !== intent.skillId) targetId = weakestId(state, opposite(unit.side));
+    }
     if (targetId !== null && !state.units[targetId]?.alive) targetId = attackTargetId(ctx, unit);
     delete state.intents[unit.id];
     // 打断序列（M4）：出手后推进位置；restart 重放首招，main 跳过首招进入常规脚本，缺省保留进度。
@@ -1739,7 +1789,7 @@ function takeSkillTurn(ctx, unit) {
     const history = state.history[unit.id];
     history.push(skill.id);
     if (history.length > 4) history.shift();
-    if (unit.alive && !state.outcome) planIntent(ctx, unit);
+    if (unit.alive && !state.outcome && !isTacticalAlly(unit)) planIntent(ctx, unit);
 }
 
 // ---------- 回合起止 ----------
@@ -2124,15 +2174,23 @@ function useAwaken(ctx, unit) {
 
 function validateItem(state, unit, itemId, aimId) {
     const item = (state.items?.list || []).find((entry) => entry.itemId === itemId);
-    if (!item) return { reason: 'item-unavailable' };
+    if (!item || item.equipment) return { reason: 'item-unavailable' };
     if (item.count <= 0) return { reason: 'item-empty' };
     if (state.rulesVersion < 7 && state.items.used) return { reason: 'item-used' };
     return validateTarget(state, unit, item.effects, aimId);
 }
 
+function consumeItem(state, item) {
+    item.count -= 1;
+    if (state.consumedSupplies) {
+        const key = item.supplyType || item.itemId;
+        state.consumedSupplies = { ...state.consumedSupplies, [key]: (state.consumedSupplies[key] || 0) + 1 };
+    }
+}
+
 function useItem(ctx, unit, itemId, aimId) {
     const item = ctx.state.items.list.find((entry) => entry.itemId === itemId);
-    item.count -= 1;
+    consumeItem(ctx.state, item);
     if (ctx.state.rulesVersion < 7) ctx.state.items.used = true;
     emit(ctx, { type: 'item', unitId: unit.id, itemId, name: item.name, targetId: aimId ?? null });
     // M8：结算前的道具钩子（单目标道具转向带遭遇分组的背击单位）。
@@ -2141,6 +2199,7 @@ function useItem(ctx, unit, itemId, aimId) {
     // 规则 v6 G5b：使用道具后。
     if (ctx.state.rulesVersion >= 6) fireBus(ctx, unit, 'item-used', null);
     checkOutcome(ctx);
+    if (!ctx.state.outcome && hasTacticalAlly(ctx.state)) orderAllies(ctx, ctx.state.allyOrder);
 }
 
 // ---------- 行动条（行动值调度） ----------
@@ -2161,10 +2220,16 @@ export function actionProgress(state) {
     return progress;
 }
 
+// 战术队友每个主角回合只排一次，速度只决定本轮先后；首轮先手债务也不能让队友连动。
+function tacticalDelay(delay, heroDelay, heroAv) {
+    return Math.min(delay, heroDelay - 1) + heroAv;
+}
+
 // 把单位排到下一次出手的位置；avSeq 用来在行动值相同时决定先后。
 function scheduleUnit(state, unit) {
     state.avSeq += 1;
-    unit.av = actionDelay(unit);
+    const hero = state.units[state.controlledId];
+    unit.av = isTacticalAlly(unit) ? tacticalDelay(actionDelay(unit), actionDelay(hero), hero.av) : actionDelay(unit);
     unit.avSeq = state.avSeq;
 }
 
@@ -2206,7 +2271,8 @@ export function upcomingActors(state, count = 6) {
         for (const slot of Object.values(slots)) slot.av -= elapsed;
         result.push(best);
         seq += 1;
-        slots[best].av = slots[best].delay;
+        slots[best].av = isTacticalAlly(state.units[best])
+            ? tacticalDelay(slots[best].delay, slots[heroId].delay, slots[heroId].av) : slots[best].delay;
         slots[best].seq = seq;
     }
     return result;
@@ -2247,6 +2313,7 @@ function startPlayerTurn(ctx, firstTurn = false) {
     emit(ctx, { type: 'turn-start', side: 'ally', unitId: state.controlledId, track: actionProgress(state) });
     const hero = state.units[state.controlledId];
     startUnitTurn(ctx, hero);
+    if (state.allyOrder && !state.outcome) orderAllies(ctx, 'balanced', true);
     // 规则 v5 E01：主角晕厥时直接结束这个玩家回合（回合开始与结束照常结算）。
     if (hero.alive && !state.outcome && skipsAction(ctx, hero)) endPlayerTurn(ctx);
 }
@@ -2276,7 +2343,7 @@ function runAutoPhase(ctx) {
         }
         takeAutoTurn(ctx, actor);
         // 规则 v5 B08 加演：本单位立即再出手一次，其他单位不行动。
-        while (takeEncore(ctx, actor)) takeAutoTurn(ctx, actor);
+        while (takeEncore(ctx, actor) && !isTacticalAlly(actor)) takeAutoTurn(ctx, actor);
         if (actor.alive) scheduleUnit(state, actor);
     }
     if (state.outcome) return;
@@ -2357,6 +2424,10 @@ function buildUnit(def, attributeRules) {
     }
     // 每次出手连用技能次数（只技能单位）：大于 1 时才写字段，旧战斗形状不变。
     if (def.kind === 'skill' && Number.isInteger(def.actions) && def.actions > 1) unit.actions = def.actions;
+    if (def.side === 'ally' && def.kind === 'skill' && (def.tacticalPassives || def.skills.some((s) => s.consumesItem))) {
+        unit.actions = 1;
+        unit.tacticalPassives = { ...def.tacticalPassives };
+    }
     // 敌人模板：行动脚本与按回合进入的阶段（按回合数升序），只在定义中带有时写入。
     if (def.kind === 'skill' && def.template !== undefined) unit.template = deepCopy(def.template);
     if (def.kind === 'skill' && def.script) unit.script = deepCopy(def.script);
@@ -2428,7 +2499,12 @@ export function createBattle(setup, seed) {
         ...(setup.exhaustRules === 1 ? { exhaustRules: 1 } : {}),
         ...(setup.trackHpLoss === true ? { hpLost: {}, ...(setup.rewardOwner ? { rewardOwner: setup.rewardOwner } : {}) } : {}),
         ...(setup.awaken ? { awaken: { type: setup.awaken.type, line: setup.awaken.line || '', used: false } } : {}),
-        ...(setup.items?.length ? { items: { used: false, list: setup.items.map((item) => ({ itemId: item.itemId, name: typeof item.name === 'string' ? item.name : item.itemId, count: item.count, effects: deepCopy(item.effects) })) } } : {}),
+        ...(setup.tacticalSupplies === true ? { consumedSupplies: {} } : {}),
+        ...(setup.items?.length ? { items: { used: false, list: setup.items.map((item) => ({
+            itemId: item.itemId, name: typeof item.name === 'string' ? item.name : item.itemId, count: item.count, effects: deepCopy(item.effects),
+            ...(setup.tacticalSupplies && item.supplyType ? { supplyType: item.supplyType } : {}),
+            ...(setup.tacticalSupplies && item.equipment ? { equipment: true } : {}),
+        })) } } : {}),
         ...(reserve.size ? { reserve: [...setup.reserve] } : {}),
         ...(setup.purse !== undefined ? { purse: setup.purse } : {}),
     };
@@ -2479,7 +2555,13 @@ export function createBattle(setup, seed) {
     }
     nameEncounterUnits(state);
     emit(ctx, { type: 'battle-start', controlledId: state.controlledId });
-    for (const id of state.order) if (state.units[id].kind === 'skill') planIntent(ctx, state.units[id]);
+    for (const id of state.order) {
+        const unit = state.units[id];
+        if (isTacticalAlly(unit)) {
+            state.allyOrder = 'balanced';
+            state.consumedSupplies = {};
+        } else if (unit.kind === 'skill') planIntent(ctx, unit);
+    }
     for (const id of state.order) if (id !== state.controlledId) scheduleUnit(state, state.units[id]);
     startPlayerTurn(ctx, true);
     // 规则 v5 开战钩子（P5b 预燃）：首个玩家回合抽完牌之后、开战被动之前。
@@ -2572,6 +2654,8 @@ function validateAction(state, action) {
     switch (action.type) {
         case 'choose':
             return { reason: 'no-choice-pending' };
+        case 'ally-order':
+            return hasTacticalAlly(state) && ALLY_ORDERS.includes(action.order) ? null : { reason: 'invalid-action' };
         case 'play':
             return validatePlay(state, hero, action.inst, action.targetId);
         case 'hero-skill':
@@ -2601,6 +2685,9 @@ export function applyAction(state, action) {
     const ctx = newCtx(work);
     const hero = work.units[work.controlledId];
     switch (action.type) {
+        case 'ally-order':
+            orderAllies(ctx, action.order);
+            break;
         case 'choose':
             resolveChoice(ctx, action.insts);
             break;
@@ -2673,6 +2760,7 @@ export function legalActions(state) {
             for (const targetId of targets) if (!validateItem(state, hero, item.itemId, targetId)) actions.push({ type: 'item', itemId: item.itemId, targetId });
         }
     }
+    if (hasTacticalAlly(state)) for (const order of ALLY_ORDERS) actions.push({ type: 'ally-order', order });
     actions.push({ type: 'end-turn' });
     if (state.canEscape && livingIds(state, 'enemy').length) actions.push({ type: 'escape' });
     return actions;
