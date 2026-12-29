@@ -141,10 +141,10 @@ test('Provider 同步、异步在读缓存前修复旧档，保留原种子、�
     assert.deepEqual(fixed.body, { height: 'tall', build: 'slim' });
     const cache = createSpriteCache();
     const key = (recipe) => buildSpriteCacheKey({ kitId: v2.kitId, kitVersion: v2.kitVersion, recipe });
-    assert.match(key(fixed), /\|cv=5\|g=masc\|/);
+    assert.match(key(fixed), /\|cv=6\|g=masc\|/);
     assert.notEqual(key(fixed), key({ ...fixed, gender: 'fem' }));
     await cache.set(key(old), { url: 'female' });
-    await cache.set(key(fixed).replace('|cv=5|', '|cv=4|'), { url: 'stale' });
+    await cache.set(key(fixed).replace('|cv=6|', '|cv=5|'), { url: 'stale' });
     const provider = createSurvivalSpriteProvider({ kits: { [v2.kitId]: v2 }, cache,
         composer: async (kit, recipe) => {
             assertTracks(kit, recipe, 'masc');
