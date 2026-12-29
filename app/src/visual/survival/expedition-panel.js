@@ -4,49 +4,116 @@
 // - 酒馆生成完毕后切换为「探索完成 · 点击调阅」，点击即打开 IGS 阅读器调阅正文；
 // - 遇敌节点直接提供本地开战入口（combatId、敌人、助战成员）。
 
-import { expeditionIconImg, getUiMetalTexUrl } from './camp-panel-icons.js';
+import { getDestinationBgSpec } from './camp-panel-icons.js';
+import { collectActiveExpeditionMemberIds } from './camp-roaming.js';
+import { getSurvivorVitalTier } from '../../survival/survivor-vitals.js';
+import { resolveSurvivorSpecialties } from '../../survival/specialty-bonuses.js';
+import { previewCampSkillCheck, resolveProtagonistStatScore } from '../../survival/camp-skill-check.js';
+import { deriveDefaultAbilities } from '../../survival/survivor-engine.js';
+import { getRegionTraitDefs } from '../../survival/region-compiler.js';
+import { TIME_SLOTS } from '../../survival/clock.js';
 import { getAvailableDestinations, resolveDestinationById } from '../../survival/expedition-planner.js';
 import { IGS_UI_FONT_SANS, IGS_UI_FONT_SERIF } from '../../styles/ui-material.js';
 
 export const EXPEDITION_PANEL_STYLE_ID = 'igs-survival-expedition-panel-style';
 export const EXPEDITION_PANEL_ROOT_ID = 'igs-survival-expedition-panel';
 
-const EXP_METAL_TEX = getUiMetalTexUrl();
+// 两个入口共用同一套规划舞台，派遣与战报仍由各自原有的控制器处理。
+export const EXPEDITION_PLAN_CSS = `
+.igs-exp-plan {
+  --paper: #f0ebe1; --cold: #9ec2d8; --rust: #d45855; --gutter: clamp(18px,4vw,58px);
+  --song: "Noto Serif SC","Songti SC","SimSun",${IGS_UI_FONT_SERIF};
+  position: relative; display: grid; grid-template-rows: 56% 44%; width: 100%; height: 100%;
+  min-height: 580px; overflow: hidden; background: #090c10; color: var(--paper);
+  font: 13px/1.45 ${IGS_UI_FONT_SANS}; font-variant-numeric: tabular-nums;
+}
+.igs-exp-plan button, .igs-exp-plan summary {
+  margin: 0; border: 0; background: none; box-shadow: none; color: inherit;
+  font: inherit; padding: 0; cursor: pointer; text-shadow: 0 2px 12px #000; letter-spacing: .1em;
+}
+.igs-exp-plan summary { list-style: none; }
+.igs-exp-plan summary::-webkit-details-marker { display: none; }
+.igs-exp-plan button:disabled { opacity: .4; cursor: not-allowed; }
+.igs-exp-plan :is(button:not(:disabled),summary):hover { color: var(--paper); text-shadow: 0 0 12px #9ec2d8aa; }
+.igs-exp-plan .igs-exp-scene { position: relative; overflow: hidden; }
+.igs-exp-scene .igs-exp-landscape, .igs-exp-scene::after { position: absolute; inset: 0; pointer-events: none; }
+.igs-exp-scene .igs-exp-landscape img { width: 100%; height: 100%; object-fit: cover; transform: scale(1.02); filter: saturate(.2) contrast(1.16) brightness(.76); }
+.igs-exp-scene::after {
+  content: ''; background: linear-gradient(180deg,#070a0e9e,#090c1024 30%,#090c1085 72%,#090c10),
+    linear-gradient(90deg,#080b0fd6,#080b0f6b 38%,#080b0f29 64%,#080b0fdb);
+}
+.igs-exp-story, .igs-exp-sites { position: absolute; z-index: 1; top: 11.5%; bottom: 8%; overflow-y: auto; scrollbar-width: thin; }
+.igs-exp-story { left: var(--gutter); width: min(54%,720px); color: #9ea8b2; }
+.igs-exp-kicker { color: #8c9eb0; font-size: 11.5px; letter-spacing: .32em; }
+.igs-exp-story .igs-exp-headline { color: var(--paper); font: 500 clamp(30px,min(4vw,6.7vh),54px)/1.1 var(--song); letter-spacing: .09em; margin: 14px 0 16px; text-shadow: 0 4px 26px #000; }
+.igs-exp-story .igs-exp-facts { font-size: 14.5px; letter-spacing: .13em; color: #b8c2cc; }
+.igs-exp-story .igs-exp-blurb { margin: 20px 0; max-width: 500px; font-size: 14px; line-height: 1.85; text-shadow: 0 2px 12px #000; }
+.igs-exp-story strong { color: #e2dcd0; font-weight: 500; letter-spacing: .08em; }
+.igs-exp-story .igs-exp-features { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 12px; font-size: 12px; }
+.igs-exp-sites { right: var(--gutter); width: 32%; text-align: right; }
+.igs-exp-sites .igs-exp-site { display: block; margin: clamp(10px,2.2vh,20px) 0 0 auto; position: relative; padding-right: 16px; text-align: right; font-size: 16.5px; color: #e8e2d678; }
+.igs-exp-site small { display: block; font-size: 11.5px; font-weight: 400; letter-spacing: 1px; color: #b2bac476; }
+.igs-exp-sites .igs-exp-site[aria-pressed="true"] { color: var(--paper); font-size: 21px; font-weight: 600; }
+.igs-exp-site[aria-pressed="true"] small { color: #9eacba; }
+.igs-exp-plan :is(.igs-exp-story,[aria-pressed="true"]) .igs-exp-risk, .igs-exp-plan [data-danger="1"], .igs-exp-injury { color: var(--rust); }
+.igs-exp-site[aria-pressed="true"]::after { content: ''; position: absolute; right: 0; top: 4px; bottom: 4px; width: 2px; background: linear-gradient(#e0a860d9,#ece6daad); box-shadow: 0 0 10px #e0a86047; }
+.igs-exp-lower { display: grid; grid-template-columns: minmax(0,1fr) clamp(250px,22vw,316px); gap: 3vw; padding: 0 var(--gutter) 22px; }
+.igs-exp-formation { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.igs-exp-formation .igs-exp-kicker { margin-top: -18px; }
+.igs-exp-formation .igs-exp-kicker span { margin-left: 16px; color: #e2dcd0; font-size: 13px; letter-spacing: .1em; }
+.igs-exp-people { flex: 1; display: flex; align-items: stretch; overflow: auto; gap: min(2.5vw,36px); scrollbar-width: thin; }
+.igs-exp-people .igs-exp-member { flex: 0 0 clamp(145px,14.2vw,204px); display: flex; flex-direction: column; text-align: left; justify-content: flex-end; padding: 0 8px 3px; position: relative; }
+.igs-exp-member[data-selected="0"] { opacity: .44; filter: saturate(.32); }
+.igs-exp-member:not(:disabled):hover { opacity: 1; }
+.igs-exp-member .igs-exp-figure { position: relative; flex: 1; width: 100%; min-height: 75px; max-height: 235px; background: radial-gradient(ellipse 68% 64% at 50% 62%,#84adc51c,transparent 82%); }
+.igs-exp-member .igs-exp-figure img { position: absolute; width: 100%; height: 100%; object-fit: contain; object-position: center bottom; filter: saturate(.46) contrast(1.08) brightness(.95); mask-image: linear-gradient(#000 70%,transparent); }
+.igs-exp-figure small { position: relative; font-size: 10.5px; letter-spacing: 2px; }
+.igs-exp-person { display: flex; align-items: baseline; justify-content: space-between; width: 100%; margin-top: -12px; position: relative; font: 500 20px/1.35 var(--song); }
+.igs-exp-injury { font: 600 11.5px ${IGS_UI_FONT_SANS}; }
+.igs-exp-role, .igs-exp-skill { font-size: 12px; color: #8693a0; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.igs-exp-skill { color: #84adc5; margin-top: 6px; letter-spacing: .05em; }
+.igs-exp-stamina { display: flex; width: 100%; gap: 8px; align-items: center; font: 10.5px Bahnschrift,sans-serif; color: #7f8d9c; margin-top: 10px; }
+.igs-exp-stamina i { flex: 1; height: 2px; background: linear-gradient(90deg,var(--fill) var(--pct),#ece6da1c var(--pct)); }
+.igs-exp-command { min-height: 0; align-self: end; max-height: 100%; overflow: auto; padding-bottom: 16px; color: #96a2ae; scrollbar-width: thin; }
+.igs-exp-summary { display: grid; gap: 10px; padding-bottom: 18px; border-bottom: 1px solid #ece6da17; font-size: 12.5px; letter-spacing: .09em; }
+.igs-exp-summary > div, .igs-exp-launch { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 8px; }
+.igs-exp-summary strong { color: #e2dcd0; font-weight: 500; font-size: 14px; }
+.igs-exp-summary .igs-exp-chance { color: var(--cold); }
+.igs-exp-launch { margin-top: 28px; }
+.igs-exp-plan .igs-exp-launch button[data-primary="1"] { font: 500 clamp(21px,2vw,27px)/1.1 var(--song); letter-spacing: .18em; min-width: min(168px,55%); text-align: right; color: var(--paper); }
+.igs-exp-plan button[data-primary="1"]::after { content: ''; display: block; height: 1px; margin-top: 9px; background: linear-gradient(270deg,#e0a860c7,#ece6da3d 68%,transparent); }
+.igs-exp-plan .igs-exp-links, .igs-exp-plan .igs-exp-actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: baseline; justify-content: flex-end; }
+.igs-exp-links { margin-bottom: 14px; }
+.igs-exp-plan details[open] { position: absolute; z-index: 4; bottom: 0; right: 0; width: min(620px,100%); max-height: 92%; overflow-y: auto; padding: 20px 32px 30px; background: #090c10f5; backdrop-filter: blur(22px); }
+.igs-exp-plan details[open] summary { position: sticky; top: -20px; z-index: 2; color: var(--cold); background: #090c10; padding: 10px 0; }
+.igs-exp-plan details[open] summary::after { content: '　收起'; }
+.igs-exp-plan .igs-exp-card { display: grid; gap: 8px; padding: 12px 0; border-bottom: 1px solid #ece6da22; }
+.igs-exp-plan .igs-exp-card-top { color: var(--paper); font: 16px var(--song); }
+.igs-exp-plan .igs-exp-meta { font: 12px ${IGS_UI_FONT_SANS}; color: #96a2ae; }
+.igs-exp-plan .igs-exp-btn { color: #e2dcd0; }
+.igs-exp-plan .igs-exp-alert, .igs-exp-plan .igs-exp-notice, .igs-exp-plan .igs-exp-confirm { color: #e0a860; margin-bottom: 12px; }
+@media (max-width: 720px) {
+  .igs-exp-plan { grid-template-rows: 46% 54%; min-height: 750px; }
+  .igs-exp-story, .igs-exp-sites { top: 6%; }
+  .igs-exp-story .igs-exp-headline { font-size: 25px; }
+  .igs-exp-sites .igs-exp-site, .igs-exp-sites .igs-exp-site[aria-pressed="true"] { font-size: 14px; padding-right: 7px; }
+  .igs-exp-story .igs-exp-blurb { margin: 10px 0; font-size: 12px; }
+  .igs-exp-lower { display: flex; flex-direction: column; padding-bottom: 8px; gap: 10px; }
+  .igs-exp-formation { flex: 1; }
+  .igs-exp-command { flex: 0 0 auto; max-height: 49%; width: 100%; padding-bottom: 4px; }
+  .igs-exp-summary { gap: 3px; padding-bottom: 4px; }
+  .igs-exp-launch, .igs-exp-links { margin: 6px 0; }
+  .igs-exp-person { font-size: 16px; }
+}
+`;
 
 const PANEL_CSS = `
 #${EXPEDITION_PANEL_ROOT_ID} {
-  position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; z-index: 2147483065;
-  display: none; align-items: center; justify-content: center; padding: 16px;
-  background: rgba(6, 6, 5, 0.86); backdrop-filter: blur(8px); box-sizing: border-box;
-  font-family: ${IGS_UI_FONT_SANS}; color: #eeeae0;
+  position: fixed; inset: 0; z-index: 2147483065; display: none; overflow-y: auto; background: #090c10;
 }
-#${EXPEDITION_PANEL_ROOT_ID}[data-open="1"] { display: flex; }
+#${EXPEDITION_PANEL_ROOT_ID}[data-open="1"] { display: block; }
 #${EXPEDITION_PANEL_ROOT_ID} * { box-sizing: border-box; }
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-shell {
-  width: min(880px, 100%); max-height: calc(100dvh - 28px); display: flex; flex-direction: column;
-  border: 1px solid rgba(238, 234, 224, 0.32); border-radius: 0; background: #121110;
-  box-shadow: 0 32px 80px rgba(0, 0, 0, 0.92); overflow: hidden;
-}
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 18px; border-bottom: 1px solid rgba(238, 234, 224, 0.16); background: #0a0a09; }
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-title-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-title { margin: 0; font-family: ${IGS_UI_FONT_SERIF}; font-size: 17px; font-weight: 400; letter-spacing: 0.14em; color: #f5f1e8; }
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-status-banner { padding: 2px 10px; border: 1px solid rgba(238, 234, 224, 0.28); font-size: 11px; font-weight: 600; }
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-status-banner[data-phase="exploring"] { border-color: #d49a4a; color: #d49a4a; }
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-status-banner[data-phase="ready-unread"] { border-color: #eeeae0; background: #eeeae0; color: #11110f; cursor: pointer; }
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-body { padding: 14px 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-dest-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(248px, 1fr)); gap: 10px; }
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-card { display: flex; flex-direction: column; gap: 7px; padding: 11px 12px; border: 1px solid rgba(238, 234, 224, 0.18); border-left: 3px solid #c86336; background: #191816; }
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-card-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-family: ${IGS_UI_FONT_SERIF}; font-weight: 400; font-size: 15px; letter-spacing: 0.06em; color: #f5f1e8; }
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-meta { font-family: ${IGS_UI_FONT_SANS}; font-size: 12px; color: #8e887d; }
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 2px; }
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-btn { height: 29px; padding: 0 11px; border: 1px solid rgba(238, 234, 224, 0.3); border-radius: 0; background: rgba(238, 234, 224, 0.05); color: #eeeae0; font-size: 11.5px; font-weight: 600; cursor: pointer; }
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-btn:disabled { opacity: 0.4; cursor: not-allowed; }
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-btn[data-primary="1"] { border-color: #eeeae0; border-left: 3px solid #c86336; background: #eeeae0; color: #11110f; font-weight: 700; }
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-btn[data-danger="1"] { border-color: rgba(212, 90, 74, 0.65); color: #f08c7e; }
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-alert { padding: 7px 10px; border: 1px solid rgba(212, 90, 74, 0.55); background: rgba(212, 90, 74, 0.12); color: #f4b6ad; font-size: 12px; line-height: 1.5; }
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-confirm { padding: 8px 10px; border: 1px solid rgba(212, 154, 74, 0.6); background: rgba(212, 154, 74, 0.12); color: #f0d7a8; font-size: 12px; line-height: 1.5; display: flex; flex-direction: column; gap: 6px; }
-#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-notice { padding: 6px 10px; border: 1px solid rgba(238, 234, 224, 0.24); background: rgba(238, 234, 224, 0.06); color: #eeeae0; font-size: 12px; }
-@media (max-width: 680px) { #${EXPEDITION_PANEL_ROOT_ID} { padding: 0; } #${EXPEDITION_PANEL_ROOT_ID} .igs-exp-shell { width: 100%; max-height: 100dvh; height: 100%; border: 0; } }
+${EXPEDITION_PLAN_CSS}
 `.trim();
 
 function escapeHtml(text) {
@@ -55,6 +122,138 @@ function escapeHtml(text) {
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;');
+}
+
+export function describeInjuryTier(injuryPct) {
+    const pct = Math.max(0, Math.min(100, Math.round(Number(injuryPct) || 0)));
+    if (pct <= 0) return { id: 'healthy', label: '', tone: 'good', pct: 0 };
+    if (pct < 30) return { id: 'light', label: '轻伤', tone: 'warn', pct };
+    if (pct < 60) return { id: 'moderate', label: '中伤', tone: 'warn', pct };
+    if (pct < 85) return { id: 'severe', label: '重伤', tone: 'bad', pct };
+    if (pct < 100) return { id: 'critical', label: '濒危', tone: 'bad', pct };
+    return { id: 'fatal', label: '致命', tone: 'bad', pct: 100 };
+}
+
+export function resolveDestinationBgSpec(dest) {
+    const bgKey = String(dest?.bgKey || '').trim();
+    if (bgKey === 'bgAshHighway') return getDestinationBgSpec('highway', '');
+    if (bgKey === 'bgSupermarket') return getDestinationBgSpec('market', '');
+    if (bgKey === 'bgRustedOutpost') return getDestinationBgSpec('outpost', '');
+    if (bgKey === 'bgClinic') return getDestinationBgSpec('clinic', '');
+    if (bgKey === 'bgForestRuins') return getDestinationBgSpec('forest', '');
+    if (bgKey === 'bgRaiderAmbush') return getDestinationBgSpec('depot', '');
+    if (bgKey === 'bgColdNight') return getDestinationBgSpec('cold_bunker', '');
+    return getDestinationBgSpec(dest?.id || '', dest?.name || '');
+}
+
+const DANGER_NAMES = ['低危', '中危', '高危', '极高危'];
+function dangerLevel(danger) {
+    return ['low', 'medium', 'high', 'extreme'].indexOf(danger) + 1 || Number(danger) || 1;
+}
+
+// 快速检定的强行突围采用小队最佳敏捷、疲劳修正及全队专精；仅预估该检定，不承诺整趟胜率。
+function breakoutChance(preview, dest, party, getAbilityScore) {
+    if (!dest || !party.length) return '—';
+    let best = null;
+    for (const member of party) {
+        const score = member.id === 'lead' ? resolveProtagonistStatScore(preview, 'dex', getAbilityScore)
+            : Number(getAbilityScore?.(member.id, 'dex')) || member.abilities?.dex || deriveDefaultAbilities(member.id, preview.startConfig?.seed).dex;
+        const bonus = getSurvivorVitalTier({ ...member }).checkMod;
+        if (!best || score + bonus * 2 > best.score + best.bonus * 2) best = { score, bonus };
+    }
+    const check = previewCampSkillCheck({ ...best, stat: 'dex', dc: 10 + 2 * dangerLevel(dest.danger), party });
+    return `${check.chancePct}%`;
+}
+
+function renderMember(member, selected, away, portrait, action) {
+    const vitals = getSurvivorVitalTier({ ...member });
+    const injury = describeInjuryTier(member.injury);
+    const skills = resolveSurvivorSpecialties(member).map((sp) => sp.bonusLabel || sp.name).join(' · ');
+    const role = member.roleTitle || member.occupation || '幸存者';
+    return `<button type="button" class="igs-exp-member" ${action} data-member-id="${escapeHtml(member.id)}"
+        data-selected="${selected ? '1' : '0'}" aria-pressed="${selected}" ${away ? 'disabled' : ''}>
+      <span class="igs-exp-figure">${portrait ? `<img src="${escapeHtml(portrait)}" alt="" draggable="false">` : ''}
+        <small>${away ? '探险中' : (selected ? '出征' : '留守')}</small>
+      </span>
+      <span class="igs-exp-person">${escapeHtml(member.name)}<span class="igs-exp-injury">${injury.label}</span></span>
+      <span class="igs-exp-role">${member.id === 'lead' ? '队长 · ' : ''}${escapeHtml(role)}</span>
+      <span class="igs-exp-skill" title="${escapeHtml(skills)}">${escapeHtml(skills || vitals.label)}</span>
+      <span class="igs-exp-stamina" title="体力 ${vitals.stamina} · 精力 ${vitals.energy}"><i style="--pct:${vitals.stamina}%;--fill:${injury.pct || vitals.stamina < 40 ? '#c8504d' : '#e2dcd0'}"></i>${vitals.stamina}</span>
+    </button>`;
+}
+
+function renderSiteFacts(dest) {
+    const level = dangerLevel(dest.danger);
+    return `第${Number(dest.ring) || 1}环 · <span class="${level >= 3 ? 'igs-exp-risk' : ''}">${DANGER_NAMES[level - 1] || '极高危'}</span> · ${Number(dest.travelSlots) || 1}时段`;
+}
+
+function renderSiteStory(dest, config) {
+    if (!dest) return '<div class="igs-exp-headline">未加载目的地目录</div>';
+    const traits = dest.traitDefs?.length ? dest.traitDefs : getRegionTraitDefs(dest.traitIds || []);
+    const loot = Array.isArray(dest.lootTable) ? dest.lootTable.map((item) => item.resource) : Object.keys(dest.lootTable || {});
+    const yields = [...new Set(loot)].map((id) => config.resources?.find((r) => r.id === id)?.name || id);
+    const progress = Math.max(0, Math.min(100, Math.round(Number(dest.progress) || 0)));
+    return `
+      <h2 class="igs-exp-headline">${escapeHtml(dest.name)}</h2>
+      <div class="igs-exp-facts">${renderSiteFacts(dest)}${dest.isQuestRescue ? ` · 限时搜救 · 剩 ${Number(dest.remainDays) || 1} 天` : ''}</div>
+      <div class="igs-exp-blurb">${escapeHtml(dest.description || dest.desc || dest.summary || '')}
+        ${dest.landmarks?.length ? `<br>地标：${escapeHtml(dest.landmarks.slice(0, 3).join(' · '))}` : ''}
+        ${dest.rumor ? `<br>传闻：${escapeHtml(dest.rumor)}` : ''}
+      </div>
+      <div>预计物资　<strong>${escapeHtml(yields.join(' · ') || '尚待勘查')}</strong></div>
+      <div class="igs-exp-features" data-exp-traits="${escapeHtml(dest.id)}">
+        ${traits.map((t) => `<span class="igs-exp-trait-chip" data-trait-id="${escapeHtml(t.id)}" title="${escapeHtml(t.effectSummary || t.description)}">${escapeHtml(t.shortLabel || t.name)}</span>`).join('')}
+        ${dest.firstExploreBonusAvailable && !dest.isQuestRescue ? '<span data-first-explore-bonus="1">首探富矿 ×1.4</span>' : ''}
+        探索度 ${progress}% · ${progress >= 100 ? '已摸清' : (progress >= 50 ? '已获线索' : '待深入勘查')}
+        <div class="igs-exp-progress-bar" data-exp-progress="${progress}" role="progressbar" aria-valuenow="${progress}" aria-valuemin="0" aria-valuemax="100"><span class="igs-exp-progress-fill" style="width:${progress}%"></span></div>
+      </div>`;
+}
+
+export function renderExpeditionPlan({
+    view, destinations, destinationId, selectedIds, getPortrait, getAbilityScore, bgImgSrcAttrs,
+    memberAction, siteAction, backAction, renderDispatch, status, links, filters = '', notice = '', travelTime,
+}) {
+    const preview = view?.preview || {};
+    const clock = preview.clock || {};
+    const dest = destinations.find((d) => d.id === destinationId) || destinations[0];
+    const out = collectActiveExpeditionMemberIds(preview.expeditions);
+    const members = Object.values(preview.survivors?.byId || {}).filter((s) => s?.status === 'member');
+    const party = members.filter((m) => selectedIds.includes(m.id) && !out.has(m.id));
+    const sites = destinations.map((d) => `
+      <button type="button" class="igs-exp-site" ${siteAction} data-dest-card="${escapeHtml(d.id)}" data-ring="${Number(d.ring) || 1}"
+        data-danger="${escapeHtml(d.danger)}" data-quest-rescue="${d.isQuestRescue ? '1' : '0'}" aria-pressed="${d === dest}">
+        ${escapeHtml(d.name)}<small>${renderSiteFacts(d)}</small>
+      </button>`).join('');
+    const landscape = destinations.map((d) => {
+        const bg = resolveDestinationBgSpec(d);
+        return `<img class="igs-camp-dest-img" ${bgImgSrcAttrs(bg.url)} ${d === dest ? '' : 'hidden'} alt="" style="object-position:${escapeHtml(bg.focalPos)}" decoding="async" draggable="false">`;
+    }).join('');
+    const phase = TIME_SLOTS[clock.slotIndex ?? clock.slot] || clock.slotName || '';
+    return `<section class="igs-exp-plan" aria-label="外出探索">
+      <div class="igs-exp-scene">
+        <div class="igs-exp-landscape" style="background-color: #1a1d22; background-image: linear-gradient(135deg, #25201c 0%, #15181e 100%)">${landscape}</div>
+        <div class="igs-exp-story">
+          <div class="igs-exp-kicker">${escapeHtml(phase)}探索规划 · DAY ${String(Number(clock.day) || 1).padStart(2, '0')}</div>
+          ${renderSiteStory(dest, view?.config)}
+        </div>
+        <div class="igs-exp-sites"><div class="igs-exp-kicker">探索目标</div>${sites}${filters}</div>
+      </div>
+      <div class="igs-exp-lower">
+        <div class="igs-exp-formation">
+          <div class="igs-exp-kicker">出征小队<span>已编入 ${party.length} / ${members.filter((m) => !out.has(m.id)).length}</span></div>
+          <div class="igs-exp-people" data-camp-squad-bar>${members.map((m) => renderMember(m, party.includes(m), out.has(m.id), getPortrait(m), memberAction)).join('')}</div>
+        </div>
+        <div class="igs-exp-command">
+          ${notice}<div class="igs-exp-links">${links}</div>
+          <div class="igs-exp-summary">
+            <div>敏捷突围把握（预估）<strong class="igs-exp-chance">${breakoutChance(preview, dest, party, getAbilityScore)}</strong></div>
+            <div>消耗时段<strong>${dest ? escapeHtml(travelTime(dest)) : '—'}</strong></div>
+            <div>小队状态<strong>${status}</strong></div>
+          </div>
+          <div class="igs-exp-launch"><button type="button" ${backAction}>返回营地</button>${dest ? renderDispatch(dest) : ''}</div>
+        </div>
+      </div>
+    </section>`;
 }
 
 export function createExpeditionPanel({
@@ -77,6 +276,8 @@ export function createExpeditionPanel({
     let destroyed = false;
     let lastView = null;
     let dispatchSeq = 0;
+    let destinationId = null;
+    let selectedIds = ['lead'];
     let offPill = null;
     let pendingRetreatExpId = null;
     let actionNotice = '';
@@ -271,14 +472,32 @@ export function createExpeditionPanel({
             }
             return;
         }
-        if (action === 'depart-led') {
-            const destId = btn.getAttribute('data-dest-id');
-            void dispatchExpedition(destId, { mode: 'led' });
+        if (action === 'select-site') {
+            destinationId = btn.getAttribute('data-dest-card');
+            render();
             return;
         }
-        if (action === 'depart-delegated') {
+        if (action === 'toggle-member') {
+            const id = btn.getAttribute('data-member-id');
+            selectedIds = selectedIds.includes(id) ? selectedIds.filter((m) => m !== id) : [...selectedIds, id];
+            render();
+            return;
+        }
+        if (action === 'depart-led' || action === 'depart-delegated') {
             const destId = btn.getAttribute('data-dest-id');
-            void dispatchExpedition(destId, { mode: 'delegated', squad: ['m2'] });
+            const out = collectActiveExpeditionMemberIds(lastView.preview.expeditions);
+            const available = Object.values(lastView.preview.survivors?.byId || {})
+                .filter((m) => m.status === 'member' && m.id !== 'lead' && !out.has(m.id));
+            const squad = selectedIds.filter((id) => available.some((m) => m.id === id));
+            if (action === 'depart-delegated' && !squad.length) {
+                if (!available.length) {
+                    actionNotice = '暂无可代行的在营队员';
+                    render();
+                    return;
+                }
+                squad.push(available[0].id);
+            }
+            void dispatchExpedition(destId, { mode: action === 'depart-led' ? 'led' : 'delegated', squad });
             return;
         }
         if (action === 'start-combat') {
@@ -361,48 +580,26 @@ export function createExpeditionPanel({
         const leadBusyLock = typeof getProtagonistBusyLock === 'function'
             ? getProtagonistBusyLock(lastView?.preview)
             : null;
-        const destCards = destinations.map((d) => {
-            const ringNum = Number(d.ring) || 1;
-            const ringLabel = ringNum === 1 ? '近郊 R1' : (ringNum === 2 ? '中环 R2' : '禁区 R3');
-            const progress = Math.max(0, Math.min(100, Math.round(Number(d.progress) || 0)));
-            const traitsText = Array.isArray(d.traitDefs) && d.traitDefs.length
-                ? d.traitDefs.map((t) => t.shortLabel || t.name).filter(Boolean).join(' · ')
-                : '';
-            return `
-          <div class="igs-exp-card" data-dest-card="${escapeHtml(d.id)}" data-ring="${ringNum}">
-            <div class="igs-exp-card-top">
-              <span>${escapeHtml(d.name)}</span>
-              <span class="igs-exp-meta">${escapeHtml(ringLabel)} · 危险 ★${d.danger} · ${d.travelSlots}段</span>
-            </div>
-            <div class="igs-exp-meta">${escapeHtml(d.description || '荒原搜刮点')}${traitsText ? ` · [${escapeHtml(traitsText)}]` : ''} · 探索度 ${progress}%${d.firstExploreBonusAvailable ? ' · ✨首探富矿 ×1.4' : ''}</div>
-            <div class="igs-exp-actions">
-              <button type="button" class="igs-exp-btn" data-primary="1" data-exp-action="depart-led" data-dest-id="${escapeHtml(d.id)}" ${(isExploring || leadBusyLock) ? 'disabled' : ''}${leadBusyLock ? ` title="${escapeHtml(leadBusyLock.message || '主角忙碌中')}"` : ''}>${leadBusyLock ? '主角忙碌中' : '亲征探索'}</button>
-              <button type="button" class="igs-exp-btn" data-exp-action="depart-delegated" data-dest-id="${escapeHtml(d.id)}">小队代行</button>
-            </div>
-          </div>
-        `;
-        }).join('');
-
-        el.innerHTML = `
-          <div class="igs-exp-shell">
-            <div class="igs-exp-head">
-              <div class="igs-exp-title-row">
-                ${expeditionIconImg(22, '')}
-                <h3 class="igs-exp-title">外出探索</h3>
-                <span class="igs-exp-status-banner" data-phase="${escapeHtml(phase)}" ${phase === 'ready-unread' ? 'data-exp-action="read-body"' : ''}>${escapeHtml(bannerText)}</span>
-              </div>
-              <div class="igs-exp-actions">
-                <button type="button" class="igs-exp-btn" data-exp-action="read-body">调阅正文</button>
-                <button type="button" class="igs-exp-btn" data-exp-action="close">× 关闭</button>
-              </div>
-            </div>
-            <div class="igs-exp-body">
-              ${actionNotice ? `<div class="igs-exp-notice" data-exp-notice="1">${escapeHtml(actionNotice)}</div>` : ''}
-              ${activeCards ? `<div>${activeCards}</div>` : ''}
-              <div class="igs-exp-dest-grid">${destCards || '<div class="igs-exp-meta">未加载目的地目录</div>'}</div>
-            </div>
-          </div>
-        `;
+        const leadAway = collectActiveExpeditionMemberIds(lastView?.preview?.expeditions).has('lead');
+        const led = selectedIds.includes('lead') && !leadAway;
+        const blocked = isExploring || Boolean(leadBusyLock) || leadAway;
+        const active = destinations.find((d) => d.id === destinationId) || destinations[0];
+        const delegated = active ? `<button type="button" data-exp-action="depart-delegated" data-dest-id="${escapeHtml(active.id)}" ${led ? '' : 'data-primary="1"'}>小队代行</button>` : '';
+        const reportsOpen = el.querySelector?.('[data-exp-reports]')?.open ?? true;
+        const links = `
+          <button type="button" data-exp-action="read-body">${phase === 'ready-unread' ? '查看战报' : '调阅正文'}</button>
+          ${activeCards ? `<details data-exp-reports ${reportsOpen ? 'open' : ''}><summary>进行中探险 · ${activeExps.length}</summary>${activeCards}</details>` : ''}
+          ${led ? delegated : ''}`;
+        el.innerHTML = renderExpeditionPlan({
+            view: lastView, destinations, destinationId, selectedIds, links,
+            getPortrait: (m) => global.__IGS_SURVIVAL_SPRITE_RESOLVE__?.(m.name || m.id, '平和', { survivor: m })?.url || m.portraitUrl,
+            bgImgSrcAttrs: (url) => `src="${escapeHtml(url)}"`,
+            siteAction: 'data-exp-action="select-site"', memberAction: 'data-exp-action="toggle-member"', backAction: 'data-exp-action="close"',
+            travelTime: (d) => `${Number(d.travelSlots) || 1} 时段`,
+            status: `<span class="igs-exp-status-banner" data-phase="${escapeHtml(phase)}" ${phase === 'ready-unread' ? 'data-exp-action="read-body"' : ''}>${escapeHtml(bannerText)}</span>`,
+            notice: actionNotice ? `<div class="igs-exp-notice" data-exp-notice="1">${escapeHtml(actionNotice)}</div>` : '',
+            renderDispatch: (d) => led ? `<button type="button" data-primary="1" data-exp-action="depart-led" data-dest-id="${escapeHtml(d.id)}" ${blocked ? 'disabled' : ''}${leadBusyLock ? ` title="${escapeHtml(leadBusyLock.message || '主角忙碌中')}"` : ''}>${leadBusyLock ? '主角忙碌中' : '率队出发'}</button>` : delegated,
+        });
     }
 
     async function refresh(opts = {}) {
