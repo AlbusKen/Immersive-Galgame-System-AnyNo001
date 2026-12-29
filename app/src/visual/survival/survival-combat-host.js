@@ -12,6 +12,9 @@ import { RESULT_FX_STYLE_TEXT } from '../igs-ui/fx-result.js';
 import { createSurvivalCombatSession } from '../../survival/survival-combat-session.js';
 import { matchSurvivalBackground } from '../../survival/survival-bg-catalog.js';
 import { enemyArtKeyFor } from '../../combat/enemy-art.js';
+import { rewardCardView } from '../../combat/reward-cards.js';
+import { describeEffects, describeKeywords } from '../igs-ui/combat-card-art.js';
+import { IGS_UI_FONT_SERIF } from '../../styles/ui-material.js';
 
 export const SURVIVAL_COMBAT_HOST_ID = 'igs-survival-combat-host';
 export const SURVIVAL_COMBAT_HOST_STYLE_ID = 'igs-survival-combat-host-style';
@@ -83,6 +86,8 @@ export function buildWastelandRaiderRecipe(name, foe = null) {
     };
 }
 
+const PANEL = `#${SURVIVAL_COMBAT_HOST_ID} #igs-combat-panel`;
+const SETTLEMENT = `${PANEL}:has(.igs-combat-result, .igs-combat-main[data-status="send-failed"])`;
 const HOST_WRAPPER_CSS = `
 #${SURVIVAL_COMBAT_HOST_ID} {
   position: fixed;
@@ -132,6 +137,92 @@ const HOST_WRAPPER_CSS = `
   pointer-events: none;
   white-space: nowrap;
 }
+${SETTLEMENT} {
+  --igs-cb-ink:#f0ebe1; --igs-cb-ink-soft:#a5b1bd; --igs-cb-warm:#9ec2d8;
+  --gutter:clamp(16px,4vw,64px);
+  background:radial-gradient(ellipse at 40% 20%,transparent,rgba(5,8,12,.64)),
+    linear-gradient(180deg,rgba(9,12,16,.78),#0b0f14 62%);
+}
+${SETTLEMENT} .igs-combat-head { background:none; padding-inline:var(--gutter); }
+${SETTLEMENT} .igs-combat-title { font-size:12px; color:#96a2ae; font-weight:400; }
+${SETTLEMENT} .igs-combat-icon-btn { font:14px ${IGS_UI_FONT_SERIF}; background:none; }
+${SETTLEMENT} .igs-combat-icon-btn svg { display:none; }
+${SETTLEMENT} .igs-combat-icon-btn::after { content:attr(aria-label); }
+${SETTLEMENT} .igs-combat-main { padding:0 var(--gutter) 16px; }
+${PANEL} .igs-combat-result {
+  display:flex; flex-direction:column; align-items:stretch; justify-content:flex-start;
+  gap:clamp(10px,2cqh,24px); overflow:visible; padding:0;
+}
+${PANEL} .igs-combat-result-head { place-items:start; padding:0; }
+${PANEL} .igs-combat-result-title {
+  font:500 clamp(28px,5.5cqh,46px)/1.2 ${IGS_UI_FONT_SERIF}; color:#f0ebe1;
+  letter-spacing:.12em; padding:0; text-shadow:0 4px 24px rgba(0,0,0,.85);
+}
+${PANEL} .igs-combat-result-title::before, ${PANEL} .igs-combat-feat::before,
+${PANEL} .igs-combat-loot-card::after,
+${PANEL} :is(.igs-combat-result-rays,.igs-combat-result-sparks,.igs-combat-loot-burst,.igs-combat-loot-sparks,.igs-combat-loot-ring,.igs-combat-loot-pillar) { display:none; }
+${PANEL} .igs-combat-result[data-outcome="victory"] .igs-combat-portrait { display:none; }
+${PANEL} .igs-combat-result-team, ${PANEL} .igs-combat-feats { justify-content:flex-start; flex-wrap:wrap; }
+${PANEL} .igs-combat-result[data-outcome="victory"] .igs-combat-result-figure { width:auto; }
+${PANEL} .igs-combat-result-figure figcaption { flex-direction:row; gap:6px; text-shadow:none; }
+${PANEL} .igs-combat-feat { padding:0; }
+${PANEL} .igs-combat-loot { align-self:stretch; align-items:stretch; gap:14px; }
+${PANEL} .igs-combat-survival-summary { gap:4px 24px; align-items:baseline; }
+${PANEL} .igs-combat-survival-summary .igs-combat-chip, ${PANEL} .igs-combat-main .igs-combat-send-hint {
+  background:none; box-shadow:none; text-shadow:none; padding:0; margin:0;
+  color:#aab6c1; line-height:1.6; letter-spacing:.06em;
+}
+${PANEL} .igs-combat-survival-summary [data-survival-points] { color:#9ec2d8; }
+${PANEL} .igs-combat-loot-cap { color:#96a2ae; font-weight:400; }
+${PANEL} .igs-combat-loot-row {
+  display:grid; grid-template-columns:repeat(var(--n),minmax(0,1fr)); gap:clamp(8px,1.6cqw,24px);
+}
+${PANEL} .igs-combat-loot-card {
+  width:100%; min-width:0; aspect-ratio:auto; border-radius:0; border:0;
+  background:radial-gradient(ellipse 96% 86% at 50% 0%,rgba(255,255,255,0.03),transparent);
+}
+${PANEL} .igs-combat-loot-card::before {
+  content:''; position:absolute; top:0; left:0; right:0; height:1px; opacity:.55;
+  color:var(--rar); background-image:linear-gradient(90deg,transparent,currentColor,transparent);
+}
+${PANEL} .igs-combat-loot-card.is-chosen { transform:none; }
+${PANEL} .igs-combat-loot-card.is-dim { opacity:.75; }
+${PANEL} .igs-combat-loot-card:hover { background-color:rgba(158,194,216,.035); }
+${PANEL} .igs-combat-loot-card :is(.igs-combat-loot-back,.igs-combat-loot-face) {
+  position:relative; display:flex; flex-direction:column; justify-content:center; gap:12px;
+  box-sizing:border-box; height:100%; min-height:clamp(156px,33cqh,332px); padding:clamp(12px,2cqw,26px);
+  overflow:visible; overflow-wrap:anywhere; border-radius:0; background:none; box-shadow:none;
+}
+${PANEL} .igs-combat-loot-card.is-face .igs-combat-loot-back { display:none; }
+${PANEL} .igs-combat-loot-back::before { content:'翻开'; color:#b7c3ce; letter-spacing:.16em; font:18px ${IGS_UI_FONT_SERIF}; }
+${PANEL} .igs-combat-loot-tag { font-weight:400; color:#9baaba; letter-spacing:.16em; }
+${PANEL} .igs-combat-loot-name, ${PANEL} .igs-combat-loot-detail-name {
+  font:500 clamp(18px,2cqw,26px)/1.35 ${IGS_UI_FONT_SERIF}; color:#f0ebe1; letter-spacing:.1em;
+}
+${PANEL} .igs-combat-loot-face .igs-combat-loot-effect, ${PANEL} .igs-combat-loot-detail-effect {
+  color:#d4cfc4; font-size:14px; line-height:1.8;
+}
+${PANEL} .igs-combat-loot-origin { display:block; overflow-wrap:anywhere; color:#8996a3; }
+/* 控制器将单卡详情移至面板根部；用正常布局承接按钮，避免绝对定位遮住返回或在矮屏被裁掉。 */
+${PANEL} > .igs-combat-loot-detail[role="region"] {
+  position:relative; inset:auto; visibility:visible; flex:none; width:100%; max-width:none; max-height:40%;
+  padding:8px var(--gutter) 16px; border-radius:0; background:none; box-shadow:none; text-shadow:none; backdrop-filter:none;
+}
+${PANEL} > .igs-combat-loot-detail .igs-combat-loot-detail-text[hidden] { display:none; }
+${PANEL} .igs-combat-result > .igs-combat-actions { justify-content:flex-end; margin-top:auto; }
+${SETTLEMENT} .igs-combat-btn {
+  background:none; border:0; border-radius:0; box-shadow:none; color:#9ba7b2;
+  font:400 14px/1.4 ${IGS_UI_FONT_SERIF}; letter-spacing:.1em; text-shadow:none;
+}
+${SETTLEMENT} .igs-combat-btn.is-primary {
+  font-size:clamp(18px,2.4cqh,22px); font-weight:500; color:#f0ebe1; letter-spacing:.16em;
+  background:linear-gradient(90deg,transparent,rgba(224,168,96,.78),transparent) center bottom 2px / 100% 1px no-repeat;
+}
+${SETTLEMENT} .igs-combat-btn:not(:disabled):hover { color:#b9dcf2; }
+@media (max-width:680px) {
+  ${PANEL} .igs-combat-loot-row { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  ${PANEL} .igs-combat-loot-card :is(.igs-combat-loot-back,.igs-combat-loot-face) { min-height:128px; }
+}
 `.trim();
 
 function buildHostScopedCombatCss() {
@@ -144,6 +235,43 @@ function buildHostScopedCombatCss() {
     // 官方战斗样式（初始方案）以 #igs-overlay 为祖先作用域；
     // 在独立全屏宿主 #igs-survival-combat-host 内运行时将 #igs-overlay 重写为宿主 ID，确保布局、卡扇、演出与结算 100% 生效。
     return raw.replace(/#igs-overlay\b/g, `#${SURVIVAL_COMBAT_HOST_ID}`);
+}
+
+// 原面板每次替换 body 子节点，并把单卡详情挂到面板根。只补全快照已翻开的牌，
+// 复用原按钮与事件委托，不重抽、不代选、不触碰结算账本。
+function presentSurvivalLoot(panel, flip) {
+    const detail = panel.querySelector('.igs-combat-loot-detail-text');
+    const cards = panel.querySelectorAll('.igs-combat-loot-row > .igs-combat-loot-card');
+    for (const { slot, position, chosen } of flip?.cards || []) {
+        if (!slot) continue;
+        const face = cards[position]?.querySelector('.igs-combat-loot-face');
+        if (!face) continue;
+        const name = face.querySelector('.igs-combat-loot-name');
+        if (!name) continue;
+        let text = slot.gear?.description || slot.item?.description;
+        if (chosen && detail) {
+            const tag = face.querySelector('.igs-combat-loot-tag');
+            name.textContent = detail.querySelector('.igs-combat-loot-detail-name')?.textContent || name.textContent;
+            if (tag) tag.textContent = detail.querySelector('.igs-combat-loot-detail-meta')?.textContent || tag.textContent;
+            text = detail.querySelector('.igs-combat-loot-detail-effect')?.textContent;
+            detail.hidden = Boolean(text);
+        } else if (slot.kind === 'card') {
+            const card = rewardCardView(slot, 0);
+            text = [describeKeywords(card), describeEffects(card.effects)].filter(Boolean).join('；');
+        }
+        if (text) {
+            const effect = panel.ownerDocument.createElement('span');
+            effect.className = 'igs-combat-loot-effect';
+            effect.textContent = text;
+            cards[position].setAttribute('aria-description', text);
+            name.after(effect);
+        }
+    }
+    const finish = panel.querySelector('.igs-combat-result[data-outcome="victory"] [data-combat-act="finish"]');
+    if (finish?.textContent === '发送战报') {
+        const kind = flip?.cards?.find(c => c.chosen)?.slot?.kind;
+        finish.textContent = ['gear', 'item', 'keepsake'].includes(kind) ? '收入背包' : '确认返回';
+    }
 }
 
 export function createSurvivalCombatHost({
@@ -159,6 +287,12 @@ export function createSurvivalCombatHost({
     getHandoffPhase = null,
 } = {}) {
     let hostEl = null;
+    let settlementObserver = null;
+    function disconnectSettlementObserver() {
+        settlementObserver?.disconnect();
+        settlementObserver = null;
+    }
+
     let backdropEl = null;
     let controller = null;
     let activeSession = null;
@@ -305,6 +439,7 @@ export function createSurvivalCombatHost({
                 storage: global?.localStorage,
                 breathing: () => true,
                 onClose: ({ dismissed } = {}) => {
+                    disconnectSettlementObserver();
                     // 若战斗已决出胜负而玩家点了右上角关闭（dismissed===true），也自动补交战报，避免胜果丢失
                     const sess = activeSession;
                     if (dismissed && sess && sess.state()?.status === 'ended') {
@@ -576,6 +711,13 @@ export function createSurvivalCombatHost({
 
         notifyPortraits();
 
+        disconnectSettlementObserver();
+        const panel = el.querySelector('#igs-combat-panel');
+        settlementObserver = new panel.ownerDocument.defaultView.MutationObserver(() => {
+            if (panel.querySelector('.igs-combat-result, .igs-combat-loot')) presentSurvivalLoot(panel, session.state().flip);
+        });
+        settlementObserver.observe(panel.querySelector('.igs-combat-body'), { childList: true });
+
         if (autoStart) {
             controller.invoke('start');
         }
@@ -613,6 +755,7 @@ export function createSurvivalCombatHost({
     function destroy() {
         if (destroyed) return;
         destroyed = true;
+        disconnectSettlementObserver();
         close();
         if (activeSession) {
             try { activeSession.dispose(); } catch { /* ignore */ }

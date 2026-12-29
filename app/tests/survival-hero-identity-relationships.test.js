@@ -5,6 +5,7 @@ import { JSDOM } from 'jsdom';
 import { bootstrapSurvivalIGS } from '../src/core/bootstrap-survival.js';
 import { createStatsRuntime } from '../src/core/stats-runtime.js';
 import { createRecordPanelController } from '../src/visual/igs-ui/record-panel.js';
+import { createIgsReaderHost } from '../src/visual/igs-ui/reader-host.js';
 import { createMemoryStorage } from '../src/storage/preset-store.js';
 import { buildSampleSurvivalConfig } from '../src/survival/config/schema.js';
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
@@ -194,6 +195,13 @@ test('生存版主角身份单点权威：绝不插入酒馆 user 幽灵，正�
     assert.equal(opened.ok, true, JSON.stringify(opened));
     const doc = win.document;
     doc.querySelector('[data-act="relationships"]').click();
+    const relationships = doc.querySelector('#igs-overlay[data-survival-mode="1"] #igs-record-panel[data-record-category="relationships"]');
+    assert.ok(relationships);
+    const style = win.getComputedStyle(relationships);
+    assert.equal(style.backgroundColor, 'rgb(10, 14, 19)');
+    assert.equal(style.getPropertyValue('--igs-rp-text').trim(), '#f0ebe1');
+    assert.equal(style.getPropertyValue('--igs-rp-accent').trim(), '#9ec2d8');
+    assert.equal(win.getComputedStyle(relationships.querySelector('.igs-rp-back svg')).display, 'none');
 
     const peopleButtons = Array.from(doc.querySelectorAll('.igs-record-people-list [data-record-act="person"]'));
     const peopleNames = peopleButtons.map((btn) => (btn.querySelector('strong')?.textContent || btn.textContent).trim());
@@ -347,6 +355,25 @@ test('原版非生存 IGS 回归保护：未注入生存主角时仍以酒馆 na
     const text = doc.querySelector('.igs-record-relationship-detail')?.textContent || '';
     assert.match(text, /陈默/, '原版 IGS 人际关系页应正常显示酒馆 user 陈默');
     assert.match(text, /三十岁短发男性/, '原版 IGS 主角简介应仍读取 persona_description');
+});
+
+test('同一页面重新打开普通 IGS：保留的生存样式不覆盖原版人际关系和返回按钮', async (t) => {
+    const { window } = new JSDOM('<div id="chat"></div>', { url: 'http://localhost/' });
+    t.after(() => window.close());
+    for (const survival of [true, false]) {
+        const host = createIgsReaderHost({ global: window, runtimeMode: survival ? 'survival' : '' });
+        try {
+            assert.ok((await host.openReader({ mode: 'pc', messageId: 1, skipTitle: true, raw: '你好。' })).ok);
+            assert.ok(host.openRecord('relationships').ok);
+            const panel = window.document.querySelector('#igs-record-panel');
+            assert.equal(window.getComputedStyle(panel).backgroundColor === 'rgb(10, 14, 19)', survival);
+            assert.equal(window.getComputedStyle(panel.querySelector('.igs-rp-back svg')).display === 'none', survival);
+            assert.ok(host.openRecord('diary').ok);
+            assert.notEqual(window.getComputedStyle(window.document.querySelector('#igs-record-panel')).backgroundColor, 'rgb(10, 14, 19)');
+        } finally {
+            host.destroy();
+        }
+    }
 });
 
 test('仅拦截抽象占位名，保留真实姓名及访客池旧存档 ID', () => {
