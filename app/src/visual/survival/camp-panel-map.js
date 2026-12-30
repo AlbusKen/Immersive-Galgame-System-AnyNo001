@@ -111,13 +111,13 @@ const OIL_PAD_COORDS_BY_ID = Object.freeze({
 
 // 新版牛皮纸布防图与油画 100% 像素对齐坐标表
 const DESK_PAD_COORDS_BY_ID = Object.freeze({
-    'lot-core': { xPct: 50.5, yPct: 49.5 },
-    'lot-1b': { xPct: 58.5, yPct: 22.8 },
-    'lot-1a': { xPct: 75.0, yPct: 36.8 },
-    'lot-1d': { xPct: 74.8, yPct: 61.0 },
-    'lot-2a': { xPct: 60.5, yPct: 74.2 },
-    'lot-2b': { xPct: 38.8, yPct: 74.2 },
-    'lot-1c': { xPct: 33.2, yPct: 38.8 },
+    'lot-core': { xPct: 51.63, yPct: 48.16 },
+    'lot-1b': { xPct: 56.81, yPct: 28.46 },
+    'lot-1a': { xPct: 67.02, yPct: 38.95 },
+    'lot-1d': { xPct: 67.07, yPct: 57.54 },
+    'lot-2a': { xPct: 57.84, yPct: 67.86 },
+    'lot-2b': { xPct: 43.77, yPct: 67.42 },
+    'lot-1c': { xPct: 41.04, yPct: 39.81 },
 });
 
 // 保留原有 computeRingLayout 导出以兼容单测与自定义环图需求
