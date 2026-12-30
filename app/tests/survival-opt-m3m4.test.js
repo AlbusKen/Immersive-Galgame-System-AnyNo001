@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { EventEmitter } from 'node:events';
 import { JSDOM } from 'jsdom';
 import { bootstrapSurvivalIGS } from '../src/core/bootstrap-survival.js';
 import { createSurvivalWelcomePanel } from '../src/visual/survival/welcome-panel.js';
@@ -294,10 +295,13 @@ test('M3-DOM smoke: camp-panel renders Chinese needs ladder, Chinese diplomacy t
 
 const openingHtml = () => fs.readFileSync('E:/xiangmu/奶龙王一键制卡/output/末日求生卡/frontend/opening-regex.html', 'utf8');
 
-test('统一启动：宿主编排期间不抢跑，DB 和 Tier 1 单飞，首次开页立即可用', async t => {
+test('统一启动：CHAT_CHANGED 卸载不取消 DB 和 Tier 1 单飞，首次开页立即可用', async t => {
     const dom = new JSDOM('<div id="chat"></div>', { url: 'http://localhost/' });
     const win = dom.window;
     const doc = win.document;
+    const events = new EventEmitter();
+    const context = { chatId: 'boot', chat: [], eventSource: events, event_types: { CHAT_CHANGED: 'changed' } };
+    win.SillyTavern = { getContext: () => context };
     win.__IGS_SURVIVAL_LOADER__ = { loading: true };
     win.AutoCardUpdaterAPI = {
         version: '2.2.2', submitZeroLayerInput() {}, submitZeroLayerConcurrent() {}, registerZeroLayerPromptInputTransform() {},
@@ -317,10 +321,22 @@ test('统一启动：宿主编排期间不抢跑，DB 和 Tier 1 单飞，首次
         return { ok: true, json: async () => [], blob: async () => new Blob(['asset']) };
     };
     const progress = [];
-    const task = igs.prepareBootReadiness({ onProgress: info => progress.push(info), maxDurationMs: 15000 });
+    let switchedDuringAssets = false;
+    const task = igs.prepareBootReadiness({
+        onProgress(info) {
+            progress.push(info);
+            if (!switchedDuringAssets && info.pct > 20 && info.pct < 100) {
+                switchedDuringAssets = true;
+                events.emit('changed');
+            }
+        },
+        maxDurationMs: 15000,
+    });
+    assert.ok(events.emit('changed'));
     assert.equal(igs.prepareBootReadiness(), task);
     assert.equal(igs.isBootPreloadReady(), false);
     assert.equal((await task).state, 'ready');
+    assert.ok(switchedDuringAssets);
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(doc.querySelector('#igs-survival-welcome'), null);
     assert.equal(igs.isBootPreloadReady(), true);
@@ -339,6 +355,42 @@ test('统一启动：宿主编排期间不抢跑，DB 和 Tier 1 单飞，首次
     }
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(urls.length, count);
+    win.__IGS_SURVIVAL_BOOT_UI__ = { isDismissed: () => true };
+    win.__IGS_SURVIVAL_LOADER__.loading = false;
+    events.emit('changed');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(doc.querySelector('#igs-survival-welcome'), null);
+    assert.equal(igs.prepareBootReadiness(), task);
+    assert.equal(igs.openWelcome().ok, true);
+});
+
+test('统一启动：只有 destroy 会取消在途预载并复位；切聊保留进度', async t => {
+    const dom = new JSDOM('<body></body>');
+    const started = Promise.withResolvers();
+    const assets = Promise.withResolvers();
+    const panel = createSurvivalWelcomePanel({
+        global: dom.window, skipAutoDbCheck: true,
+        preloadAssets(opts) {
+            opts.onProgress({ label: '素材', done: 2, total: 4, failed: 1, pct: 50 });
+            started.resolve(opts);
+            return assets.promise;
+        },
+    });
+    t.after(() => dom.window.close());
+    const task = panel.prepareBeforeOpen();
+    const opts = await started.promise;
+    const before = panel.getState();
+    panel.unmount();
+    assert.equal(opts.isCancelled(), false);
+    assert.deepEqual(panel.getState(), before);
+    panel.destroy();
+    assert.equal(opts.isCancelled(), true);
+    opts.onProgress({ pct: 99 });
+    assets.resolve({ state: 'ready' });
+    assert.deepEqual(await task, { ok: false, cancelled: true });
+    assert.equal(panel.getState().preloadState, 'idle');
+    assert.equal(panel.getState().preloadPct, 0);
+    assert.equal(panel.isBootPreloadReady(), false);
 });
 
 test('统一启动：运行中的 open 等待同一个准备任务；限时 partial 后队列静默完成', { timeout: 3000 }, async t => {
@@ -391,7 +443,7 @@ test('统一启动：数据库要求刷新时仅外层显示刷新，已挂载�
     assert.equal(panel.getState().preloadState, 'idle');
     assert.equal(panel.getState().dbMaskMode, 'idle');
     const ui = win.__IGS_SURVIVAL_BOOT_UI__;
-    assert.equal(ui.version, 4);
+    assert.equal(ui.version, 5);
     ui.update('igs', { progress: 100, stage: result.message, needsReload: true });
     await new Promise(resolve => setTimeout(resolve, 320));
     const doc = win.document;

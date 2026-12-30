@@ -155918,6 +155918,16 @@ function createSurvivalWelcomePanel({
     let apiGuideAutoPrompted = false;
     let apiGuideDismissed = false;
 
+    const initialPreloadState = {
+        // 'idle' | 'loading' | 'ready' | 'partial'
+        preloadState: 'idle',
+        preloadLabel: '准备预载基础地图与角色素材',
+        preloadDone: 0,
+        preloadTotal: 0,
+        preloadFailed: 0,
+        preloadPct: 0,
+    };
+
     const uiState = {
         // 'idle' | 'loading' | 'needs-reload' | 'error'
         dbMaskMode: 'idle',
@@ -155932,13 +155942,7 @@ function createSurvivalWelcomePanel({
         apiProbeState: 'idle', // 'idle' | 'testing' | 'ok' | 'bad'
         apiProbeMessage: '',
         acuConfiguring: false,
-        // 'idle' | 'loading' | 'ready' | 'partial'
-        preloadState: 'idle',
-        preloadLabel: '准备预载基础地图与角色素材',
-        preloadDone: 0,
-        preloadTotal: 0,
-        preloadFailed: 0,
-        preloadPct: 0,
+        ...initialPreloadState,
     };
 
     function readApiConfirmedFlag() {
@@ -156639,6 +156643,7 @@ function createSurvivalWelcomePanel({
     }
 
     function autoOpen(view, pending = false) {
+        if (global.__IGS_SURVIVAL_BOOT_UI__?.isDismissed?.()) return;
         if (autoOpened || pending || !view?.ok || view.preview.started || view.preview.protagonist) return;
         autoOpened = true;
         open();
@@ -156649,6 +156654,7 @@ function createSurvivalWelcomePanel({
         syncDynamicDom();
     }
 
+    // CHAT_CHANGED 只卸载当前聊天的界面，数据库校验和素材预载由整个运行时共享。
     function unmount() {
         stopSlideshow();
         particles?.stop?.();
@@ -156663,11 +156669,6 @@ function createSurvivalWelcomePanel({
         }
         doc?.getElementById(WELCOME_STYLE_ID)?.remove();
         autoOpened = false;
-        bootPreparation = null;
-        uiState.preloadState = 'idle';
-        dbCheckStarted = false;
-        assetPreloadStarted = false;
-        assetPreloadRunId += 1;
         apiGuideAutoPrompted = false;
         apiGuideDismissed = false;
         difficulty = 'standard';
@@ -156675,6 +156676,11 @@ function createSurvivalWelcomePanel({
 
     function destroy() {
         destroyed = true;
+        bootPreparation = null;
+        dbCheckStarted = false;
+        assetPreloadStarted = false;
+        assetPreloadRunId += 1;
+        Object.assign(uiState, initialPreloadState);
         unmount();
     }
 

@@ -360,9 +360,10 @@ test('R3-Prologue-4: opening-regex.html 极简开场保持开放式废土、零�
         .replace(presetMatch[1], '{{PRESET_BASE64}}');
     // 发布前保留旧版卡包不动，跨版本验证模板/预设接口；同版卡包仍须逐字一致。
     const overlayVersion = source => source.match(/function ensureHostBootOverlay\(win\)[\s\S]*?version: (\d+),/)?.[1];
-    assert.equal(overlayVersion(html), '4');
+    assert.equal(overlayVersion(html), '5');
+    assert.match(html, /data-boot-close aria-label="退出遮罩，返回酒馆" title="退出遮罩，返回酒馆 \(Esc\)"/);
     assert.doesNotMatch(html, /01 运行环境|02 叙事数据库|03 核心素材/);
-    if (['2', '3'].includes(overlayVersion(normalizedJsonHtml))) {
+    if (['2', '3', '4'].includes(overlayVersion(normalizedJsonHtml))) {
         const embeds = /const EMBEDDED_(?:TEMPLATE|PRESET).*;/g;
         assert.equal(html.match(embeds)?.length, 4);
         assert.deepEqual(normalizedJsonHtml.match(embeds), html.match(embeds));

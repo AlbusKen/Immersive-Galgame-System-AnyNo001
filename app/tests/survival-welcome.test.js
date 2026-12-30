@@ -552,12 +552,12 @@ test('opening-regex.html: 统一使用单层宿主风格化加载条，无后台
     assert.equal(html.includes('id="bootLoadingOverlay"'), false, '不再在 #0 内重复渲染第二层加载遮罩');
     const overlayBody = source => source.match(/function ensureHostBootOverlay\(win\) \{[\s\S]*?return api;\s*\}/)?.[0];
     const shared = overlayBody(igsLoader);
-    assert.match(shared, /version: 4,/);
+    assert.match(shared, /version: 5,/);
     assert.doesNotMatch(shared, /01 运行环境|02 叙事数据库|03 核心素材/);
     for (const [name, src] of [['opening-regex.html', html], ['igs-survival-loader.js', igsLoader], ['shujuku-latest-loader.js', dbLoader]]) {
         assert.equal(overlayBody(src), shared, `${name} 应保持遮罩函数逐字一致`);
         assert.equal(src.includes('后台继续'), false, `${name} 不得显示「后台继续」按钮`);
-        assert.equal(src.includes('data-boot-dismiss'), false, `${name} 不得包含关闭/跳过加载条按钮`);
+        assert.match(src, /data-boot-close aria-label="退出遮罩，返回酒馆"/, name);
     }
     assert.ok(igsLoader.includes('enterFullscreenIgsDirect'), 'igs-survival-loader 应在进度条完成后直接进入网页全屏 IGS');
 
@@ -565,6 +565,7 @@ test('opening-regex.html: 统一使用单层宿主风格化加载条，无后台
         url: 'http://localhost/',
         runScripts: 'dangerously',
         beforeParse(win) {
+            win.HTMLCanvasElement.prototype.getContext = () => null;
             win.__ACU_BOUND_SHUJUKU_LOADER__ = {
                 loading: true,
                 progress: 64,
@@ -607,3 +608,120 @@ test('opening-regex.html: 统一使用单层宿主风格化加载条，无后台
     assert.equal(startBtn.disabled, false, '数据库就绪后必须自动解锁开始求生按钮');
     assert.equal(doc.getElementById('igs-survival-boot-overlay'), null, '数据库就绪后唯一加载遮罩应淡出并卸载');
 });
+
+for (const action of ['click', 'Escape']) {
+    test(`启动遮罩 v5：${action} 立即解锁 #0，清理键盘监听且多方通知不回弹`, async t => {
+        const keys = new Set();
+        const html = fs.readFileSync('E:/xiangmu/奶龙王一键制卡/output/末日求生卡/frontend/opening-regex.html', 'utf8');
+        const dom = new JSDOM(html, {
+            url: 'http://localhost/', runScripts: 'dangerously',
+            beforeParse(win) {
+                win.HTMLCanvasElement.prototype.getContext = () => null;
+                for (const [method, op] of [['addEventListener', 'add'], ['removeEventListener', 'delete']]) {
+                    const original = win[method];
+                    win[method] = function (name, fn, options) {
+                        if (name === 'keydown' && options === true) keys[op](fn);
+                        return original.call(this, name, fn, options);
+                    };
+                }
+            },
+        });
+        const win = dom.window;
+        t.after(() => win.close());
+        const doc = win.document;
+        const api = win.__IGS_SURVIVAL_BOOT_UI__;
+        const start = doc.querySelector('#startBtn');
+        const overlay = '#igs-survival-boot-overlay, #igs-survival-boot-overlay-style';
+        assert.ok(start.disabled);
+        assert.equal(keys.size, 1);
+        assert.equal(api.isDismissed(), false);
+        if (action === 'click') doc.querySelector('[data-boot-close]').click();
+        else doc.dispatchEvent(new win.KeyboardEvent('keydown', { key: action, bubbles: true }));
+        assert.equal(keys.size, 0);
+        assert.equal(start.disabled, false);
+        assert.equal(doc.querySelector(overlay), null);
+        assert.equal(api.isDismissed(), true);
+        api.acquire('db', 'db', 22);
+        api.update('igs', { progress: 85 });
+        api.fail('db', 'late');
+        api.finish('igs');
+        await new Promise(resolve => setTimeout(resolve, 320));
+        assert.equal(win.__IGS_SURVIVAL_BOOT_UI__, api);
+        assert.equal(doc.querySelector(overlay), null);
+        assert.equal(start.disabled, false);
+        assert.equal(keys.size, 0);
+        api.destroy();
+        assert.equal(win.__IGS_SURVIVAL_BOOT_UI__, undefined);
+    });
+}
+
+// 在脚本 iframe 中执行真实 loader，仅代替宿主的模块导入和 CSS 网络请求。
+async function runBootLoader(t, prepareBootReadiness) {
+    const dom = new JSDOM('<iframe></iframe>', { url: 'http://localhost/', runScripts: 'outside-only' });
+    const win = dom.window;
+    const doc = win.document;
+    t.after(() => win.close());
+    win.HTMLCanvasElement.prototype.getContext = () => null;
+    win.AutoCardUpdaterAPI = {};
+    const calls = [];
+    win.Function = () => async () => ({
+        bootstrapSurvivalIGS() {
+            win.IGS = {
+                prepareBootReadiness,
+                replayCampWithDrafts: async () => { calls.push('replay'); return { ok: true }; },
+                openWelcome() {
+                    calls.push('welcome');
+                    doc.body.insertAdjacentHTML('beforeend', '<div id="igs-survival-welcome" data-open="1"></div>');
+                },
+            };
+        },
+    });
+    const loader = fs.readFileSync(new URL('../../loader/igs-survival-loader.js', import.meta.url), 'utf8');
+    win.frames[0].eval(loader);
+    doc.querySelector('#igs-survival-loader-css').onload();
+    await flush();
+    return { win, doc, calls, state: win.__IGS_SURVIVAL_LOADER__ };
+}
+
+test('loader：在途取消只重试一次，退出后后台完成不强行进入全屏', async t => {
+    const ready = Promise.withResolvers();
+    let attempts = 0;
+    const { win, doc, calls, state } = await runBootLoader(t, ({ maxDurationMs }) => {
+        assert.equal(maxDurationMs, 15000);
+        return ++attempts === 1 ? { ok: false, cancelled: true } : ready.promise;
+    });
+    assert.equal(attempts, 2);
+    assert.equal(state.loading, true);
+    doc.querySelector('[data-boot-close]').click();
+    ready.resolve({ ok: true });
+    await flush();
+    assert.equal(state.loading, false);
+    assert.equal(state.error, undefined);
+    assert.deepEqual(calls, []);
+    assert.equal(doc.querySelector('#igs-survival-boot-overlay'), null);
+    assert.equal(win.__IGS_SURVIVAL_BOOT_UI__.isDismissed(), true);
+});
+
+test('loader：正常准备完成仍自动进全屏', async t => {
+    const { state, calls } = await runBootLoader(t, () => ({ ok: true }));
+    assert.deepEqual(calls, ['replay', 'welcome']);
+    assert.equal(state.loading, false);
+});
+
+for (const [result, pct, label] of [
+    [{ ok: false }, 73, '启动准备未完成，请刷新页面重试'],
+    [{ ok: false, message: '校验失败' }, 73, '校验失败'],
+    [{ ok: true, needsReload: true, message: '刷新生效' }, 100, '刷新生效'],
+]) {
+    test(`loader：${label} 显示 ${pct}% + 刷新`, async t => {
+        const { doc, state, calls } = await runBootLoader(t, ({ onProgress }) => {
+            onProgress({ pct: 40, stage: '准备中' });
+            return result;
+        });
+        assert.equal(state.progress, pct);
+        assert.equal(doc.querySelector('[data-boot-pct]').textContent, `${pct}%`);
+        assert.equal(doc.querySelector('[data-boot-stage]').textContent, label);
+        assert.ok(doc.querySelector('[data-boot-actions][data-show="1"] [data-boot-reload]'));
+        assert.deepEqual(calls, []);
+    });
+}

@@ -3,7 +3,7 @@
     'use strict';
 
     const RUNTIME_REPO = 'AlbusKen/igs-survival-runtime';
-    const RUNTIME_REF = '50389b7f802fcc39ff5babc6680048129f49daaa';
+    const RUNTIME_REF = 'a9361796c18229891d505640bf2be2c2d33b08cc';
     const JSD_MIRROR_HOSTS = [
         'cdn.jsdmirror.com',
         'jsd.onmicrosoft.cn',
@@ -60,7 +60,7 @@
                 }
             } catch { /* ignore */ }
         };
-        window.addEventListener('unload', cleanupOnLeave, { once: true });
+        if (document.featurePolicy?.allowsFeature('unload') !== false) window.addEventListener('unload', cleanupOnLeave, { once: true });
         window.addEventListener('pagehide', cleanupOnLeave, { once: true });
     }
     Promise.resolve(loadSurvivalRuntime()).catch((error) => {
@@ -86,7 +86,7 @@
     }
 
     function ensureHostBootOverlay(win) {
-        if (win[BOOT_UI_KEY] && win[BOOT_UI_KEY].version >= 4) {
+        if (win[BOOT_UI_KEY] && win[BOOT_UI_KEY].version >= 5) {
             return win[BOOT_UI_KEY];
         }
         if (win[BOOT_UI_KEY] && typeof win[BOOT_UI_KEY].destroy === 'function') {
@@ -94,6 +94,7 @@
         }
         const targetDoc = win.document || document;
         const owners = new Set();
+        let dismissed = false;
         let currentProgress = 0;
         let currentStage = '正在载入运行环境…';
         let failedMessage = '';
@@ -112,7 +113,7 @@
 
         const CSS_TEXT = `
 #${BOOT_OVERLAY_ID} {
-  position: fixed; inset: 0; z-index: 2147483647; overflow: auto;
+  position: fixed; inset: 0; z-index: 2147483647; overflow: auto; outline: 0;
   background: #090d12;
   color: #ece6da; font-family: 'PingFang SC', 'Microsoft YaHei UI', sans-serif;
   --mono: 'Cascadia Mono', Consolas, monospace; transition: opacity .36s ease;
@@ -144,7 +145,16 @@
 #${BOOT_OVERLAY_ID} .igs-boot-orbit { transform-origin: 0 0; animation: igs-boot-orbit 60s linear infinite; }
 @keyframes igs-boot-orbit { to { transform: rotate(360deg); } }
 #${BOOT_OVERLAY_ID} .igs-boot-sector {
-  position: absolute; right: 6.53vw; top: 8.15vh; color: #c8d5df99; font: 11px var(--mono); letter-spacing: .16em;
+  position: absolute; right: 6.53vw; top: max(64px,8.15vh); color: #c8d5df99; font: 11px var(--mono); letter-spacing: .16em;
+}
+#${BOOT_OVERLAY_ID} [data-boot-close] {
+  position: absolute; z-index: 1; right: 6.53vw; top: max(8px,8.15vh - 56px);
+  display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0; margin: 0;
+  appearance: none; border: none; outline: 0; box-shadow: none; background: transparent;
+  color: rgba(236,230,218,0.68); font: 13px/1.4 'PingFang SC','Microsoft YaHei UI',sans-serif; letter-spacing: .1em; cursor: pointer;
+}
+#${BOOT_OVERLAY_ID} [data-boot-close]:is(:hover,:focus-visible) {
+  color: #ece6da; filter: drop-shadow(0 0 5px rgba(236,230,218,.24));
 }
 #${BOOT_OVERLAY_ID} .igs-boot-panel {
   position: relative; display: flex; flex-direction: column; box-sizing: border-box; min-height: 100%;
@@ -174,9 +184,9 @@
 }
 @keyframes igs-boot-note { from { opacity: 0; } to { opacity: 1; } }
 #${BOOT_OVERLAY_ID} .igs-boot-note::before {
-  content: 'FIELD NOTE'; display: block; margin-bottom: 10px; color: #e09b4a;
+  content: 'FIELD NOTE'; display: block; margin-bottom: 10px; color: rgba(236,230,218,.68);
   font: 11px var(--mono); letter-spacing: .24em;
-  background: linear-gradient(90deg,#e09b4a80,transparent) 102px center / 92px 1px no-repeat;
+  background: linear-gradient(90deg,rgba(236,230,218,.38),transparent) 102px center / 92px 1px no-repeat;
 }
 @media (max-width: 660px) {
   #${BOOT_OVERLAY_ID} .igs-boot-dial { left: 62%; top: 46%; width: min(80vw,45vh); }
@@ -188,8 +198,8 @@
 }
 #${BOOT_OVERLAY_ID} .igs-boot-track { height: 1px; background: rgba(236,230,218,.13); }
 #${BOOT_OVERLAY_ID} .igs-boot-fill {
-  height: 100%; background: linear-gradient(90deg,#e09b4a,#ece6da);
-  box-shadow: 0 0 8px rgba(224,155,74,.65); transition: width .18s ease-out;
+  height: 100%; background: linear-gradient(90deg,rgba(236,230,218,.56),#ece6da);
+  box-shadow: 0 0 8px rgba(236,230,218,.38); transition: width .18s ease-out;
 }
 #${BOOT_OVERLAY_ID} .igs-boot-meta {
   display: flex; justify-content: space-between; align-items: baseline; gap: 16px; margin-top: 16px;
@@ -198,10 +208,10 @@
 #${BOOT_OVERLAY_ID} .igs-boot-pct { color: #ece6da; font: 14px var(--mono); letter-spacing: .12em; }
 #${BOOT_OVERLAY_ID} .igs-boot-actions:not([data-show="1"]) { display: none; }
 #${BOOT_OVERLAY_ID} .igs-boot-btn {
-  appearance: none; border: 0; padding: 6px 0; border-bottom: 1px solid #e09b4a;
-  background: transparent; color: #ece6da; font: 16px serif; letter-spacing: .14em; cursor: pointer;
+  appearance: none; border: none; padding: 6px 0; outline: none; box-shadow: none;
+  background: transparent; color: rgba(236,230,218,.8); font: 16px serif; letter-spacing: .14em; cursor: pointer;
 }
-#${BOOT_OVERLAY_ID} .igs-boot-btn:hover { color: #e09b4a; }
+#${BOOT_OVERLAY_ID} .igs-boot-btn:is(:hover,:focus-visible) { color: #ece6da; text-shadow: 0 0 6px rgba(236,230,218,.38); }
 `;
 
         function stopAtmosphere() {
@@ -262,6 +272,17 @@
             draw(0);
         }
 
+        function onKeydown(event) {
+            if (event.key !== 'Escape') return;
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            api.dismiss();
+        }
+
+        function reloadPage() {
+            try { win.location.reload(); } catch { /* ignore */ }
+        }
+
         function ensureMounted() {
             if (!targetDoc || (!targetDoc.body && !targetDoc.documentElement)) return null;
             if (fadeTimer !== null) {
@@ -278,6 +299,7 @@
             if (!el) {
                 el = targetDoc.createElement('div');
                 el.id = BOOT_OVERLAY_ID;
+                el.tabIndex = -1;
                 el.setAttribute('role', 'status');
                 el.setAttribute('aria-live', 'polite');
                 el.innerHTML = `
@@ -319,6 +341,10 @@
   <div class="igs-boot-sector">SECTOR 07 // 41.8°N · COLD NIGHT</div>
 </div>
 <div class="igs-boot-panel">
+  <button type="button" data-boot-close aria-label="退出遮罩，返回酒馆" title="退出遮罩，返回酒馆 (Esc)">
+    返回酒馆
+    <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 4L16 16M16 4L4 16"/></svg>
+  </button>
   <div class="igs-boot-head">
     <svg xmlns="http://www.w3.org/2000/svg" class="igs-boot-crest" width="52" height="52" viewBox="0 0 36 36" aria-hidden="true" focusable="false" fill="none">
   <defs><linearGradient id="igs-boot-ember" x1="0" y1="1" x2="0" y2="0">
@@ -347,10 +373,12 @@
     <button type="button" class="igs-boot-btn" data-boot-reload>刷新页面</button>
   </div>
 </div>`;
-                el.querySelector('[data-boot-reload]')?.addEventListener('click', () => {
-                    try { win.location.reload(); } catch { /* ignore */ }
-                });
+                const close = el.querySelector('[data-boot-close]');
+                close.addEventListener('click', api.dismiss);
+                el.querySelector('[data-boot-reload]').addEventListener('click', reloadPage);
+                win.addEventListener('keydown', onKeydown, true);
                 (targetDoc.body || targetDoc.documentElement).appendChild(el);
+                el.focus({ preventScroll: true });
                 startAtmosphere(el);
             }
             delete el.dataset.closing;
@@ -377,12 +405,34 @@
             }
         }
 
+        function unmount() {
+            owners.clear();
+            stopAtmosphere();
+            if (fadeTimer !== null) { win.clearTimeout(fadeTimer); fadeTimer = null; }
+            win.removeEventListener('keydown', onKeydown, true);
+            if (win[BOOT_UI_KEY] !== api) return;
+            const el = targetDoc.getElementById(BOOT_OVERLAY_ID);
+            el?.querySelector('[data-boot-close]')?.removeEventListener('click', api.dismiss);
+            el?.querySelector('[data-boot-reload]')?.removeEventListener('click', reloadPage);
+            el?.remove();
+            targetDoc.getElementById(BOOT_STYLE_ID)?.remove();
+        }
+
         const api = {
-            version: 4,
+            version: 5,
+            isDismissed: () => dismissed,
+            dismiss() {
+                if (dismissed) return;
+                dismissed = true;
+                unmount();
+                win.dispatchEvent(new win.Event('igs-survival-boot-dismiss'));
+            },
             acquire(owner, stage, progress) {
+                if (dismissed) return;
                 api.update(owner, { progress, stage });
             },
             update(owner, { progress, stage, needsReload } = {}) {
+                if (dismissed) return;
                 if (owner) owners.add(owner);
                 // IGS 在场独占进度与刷新指引，数据库和 #0 只持有各自的挂载权。
                 if (failedMessage || (owners.has('igs') && owner !== 'igs')) return;
@@ -392,11 +442,13 @@
                 render();
             },
             fail(owner, message) {
+                if (dismissed) return;
                 if (owner) owners.delete(owner);
                 failedMessage = message || '加载失败，请刷新重试';
                 render();
             },
             finish(owner) {
+                if (dismissed) return;
                 if (owner) owners.delete(owner);
                 if (owners.size > 0 || failedMessage || promptReload) return;
                 currentProgress = 100;
@@ -412,11 +464,8 @@
                 }, 180);
             },
             destroy() {
-                owners.clear();
-                stopAtmosphere();
-                if (fadeTimer !== null) { win.clearTimeout(fadeTimer); fadeTimer = null; }
-                try { targetDoc.getElementById(BOOT_OVERLAY_ID)?.remove(); } catch { /* ignore */ }
-                try { targetDoc.getElementById(BOOT_STYLE_ID)?.remove(); } catch { /* ignore */ }
+                dismissed = true;
+                unmount();
                 if (win[BOOT_UI_KEY] === api) {
                     try { delete win[BOOT_UI_KEY]; } catch { win[BOOT_UI_KEY] = null; }
                 }
@@ -429,7 +478,9 @@
     function setIgsLoaderProgress(progress, stage, needsReload) {
         if (leftPage) return;
         if (root[INSTANCE_KEY]) {
-            root[INSTANCE_KEY].progress = Math.max(root[INSTANCE_KEY].progress || 0, Math.min(100, Math.round(progress)));
+            if (Number.isFinite(progress)) {
+                root[INSTANCE_KEY].progress = Math.max(root[INSTANCE_KEY].progress || 0, Math.min(100, Math.round(progress)));
+            }
             if (stage) root[INSTANCE_KEY].stage = stage;
         }
         bootUi.update('igs', { progress, stage, ...(typeof needsReload === 'boolean' ? { needsReload } : {}) });
@@ -659,17 +710,17 @@
         if (isFullscreenIgsVisible()) return true;
         const igs = root.IGS;
         const view = await igs.replayCampWithDrafts?.().catch(() => null);
-        if (leftPage) return false;
+        if (leftPage || bootUi.isDismissed?.()) return false;
         const started = view?.ok && (view.preview?.started || view.preview?.protagonist || view.campUnlocked);
         if (!started && igs.openWelcome) {
             await igs.openWelcome();
         } else {
             await igs.openLatestAvailable(view?.campUnlocked ? 'embedded' : 'web', { skipTitle: true });
-            if (!leftPage && view?.campUnlocked) await igs.openCampMain();
+            if (!leftPage && !bootUi.isDismissed?.() && view?.campUnlocked) await igs.openCampMain();
         }
 
         const paintDeadline = Date.now() + 1800;
-        while (!leftPage && Date.now() < paintDeadline) {
+        while (!leftPage && !bootUi.isDismissed?.() && Date.now() < paintDeadline) {
             if (isFullscreenIgsVisible()) return true;
             await new Promise((r) => setTimeout(r, 100));
         }
@@ -706,20 +757,39 @@
         setIgsLoaderProgress(42, '正在等待零层数据库就绪…');
         if (!await waitForDatabaseBeforeBootstrap() || leftPage) return;
         setIgsLoaderProgress(58, '正在校验数据库组件版本', false);
-        if (!root.IGS) mod.bootstrapSurvivalIGS({ global: root });
-        const res = await root.IGS.prepareBootReadiness({
+        if (!root.IGS) mod.bootstrapSurvivalIGS({
+            global: root,
+            // 切聊后的延迟快照也不能在玩家退出遮罩后自动打开读档界面。
+            get autoEnterSurvivalUi() { return !root[BOOT_UI_KEY]?.isDismissed?.(); },
+        });
+        const prepare = () => root.IGS.prepareBootReadiness({
             maxDurationMs: 15000,
             onProgress: ({ pct, stage }) => setIgsLoaderProgress(58 + pct * 0.37, stage),
         });
+        let res = await prepare();
+        if (res?.cancelled && !leftPage && root.IGS && !root.IGS.getState?.()?.destroyed) {
+            res = await prepare();
+        }
         if (leftPage) return;
-        if (res.needsReload || !res.ok) {
-            setIgsLoaderProgress(100, res.message || '数据库未就绪，请刷新页面重试', true);
+        if (res?.cancelled) {
+            bootUi.dismiss();
+            root[INSTANCE_KEY].loading = false;
             return res;
         }
-        setIgsLoaderProgress(95, '正在进入灰烬纪元…');
-        const visible = await enterFullscreenIgsDirect();
-        if (leftPage) return;
-        if (!visible) throw new Error('未能打开求生舞台');
+        if (res?.needsReload) {
+            setIgsLoaderProgress(100, res.message, true);
+            return res;
+        }
+        if (!res?.ok) {
+            setIgsLoaderProgress(undefined, res?.message || '启动准备未完成，请刷新页面重试', true);
+            return res;
+        }
+        if (!bootUi.isDismissed?.()) {
+            setIgsLoaderProgress(95, '正在进入灰烬纪元…');
+            const visible = await enterFullscreenIgsDirect();
+            if (leftPage) return;
+            if (!visible && !bootUi.isDismissed?.()) throw new Error('未能打开求生舞台');
+        }
         Object.assign(root[INSTANCE_KEY], {
             loading: false, progress: 100, stage: '就绪',
             base: candidate.base, host: candidate.host, mode: candidate.mode, attemptIndex, loadedAt: Date.now(),
