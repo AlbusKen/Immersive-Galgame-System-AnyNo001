@@ -32,6 +32,8 @@ import {
     canCraftRecipe,
     canForgeArmoryGear,
     canRepairArmoryGear,
+    listCampRepairBays,
+    getActiveGearRepairJob,
     computeArmorySalvage,
     computeForgeQualityOdds,
     FORGED_GEAR_QUALITIES,
@@ -3253,7 +3255,10 @@ export function createCampPanel({
             return;
         }
 
-        if (target.getAttribute('data-camp-action') !== 'toggle-t2-resources') t2ResourcesExpanded = false;
+        const action = target.getAttribute('data-camp-action');
+        if (!['toggle-t2-resources', 'open-depot-gear', 'armory-repair', 'armory-dismantle'].includes(action)) {
+            t2ResourcesExpanded = false;
+        }
         const tools = root?.querySelector?.('.igs-camp-tools[open]');
         if (tools && target.getAttribute('data-camp-action') !== 'clock-speed') tools.open = false;
         const selectLot = target.getAttribute('data-camp-select-lot');
@@ -3319,7 +3324,6 @@ export function createCampPanel({
             }
         }
 
-        const action = target.getAttribute('data-camp-action');
         if (!action) return;
 
         if (action === 'switch-heatmap') {
@@ -3328,8 +3332,9 @@ export function createCampPanel({
             renderCurrentView();
             return;
         }
-        if (action === 'toggle-t2-resources') {
-            t2ResourcesExpanded = !t2ResourcesExpanded;
+        if (action === 'toggle-t2-resources' || action === 'open-depot-gear') {
+            t2ResourcesExpanded = action === 'open-depot-gear' || !t2ResourcesExpanded;
+            if (t2ResourcesExpanded) activeDrawer = null;
             renderCurrentView();
             return;
         }
@@ -3712,7 +3717,7 @@ export function createCampPanel({
         if (action === 'armory-repair' || action === 'armory-dismantle') {
             const instanceId = target.getAttribute('data-instance-id');
             if (!instanceId || target.disabled) return;
-            await enqueueCampOp({ v: 1, op: action, instanceId }, action === 'armory-repair' ? '已维修' : '已拆解');
+            await enqueueCampOp({ v: 1, op: action, instanceId }, action === 'armory-repair' ? '' : '已拆解');
             return;
         }
 
@@ -3827,7 +3832,7 @@ export function createCampPanel({
             activeTab = 'build';
             const metric = target.getAttribute('data-camp-metric') || '';
             if ((metric === 'power-grid' || metric === 'thermal') && target.getAttribute('data-zero-grid') === '1') {
-                showToast('尚未建成发电/供热设施（升级火塘 Lv.2 或建废土工坊解锁）', 'info');
+                showToast('电网未接入', 'info');
             }
             const nextTab = normalizeDrawerTab(target.getAttribute('data-drawer')) || 'lot';
             activeDrawer = activeDrawer === nextTab ? null : nextTab;
@@ -6923,6 +6928,62 @@ export function createCampPanel({
     }
 
     // 据点制作：消耗品、装备及作战加成
+    const ARMORY_STAT_LABELS = {
+        atk: '攻击',
+        attack: '攻击',
+        def: '防御',
+        defense: '防御',
+        shield: '护盾',
+        maxHp: '生命',
+        hp: '生命',
+        crit: '暴击',
+    };
+
+    function renderDepotGearHtml(camp, config) {
+        const items = listForgedGear(camp);
+        const { totalBays, busyBays } = listCampRepairBays(camp, config);
+        const resDefs = getResourceDefsMap(config);
+        const materials = cost => Object.entries(cost).map(([id, n]) => {
+            const label = { wood: '木', scrap: '铁' }[id] || resolveCampResourceLabel(id, resDefs);
+            return `${label}${n}`;
+        }).join(' ');
+        const repairLabels = {
+            'armory-gear-repairing': '维修中', 'armory-gear-full': '完好', 'armory-gear-fatigued': '疲劳',
+            'armory-no-repair-facility': '无维修点', 'armory-repair-bays-full': '维修点满', 'insufficient-resources': '缺料',
+        };
+        const rows = items.map(gear => {
+            const { instanceId, durability, maxDurability, baseMaxDurability, broken } = gear;
+            const { job, ok, reason, cost, loss } = canRepairArmoryGear(camp, config, gear);
+            const refund = computeArmorySalvage(getArmoryForgeRecipe(gear.gearId));
+            const status = job ? `维修中 · ${job.buildingName} · 剩${Math.ceil(job.durationSlots - job.progressSlots)}段`
+                : reason === 'armory-gear-fatigued' ? '疲劳' : broken ? '损毁' : '';
+            const stats = Object.entries(gear.statBonus).map(([k, v]) => `${ARMORY_STAT_LABELS[k] || k}+${v}`).join(' · ');
+            const attrs = `type="button" data-instance-id="${escapeHtml(instanceId)}"`;
+            return `
+              <div class="igs-depot-gear" style="--gear:${gear.qualityColor}" data-forged-instance="${escapeHtml(instanceId)}">
+                <div class="igs-gear-summary">
+                  <b>${gear.qualityLabel}</b><strong>${escapeHtml(gear.name)}</strong>
+                  ${status ? `<span data-repair-state="${job ? 'running' : 'bad'}">${escapeHtml(status)}</span>` : ''}
+                  <small>${escapeHtml(stats || gear.card?.name || '')}</small>
+                </div>
+                <div class="igs-armory-condition">
+                  <span>耐久 ${durability}/${maxDurability} · 原${baseMaxDurability}</span>
+                  <div class="igs-armory-track" aria-hidden="true"><i style="width:${100 * maxDurability / baseMaxDurability}%"><i style="width:${100 * durability / (maxDurability || 1)}%"></i></i></div>
+                </div>
+                <div class="igs-gear-actions">
+                  ${cost ? `<small>${escapeHtml(materials(cost))} · 上限-${loss}</small>` : ''}
+                  <button ${attrs} data-camp-action="armory-repair" ${ok ? '' : 'disabled'}>${repairLabels[reason] || '维修'}</button>
+                  <button ${attrs} data-camp-action="armory-dismantle" title="${refund ? `回收 ${escapeHtml(materials(refund))}` : ''}" ${refund && !job ? '' : 'disabled'}>拆解</button>
+                </div>
+              </div>`;
+        }).join('');
+        return `<section class="igs-depot-equipment">
+          <div class="igs-depot-head"><strong>装备仓库</strong><span>${items.length} 件</span>
+            <span>${totalBays ? `维修点 ${busyBays}/${totalBays}` : '无维修点'}</span>
+          </div>${rows}
+        </section>`;
+    }
+
     function renderCampArsenalHtml(view) {
         const { config, preview } = view;
         const camp = preview?.camp;
@@ -6972,16 +7033,6 @@ export function createCampPanel({
             optic: '瞄具',
             support: '支援',
         };
-        const ARMORY_STAT_LABELS = {
-            atk: '攻击',
-            attack: '攻击',
-            def: '防御',
-            defense: '防御',
-            shield: '护盾',
-            maxHp: '生命',
-            hp: '生命',
-            crit: '暴击',
-        };
         const forgedGear = listForgedGear(camp);
         const forgedIds = new Set(forgedGear.map(g => g.gearId));
         const { odds, factors } = computeForgeQualityOdds(preview);
@@ -6991,39 +7042,10 @@ export function createCampPanel({
         }).join('');
         const factorHtml = factors.map(({ label, delta }) =>
             `<span class="igs-camp-tag">${escapeHtml(label)}${delta > 0 ? '+' : ''}${delta}</span>`).join('');
-        const materials = cost => Object.entries(cost).map(([k, v]) => `${resolveCampResourceLabel(k, resDefs)}×${v}`).join(' ');
-        const gearRows = forgedGear.map(gear => {
-            const { instanceId, qualityColor, durability, maxDurability, baseMaxDurability, broken } = gear;
-            const plan = canRepairArmoryGear(camp, config, gear);
-            const refund = computeArmorySalvage(getArmoryForgeRecipe(gear.gearId));
-            const repair = plan.cost ? `${materials(plan.cost)} · 上限 -${plan.loss}` : '';
-            const fatigued = plan.reason === 'armory-gear-fatigued';
-            const worn = durability <= maxDurability / 4;
-            const stats = Object.entries(gear.statBonus).map(([k, v]) => `${ARMORY_STAT_LABELS[k] || k}+${v}`).join(' · ');
-            const actionAttrs = `type="button" class="igs-camp-btn" data-size="sm" data-instance-id="${escapeHtml(instanceId)}"`;
-            return `
-              <div class="igs-armory-item" style="--gear:${qualityColor}" data-forged-instance="${escapeHtml(instanceId)}">
-                <div class="igs-camp-kv-row">
-                  <b>${gear.qualityLabel}</b><strong>${escapeHtml(gear.name)}</strong>
-                  ${worn ? `<span class="igs-camp-tag" data-tone="bad">${broken ? '已损毁 · 失效' : '磨损'}</span>` : ''}
-                  ${fatigued ? '<span class="igs-camp-tag">金属疲劳</span>' : ''}
-                </div>
-                ${broken ? '' : `<div class="igs-camp-craft-tag">${escapeHtml([stats, gear.card?.description].filter(Boolean).join(' · '))}</div>`}
-                <div class="igs-armory-condition">
-                  <span>耐久 ${durability}/${maxDurability}${maxDurability < baseMaxDurability ? `（原 ${baseMaxDurability}）` : ''}</span>
-                  <div class="igs-armory-track" aria-hidden="true"><i style="width:${100 * maxDurability / baseMaxDurability}%"><i style="width:${100 * durability / (maxDurability || 1)}%"></i></i></div>
-                </div>
-                <div class="igs-camp-kv-row">
-                  <button ${actionAttrs} data-camp-action="armory-repair" title="${escapeHtml(repair)}" ${plan.ok ? '' : 'disabled'}>维修</button>
-                  <button ${actionAttrs} data-camp-action="armory-dismantle" title="${refund ? `回收 ${escapeHtml(materials(refund))}` : ''}" ${refund ? '' : 'disabled'}>拆解</button>
-                  ${repair ? `<small>${escapeHtml(repair)}</small>` : ''}
-                </div>
-              </div>`;
-        }).join('');
         const armoryRecipes = listUnlockedArmoryRecipes(preview);
         const armoryRows = armoryRecipes.map((recipe) => {
             const forged = forgedIds.has(recipe.id);
-            const equipped = forgedGear.some(g => g.gearId === recipe.id && !g.broken);
+            const equipped = forgedGear.some(g => g.gearId === recipe.id && !g.broken && !getActiveGearRepairJob(camp, g.instanceId));
             const check = canForgeArmoryGear(camp, config, recipe.id, { state: preview, allowDuplicate: true });
             const cost = resolveRecipeCost(recipe, camp, config);
             const missingLabel = !check.ok ? formatMissingCraftMaterials(cost, camp.resources, resDefs) : '';
@@ -7090,13 +7112,13 @@ export function createCampPanel({
               <div class="igs-camp-section-title">
                 ${uiArtImg('shield', 18, 'igs-camp-head-art')}
                 <span id="igs-armory-title">装备</span>
+                <span class="igs-camp-tag">${armoryRecipes.filter(r => forgedIds.has(r.id)).length}/${armoryRecipes.length}</span>
               </div>
-              <span class="igs-camp-tag" data-tone="${forgedGear.length > 0 ? 'good' : 'accent'}">${armoryRecipes.filter((r) => forgedIds.has(r.id)).length}/${armoryRecipes.length}</span>
+              <button type="button" class="igs-depot-link" data-camp-action="open-depot-gear">仓库装备 ${forgedGear.length}</button>
             </div>
             <div class="igs-armory-odds" aria-label="品质概率">${oddsHtml}</div>
             ${factorHtml ? `<div class="igs-camp-kv-row">${factorHtml}</div>` : ''}
             <div class="igs-camp-craft-list">${armoryRows}</div>
-            ${gearRows ? `<div class="igs-armory-items">${gearRows}</div>` : ''}
           </div>
           ${bonusTags.length || bonusCards ? `<div class="igs-camp-section" data-camp-combat-bridge="1">
             <div class="igs-camp-section-head">
@@ -8364,11 +8386,15 @@ export function createCampPanel({
         if (cdEl && thHud) {
             cdEl.textContent = thHud.arrived ? '已抵近防线' : `${thHud.timing.gameText} · ${thHud.timing.realRemainText || `现实剩余 ${thHud.timing.realText}`}`;
         }
-        for (const t of adv.tasks || []) {
-            const bar = root?.querySelector(`[data-live-job-bar="${t.id}"]`);
-            const txt = root?.querySelector(`[data-live-job-rem="${t.id}"]`);
-            if (bar) bar.style.width = `${t.liveProgressPct}%`;
-            if (txt) txt.textContent = `${t.liveProgressPct}% · 现实剩余 ${t.liveRemainingText}`;
+        if (!adv.tasks?.length) return;
+        const tasks = new Map(adv.tasks.map(t => [t.id, t]));
+        for (const bar of root.querySelectorAll('[data-live-job-bar]')) {
+            const task = tasks.get(bar.dataset.liveJobBar);
+            if (task) bar.style.width = `${task.liveProgressPct}%`;
+        }
+        for (const txt of root.querySelectorAll('[data-live-job-rem]')) {
+            const task = tasks.get(txt.dataset.liveJobRem);
+            if (task) txt.textContent = `${task.liveProgressPct}% · 现实剩余 ${task.liveRemainingText}`;
         }
     }
 
@@ -9113,7 +9139,6 @@ export function createCampPanel({
         const readiness = activeThreat ? evaluateThreatReadiness(activeThreat, camp) : null;
         const deployed = new Set(camp.deployedPreps || []);
         const runningJobs = (camp.workQueue || []).filter((j) => j && j.status === 'running');
-        const liveTaskMap = new Map((latestRtAdvance?.tasks || []).map((t) => [t.id, t]));
         const reconRunning = runningJobs.some((j) => j.kind === 'recon');
 
         const damagedLots = Object.values(camp.lots || {})
@@ -9219,20 +9244,7 @@ export function createCampPanel({
             ${runningJobs.length ? `
               <div style="display:flex;flex-direction:column;gap:6px;">
                 <div style="font-size:11.5px;font-weight:700;color:#a8cef2;">施工队列</div>
-                ${runningJobs.map((job) => {
-                    const live = liveTaskMap.get(job.id);
-                    const pct = live ? live.liveProgressPct : Math.round(((job.progressSlots || 0) / Math.max(0.05, job.durationSlots || 0.3)) * 100);
-                    const remTxt = live ? live.liveRemainingText : formatDurationMmSs(((job.durationSlots || 0.3) - (job.progressSlots || 0)) * (dayMs / 4));
-                    return `
-                      <div class="igs-work-row">
-                        <div style="display:flex;justify-content:space-between;font-size:11.5px;color:#e8edf5;">
-                          <span>${escapeHtml(job.label)}</span>
-                          <span data-live-job-rem="${escapeHtml(job.id)}">${pct}% · 现实剩余 ${escapeHtml(remTxt)}</span>
-                        </div>
-                        <div class="igs-work-bar-track"><div class="igs-work-bar-fill" data-live-job-bar="${escapeHtml(job.id)}" style="width:${pct}%"></div></div>
-                      </div>
-                    `;
-                }).join('')}
+                ${renderWorkRows(runningJobs)}
               </div>
             ` : ''}
 
@@ -9740,6 +9752,26 @@ export function createCampPanel({
         const bills = preview?.camp?.productionBills;
         return (Array.isArray(bills) ? bills : []).filter((bill) =>
             canUseProductionRecipe(getProductionRecipe(bill?.recipeId, preview.customRegistry), preview));
+    }
+
+    function renderWorkRows(jobs) {
+        if (!jobs.length) return '';
+        const dayMs = clockSync.getDayMs();
+        const liveTaskMap = new Map((latestRtAdvance?.tasks || []).map((t) => [t.id, t]));
+        return jobs.map((job) => {
+            const live = liveTaskMap.get(job.id);
+            const pct = live ? live.liveProgressPct : Math.round(((job.progressSlots || 0) / Math.max(0.05, job.durationSlots || 0.3)) * 100);
+            const remTxt = live ? live.liveRemainingText : formatDurationMmSs(((job.durationSlots || 0.3) - (job.progressSlots || 0)) * (dayMs / 4));
+            return `
+              <div class="igs-work-row">
+                <div style="display:flex;justify-content:space-between;font-size:11.5px;color:#e8edf5;">
+                  <span>${escapeHtml(job.label)}</span>
+                  <span data-live-job-rem="${escapeHtml(job.id)}">${pct}% · 现实剩余 ${escapeHtml(remTxt)}</span>
+                </div>
+                <div class="igs-work-bar-track"><div class="igs-work-bar-fill" data-live-job-bar="${escapeHtml(job.id)}" style="width:${pct}%"></div></div>
+              </div>
+            `;
+        }).join('');
     }
 
     function renderIndustryDrawerHtml(view) {
@@ -10626,7 +10658,8 @@ export function createCampPanel({
         });
         const noiseReport = evaluateCampNoise(camp, config, customRegistry);
         const registeredBpCount = visibleCustomBlueprints(preview).length;
-        const billsCount = visibleProductionBills(preview).length;
+        const gearJobs = (camp.workQueue || []).filter(job => job.kind === 'gear-repair' && job.status === 'running');
+        const billsCount = visibleProductionBills(preview).length + gearJobs.length;
         const eraReport = evaluateEraProgression(preview, {
             day: curDayForV2,
             gridReport: powerGridReport,
@@ -10899,6 +10932,7 @@ export function createCampPanel({
                       </div>
                       <div class="igs-camp-detail-scroll">
                         <div class="igs-camp-drawer-pane" data-drawer-pane="lot" data-active="${drawerTab === 'lot' ? '1' : '0'}">
+                      ${renderWorkRows(gearJobs.filter(job => job.lotId === selectedLot?.id))}
                       ${mapViewMode === 'oil' && selectedLot?.building ? `
                         <details class="igs-facility-management"><summary>派工 · 升级与管理</summary>${renderLotDetailHtml(lastView)}</details>
                         ${renderOilBuildingUseHtml(lastView)}` : renderLotDetailHtml(lastView)}
@@ -10919,6 +10953,7 @@ export function createCampPanel({
                           ${renderOrdersAndCornerstonesHtml(lastView)}
                         </div>
                         <div class="igs-camp-drawer-pane" data-drawer-pane="industry" data-active="${drawerTab === 'industry' ? '1' : '0'}">
+                          ${renderWorkRows(gearJobs)}
                           ${renderIndustryDrawerHtml(lastView)}
                         </div>
                         <div class="igs-camp-drawer-pane" data-drawer-pane="blueprints" data-active="${drawerTab === 'blueprints' ? '1' : '0'}">
@@ -11206,16 +11241,17 @@ export function createCampPanel({
             </div>
           </header>
           <aside class="igs-depot" ${t2ResourcesExpanded ? '' : 'hidden'}>
-            ${depotChips}
-                  <div class="igs-camp-chip" data-camp-metric="lead-vitals" data-tone="${leadVitalTier.tone}" title="营长体力 ${Math.round(leadVitals.stamina)} / 精力 ${Math.round(leadVitals.energy)}（${escapeHtml(leadVitalTier.label)}）；疲惫或透支时需烤火、喝热汤或安排休整">
+            ${depotChips ? `<div class="igs-depot-stock">${depotChips}</div>` : ''}
+            <div class="igs-depot-metrics">
+                  <div class="igs-camp-chip" data-camp-metric="lead-vitals" data-tone="${leadVitalTier.tone}" title="营长体力 ${Math.round(leadVitals.stamina)} / 精力 ${Math.round(leadVitals.energy)}（${escapeHtml(leadVitalTier.label)}）">
                     <span class="igs-chip-label">体/精</span>
                     <span class="igs-chip-val">${Math.round(leadVitals.stamina)}/${Math.round(leadVitals.energy)}</span>
                   </div>
-                  <button type="button" class="igs-camp-chip igs-camp-metric-btn" data-camp-metric="power-grid" data-zero-grid="${isZeroPowerGrid ? '1' : '0'}" data-tone="${powerGridReport.overloaded ? 'bad' : 'good'}" data-camp-action="toggle-drawer" data-drawer="industry" title="${isZeroPowerGrid ? '尚未建成发电/供热设施（升级火塘 Lv.2 或建废土工坊解锁）' : `营地电网：发电 ${formatNumber(powerGridReport.capacityKw)}kW / 负载 ${formatNumber(powerGridReport.loadKw)}kW${powerGridReport.overloaded ? '（过载）' : ''}`}">
+                  <button type="button" class="igs-camp-chip igs-camp-metric-btn" data-camp-metric="power-grid" data-zero-grid="${isZeroPowerGrid ? '1' : '0'}" data-tone="${powerGridReport.overloaded ? 'bad' : 'good'}" data-camp-action="toggle-drawer" data-drawer="industry" title="${isZeroPowerGrid ? '电网未接入' : `营地电网：发电 ${formatNumber(powerGridReport.capacityKw)}kW / 负载 ${formatNumber(powerGridReport.loadKw)}kW${powerGridReport.overloaded ? '（过载）' : ''}`}">
                     <span class="igs-chip-label">电网</span>
                     <span class="igs-chip-val">${formatStockInteger(powerGridReport.capacityKw)}/${formatStockInteger(powerGridReport.loadKw)}kW</span>
                   </button>
-                  <button type="button" class="igs-camp-chip igs-camp-metric-btn" data-camp-metric="thermal" data-zero-grid="${isZeroPowerGrid ? '1' : '0'}" data-tone="${thermalReport.frostbiteRisk >= 0.35 ? 'bad' : 'accent'}" data-camp-action="toggle-drawer" data-drawer="industry" title="${escapeHtml(`${curWeather.name} ${Math.round(curWeather.ambientTemp)}°C · 供暖覆盖 ${thermalCovPct}%${isZeroPowerGrid ? ' · 尚未建成发电/供热设施（升级火塘 Lv.2 或建废土工坊解锁）' : ''}`)}">
+                  <button type="button" class="igs-camp-chip igs-camp-metric-btn" data-camp-metric="thermal" data-zero-grid="${isZeroPowerGrid ? '1' : '0'}" data-tone="${thermalReport.frostbiteRisk >= 0.35 ? 'bad' : 'accent'}" data-camp-action="toggle-drawer" data-drawer="industry" title="${escapeHtml(`${curWeather.name} ${Math.round(curWeather.ambientTemp)}°C · 供暖覆盖 ${thermalCovPct}%${isZeroPowerGrid ? ' · 电网未接入' : ''}`)}">
                     <span class="igs-chip-label">${escapeHtml(curWeather.name)}</span>
                     <span class="igs-chip-val">${thermalCovPct}%</span>
                   </button>
@@ -11223,6 +11259,8 @@ export function createCampPanel({
                     <span class="igs-chip-label">噪音</span>
                     <span class="igs-chip-val">${noiseReport.noiseLevel}</span>
                   </button>
+            </div>
+            ${t2ResourcesExpanded ? renderDepotGearHtml(camp, lastView.config) : ''}
           </aside>
           <div class="igs-camp-header-actions igs-command-desk">
               <div class="igs-command-time" data-live-clock-chronometer="1" data-running="${realtimeInfo.active ? '1' : '0'}" data-phase="${escapeHtml(clock24.phaseKey)}" title="${realtimeInfo.active ? '存在进行中的工程/作业：现实时间正在同步推动游戏时钟与每日补给消耗，全部完工后自动停表' : '当前无进行中作业，时钟暂停；开启施工、侦查或建筑作业时，现实时间将同步推进游戏时钟'}">
@@ -11243,6 +11281,7 @@ export function createCampPanel({
             <button type="button" data-camp-action="toggle-drawer" data-drawer="tech" data-active="${activeDrawer === 'tech' ? '1' : '0'}">发展</button>
             <button type="button" class="igs-camp-tab" data-camp-action="switch-tab" data-tab="survivors" data-active="0">关系</button>
           </nav>`;
+        const depotScroll = t2ResourcesExpanded && el.querySelector('.igs-depot')?.scrollTop;
         el.innerHTML = `
           <div class="igs-camp-shell" data-camp-day="${clock.day}" data-camp-slot="${slotIdx}" data-view-mode="${activeTab === 'build' ? mapViewMode : 'oil'}" data-page="${escapeHtml(activeTab)}">
             ${activeTab === 'build' ? campHud : ''}
@@ -11266,6 +11305,7 @@ export function createCampPanel({
           </div>
         `;
 
+        if (depotScroll && activeTab === 'build') el.querySelector('.igs-depot').scrollTop = depotScroll;
         if (survivalBgCache) {
             survivalBgCache.hydrateContainer(el);
         }

@@ -1048,7 +1048,14 @@ const gearInstanceSpec = {
 };
 const OP_SPECS = Object.freeze({
     ...BASE_OP_SPECS,
-    'armory-repair': gearInstanceSpec,
+    'armory-repair': {
+        allowed: [...gearInstanceSpec.allowed, 'lotId', 'jobId'],
+        validate(raw) {
+            if (raw.lotId !== undefined && !isNonEmptyString(raw.lotId, 64)) return 'lotId';
+            if (raw.jobId !== undefined && !isNonEmptyString(raw.jobId, 80)) return 'jobId';
+            return gearInstanceSpec.validate(raw);
+        },
+    },
     'armory-dismantle': gearInstanceSpec,
 });
 export const ALL_SUPPORTED_OPS = Object.freeze(Object.keys(OP_SPECS));

@@ -57,6 +57,7 @@ import {
 import {
     applyArmoryForgeOp,
     applyArmoryRepairOp,
+    finalizeArmoryRepairJob,
     applyArmoryDismantleOp,
     applyArmoryWear,
     applyCampCraft,
@@ -1481,6 +1482,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
         }
         if (op.op === 'camp-work-complete') {
             const res = applyCampWorkCompleteOp(state, op, {
+                onGearRepairComplete: (st, job) => finalizeArmoryRepairJob(st.camp, job.targetId),
                 onBuildingUseComplete: (st, job) => completeTimedBuildingUseJob(st, config, job, { getAbilityScore, sessionId }),
             });
             if (res.ok) {
@@ -1588,6 +1590,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             ensureLotsDurability(state.camp);
             // 同步推进实时作业队列、末世农牧生长与左上角未知威胁倒计时（与现实时间流逝完全等价！）
             advanceWorkQueueBySlots(state, step.advanced, {
+                onGearRepairComplete: (st, job) => finalizeArmoryRepairJob(st.camp, job.targetId),
                 onBuildingUseComplete: (st, job) => completeTimedBuildingUseJob(st, config, job, { getAbilityScore, sessionId }),
             });
             advanceHomesteadBySlots(state, step.advanced);
@@ -2148,6 +2151,7 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                 if (timeOutcome.advanced > 0) {
                     ensureLotsDurability(state.camp);
                     advanceWorkQueueBySlots(state, timeOutcome.advanced, {
+                        onGearRepairComplete: (st, job) => finalizeArmoryRepairJob(st.camp, job.targetId),
                         onBuildingUseComplete: (st, job) => completeTimedBuildingUseJob(st, config, job, { getAbilityScore, sessionId }),
                     });
                     advanceHomesteadBySlots(state, timeOutcome.advanced);

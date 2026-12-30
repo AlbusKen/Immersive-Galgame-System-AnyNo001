@@ -87852,7 +87852,14 @@ const gearInstanceSpec = {
 };
 const OP_SPECS = Object.freeze({
     ...BASE_OP_SPECS,
-    'armory-repair': gearInstanceSpec,
+    'armory-repair': {
+        allowed: [...gearInstanceSpec.allowed, 'lotId', 'jobId'],
+        validate(raw) {
+            if (raw.lotId !== undefined && !isNonEmptyString(raw.lotId, 64)) return 'lotId';
+            if (raw.jobId !== undefined && !isNonEmptyString(raw.jobId, 80)) return 'jobId';
+            return gearInstanceSpec.validate(raw);
+        },
+    },
     'armory-dismantle': gearInstanceSpec,
 });
 const ALL_SUPPORTED_OPS = Object.freeze(Object.keys(OP_SPECS));
@@ -97406,6 +97413,7 @@ __igsRegister("src/survival/camp-arsenal.js", function(module, exports, require)
 const { resolveCampResourceId } = require("src/survival/survivor-engine.js");
 const { appendChronicleEntry } = require("src/survival/camp-chronicles.js");
 const { getBuildingSpecialtyBonus, resolveSurvivorSpecialties } = require("src/survival/specialty-bonuses.js");
+const { getBuildingDefV2 } = require("src/survival/industry-engine.js");
 const { hash32 } = require("src/combat/random.js");
 function tacticalRecipe({ id, name, description, effects, ...spec }) {
     const itemId = `craft_${id}`;
@@ -98163,33 +98171,97 @@ function applyArmoryWear(camp, gearWear) {
 }
 function computeArmoryRepairPlan(gear, recipe = getArmoryForgeRecipe(gear?.gearId)) {
     if (!gear || !recipe) return { ok: false, reason: 'armory-gear-unknown' };
+    if (gear.durability >= gear.maxDurability) return { ok: false, reason: 'armory-gear-full' };
     const loss = Math.max(3, Math.round(gear.baseMaxDurability * 0.25));
     const nextMax = Math.max(0, gear.maxDurability - loss);
     if (gear.maxDurability <= 4 || !nextMax) return { ok: false, reason: 'armory-gear-fatigued' };
-    if (gear.durability >= gear.maxDurability) return { ok: false, reason: 'armory-gear-intact' };
     const cost = Object.fromEntries(Object.entries(recipe.cost).map(([key, n]) => [key, Math.max(1, Math.ceil(n * 0.45))]));
     return { ok: true, nextMax, loss, cost };
 }
-function canRepairArmoryGear(camp, config, gear) {
+
+const REPAIR_PRIORITY = ['machine_shop', 'workshop', 'salvage_shed'];
+
+function isRunningGearRepair(job) {
+    return job?.kind === 'gear-repair' && job.status === 'running';
+}
+function getActiveGearRepairJob(camp, instanceId) {
+    return camp?.workQueue?.find(job => isRunningGearRepair(job) && job.targetId === instanceId) ?? null;
+}
+function listCampRepairBays(camp, config) {
+    const bays = [];
+    const repairs = (camp?.workQueue || []).filter(isRunningGearRepair);
+    let totalBays = 0, busyBays = 0, freeBays = 0;
+    for (const [key, lot] of Object.entries(camp?.lots || {})) {
+        const buildingId = lot?.building?.buildingId;
+        if (!REPAIR_PRIORITY.includes(buildingId) || lot.project || (lot.durability ?? 100) < 15) continue;
+        const lotId = lot.id ?? lot.lotId ?? key;
+        const level = Math.max(1, Number(lot.building.level) || 1);
+        const simple = buildingId === 'salvage_shed';
+        const capacity = simple ? 1 : level;
+        const activeJobs = repairs.filter(job => job.lotId === lotId);
+        const busyCount = activeJobs.length;
+        const freeCount = Math.max(0, capacity - busyCount);
+        bays.push({ lotId, buildingId, buildingName: getBuildingDefV2(buildingId, config).name,
+            level, capacity, busyCount, freeCount, durationSlots: simple ? 2 : 1, activeJobs });
+        totalBays += capacity;
+        busyBays += busyCount;
+        freeBays += freeCount;
+    }
+    bays.sort((a, b) => REPAIR_PRIORITY.indexOf(a.buildingId) - REPAIR_PRIORITY.indexOf(b.buildingId) || b.level - a.level);
+    return { bays, totalBays, busyBays, freeBays };
+}
+function findAvailableRepairBay(camp, config, bays = listCampRepairBays(camp, config).bays) {
+    return bays.find(bay => bay.freeCount > 0) ?? null;
+}
+function canRepairArmoryGear(camp, config, gearOrId, lotId) {
+    const instanceId = typeof gearOrId === 'string' ? gearOrId : gearOrId?.instanceId;
+    const index = camp?.forgedGear?.findIndex((entry, i) =>
+        (entry?.instanceId ?? normalizeForgedGear(entry, i)?.instanceId) === instanceId);
+    const gear = index >= 0 ? normalizeForgedGear(camp.forgedGear[index], index) : null;
+    if (!gear) return { ok: false, reason: 'armory-gear-unknown' };
+    const job = getActiveGearRepairJob(camp, gear.instanceId);
+    if (job) return { ok: false, reason: 'armory-gear-repairing', job };
     const plan = computeArmoryRepairPlan(gear);
     if (!plan.ok) return plan;
+    const { bays } = listCampRepairBays(camp, config);
+    const candidates = lotId === undefined ? bays : bays.filter(bay => bay.lotId === lotId);
+    if (!candidates.length) return { ok: false, reason: 'armory-no-repair-facility' };
+    const available = findAvailableRepairBay(camp, config, candidates);
+    if (!available) return { ok: false, reason: 'armory-repair-bays-full' };
+    const { buildingId, buildingName, durationSlots } = available;
+    const bay = { lotId: available.lotId, buildingId, buildingName, durationSlots };
     const cost = resolveRecipeCost(plan, camp, config);
     const missing = Object.keys(cost).find(id => (Number(camp.resources?.[id]) || 0) < cost[id]);
     if (missing) return { ...plan, cost, ok: false, reason: 'insufficient-resources', missing };
-    return { ...plan, cost };
+    return { ...plan, gear, bay, cost };
 }
-function applyArmoryRepairOp(state, config, op) {
+function applyArmoryRepairOp(state, config, op, ctx = {}) {
     const camp = state?.camp;
-    const items = listForgedGear(camp);
-    const gear = items.find(g => g.instanceId === op.instanceId);
-    const plan = canRepairArmoryGear(camp, config, gear);
+    const plan = canRepairArmoryGear(camp, config, op.instanceId, op.lotId);
     if (!plan.ok) return plan;
-    for (const [id, amount] of Object.entries(plan.cost)) camp.resources[id] = round2(camp.resources[id] - amount);
+    const { gear, bay, cost, loss, nextMax } = plan;
+    const id = op.jobId?.trim() || `job_gear_${gear.repairCount}_${gear.instanceId}`.slice(0, 80);
+    if (camp.workQueue?.some(job => job.id === id)) return { ok: false, reason: 'work-already-running' };
+    const job = {
+        id, kind: 'gear-repair', targetId: gear.instanceId, ...bay, label: `维修 · ${gear.name}`,
+        progressSlots: 0, status: 'running', startedDay: state.clock?.day ?? ctx.day ?? 1,
+        gearId: gear.gearId, gearName: gear.name, cost, loss, nextMax,
+    };
+    for (const [key, amount] of Object.entries(cost)) camp.resources[key] = round2(camp.resources[key] - amount);
+    camp.workQueue ??= [];
+    camp.workQueue.push(job);
+    return { ok: true, job, gear, cost };
+}
+function finalizeArmoryRepairJob(camp, instanceId) {
+    const items = listForgedGear(camp);
+    const gear = items.find(g => g.instanceId === instanceId);
+    const plan = computeArmoryRepairPlan(gear);
+    if (!plan.ok) return plan;
     gear.durability = gear.maxDurability = plan.nextMax;
     gear.repairCount += 1;
     gear.broken = false;
     camp.forgedGear = items;
-    return { ok: true, gear, cost: plan.cost };
+    return { ok: true, gear };
 }
 function computeArmorySalvage(recipe) {
     if (!recipe) return null;
@@ -98206,6 +98278,7 @@ function applyArmoryDismantleOp(state, config, op) {
     const gear = items.find(g => g.instanceId === op.instanceId);
     const refund = computeArmorySalvage(getArmoryForgeRecipe(gear?.gearId));
     if (!refund) return { ok: false, reason: 'armory-gear-unknown' };
+    if (getActiveGearRepairJob(camp, gear.instanceId)) return { ok: false, reason: 'armory-gear-repairing' };
     // 删除前固定旧档实例 ID 和历史件数，避免数组前移导致后续战报扣错装备。
     camp.forgeCount = forgeCount(camp);
     camp.forgedGear = items.filter(item => item !== gear);
@@ -98309,7 +98382,7 @@ function buildCombatBridgePayload(
     };
 
     // 1. 据点装备与对应卡牌
-    const forgedGear = listForgedGear(safeCamp).filter(gear => !gear.broken);
+    const forgedGear = listForgedGear(safeCamp).filter(gear => !gear.broken && !getActiveGearRepairJob(safeCamp, gear.instanceId));
     const forgedCards = [];
     for (const { statBonus: sb, card } of forgedGear) {
         for (const k of ['atk', 'def', 'shield', 'crit', 'maxHp', 'startEnergy']) {
@@ -98545,8 +98618,12 @@ __igsDefine(exports, "canForgeArmoryGear", () => canForgeArmoryGear);
 __igsDefine(exports, "applyArmoryForgeOp", () => applyArmoryForgeOp);
 __igsDefine(exports, "applyArmoryWear", () => applyArmoryWear);
 __igsDefine(exports, "computeArmoryRepairPlan", () => computeArmoryRepairPlan);
+__igsDefine(exports, "getActiveGearRepairJob", () => getActiveGearRepairJob);
+__igsDefine(exports, "listCampRepairBays", () => listCampRepairBays);
+__igsDefine(exports, "findAvailableRepairBay", () => findAvailableRepairBay);
 __igsDefine(exports, "canRepairArmoryGear", () => canRepairArmoryGear);
 __igsDefine(exports, "applyArmoryRepairOp", () => applyArmoryRepairOp);
+__igsDefine(exports, "finalizeArmoryRepairJob", () => finalizeArmoryRepairJob);
 __igsDefine(exports, "computeArmorySalvage", () => computeArmorySalvage);
 __igsDefine(exports, "applyArmoryDismantleOp", () => applyArmoryDismantleOp);
 __igsDefine(exports, "buildCombatBridgePayload", () => buildCombatBridgePayload);
@@ -104716,6 +104793,11 @@ function finalizeWorkJob(state, job, hooks = {}) {
             sourceName: job.actorName || '外围哨探',
         });
         return { kind: 'recon', targetId: job.targetId, label: job.label, clueRes };
+    }
+
+    if (job.kind === 'gear-repair') {
+        const repairRes = hooks.onGearRepairComplete?.(state, job);
+        return { kind: job.kind, targetId: job.targetId, label: job.label, repairRes };
     }
 
     if (job.kind === 'building-use' && typeof hooks.onBuildingUseComplete === 'function') {
@@ -117747,7 +117829,7 @@ const { stripCotBlocks } = require("src/survival/logical-message-view.js");
 const { advanceToNextMilestone, applyBodyTimeTags, applyClockOp, createInitialClock, setClockSpeed } = require("src/survival/clock.js");
 const { advancePrologueHungerTurn, applyBodyIncidentTags, applyBodyMoraleTags, applyBodyResourceTags, applyBuildCancel, applyBuildDemolish, applyBuildStart, applyBuildUpgrade, applyBuildUpgradeBranch, applyCampAssign, applyCampEstablish, applyCampTrade, applyCampUnassign, applyFacilityModInstall, applyFacilityModRemove, applyIncidentResolveOp, applyLotPowerToggle, applyProductionBillSet, applyResourceChange, createInitialCampState, createInitialPrologueState, formatCampBrief, getCampUnlockStatus, recomputeCampDerived, settleCampDay, tryCompletePendingCampEstablishment } = require("src/survival/camp-engine.js");
 const { applyBodyCompanionTags, applyBodyFavorTags, applySurvivorAction, applySurvivorAttack, applySurvivorExpel, applySurvivorMeet, applySurvivorRecipeEdit, applySurvivorRecruit, applySurvivorWounds, assignPersonalQuest, attachFixedSpriteDescription, canAssignSurvivorToCamp, createInitialSurvivorsState, deriveCompanionRecipeFromText, ensureSurvivorRecord, evaluatePersonalQuests, isPromptExampleGhostSurvivor, resolveCampResourceId } = require("src/survival/survivor-engine.js");
-const { applyArmoryForgeOp, applyArmoryRepairOp, applyArmoryDismantleOp, applyArmoryWear, applyCampCraft, consumeCampCombatPrep, normalizeTacticalItemId, UNIFIED_TACTICAL_ITEM_DEFS } = require("src/survival/camp-arsenal.js");
+const { applyArmoryForgeOp, applyArmoryRepairOp, finalizeArmoryRepairJob, applyArmoryDismantleOp, applyArmoryWear, applyCampCraft, consumeCampCombatPrep, normalizeTacticalItemId, UNIFIED_TACTICAL_ITEM_DEFS } = require("src/survival/camp-arsenal.js");
 const { applyCornerstonePick, createInitialOrdersState, hasCornerstone } = require("src/survival/camp-orders.js");
 const { activeSpire, applyBodyExpeditionReturnTags, applyCombatReportOp, applyExpeditionChoice, applyExpeditionDepart, applyExpeditionQuickStep, applyExpeditionReturnOp, applyRegionDiscoverOp, applyRegionProgressUpdate, applySpireCombatReport, applySpireOp, packStoryItems, createInitialRegionsState, ensureRegionsState, getUnlockedRegionRings, settleDueDelegatedExpeditions } = require("src/survival/expedition-planner.js");
 const { applyRadioRespondOp, finishExpeditionRadio, tickCampRadioCalls, tickSpireRadioCalls } = require("src/survival/radio-engine.js");
@@ -119047,6 +119129,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
         }
         if (op.op === 'camp-work-complete') {
             const res = applyCampWorkCompleteOp(state, op, {
+                onGearRepairComplete: (st, job) => finalizeArmoryRepairJob(st.camp, job.targetId),
                 onBuildingUseComplete: (st, job) => completeTimedBuildingUseJob(st, config, job, { getAbilityScore, sessionId }),
             });
             if (res.ok) {
@@ -119154,6 +119237,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             ensureLotsDurability(state.camp);
             // 同步推进实时作业队列、末世农牧生长与左上角未知威胁倒计时（与现实时间流逝完全等价！）
             advanceWorkQueueBySlots(state, step.advanced, {
+                onGearRepairComplete: (st, job) => finalizeArmoryRepairJob(st.camp, job.targetId),
                 onBuildingUseComplete: (st, job) => completeTimedBuildingUseJob(st, config, job, { getAbilityScore, sessionId }),
             });
             advanceHomesteadBySlots(state, step.advanced);
@@ -119713,6 +119797,7 @@ function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                 if (timeOutcome.advanced > 0) {
                     ensureLotsDurability(state.camp);
                     advanceWorkQueueBySlots(state, timeOutcome.advanced, {
+                        onGearRepairComplete: (st, job) => finalizeArmoryRepairJob(st.camp, job.targetId),
                         onBuildingUseComplete: (st, job) => completeTimedBuildingUseJob(st, config, job, { getAbilityScore, sessionId }),
                     });
                     advanceHomesteadBySlots(state, timeOutcome.advanced);
@@ -183857,27 +183942,32 @@ function resolveSurvivalAudioScene(open, preview = {}) {
 }
 
 const CSS = `
-#${ID}{position:fixed;top:calc(8px + env(safe-area-inset-top));right:calc(108px + env(safe-area-inset-right));z-index:2147483130;color:#ede2d1;font:12px/1.5 system-ui,sans-serif;--amber:#e09b4a;pointer-events:auto}
+#${ID}{position:fixed;top:calc(8px + env(safe-area-inset-top));right:calc(108px + env(safe-area-inset-right));z-index:2147483130;color:#e8edf5;font:12px/1.5 system-ui,sans-serif;pointer-events:auto}
 #${ID}[data-scene="welcome"]{top:calc(5.68vh - 7px);right:4.03vw}
 #${ID}[hidden],#${ID} [hidden]{display:none!important}
-#${ID} button{border:0;background:none;color:var(--amber);font:inherit;cursor:pointer;padding:0}
-#${ID} .pulse,#${ID} section{background:rgba(27,25,23,.89);border:1px solid #b4a58e55;border-radius:10px;backdrop-filter:blur(14px);box-shadow:0 4px 14px #0003;box-sizing:border-box}
+#${ID} button{border:none;background:none;color:#a8cef2;font:inherit;cursor:pointer;padding:0}
+#${ID} button:hover{color:#e8edf5}
+#${ID} .pulse,#${ID} section{background:rgba(9,13,20,.90);border:none;border-radius:4px;backdrop-filter:blur(16px);box-shadow:0 10px 26px rgba(0,0,0,.55);box-sizing:border-box}
+#${ID} :is(button,input,a):focus{outline:none}
+#${ID} :is(button,input,a):focus-visible{box-shadow:0 0 8px #a8cef266}
 #${ID} .pulse{display:flex;align-items:center;justify-content:center;gap:3px;width:30px;height:30px}
-#${ID} i{width:2px;border-radius:1px;height:12px;background:var(--amber);animation:igs-survival-level .9s ease-in-out infinite alternate}
+#${ID} i{width:2px;border-radius:2px;height:12px;background:#7aaee0;animation:igs-survival-level .9s ease-in-out infinite alternate}
 #${ID} i:first-child{height:8px;animation-delay:-.6s}#${ID} i:last-child{height:10px;animation-delay:-.3s}
 @keyframes igs-survival-level{from{transform:scaleY(.35)}to{transform:scaleY(1.1)}}
 @media(prefers-reduced-motion:reduce){#${ID} i{animation:none}}
-#${ID}[data-muted="true"] i{display:none}#${ID}[data-muted="true"] .pulse:after{content:'';width:1px;height:16px;background:#cabdaa;transform:rotate(42deg)}
+#${ID}[data-muted="true"] i{display:none}#${ID}[data-muted="true"] .pulse:after{content:'';width:1px;height:16px;background:#7d8a9e;transform:rotate(42deg)}
 #${ID} section{position:absolute;right:0;top:37px;width:min(248px,calc(100vw - 84px));padding:12px 14px;max-height:calc(100dvh - 72px);overflow:auto}
 #${ID} header,#${ID} section>div,#${ID} label{display:flex;align-items:center;gap:9px;margin:0;background:none}
 #${ID} header span{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-#${ID} a{font-size:10px;color:#ad9f8b;text-decoration:none}
+#${ID} a{font-size:10px;color:#7d8a9e;text-decoration:none}
 #${ID} label{height:31px;white-space:nowrap;cursor:pointer}
-#${ID} input{margin:0;padding:0;cursor:pointer;accent-color:var(--amber)}
-#${ID} input[type=range]{flex:1;min-width:0;height:4px;border:0;box-shadow:none;background:#84786c}
-#${ID} input[type=checkbox]{appearance:none;width:24px;height:14px;border:0;border-radius:9px;background:#57504a;box-shadow:none}
-#${ID} input[type=checkbox]:before{content:'';display:block;margin:2px;width:10px;height:10px;border-radius:50%;background:#d7ccbe}
-#${ID} input:checked{background:#935c25}#${ID} input:checked:before{transform:translateX(10px);background:var(--amber)}
+#${ID} input{appearance:none;margin:0;padding:0;cursor:pointer;border:none;box-shadow:none}
+#${ID} input[type=range]{flex:1;min-width:0;height:16px;background:linear-gradient(to right,#7aaee0 var(--volume),#202938 var(--volume)) center/100% 4px no-repeat}
+#${ID} input::-webkit-slider-thumb{appearance:none;width:9px;height:12px;border:none;border-radius:2px;background:#a8cef2}
+#${ID} input::-moz-range-thumb{width:9px;height:12px;border:none;border-radius:2px;background:#a8cef2}
+#${ID} input[type=checkbox]{width:24px;height:14px;border-radius:4px;background:#202938}
+#${ID} input[type=checkbox]:before{content:'';display:block;margin:2px;width:10px;height:10px;border-radius:50%;background:#7d8a9e}
+#${ID} input[type=checkbox]:checked{background:#7aaee0}#${ID} input[type=checkbox]:checked:before{transform:translateX(10px);background:#e8edf5}
 `;
 
 function mountControl(doc, change, skip) {
@@ -183926,8 +184016,10 @@ function mountControl(doc, change, skip) {
                 credit.textContent = `音乐：${track.credit}`;
             }
             for (const input of inputs) {
-                if (input.type === 'range') input.value = Math.round(settings[input.name] * 100);
-                else input.checked = settings[input.name];
+                if (input.type === 'range') {
+                    input.value = Math.round(settings[input.name] * 100);
+                    input.style.setProperty('--volume', `${input.value}%`);
+                } else input.checked = settings[input.name];
             }
         },
         destroy() {
@@ -185011,7 +185103,7 @@ const { listActiveSpecialEvents, settleCampEventIgnore } = require("src/survival
 const { isLedExpeditionStoryEntry } = require("src/survival/turn-journal/replay.js");
 const { parseTurnBlock } = require("src/survival/turn-journal/block.js");
 const { buildEventSpawnOp } = require("src/survival/camp-event-director.js");
-const { buildCombatBridgePayload, canCraftRecipe, canForgeArmoryGear, canRepairArmoryGear, computeArmorySalvage, computeForgeQualityOdds, FORGED_GEAR_QUALITIES, listForgedGear, collectUnlockedBlueprintIds, getArmoryForgeRecipe, listUnlockedArmoryRecipes, listUnlockedCraftRecipes, resolveRecipeCost } = require("src/survival/camp-arsenal.js");
+const { buildCombatBridgePayload, canCraftRecipe, canForgeArmoryGear, canRepairArmoryGear, listCampRepairBays, getActiveGearRepairJob, computeArmorySalvage, computeForgeQualityOdds, FORGED_GEAR_QUALITIES, listForgedGear, collectUnlockedBlueprintIds, getArmoryForgeRecipe, listUnlockedArmoryRecipes, listUnlockedCraftRecipes, resolveRecipeCost } = require("src/survival/camp-arsenal.js");
 const { getCornerstoneDefs, hasCornerstone, listActiveOrders } = require("src/survival/camp-orders.js");
 const { deriveNpcBehaviorProfile, getEventBehaviorSpec } = require("src/survival/camp-npc-autonomy.js");
 const { getAvailableDestinations, getUnlockedRegionRings, resolveDestinationById } = require("src/survival/expedition-planner.js");
@@ -188079,7 +188171,10 @@ function createCampPanel({
             return;
         }
 
-        if (target.getAttribute('data-camp-action') !== 'toggle-t2-resources') t2ResourcesExpanded = false;
+        const action = target.getAttribute('data-camp-action');
+        if (!['toggle-t2-resources', 'open-depot-gear', 'armory-repair', 'armory-dismantle'].includes(action)) {
+            t2ResourcesExpanded = false;
+        }
         const tools = root?.querySelector?.('.igs-camp-tools[open]');
         if (tools && target.getAttribute('data-camp-action') !== 'clock-speed') tools.open = false;
         const selectLot = target.getAttribute('data-camp-select-lot');
@@ -188145,7 +188240,6 @@ function createCampPanel({
             }
         }
 
-        const action = target.getAttribute('data-camp-action');
         if (!action) return;
 
         if (action === 'switch-heatmap') {
@@ -188154,8 +188248,9 @@ function createCampPanel({
             renderCurrentView();
             return;
         }
-        if (action === 'toggle-t2-resources') {
-            t2ResourcesExpanded = !t2ResourcesExpanded;
+        if (action === 'toggle-t2-resources' || action === 'open-depot-gear') {
+            t2ResourcesExpanded = action === 'open-depot-gear' || !t2ResourcesExpanded;
+            if (t2ResourcesExpanded) activeDrawer = null;
             renderCurrentView();
             return;
         }
@@ -188538,7 +188633,7 @@ function createCampPanel({
         if (action === 'armory-repair' || action === 'armory-dismantle') {
             const instanceId = target.getAttribute('data-instance-id');
             if (!instanceId || target.disabled) return;
-            await enqueueCampOp({ v: 1, op: action, instanceId }, action === 'armory-repair' ? '已维修' : '已拆解');
+            await enqueueCampOp({ v: 1, op: action, instanceId }, action === 'armory-repair' ? '' : '已拆解');
             return;
         }
 
@@ -188653,7 +188748,7 @@ function createCampPanel({
             activeTab = 'build';
             const metric = target.getAttribute('data-camp-metric') || '';
             if ((metric === 'power-grid' || metric === 'thermal') && target.getAttribute('data-zero-grid') === '1') {
-                showToast('尚未建成发电/供热设施（升级火塘 Lv.2 或建废土工坊解锁）', 'info');
+                showToast('电网未接入', 'info');
             }
             const nextTab = normalizeDrawerTab(target.getAttribute('data-drawer')) || 'lot';
             activeDrawer = activeDrawer === nextTab ? null : nextTab;
@@ -191749,6 +191844,62 @@ function createCampPanel({
     }
 
     // 据点制作：消耗品、装备及作战加成
+    const ARMORY_STAT_LABELS = {
+        atk: '攻击',
+        attack: '攻击',
+        def: '防御',
+        defense: '防御',
+        shield: '护盾',
+        maxHp: '生命',
+        hp: '生命',
+        crit: '暴击',
+    };
+
+    function renderDepotGearHtml(camp, config) {
+        const items = listForgedGear(camp);
+        const { totalBays, busyBays } = listCampRepairBays(camp, config);
+        const resDefs = getResourceDefsMap(config);
+        const materials = cost => Object.entries(cost).map(([id, n]) => {
+            const label = { wood: '木', scrap: '铁' }[id] || resolveCampResourceLabel(id, resDefs);
+            return `${label}${n}`;
+        }).join(' ');
+        const repairLabels = {
+            'armory-gear-repairing': '维修中', 'armory-gear-full': '完好', 'armory-gear-fatigued': '疲劳',
+            'armory-no-repair-facility': '无维修点', 'armory-repair-bays-full': '维修点满', 'insufficient-resources': '缺料',
+        };
+        const rows = items.map(gear => {
+            const { instanceId, durability, maxDurability, baseMaxDurability, broken } = gear;
+            const { job, ok, reason, cost, loss } = canRepairArmoryGear(camp, config, gear);
+            const refund = computeArmorySalvage(getArmoryForgeRecipe(gear.gearId));
+            const status = job ? `维修中 · ${job.buildingName} · 剩${Math.ceil(job.durationSlots - job.progressSlots)}段`
+                : reason === 'armory-gear-fatigued' ? '疲劳' : broken ? '损毁' : '';
+            const stats = Object.entries(gear.statBonus).map(([k, v]) => `${ARMORY_STAT_LABELS[k] || k}+${v}`).join(' · ');
+            const attrs = `type="button" data-instance-id="${escapeHtml(instanceId)}"`;
+            return `
+              <div class="igs-depot-gear" style="--gear:${gear.qualityColor}" data-forged-instance="${escapeHtml(instanceId)}">
+                <div class="igs-gear-summary">
+                  <b>${gear.qualityLabel}</b><strong>${escapeHtml(gear.name)}</strong>
+                  ${status ? `<span data-repair-state="${job ? 'running' : 'bad'}">${escapeHtml(status)}</span>` : ''}
+                  <small>${escapeHtml(stats || gear.card?.name || '')}</small>
+                </div>
+                <div class="igs-armory-condition">
+                  <span>耐久 ${durability}/${maxDurability} · 原${baseMaxDurability}</span>
+                  <div class="igs-armory-track" aria-hidden="true"><i style="width:${100 * maxDurability / baseMaxDurability}%"><i style="width:${100 * durability / (maxDurability || 1)}%"></i></i></div>
+                </div>
+                <div class="igs-gear-actions">
+                  ${cost ? `<small>${escapeHtml(materials(cost))} · 上限-${loss}</small>` : ''}
+                  <button ${attrs} data-camp-action="armory-repair" ${ok ? '' : 'disabled'}>${repairLabels[reason] || '维修'}</button>
+                  <button ${attrs} data-camp-action="armory-dismantle" title="${refund ? `回收 ${escapeHtml(materials(refund))}` : ''}" ${refund && !job ? '' : 'disabled'}>拆解</button>
+                </div>
+              </div>`;
+        }).join('');
+        return `<section class="igs-depot-equipment">
+          <div class="igs-depot-head"><strong>装备仓库</strong><span>${items.length} 件</span>
+            <span>${totalBays ? `维修点 ${busyBays}/${totalBays}` : '无维修点'}</span>
+          </div>${rows}
+        </section>`;
+    }
+
     function renderCampArsenalHtml(view) {
         const { config, preview } = view;
         const camp = preview?.camp;
@@ -191798,16 +191949,6 @@ function createCampPanel({
             optic: '瞄具',
             support: '支援',
         };
-        const ARMORY_STAT_LABELS = {
-            atk: '攻击',
-            attack: '攻击',
-            def: '防御',
-            defense: '防御',
-            shield: '护盾',
-            maxHp: '生命',
-            hp: '生命',
-            crit: '暴击',
-        };
         const forgedGear = listForgedGear(camp);
         const forgedIds = new Set(forgedGear.map(g => g.gearId));
         const { odds, factors } = computeForgeQualityOdds(preview);
@@ -191817,39 +191958,10 @@ function createCampPanel({
         }).join('');
         const factorHtml = factors.map(({ label, delta }) =>
             `<span class="igs-camp-tag">${escapeHtml(label)}${delta > 0 ? '+' : ''}${delta}</span>`).join('');
-        const materials = cost => Object.entries(cost).map(([k, v]) => `${resolveCampResourceLabel(k, resDefs)}×${v}`).join(' ');
-        const gearRows = forgedGear.map(gear => {
-            const { instanceId, qualityColor, durability, maxDurability, baseMaxDurability, broken } = gear;
-            const plan = canRepairArmoryGear(camp, config, gear);
-            const refund = computeArmorySalvage(getArmoryForgeRecipe(gear.gearId));
-            const repair = plan.cost ? `${materials(plan.cost)} · 上限 -${plan.loss}` : '';
-            const fatigued = plan.reason === 'armory-gear-fatigued';
-            const worn = durability <= maxDurability / 4;
-            const stats = Object.entries(gear.statBonus).map(([k, v]) => `${ARMORY_STAT_LABELS[k] || k}+${v}`).join(' · ');
-            const actionAttrs = `type="button" class="igs-camp-btn" data-size="sm" data-instance-id="${escapeHtml(instanceId)}"`;
-            return `
-              <div class="igs-armory-item" style="--gear:${qualityColor}" data-forged-instance="${escapeHtml(instanceId)}">
-                <div class="igs-camp-kv-row">
-                  <b>${gear.qualityLabel}</b><strong>${escapeHtml(gear.name)}</strong>
-                  ${worn ? `<span class="igs-camp-tag" data-tone="bad">${broken ? '已损毁 · 失效' : '磨损'}</span>` : ''}
-                  ${fatigued ? '<span class="igs-camp-tag">金属疲劳</span>' : ''}
-                </div>
-                ${broken ? '' : `<div class="igs-camp-craft-tag">${escapeHtml([stats, gear.card?.description].filter(Boolean).join(' · '))}</div>`}
-                <div class="igs-armory-condition">
-                  <span>耐久 ${durability}/${maxDurability}${maxDurability < baseMaxDurability ? `（原 ${baseMaxDurability}）` : ''}</span>
-                  <div class="igs-armory-track" aria-hidden="true"><i style="width:${100 * maxDurability / baseMaxDurability}%"><i style="width:${100 * durability / (maxDurability || 1)}%"></i></i></div>
-                </div>
-                <div class="igs-camp-kv-row">
-                  <button ${actionAttrs} data-camp-action="armory-repair" title="${escapeHtml(repair)}" ${plan.ok ? '' : 'disabled'}>维修</button>
-                  <button ${actionAttrs} data-camp-action="armory-dismantle" title="${refund ? `回收 ${escapeHtml(materials(refund))}` : ''}" ${refund ? '' : 'disabled'}>拆解</button>
-                  ${repair ? `<small>${escapeHtml(repair)}</small>` : ''}
-                </div>
-              </div>`;
-        }).join('');
         const armoryRecipes = listUnlockedArmoryRecipes(preview);
         const armoryRows = armoryRecipes.map((recipe) => {
             const forged = forgedIds.has(recipe.id);
-            const equipped = forgedGear.some(g => g.gearId === recipe.id && !g.broken);
+            const equipped = forgedGear.some(g => g.gearId === recipe.id && !g.broken && !getActiveGearRepairJob(camp, g.instanceId));
             const check = canForgeArmoryGear(camp, config, recipe.id, { state: preview, allowDuplicate: true });
             const cost = resolveRecipeCost(recipe, camp, config);
             const missingLabel = !check.ok ? formatMissingCraftMaterials(cost, camp.resources, resDefs) : '';
@@ -191916,13 +192028,13 @@ function createCampPanel({
               <div class="igs-camp-section-title">
                 ${uiArtImg('shield', 18, 'igs-camp-head-art')}
                 <span id="igs-armory-title">装备</span>
+                <span class="igs-camp-tag">${armoryRecipes.filter(r => forgedIds.has(r.id)).length}/${armoryRecipes.length}</span>
               </div>
-              <span class="igs-camp-tag" data-tone="${forgedGear.length > 0 ? 'good' : 'accent'}">${armoryRecipes.filter((r) => forgedIds.has(r.id)).length}/${armoryRecipes.length}</span>
+              <button type="button" class="igs-depot-link" data-camp-action="open-depot-gear">仓库装备 ${forgedGear.length}</button>
             </div>
             <div class="igs-armory-odds" aria-label="品质概率">${oddsHtml}</div>
             ${factorHtml ? `<div class="igs-camp-kv-row">${factorHtml}</div>` : ''}
             <div class="igs-camp-craft-list">${armoryRows}</div>
-            ${gearRows ? `<div class="igs-armory-items">${gearRows}</div>` : ''}
           </div>
           ${bonusTags.length || bonusCards ? `<div class="igs-camp-section" data-camp-combat-bridge="1">
             <div class="igs-camp-section-head">
@@ -193190,11 +193302,15 @@ function createCampPanel({
         if (cdEl && thHud) {
             cdEl.textContent = thHud.arrived ? '已抵近防线' : `${thHud.timing.gameText} · ${thHud.timing.realRemainText || `现实剩余 ${thHud.timing.realText}`}`;
         }
-        for (const t of adv.tasks || []) {
-            const bar = root?.querySelector(`[data-live-job-bar="${t.id}"]`);
-            const txt = root?.querySelector(`[data-live-job-rem="${t.id}"]`);
-            if (bar) bar.style.width = `${t.liveProgressPct}%`;
-            if (txt) txt.textContent = `${t.liveProgressPct}% · 现实剩余 ${t.liveRemainingText}`;
+        if (!adv.tasks?.length) return;
+        const tasks = new Map(adv.tasks.map(t => [t.id, t]));
+        for (const bar of root.querySelectorAll('[data-live-job-bar]')) {
+            const task = tasks.get(bar.dataset.liveJobBar);
+            if (task) bar.style.width = `${task.liveProgressPct}%`;
+        }
+        for (const txt of root.querySelectorAll('[data-live-job-rem]')) {
+            const task = tasks.get(txt.dataset.liveJobRem);
+            if (task) txt.textContent = `${task.liveProgressPct}% · 现实剩余 ${task.liveRemainingText}`;
         }
     }
 
@@ -193939,7 +194055,6 @@ function createCampPanel({
         const readiness = activeThreat ? evaluateThreatReadiness(activeThreat, camp) : null;
         const deployed = new Set(camp.deployedPreps || []);
         const runningJobs = (camp.workQueue || []).filter((j) => j && j.status === 'running');
-        const liveTaskMap = new Map((latestRtAdvance?.tasks || []).map((t) => [t.id, t]));
         const reconRunning = runningJobs.some((j) => j.kind === 'recon');
 
         const damagedLots = Object.values(camp.lots || {})
@@ -194045,20 +194160,7 @@ function createCampPanel({
             ${runningJobs.length ? `
               <div style="display:flex;flex-direction:column;gap:6px;">
                 <div style="font-size:11.5px;font-weight:700;color:#a8cef2;">施工队列</div>
-                ${runningJobs.map((job) => {
-                    const live = liveTaskMap.get(job.id);
-                    const pct = live ? live.liveProgressPct : Math.round(((job.progressSlots || 0) / Math.max(0.05, job.durationSlots || 0.3)) * 100);
-                    const remTxt = live ? live.liveRemainingText : formatDurationMmSs(((job.durationSlots || 0.3) - (job.progressSlots || 0)) * (dayMs / 4));
-                    return `
-                      <div class="igs-work-row">
-                        <div style="display:flex;justify-content:space-between;font-size:11.5px;color:#e8edf5;">
-                          <span>${escapeHtml(job.label)}</span>
-                          <span data-live-job-rem="${escapeHtml(job.id)}">${pct}% · 现实剩余 ${escapeHtml(remTxt)}</span>
-                        </div>
-                        <div class="igs-work-bar-track"><div class="igs-work-bar-fill" data-live-job-bar="${escapeHtml(job.id)}" style="width:${pct}%"></div></div>
-                      </div>
-                    `;
-                }).join('')}
+                ${renderWorkRows(runningJobs)}
               </div>
             ` : ''}
 
@@ -194566,6 +194668,26 @@ function createCampPanel({
         const bills = preview?.camp?.productionBills;
         return (Array.isArray(bills) ? bills : []).filter((bill) =>
             canUseProductionRecipe(getProductionRecipe(bill?.recipeId, preview.customRegistry), preview));
+    }
+
+    function renderWorkRows(jobs) {
+        if (!jobs.length) return '';
+        const dayMs = clockSync.getDayMs();
+        const liveTaskMap = new Map((latestRtAdvance?.tasks || []).map((t) => [t.id, t]));
+        return jobs.map((job) => {
+            const live = liveTaskMap.get(job.id);
+            const pct = live ? live.liveProgressPct : Math.round(((job.progressSlots || 0) / Math.max(0.05, job.durationSlots || 0.3)) * 100);
+            const remTxt = live ? live.liveRemainingText : formatDurationMmSs(((job.durationSlots || 0.3) - (job.progressSlots || 0)) * (dayMs / 4));
+            return `
+              <div class="igs-work-row">
+                <div style="display:flex;justify-content:space-between;font-size:11.5px;color:#e8edf5;">
+                  <span>${escapeHtml(job.label)}</span>
+                  <span data-live-job-rem="${escapeHtml(job.id)}">${pct}% · 现实剩余 ${escapeHtml(remTxt)}</span>
+                </div>
+                <div class="igs-work-bar-track"><div class="igs-work-bar-fill" data-live-job-bar="${escapeHtml(job.id)}" style="width:${pct}%"></div></div>
+              </div>
+            `;
+        }).join('');
     }
 
     function renderIndustryDrawerHtml(view) {
@@ -195452,7 +195574,8 @@ function createCampPanel({
         });
         const noiseReport = evaluateCampNoise(camp, config, customRegistry);
         const registeredBpCount = visibleCustomBlueprints(preview).length;
-        const billsCount = visibleProductionBills(preview).length;
+        const gearJobs = (camp.workQueue || []).filter(job => job.kind === 'gear-repair' && job.status === 'running');
+        const billsCount = visibleProductionBills(preview).length + gearJobs.length;
         const eraReport = evaluateEraProgression(preview, {
             day: curDayForV2,
             gridReport: powerGridReport,
@@ -195725,6 +195848,7 @@ function createCampPanel({
                       </div>
                       <div class="igs-camp-detail-scroll">
                         <div class="igs-camp-drawer-pane" data-drawer-pane="lot" data-active="${drawerTab === 'lot' ? '1' : '0'}">
+                      ${renderWorkRows(gearJobs.filter(job => job.lotId === selectedLot?.id))}
                       ${mapViewMode === 'oil' && selectedLot?.building ? `
                         <details class="igs-facility-management"><summary>派工 · 升级与管理</summary>${renderLotDetailHtml(lastView)}</details>
                         ${renderOilBuildingUseHtml(lastView)}` : renderLotDetailHtml(lastView)}
@@ -195745,6 +195869,7 @@ function createCampPanel({
                           ${renderOrdersAndCornerstonesHtml(lastView)}
                         </div>
                         <div class="igs-camp-drawer-pane" data-drawer-pane="industry" data-active="${drawerTab === 'industry' ? '1' : '0'}">
+                          ${renderWorkRows(gearJobs)}
                           ${renderIndustryDrawerHtml(lastView)}
                         </div>
                         <div class="igs-camp-drawer-pane" data-drawer-pane="blueprints" data-active="${drawerTab === 'blueprints' ? '1' : '0'}">
@@ -196032,16 +196157,17 @@ function createCampPanel({
             </div>
           </header>
           <aside class="igs-depot" ${t2ResourcesExpanded ? '' : 'hidden'}>
-            ${depotChips}
-                  <div class="igs-camp-chip" data-camp-metric="lead-vitals" data-tone="${leadVitalTier.tone}" title="营长体力 ${Math.round(leadVitals.stamina)} / 精力 ${Math.round(leadVitals.energy)}（${escapeHtml(leadVitalTier.label)}）；疲惫或透支时需烤火、喝热汤或安排休整">
+            ${depotChips ? `<div class="igs-depot-stock">${depotChips}</div>` : ''}
+            <div class="igs-depot-metrics">
+                  <div class="igs-camp-chip" data-camp-metric="lead-vitals" data-tone="${leadVitalTier.tone}" title="营长体力 ${Math.round(leadVitals.stamina)} / 精力 ${Math.round(leadVitals.energy)}（${escapeHtml(leadVitalTier.label)}）">
                     <span class="igs-chip-label">体/精</span>
                     <span class="igs-chip-val">${Math.round(leadVitals.stamina)}/${Math.round(leadVitals.energy)}</span>
                   </div>
-                  <button type="button" class="igs-camp-chip igs-camp-metric-btn" data-camp-metric="power-grid" data-zero-grid="${isZeroPowerGrid ? '1' : '0'}" data-tone="${powerGridReport.overloaded ? 'bad' : 'good'}" data-camp-action="toggle-drawer" data-drawer="industry" title="${isZeroPowerGrid ? '尚未建成发电/供热设施（升级火塘 Lv.2 或建废土工坊解锁）' : `营地电网：发电 ${formatNumber(powerGridReport.capacityKw)}kW / 负载 ${formatNumber(powerGridReport.loadKw)}kW${powerGridReport.overloaded ? '（过载）' : ''}`}">
+                  <button type="button" class="igs-camp-chip igs-camp-metric-btn" data-camp-metric="power-grid" data-zero-grid="${isZeroPowerGrid ? '1' : '0'}" data-tone="${powerGridReport.overloaded ? 'bad' : 'good'}" data-camp-action="toggle-drawer" data-drawer="industry" title="${isZeroPowerGrid ? '电网未接入' : `营地电网：发电 ${formatNumber(powerGridReport.capacityKw)}kW / 负载 ${formatNumber(powerGridReport.loadKw)}kW${powerGridReport.overloaded ? '（过载）' : ''}`}">
                     <span class="igs-chip-label">电网</span>
                     <span class="igs-chip-val">${formatStockInteger(powerGridReport.capacityKw)}/${formatStockInteger(powerGridReport.loadKw)}kW</span>
                   </button>
-                  <button type="button" class="igs-camp-chip igs-camp-metric-btn" data-camp-metric="thermal" data-zero-grid="${isZeroPowerGrid ? '1' : '0'}" data-tone="${thermalReport.frostbiteRisk >= 0.35 ? 'bad' : 'accent'}" data-camp-action="toggle-drawer" data-drawer="industry" title="${escapeHtml(`${curWeather.name} ${Math.round(curWeather.ambientTemp)}°C · 供暖覆盖 ${thermalCovPct}%${isZeroPowerGrid ? ' · 尚未建成发电/供热设施（升级火塘 Lv.2 或建废土工坊解锁）' : ''}`)}">
+                  <button type="button" class="igs-camp-chip igs-camp-metric-btn" data-camp-metric="thermal" data-zero-grid="${isZeroPowerGrid ? '1' : '0'}" data-tone="${thermalReport.frostbiteRisk >= 0.35 ? 'bad' : 'accent'}" data-camp-action="toggle-drawer" data-drawer="industry" title="${escapeHtml(`${curWeather.name} ${Math.round(curWeather.ambientTemp)}°C · 供暖覆盖 ${thermalCovPct}%${isZeroPowerGrid ? ' · 电网未接入' : ''}`)}">
                     <span class="igs-chip-label">${escapeHtml(curWeather.name)}</span>
                     <span class="igs-chip-val">${thermalCovPct}%</span>
                   </button>
@@ -196049,6 +196175,8 @@ function createCampPanel({
                     <span class="igs-chip-label">噪音</span>
                     <span class="igs-chip-val">${noiseReport.noiseLevel}</span>
                   </button>
+            </div>
+            ${t2ResourcesExpanded ? renderDepotGearHtml(camp, lastView.config) : ''}
           </aside>
           <div class="igs-camp-header-actions igs-command-desk">
               <div class="igs-command-time" data-live-clock-chronometer="1" data-running="${realtimeInfo.active ? '1' : '0'}" data-phase="${escapeHtml(clock24.phaseKey)}" title="${realtimeInfo.active ? '存在进行中的工程/作业：现实时间正在同步推动游戏时钟与每日补给消耗，全部完工后自动停表' : '当前无进行中作业，时钟暂停；开启施工、侦查或建筑作业时，现实时间将同步推进游戏时钟'}">
@@ -196069,6 +196197,7 @@ function createCampPanel({
             <button type="button" data-camp-action="toggle-drawer" data-drawer="tech" data-active="${activeDrawer === 'tech' ? '1' : '0'}">发展</button>
             <button type="button" class="igs-camp-tab" data-camp-action="switch-tab" data-tab="survivors" data-active="0">关系</button>
           </nav>`;
+        const depotScroll = t2ResourcesExpanded && el.querySelector('.igs-depot')?.scrollTop;
         el.innerHTML = `
           <div class="igs-camp-shell" data-camp-day="${clock.day}" data-camp-slot="${slotIdx}" data-view-mode="${activeTab === 'build' ? mapViewMode : 'oil'}" data-page="${escapeHtml(activeTab)}">
             ${activeTab === 'build' ? campHud : ''}
@@ -196092,6 +196221,7 @@ function createCampPanel({
           </div>
         `;
 
+        if (depotScroll && activeTab === 'build') el.querySelector('.igs-depot').scrollTop = depotScroll;
         if (survivalBgCache) {
             survivalBgCache.hydrateContainer(el);
         }
@@ -206809,22 +206939,39 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
 #${CAMP_PANEL_ROOT_ID} .igs-council-factions,
 #${CAMP_PANEL_ROOT_ID} .igs-armory-odds {
   display: flex; flex-wrap: wrap; gap: 4px 8px; justify-content: space-between;
-  font-size: 12px; font-variant-numeric: tabular-nums;
+  background: ${ASH_1}; padding: 7px 9px; border-radius: 3px; font-size: 12px; font-variant-numeric: tabular-nums;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-armory-odds span { white-space: nowrap; border-bottom: 2px solid currentColor; padding-bottom: 3px; }
-#${CAMP_PANEL_ROOT_ID} .igs-armory-items { display: grid; gap: 8px; }
-#${CAMP_PANEL_ROOT_ID} .igs-armory-item {
-  display: grid; gap: 6px; padding: 9px; border: 1px solid var(--gear); background: ${ASH_1};
+#${CAMP_PANEL_ROOT_ID} .igs-armory-odds span { white-space: nowrap; }
+#${CAMP_PANEL_ROOT_ID} .igs-depot-equipment { display: grid; gap: 6px; margin-top: 6px; }
+#${CAMP_PANEL_ROOT_ID} .igs-depot-head { display: flex; align-items: center; gap: 12px; margin-bottom: 4px; font-size: 12px; color: ${BONE_SUB}; }
+#${CAMP_PANEL_ROOT_ID} .igs-depot-head strong { margin-right: auto; color: ${BONE}; font: 500 16px var(--song); letter-spacing: .1em; }
+#${CAMP_PANEL_ROOT_ID} .igs-depot-head span:last-child { color: ${COPPER_LIGHT}; }
+#${CAMP_PANEL_ROOT_ID} .igs-depot-gear {
+  display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 7px 18px;
+  background: ${ASH_1}; border: none; border-radius: 3px; padding: 9px 11px; font-variant-numeric: tabular-nums;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-armory-item :is(strong,b) { color: var(--gear); }
-#${CAMP_PANEL_ROOT_ID} .igs-armory-item b { background: ${ASH_3}; font-size: 11px; padding: 2px 5px; }
-#${CAMP_PANEL_ROOT_ID} .igs-armory-item small { color: ${BONE_SUB}; font-size: 11px; }
-#${CAMP_PANEL_ROOT_ID} .igs-armory-condition {
-  display: flex; align-items: center; gap: 8px; font-size: 12px; font-variant-numeric: tabular-nums;
+#${CAMP_PANEL_ROOT_ID} .igs-depot-gear:hover { background: ${ASH_2}; }
+#${CAMP_PANEL_ROOT_ID} .igs-gear-summary { grid-column: 1 / -1; display: flex; gap: 4px 10px; align-items: baseline; flex-wrap: wrap; }
+#${CAMP_PANEL_ROOT_ID} .igs-gear-summary b { color: var(--gear); font: 500 12px ${FONT_SANS}; }
+#${CAMP_PANEL_ROOT_ID} .igs-gear-summary strong { font: 600 14px var(--song); letter-spacing: .06em; }
+#${CAMP_PANEL_ROOT_ID} .igs-gear-summary span { color: #e06666; font-size: 12px; }
+#${CAMP_PANEL_ROOT_ID} .igs-gear-summary [data-repair-state="running"] { color: #9aaef0; }
+#${CAMP_PANEL_ROOT_ID} .igs-depot-gear small { margin-left: auto; color: ${BONE_SUB}; font-size: 11.5px; }
+#${CAMP_PANEL_ROOT_ID} .igs-gear-actions { display: flex; gap: 7px; align-items: center; }
+#${CAMP_PANEL_ROOT_ID} :is(.igs-gear-actions button,.igs-depot-link) {
+  border: none; border-radius: 3px; background: ${ASH_3}; color: ${COPPER_LIGHT};
+  padding: 5px 9px; font: 500 12px/1.4 ${FONT_SANS}; cursor: pointer; box-shadow: none;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-armory-track { flex: 1; height: 6px; background: ${ASH_0}; }
-#${CAMP_PANEL_ROOT_ID} .igs-armory-track i { display: block; height: 100%; background: #455367; }
+#${CAMP_PANEL_ROOT_ID} .igs-gear-actions button:last-child { color: ${BONE_SUB}; }
+#${CAMP_PANEL_ROOT_ID} .igs-gear-actions button:disabled { background: ${ASH_2}; color: ${MUTED}; cursor: default; }
+#${CAMP_PANEL_ROOT_ID} .igs-armory-condition { display: flex; align-items: center; gap: 10px; font-size: 12px; color: ${BONE_SUB}; }
+#${CAMP_PANEL_ROOT_ID} .igs-armory-track { flex: 1; height: 4px; background: ${ASH_0}; }
+#${CAMP_PANEL_ROOT_ID} .igs-armory-track i { display: block; height: 100%; background: #2a3648; }
 #${CAMP_PANEL_ROOT_ID} .igs-armory-track i i { background: var(--gear); }
+@media (max-width: 520px) {
+  #${CAMP_PANEL_ROOT_ID} .igs-depot-gear { grid-template-columns: minmax(0,1fr); }
+  #${CAMP_PANEL_ROOT_ID} .igs-gear-actions { flex-wrap: wrap; justify-content: flex-end; }
+}
 #${CAMP_PANEL_ROOT_ID} .igs-armory-bridge-cards {
   display: flex;
   flex-wrap: wrap;
@@ -207817,7 +207964,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
 #${CAMP_PANEL_ROOT_ID} { padding: 0; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] {
   --song: "Noto Serif SC","Songti SC","SimSun",${FONT_SERIF};
-  --paper: #f0ebe1; --mist: #96a2ae; --ice: #9ec2d8; --rust: #d45855;
+  --paper: #e8edf5; --mist: #96a2ae; --ice: #9ec2d8; --rust: #d45855;
   --margin: clamp(14px,2.22vw,32px); --ledger-height: 54px;
   width: 100%; height: 100%; max-height: 100dvh; border-radius: 0; background: #080b0f; color: var(--paper);
 }
@@ -207855,7 +208002,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
 }
 #${CAMP_PANEL_ROOT_ID} :is(.igs-ledger,.igs-camp-orders)::after {
   content: ''; position: absolute; left: 6%; right: 6%; bottom: 0; height: 1px;
-  background: linear-gradient(90deg,transparent,#ece6da38 22%,#ece6da38 78%,transparent);
+  background: linear-gradient(90deg,transparent,#e8edf538 22%,#e8edf538 78%,transparent);
 }
 #${CAMP_PANEL_ROOT_ID} :is(.igs-core-stock,.igs-core-stats) { display: flex; gap: min(1.65vw,24px); align-items: baseline; }
 #${CAMP_PANEL_ROOT_ID} .igs-ledger-item { display: inline-flex; align-items: baseline; gap: 5px; white-space: nowrap; position: relative; }
@@ -207864,17 +208011,29 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
 #${CAMP_PANEL_ROOT_ID} .igs-ledger-item .igs-chip-delta { color: var(--ice); font: 11px Bahnschrift,sans-serif; }
 #${CAMP_PANEL_ROOT_ID} .igs-ledger-item[data-critical="1"] .igs-chip-val,
 #${CAMP_PANEL_ROOT_ID} .igs-ledger-item .igs-chip-delta[data-sign="neg"] { color: var(--rust); }
-#${CAMP_PANEL_ROOT_ID} .igs-ledger-sep { width: 1px; height: 18px; background: linear-gradient(transparent,#e0a86085,transparent); }
-#${CAMP_PANEL_ROOT_ID} .igs-core-stats { color: #ece6daad; font: 11.5px ${FONT_SANS}; letter-spacing: .18em; }
+#${CAMP_PANEL_ROOT_ID} .igs-ledger-sep { width: 1px; height: 18px; background: linear-gradient(transparent,#7aaee085,transparent); }
+#${CAMP_PANEL_ROOT_ID} .igs-core-stats { color: #e8edf5ad; font: 11.5px ${FONT_SANS}; letter-spacing: .18em; }
 #${CAMP_PANEL_ROOT_ID} .igs-core-stats .igs-chip-val { font-size: 16px; }
-#${CAMP_PANEL_ROOT_ID} .igs-ledger .igs-camp-morale-bar { position: absolute; bottom: -3px; left: 0; width: 100%; height: 1.5px; background: #ece6da24; }
-#${CAMP_PANEL_ROOT_ID} .igs-ledger .igs-camp-morale-fill { background: linear-gradient(90deg,#84adc5,#f0ebe1); }
+#${CAMP_PANEL_ROOT_ID} .igs-ledger .igs-camp-morale-bar { position: absolute; bottom: -3px; left: 0; width: 100%; height: 1.5px; background: #e8edf524; }
+#${CAMP_PANEL_ROOT_ID} .igs-ledger .igs-camp-morale-fill { background: linear-gradient(90deg,#84adc5,#e8edf5); }
 #${CAMP_PANEL_ROOT_ID} :is(.igs-depot:not([hidden]),.igs-camp-tools-body) {
   position: absolute; z-index: 12; padding: 20px 24px; background: #090d14ec; backdrop-filter: blur(18px);
   max-height: calc(100dvh - 80px); overflow-y: auto; font: 13px/1.6 ${FONT_SANS}; color: #ced6de;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-depot:not([hidden]) { display: flex; flex-wrap: wrap; width: min(510px,98%); top: var(--ledger-height); left: 50%; transform: translateX(-50%); gap: 16px 24px; }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-tools { position: absolute; top: 15px; right: var(--margin); z-index: 14; color: #ece6daac; font-size: 12px; letter-spacing: .16em; }
+#${CAMP_PANEL_ROOT_ID} .igs-depot:not([hidden]) {
+  display: grid; gap: 12px; top: var(--ledger-height); left: 50%; transform: translateX(-50%);
+  box-sizing: border-box; width: min(560px, 96vw); max-height: min(76vh, 620px); overflow-y: auto;
+  background: #090d14f2; backdrop-filter: blur(18px); color: ${BONE}; padding: 16px;
+  border: none; border-radius: 4px; box-shadow: 0 10px 26px rgba(0, 0, 0, .55); scrollbar-color: ${ASH_3} transparent;
+}
+#${CAMP_PANEL_ROOT_ID} :is(.igs-depot-stock,.igs-depot-metrics) { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+#${CAMP_PANEL_ROOT_ID} .igs-depot-metrics { justify-content: space-between; }
+#${CAMP_PANEL_ROOT_ID} .igs-depot .igs-camp-chip { background: none; padding: 0; border: none; box-shadow: none; }
+#${CAMP_PANEL_ROOT_ID} .igs-depot :is(.igs-chip-label,.igs-chip-val) { color: ${BONE_SUB}; }
+#${CAMP_PANEL_ROOT_ID} .igs-depot .igs-chip-val { font-size: 13px; color: ${BONE}; }
+#${CAMP_PANEL_ROOT_ID} .igs-depot .igs-camp-chip[data-tone="bad"] .igs-chip-val { color: #e06666; }
+#${CAMP_PANEL_ROOT_ID} .igs-depot button.igs-camp-chip:hover .igs-chip-label { color: ${COPPER_LIGHT}; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-tools { position: absolute; top: 15px; right: var(--margin); z-index: 14; color: #e8edf5ac; font-size: 12px; letter-spacing: .16em; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-tools summary { padding: 4px; text-align: right; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-tools-body { right: 0; width: min(380px,94vw); }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-tools-body > div { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 14px; }
@@ -207882,7 +208041,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-hub-back { align-self: start; margin: 16px var(--margin); }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-orders {
   position: absolute; z-index: 6; bottom: 28px; left: 50%; transform: translateX(-50%); display: flex; justify-content: center;
-  padding-bottom: 10px; gap: min(2.64vw,38px); width: min(46vw,510px); color: #ece6dac7; white-space: nowrap;
+  padding-bottom: 10px; gap: min(2.64vw,38px); width: min(46vw,510px); color: #e8edf5c7; white-space: nowrap;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-camp-orders button { font: 400 15.5px var(--song); letter-spacing: .18em; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-camp-orders button[data-active="1"] { color: var(--paper); font-weight: 500; }
@@ -207897,15 +208056,15 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
 #${CAMP_PANEL_ROOT_ID} .igs-command-time { white-space: nowrap; text-align: right; font: 500 24px/1 Bahnschrift,sans-serif; letter-spacing: .08em; }
 #${CAMP_PANEL_ROOT_ID} .igs-command-time span { font: 500 23px/1 var(--song); letter-spacing: .16em; margin-right: -.16em; }
 #${CAMP_PANEL_ROOT_ID} .igs-phase-track { width: 172px; margin-top: 9px; display: grid; grid-template-columns: repeat(4,1fr); gap: 8px; font: 9.5px ${FONT_SANS}; text-align: center; color: #d2d8de66; }
-#${CAMP_PANEL_ROOT_ID} .igs-phase-track span::before { content: ''; display: block; height: 1.5px; margin-bottom: 4px; background: #ece6da24; }
+#${CAMP_PANEL_ROOT_ID} .igs-phase-track span::before { content: ''; display: block; height: 1.5px; margin-bottom: 4px; background: #e8edf524; }
 #${CAMP_PANEL_ROOT_ID} .igs-phase-track [data-phase="past"]::before { background: #9ec2d885; }
 #${CAMP_PANEL_ROOT_ID} .igs-phase-track [data-phase="current"] { color: var(--paper); }
-#${CAMP_PANEL_ROOT_ID} .igs-phase-track [data-phase="current"]::before { height: 2px; background: linear-gradient(90deg,#e0a860eb,#f0ebe1e0); box-shadow: 0 0 8px #e0a8607a; }
+#${CAMP_PANEL_ROOT_ID} .igs-phase-track [data-phase="current"]::before { height: 2px; background: linear-gradient(90deg,#7aaee0eb,#e8edf5e0); box-shadow: 0 0 8px #7aaee07a; }
 #${CAMP_PANEL_ROOT_ID} .igs-next-crisis { font-size: 11.5px; letter-spacing: .12em; margin-top: 8px; color: #d6dce2a3; max-width: 23vw; }
 #${CAMP_PANEL_ROOT_ID} .igs-next-crisis span { color: var(--rust); }
-#${CAMP_PANEL_ROOT_ID} .igs-next-crisis::after { content: ''; display: block; width: 148px; max-width: 100%; height: 1px; background: linear-gradient(270deg,#ece6da33,transparent); margin: 12px 0 11px auto; }
+#${CAMP_PANEL_ROOT_ID} .igs-next-crisis::after { content: ''; display: block; width: 148px; max-width: 100%; height: 1px; background: linear-gradient(270deg,#e8edf533,transparent); margin: 12px 0 11px auto; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-command-desk button.igs-advance { text-align: right; font: 500 18.5px/1.08 var(--song); letter-spacing: .14em; margin-right: -.14em; }
-#${CAMP_PANEL_ROOT_ID} .igs-advance::after { content: ''; display: block; width: 102px; height: 1px; margin: 7px 0 0 auto; background: linear-gradient(270deg,#e0a860ef,#ece6da57 64%,transparent); box-shadow: 0 0 8px #e0a86038; }
+#${CAMP_PANEL_ROOT_ID} .igs-advance::after { content: ''; display: block; width: 102px; height: 1px; margin: 7px 0 0 auto; background: linear-gradient(270deg,#7aaee0ef,#e8edf557 64%,transparent); box-shadow: 0 0 8px #7aaee038; }
 #${CAMP_PANEL_ROOT_ID} .igs-advance small { font-size: 11px; margin-left: 8px; color: var(--ice); }
 #${CAMP_PANEL_ROOT_ID} .igs-zone-roster {
   position: absolute; z-index: 6; top: calc(var(--ledger-height) + 28px); left: var(--margin); width: min(208px,20%);
@@ -208097,6 +208256,26 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   color: #f2ece1; color-scheme: dark; box-shadow: none;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-camp-side-pane :is(.igs-camp-select,.igs-ind-target-input,.igs-bp-textarea):focus { border-bottom-color: #dfa75c; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-camp-body .igs-camp-side-pane[data-drawer-tab="arsenal"] {
+  background: #090d14f2; backdrop-filter: blur(18px); box-shadow: -12px 0 32px rgba(0,0,0,.45); color: ${BONE};
+  & :is(.igs-camp-drawer-bar,.igs-camp-section-head,.igs-camp-craft-row) { background: none; }
+  & .igs-camp-craft-row + .igs-camp-craft-row { border-top: 1px solid rgba(232,237,245,.06); }
+  & :is(.igs-camp-section-title,.igs-camp-craft-head strong) { color: ${BONE}; }
+  & :is(.igs-camp-drawer-tab,.igs-camp-tag,.igs-camp-craft-tag,.igs-camp-kv-pill) { color: ${BONE_SUB}; }
+  & .igs-camp-drawer-tab[data-active="1"] { background: none; color: ${COPPER_LIGHT}; }
+  & .igs-camp-tag[data-tone="accent"] { color: ${COPPER_LIGHT}; }
+  & .igs-camp-tag[data-tone="good"] { color: ${GOOD}; }
+  & :is(.igs-camp-tag[data-tone="bad"],.igs-camp-kv-pill[data-lack="1"]) { color: #e06666; }
+  & .igs-camp-btn { color: ${BONE_SUB} !important; }
+  & .igs-camp-drawer-tab:focus-visible { outline: none; }
+  & .igs-camp-detail-scroll .igs-camp-btn:not(:disabled) {
+    background: ${ASH_3} !important; color: ${COPPER_LIGHT} !important; padding: 5px 8px; border-radius: 3px; text-shadow: none;
+  }
+  & .igs-camp-detail-scroll .igs-camp-btn:disabled { opacity: 1; color: ${MUTED} !important; }
+  & .igs-camp-detail-scroll .igs-camp-btn:hover:not(:disabled) { color: ${BONE} !important; text-shadow: none; }
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] :is(.igs-depot,[data-drawer-tab="arsenal"],.igs-ledger) button:focus { outline: none; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] :is(.igs-depot,[data-drawer-tab="arsenal"],.igs-ledger) button:focus-visible { filter: drop-shadow(0 0 4px #a8cef277); }
 #${CAMP_PANEL_ROOT_ID} .igs-facility-management summary { padding: 8px 12px; color: var(--ice); font: 15px var(--song); }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] :is(.igs-camp-btn,.igs-iso-exp-cmd-btn,.igs-iso-exp-pill,.igs-camp-urgent-pill,.igs-iso-event-bubble,.igs-clock-speed-btn) {
   background: none !important; border: none !important; box-shadow: none !important; color: #d8dfe6; text-shadow: 0 1px 8px #000; backdrop-filter: none;

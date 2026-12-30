@@ -7,6 +7,7 @@
 import { resolveCampResourceId } from './survivor-engine.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
 import { getBuildingSpecialtyBonus, resolveSurvivorSpecialties } from './specialty-bonuses.js';
+import { getBuildingDefV2 } from './industry-engine.js';
 import { hash32 } from '../combat/random.js';
 
 function tacticalRecipe({ id, name, description, effects, ...spec }) {
@@ -786,35 +787,103 @@ export function applyArmoryWear(camp, gearWear) {
 
 export function computeArmoryRepairPlan(gear, recipe = getArmoryForgeRecipe(gear?.gearId)) {
     if (!gear || !recipe) return { ok: false, reason: 'armory-gear-unknown' };
+    if (gear.durability >= gear.maxDurability) return { ok: false, reason: 'armory-gear-full' };
     const loss = Math.max(3, Math.round(gear.baseMaxDurability * 0.25));
     const nextMax = Math.max(0, gear.maxDurability - loss);
     if (gear.maxDurability <= 4 || !nextMax) return { ok: false, reason: 'armory-gear-fatigued' };
-    if (gear.durability >= gear.maxDurability) return { ok: false, reason: 'armory-gear-intact' };
     const cost = Object.fromEntries(Object.entries(recipe.cost).map(([key, n]) => [key, Math.max(1, Math.ceil(n * 0.45))]));
     return { ok: true, nextMax, loss, cost };
 }
 
-export function canRepairArmoryGear(camp, config, gear) {
+const REPAIR_PRIORITY = ['machine_shop', 'workshop', 'salvage_shed'];
+
+function isRunningGearRepair(job) {
+    return job?.kind === 'gear-repair' && job.status === 'running';
+}
+
+export function getActiveGearRepairJob(camp, instanceId) {
+    return camp?.workQueue?.find(job => isRunningGearRepair(job) && job.targetId === instanceId) ?? null;
+}
+
+export function listCampRepairBays(camp, config) {
+    const bays = [];
+    const repairs = (camp?.workQueue || []).filter(isRunningGearRepair);
+    let totalBays = 0, busyBays = 0, freeBays = 0;
+    for (const [key, lot] of Object.entries(camp?.lots || {})) {
+        const buildingId = lot?.building?.buildingId;
+        if (!REPAIR_PRIORITY.includes(buildingId) || lot.project || (lot.durability ?? 100) < 15) continue;
+        const lotId = lot.id ?? lot.lotId ?? key;
+        const level = Math.max(1, Number(lot.building.level) || 1);
+        const simple = buildingId === 'salvage_shed';
+        const capacity = simple ? 1 : level;
+        const activeJobs = repairs.filter(job => job.lotId === lotId);
+        const busyCount = activeJobs.length;
+        const freeCount = Math.max(0, capacity - busyCount);
+        bays.push({ lotId, buildingId, buildingName: getBuildingDefV2(buildingId, config).name,
+            level, capacity, busyCount, freeCount, durationSlots: simple ? 2 : 1, activeJobs });
+        totalBays += capacity;
+        busyBays += busyCount;
+        freeBays += freeCount;
+    }
+    bays.sort((a, b) => REPAIR_PRIORITY.indexOf(a.buildingId) - REPAIR_PRIORITY.indexOf(b.buildingId) || b.level - a.level);
+    return { bays, totalBays, busyBays, freeBays };
+}
+
+export function findAvailableRepairBay(camp, config, bays = listCampRepairBays(camp, config).bays) {
+    return bays.find(bay => bay.freeCount > 0) ?? null;
+}
+
+export function canRepairArmoryGear(camp, config, gearOrId, lotId) {
+    const instanceId = typeof gearOrId === 'string' ? gearOrId : gearOrId?.instanceId;
+    const index = camp?.forgedGear?.findIndex((entry, i) =>
+        (entry?.instanceId ?? normalizeForgedGear(entry, i)?.instanceId) === instanceId);
+    const gear = index >= 0 ? normalizeForgedGear(camp.forgedGear[index], index) : null;
+    if (!gear) return { ok: false, reason: 'armory-gear-unknown' };
+    const job = getActiveGearRepairJob(camp, gear.instanceId);
+    if (job) return { ok: false, reason: 'armory-gear-repairing', job };
     const plan = computeArmoryRepairPlan(gear);
     if (!plan.ok) return plan;
+    const { bays } = listCampRepairBays(camp, config);
+    const candidates = lotId === undefined ? bays : bays.filter(bay => bay.lotId === lotId);
+    if (!candidates.length) return { ok: false, reason: 'armory-no-repair-facility' };
+    const available = findAvailableRepairBay(camp, config, candidates);
+    if (!available) return { ok: false, reason: 'armory-repair-bays-full' };
+    const { buildingId, buildingName, durationSlots } = available;
+    const bay = { lotId: available.lotId, buildingId, buildingName, durationSlots };
     const cost = resolveRecipeCost(plan, camp, config);
     const missing = Object.keys(cost).find(id => (Number(camp.resources?.[id]) || 0) < cost[id]);
     if (missing) return { ...plan, cost, ok: false, reason: 'insufficient-resources', missing };
-    return { ...plan, cost };
+    return { ...plan, gear, bay, cost };
 }
 
-export function applyArmoryRepairOp(state, config, op) {
+export function applyArmoryRepairOp(state, config, op, ctx = {}) {
     const camp = state?.camp;
-    const items = listForgedGear(camp);
-    const gear = items.find(g => g.instanceId === op.instanceId);
-    const plan = canRepairArmoryGear(camp, config, gear);
+    const plan = canRepairArmoryGear(camp, config, op.instanceId, op.lotId);
     if (!plan.ok) return plan;
-    for (const [id, amount] of Object.entries(plan.cost)) camp.resources[id] = round2(camp.resources[id] - amount);
+    const { gear, bay, cost, loss, nextMax } = plan;
+    const id = op.jobId?.trim() || `job_gear_${gear.repairCount}_${gear.instanceId}`.slice(0, 80);
+    if (camp.workQueue?.some(job => job.id === id)) return { ok: false, reason: 'work-already-running' };
+    const job = {
+        id, kind: 'gear-repair', targetId: gear.instanceId, ...bay, label: `维修 · ${gear.name}`,
+        progressSlots: 0, status: 'running', startedDay: state.clock?.day ?? ctx.day ?? 1,
+        gearId: gear.gearId, gearName: gear.name, cost, loss, nextMax,
+    };
+    for (const [key, amount] of Object.entries(cost)) camp.resources[key] = round2(camp.resources[key] - amount);
+    camp.workQueue ??= [];
+    camp.workQueue.push(job);
+    return { ok: true, job, gear, cost };
+}
+
+export function finalizeArmoryRepairJob(camp, instanceId) {
+    const items = listForgedGear(camp);
+    const gear = items.find(g => g.instanceId === instanceId);
+    const plan = computeArmoryRepairPlan(gear);
+    if (!plan.ok) return plan;
     gear.durability = gear.maxDurability = plan.nextMax;
     gear.repairCount += 1;
     gear.broken = false;
     camp.forgedGear = items;
-    return { ok: true, gear, cost: plan.cost };
+    return { ok: true, gear };
 }
 
 export function computeArmorySalvage(recipe) {
@@ -833,6 +902,7 @@ export function applyArmoryDismantleOp(state, config, op) {
     const gear = items.find(g => g.instanceId === op.instanceId);
     const refund = computeArmorySalvage(getArmoryForgeRecipe(gear?.gearId));
     if (!refund) return { ok: false, reason: 'armory-gear-unknown' };
+    if (getActiveGearRepairJob(camp, gear.instanceId)) return { ok: false, reason: 'armory-gear-repairing' };
     // 删除前固定旧档实例 ID 和历史件数，避免数组前移导致后续战报扣错装备。
     camp.forgeCount = forgeCount(camp);
     camp.forgedGear = items.filter(item => item !== gear);
@@ -936,7 +1006,7 @@ export function buildCombatBridgePayload(
     };
 
     // 1. 据点装备与对应卡牌
-    const forgedGear = listForgedGear(safeCamp).filter(gear => !gear.broken);
+    const forgedGear = listForgedGear(safeCamp).filter(gear => !gear.broken && !getActiveGearRepairJob(safeCamp, gear.instanceId));
     const forgedCards = [];
     for (const { statBonus: sb, card } of forgedGear) {
         for (const k of ['atk', 'def', 'shield', 'crit', 'maxHp', 'startEnergy']) {

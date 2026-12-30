@@ -69,6 +69,27 @@ function setup(t, options = {}) {
     return { window, doc, root, ctrl, audio, panel, preview };
 }
 
+test('浮控和弹泡使用无框冷灰磨砂，音量进度同步更新', async t => {
+    const { window, doc, root, panel } = setup(t);
+    panel('igs-survival-welcome');
+    await wait(0);
+    const css = doc.getElementById(`${root.id}-style`).textContent;
+    assert.doesNotMatch(css, /amber|#e09b4a|#b4a58e|#d4a259|rgba\(27,25,23|border:\s*(?!none)[1-9]/i);
+    assert.match(css, /#7aaee0/);
+    assert.match(css, /#a8cef2/);
+    root.querySelector('.pulse').click();
+    for (const el of root.querySelectorAll('.pulse,section')) {
+        const style = window.getComputedStyle(el);
+        assert.equal(style.backgroundColor, 'rgba(9, 13, 20, 0.9)');
+        assert.equal(style.borderRadius, '4px');
+        assert.ok(!parseFloat(style.borderTopWidth));
+    }
+    const slider = root.querySelector('input[type=range]');
+    slider.value = '37';
+    slider.dispatchEvent(new window.Event('input', { bubbles: true }));
+    assert.equal(slider.style.getPropertyValue('--volume'), '37%');
+});
+
 test('极简控件独立保存三路音量与开关，外部点击和 Esc 收起；销毁后不响应旧节点与面板', async t => {
     const { window, doc, root, ctrl, panel, audio } = setup(t);
     const store = window.localStorage;

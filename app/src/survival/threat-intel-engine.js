@@ -962,6 +962,11 @@ function finalizeWorkJob(state, job, hooks = {}) {
         return { kind: 'recon', targetId: job.targetId, label: job.label, clueRes };
     }
 
+    if (job.kind === 'gear-repair') {
+        const repairRes = hooks.onGearRepairComplete?.(state, job);
+        return { kind: job.kind, targetId: job.targetId, label: job.label, repairRes };
+    }
+
     if (job.kind === 'building-use' && typeof hooks.onBuildingUseComplete === 'function') {
         const useRes = hooks.onBuildingUseComplete(state, job);
         return { kind: 'building-use', targetId: job.targetId, label: job.label, useRes };

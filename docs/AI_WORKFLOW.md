@@ -14,7 +14,8 @@
 4. 按任务找到 `app/src/<模块>/CONTRACT.md`；shujuku 数据层读取 `app/src/data/shujuku/CONTRACT.md`。
 5. 涉及跨模块数据结构时读取 `docs/SCHEMA_AND_FIXTURES.md` 与 `app/src/schemas/CONTRACT.md`。
 6. 涉及模块流向或归属不清时读取 `docs/ARCHITECTURE.md`。
-7. 只修改对应模块，跨模块必须说明原因。
+7. **涉及任何生存版 UI / 样式 / 文案修改时，必须读取并严格遵守 `docs/UI_STYLE.md`（冷灰暗炭无描边明度分层、严禁黄褐/屎黄描边、严禁注释性 UI）**。
+8. 只修改对应模块，跨模块必须说明原因。
 8. 当前项目不使用奶龙工具箱发布壳；不要新增 `project.json`、`latest/`、`tavern helper/` 等发布壳相关目录或清单，除非用户明确要求进入发布实施阶段。
 9. 涉及打包、发布、上传、loader、远程 bundle 或酒馆助手脚本 JSON 时，读取 `docs/PACKAGING_WORKFLOW.md` 与 `docs/RELEASE.md`。
 

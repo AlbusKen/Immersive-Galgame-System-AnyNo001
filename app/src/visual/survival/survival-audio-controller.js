@@ -50,27 +50,32 @@ export function resolveSurvivalAudioScene(open, preview = {}) {
 }
 
 const CSS = `
-#${ID}{position:fixed;top:calc(8px + env(safe-area-inset-top));right:calc(108px + env(safe-area-inset-right));z-index:2147483130;color:#ede2d1;font:12px/1.5 system-ui,sans-serif;--amber:#e09b4a;pointer-events:auto}
+#${ID}{position:fixed;top:calc(8px + env(safe-area-inset-top));right:calc(108px + env(safe-area-inset-right));z-index:2147483130;color:#e8edf5;font:12px/1.5 system-ui,sans-serif;pointer-events:auto}
 #${ID}[data-scene="welcome"]{top:calc(5.68vh - 7px);right:4.03vw}
 #${ID}[hidden],#${ID} [hidden]{display:none!important}
-#${ID} button{border:0;background:none;color:var(--amber);font:inherit;cursor:pointer;padding:0}
-#${ID} .pulse,#${ID} section{background:rgba(27,25,23,.89);border:1px solid #b4a58e55;border-radius:10px;backdrop-filter:blur(14px);box-shadow:0 4px 14px #0003;box-sizing:border-box}
+#${ID} button{border:none;background:none;color:#a8cef2;font:inherit;cursor:pointer;padding:0}
+#${ID} button:hover{color:#e8edf5}
+#${ID} .pulse,#${ID} section{background:rgba(9,13,20,.90);border:none;border-radius:4px;backdrop-filter:blur(16px);box-shadow:0 10px 26px rgba(0,0,0,.55);box-sizing:border-box}
+#${ID} :is(button,input,a):focus{outline:none}
+#${ID} :is(button,input,a):focus-visible{box-shadow:0 0 8px #a8cef266}
 #${ID} .pulse{display:flex;align-items:center;justify-content:center;gap:3px;width:30px;height:30px}
-#${ID} i{width:2px;border-radius:1px;height:12px;background:var(--amber);animation:igs-survival-level .9s ease-in-out infinite alternate}
+#${ID} i{width:2px;border-radius:2px;height:12px;background:#7aaee0;animation:igs-survival-level .9s ease-in-out infinite alternate}
 #${ID} i:first-child{height:8px;animation-delay:-.6s}#${ID} i:last-child{height:10px;animation-delay:-.3s}
 @keyframes igs-survival-level{from{transform:scaleY(.35)}to{transform:scaleY(1.1)}}
 @media(prefers-reduced-motion:reduce){#${ID} i{animation:none}}
-#${ID}[data-muted="true"] i{display:none}#${ID}[data-muted="true"] .pulse:after{content:'';width:1px;height:16px;background:#cabdaa;transform:rotate(42deg)}
+#${ID}[data-muted="true"] i{display:none}#${ID}[data-muted="true"] .pulse:after{content:'';width:1px;height:16px;background:#7d8a9e;transform:rotate(42deg)}
 #${ID} section{position:absolute;right:0;top:37px;width:min(248px,calc(100vw - 84px));padding:12px 14px;max-height:calc(100dvh - 72px);overflow:auto}
 #${ID} header,#${ID} section>div,#${ID} label{display:flex;align-items:center;gap:9px;margin:0;background:none}
 #${ID} header span{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-#${ID} a{font-size:10px;color:#ad9f8b;text-decoration:none}
+#${ID} a{font-size:10px;color:#7d8a9e;text-decoration:none}
 #${ID} label{height:31px;white-space:nowrap;cursor:pointer}
-#${ID} input{margin:0;padding:0;cursor:pointer;accent-color:var(--amber)}
-#${ID} input[type=range]{flex:1;min-width:0;height:4px;border:0;box-shadow:none;background:#84786c}
-#${ID} input[type=checkbox]{appearance:none;width:24px;height:14px;border:0;border-radius:9px;background:#57504a;box-shadow:none}
-#${ID} input[type=checkbox]:before{content:'';display:block;margin:2px;width:10px;height:10px;border-radius:50%;background:#d7ccbe}
-#${ID} input:checked{background:#935c25}#${ID} input:checked:before{transform:translateX(10px);background:var(--amber)}
+#${ID} input{appearance:none;margin:0;padding:0;cursor:pointer;border:none;box-shadow:none}
+#${ID} input[type=range]{flex:1;min-width:0;height:16px;background:linear-gradient(to right,#7aaee0 var(--volume),#202938 var(--volume)) center/100% 4px no-repeat}
+#${ID} input::-webkit-slider-thumb{appearance:none;width:9px;height:12px;border:none;border-radius:2px;background:#a8cef2}
+#${ID} input::-moz-range-thumb{width:9px;height:12px;border:none;border-radius:2px;background:#a8cef2}
+#${ID} input[type=checkbox]{width:24px;height:14px;border-radius:4px;background:#202938}
+#${ID} input[type=checkbox]:before{content:'';display:block;margin:2px;width:10px;height:10px;border-radius:50%;background:#7d8a9e}
+#${ID} input[type=checkbox]:checked{background:#7aaee0}#${ID} input[type=checkbox]:checked:before{transform:translateX(10px);background:#e8edf5}
 `;
 
 function mountControl(doc, change, skip) {
@@ -119,8 +124,10 @@ function mountControl(doc, change, skip) {
                 credit.textContent = `音乐：${track.credit}`;
             }
             for (const input of inputs) {
-                if (input.type === 'range') input.value = Math.round(settings[input.name] * 100);
-                else input.checked = settings[input.name];
+                if (input.type === 'range') {
+                    input.value = Math.round(settings[input.name] * 100);
+                    input.style.setProperty('--volume', `${input.value}%`);
+                } else input.checked = settings[input.name];
             }
         },
         destroy() {
