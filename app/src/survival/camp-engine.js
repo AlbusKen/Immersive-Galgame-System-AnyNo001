@@ -3,6 +3,7 @@
 
 import { formatDaySettleBrief, settleDay } from './day-settle.js';
 import { readMorale } from './morale.js';
+import { activeSquadIds, checkAwayDisobedience, clearMemberIntrigue, createCampIntrigue, isDetained, isProtagonistAway, readCampOrder } from './camp-intrigue-engine.js';
 import {
     getEdictDef,
     listPendingRaids,
@@ -186,6 +187,8 @@ export function createInitialCampState(config, { scenarioId = null, difficultyId
         lots,
         assignments: {}, // survivorId -> post ('lot-1a' 或 'build:lot-1a')
         morale: scenario?.startingMorale ?? diff?.startingMorale ?? 60,
+        order: readCampOrder(),
+        intrigue: createCampIntrigue(),
         collapseGraceDay: null,
         workPenalty: 0,
         activeEdict: 'none',
@@ -299,7 +302,7 @@ export function recomputeCampDerived(camp, config, context = {}) {
     // 汇总每个 post 的在岗工人列表
     const workersByPost = new Map();
     for (const [survId, post] of Object.entries(camp.assignments || {})) {
-        if (!post) continue;
+        if (!post || isDetained(camp, survId)) continue;
         if (!workersByPost.has(post)) workersByPost.set(post, []);
         workersByPost.get(post).push(survId);
     }
@@ -555,17 +558,12 @@ export function transitionProjectWorkersOnComplete(camp, lotId, config, context 
     );
     let availableSlots = Math.max(0, slots - existingOnLot.size);
 
-    const activeExpMembers = new Set();
-    for (const exp of Object.values(context.expeditions?.byId || {})) {
-        if (exp && exp.status === 'active' && Array.isArray(exp.squad)) {
-            for (const mId of exp.squad) activeExpMembers.add(mId);
-        }
-    }
+    const activeExpMembers = activeSquadIds(context.state || context);
 
     for (const survId of orderedQueue) {
         delete camp.assignments[survId];
         const surv = context.survivors?.byId?.[survId];
-        const isInCampMember = (!surv || surv.status === 'member') && !activeExpMembers.has(survId);
+        const isInCampMember = (!surv || surv.status === 'member') && !activeExpMembers.has(survId) && !isDetained(camp, survId);
         if (availableSlots > 0 && isInCampMember && !existingOnLot.has(survId)) {
             camp.assignments[survId] = lotId;
             existingOnLot.add(survId);
@@ -645,19 +643,10 @@ export function applyBuildStart(camp, config, op, context = {}) {
         const shouldAutoAssign = op?.autoAssign !== false && context?.autoAssign !== false;
         const survivorsById = effectiveCtx?.survivors?.byId || null;
         if (shouldAutoAssign && survivorsById && typeof survivorsById === 'object') {
-            const activeExpIds = new Set();
-            const expById = context?.expeditions?.byId || context?.state?.expeditions?.byId || null;
-            if (expById && typeof expById === 'object') {
-                for (const exp of Object.values(expById)) {
-                    if (exp && exp.status === 'active') {
-                        for (const id of exp.squad || []) activeExpIds.add(id);
-                        if (exp.mode === 'led') activeExpIds.add('lead');
-                    }
-                }
-            }
+            const activeExpIds = activeSquadIds(context.state || context);
             const candidates = Object.values(survivorsById).filter((s) => {
                 if (!s || s.status !== 'member') return false;
-                if (camp.assignments?.[s.id]) return false;
+                if (camp.assignments?.[s.id] || isDetained(camp, s.id)) return false;
                 if (activeExpIds.has(s.id)) return false;
                 if ((Number(s.injury) || 0) >= 70) return false;
                 const vt = getSurvivorVitalTier(s);
@@ -1003,6 +992,8 @@ export function applyBuildDemolish(camp, config, op, context = {}) {
 
 export function applyCampAssign(camp, config, op, context = {}) {
     const { survivorId, post } = op;
+    if (isDetained(camp, survivorId)) return { ok: false, reason: 'member-detained' };
+    if (activeSquadIds(context.state || context).has(survivorId)) return { ok: false, reason: 'member-away' };
     // 若已存在幸存者状态机表，校验成员状态
     const surv = context.survivors?.byId?.[survivorId];
     if (surv && surv.status !== 'member') {
@@ -1038,6 +1029,11 @@ export function applyCampAssign(camp, config, op, context = {}) {
         return { ok: false, reason: 'post-inactive', message: `地块 ${lotId} 既无建筑也无在建项目` };
     }
 
+    // 先通过岗位校验再判定抗命，非法指令不写抗命记录。
+    if (context.state) {
+        const refusal = checkAwayDisobedience(context.state, survivorId, 'assign', context.commandSeed);
+        if (refusal.disobeyed) return { ok: false, reason: 'away-disobedience', message: refusal.reason };
+    }
     camp.assignments[survivorId] = post;
     recomputeCampDerived(camp, config, context);
     return { ok: true, survivorId, post };
@@ -1225,6 +1221,11 @@ export function applyBodyIncidentTags(state, config, tags = [], ctx = {}) {
         // 匹配主谋幸存者并同步怨恨 / 敌对 / 撤岗
         const byId = state.survivors?.byId || {};
         const actorSurv = byId[actorRaw] || Object.values(byId).find((s) => s && (s.name === actorRaw || s.id === actorRaw)) || null;
+        // 模型知道幕后设定，但不能借正文标签绕过禁闭或替引擎提前揭底。
+        if (actorSurv && (isDetained(state.camp, actorSurv.id) || state.camp.intrigue?.hiddenRoles[actorSurv.id])) {
+            diagnostics.push({ code: 'incident-actor-unavailable', message: '该成员当前不能触发剧情危机。' });
+            continue;
+        }
         if (actorSurv && actorSurv.id !== 'lead' && actorSurv.status !== 'dead') {
             actorSurv.grudge = true;
             actorSurv.grudgeReason = summary;
@@ -1285,6 +1286,14 @@ export function applyIncidentResolveOp(state, config, op = {}) {
     if (target.status === 'resolved') return { ok: false, reason: 'incident-already-resolved', message: '该危机事件已平息' };
     target.status = 'resolved';
     target.resolution = op.resolution || 'suppressed';
+    const actor = state.survivors?.byId?.[target.actorId];
+    if (actor && state.camp.intrigue?.hiddenRoles[actor.id] && ['rebellion', 'assassination'].includes(target.kind)) {
+        clearMemberIntrigue(state, actor);
+        if (actor.status === 'member') {
+            actor.status = 'hostile';
+            state.camp.memberCount = Math.max(1, (state.camp.memberCount || 1) - 1);
+        }
+    }
     const moraleBoost = target.resolution === 'combat-victory' ? 8 : 5;
     state.camp.morale = clamp(readMorale(state.camp.morale) + moraleBoost, 0, 100);
     return { ok: true, incident: target, moraleBoost };
@@ -1743,6 +1752,12 @@ export function formatCampBrief(state, config, maxLen = 600) {
     }
 
     parts.push(`第 ${day} 天${slotName}`);
+    if (state?.camp) {
+        const intrigue = state.camp.intrigue;
+        const deputy = state.survivors?.byId?.[intrigue?.deputyId];
+        const proxy = deputy?.status === 'member' ? deputy.name : '未任命';
+        parts.push(`秩序 ${readCampOrder(state.camp)}，主角${isProtagonistAway(state) ? '离营' : '在营'}，代理：${proxy}，异常线索 ${intrigue?.clues?.length || 0} 条`);
+    }
     if (state?.camp?.name) parts.push(`据点「${state.camp.name}」`);
     if (leadTag) parts.push(leadTag);
 

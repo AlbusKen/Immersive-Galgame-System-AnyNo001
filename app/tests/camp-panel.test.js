@@ -120,8 +120,10 @@ test('camp panorama keeps five supplies, folds the depot, and limits the roster 
         get(depot).click();
         assert.deepEqual(ledger(), expected);
         assert.equal(get('.igs-depot').hidden, false);
-        assert.equal(get('.igs-depot [data-camp-res="scrip"] .igs-chip-val').textContent, '7');
-        assert.ok(get('.igs-depot [data-camp-res="power"]'));
+        get('[data-depot-tab="stock"]').click();
+        assert.equal(get('#igs-depot-stock').hidden, false);
+        assert.equal(get('#igs-depot-stock [data-camp-res="scrip"] .igs-depot-caption > span').textContent, '7');
+        assert.equal(get('#igs-depot-stock [data-camp-res="power"]'), null, 'zero stock should not occupy a depot slot');
         get(depot).click();
         assert.equal(get('.igs-depot').hidden, true);
 
@@ -170,7 +172,8 @@ test('camp panorama keeps five supplies, folds the depot, and limits the roster 
         assert.equal(style('.igs-exp-member').minWidth, '0px');
         assert.equal(style('.igs-exp-member').maxWidth, '204px');
         assert.equal(style('.igs-exp-member').overflow, 'hidden');
-        for (const field of ['.igs-exp-name', '.igs-exp-role', '.igs-exp-skill']) {
+        assert.equal(style('.igs-exp-skill').flexWrap, 'wrap');
+        for (const field of ['.igs-exp-name', '.igs-exp-role']) {
             assert.equal(style(field).textOverflow, 'ellipsis');
         }
         assert.equal(get('[data-camp-action="exp-depart-squad"]').textContent, '率队出发');
@@ -233,7 +236,7 @@ test('camp-panel: ring lots, build/assign/clock drafts apply instantly and match
         const lockedNodes = panel.querySelectorAll('.igs-camp-lot-node[data-locked="1"]');
         assert.equal(lockedNodes.length, 2, 'ring 2 lots should be locked initially');
         assert.equal(panel.querySelectorAll('.igs-camp-lot-node').length, cfg.lots.length);
-        assert.equal(panel.querySelectorAll('svg').length, 0, 'camp panel must not contain inline SVG sketches');
+        assert.equal(panel.querySelector('[data-camp-ring-stage]').querySelectorAll('svg').length, 0, 'camp map and buildings must not contain inline SVG sketches');
         assert.equal(panel.querySelectorAll('img.igs-camp-terrain-bg').length, 1, 'terrain map bitmap should render');
         assert.ok(panel.querySelectorAll('img.igs-camp-art-img').length >= 10, 'game art thumbnails and resource icons should render');
 

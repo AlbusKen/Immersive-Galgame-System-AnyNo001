@@ -4,6 +4,11 @@
 // 并支持 replayWithPendingDrafts 叠加本地待提交草稿供建设页纯程序即时演算部署（2026-11-25 助手裁决）。
 
 import { extractJournalLineage } from './lineage.js';
+import { validateOp } from './ops-schema.js';
+import {
+    advanceCampOrderBySlots, applyCampDeputyOp, applyCampIntrigueActionOp, checkAwayDisobedience,
+    clearMemberIntrigue, isDetained, isProtagonistAway, registerCampRecruits,
+} from '../camp-intrigue-engine.js';
 import { stripCotBlocks } from '../logical-message-view.js';
 import { advanceToNextMilestone, applyBodyTimeTags, applyClockOp, createInitialClock, setClockSpeed } from '../clock.js';
 import {
@@ -39,7 +44,6 @@ import {
     applyBodyFavorTags,
     applySurvivorAction,
     applySurvivorAttack,
-    applySurvivorExpel,
     applySurvivorMeet,
     applySurvivorRecipeEdit,
     applySurvivorRecruit,
@@ -363,6 +367,7 @@ function hydrateStarterSurvivors(state, config, op) {
         });
         if (rec) {
             rec.status = 'member';
+            rec.campAdmission = 0;
             rec.appearance = String(comp.appearance || '');
             rec.bio = String(comp.bio || '');
             attachFixedSpriteDescription(rec);
@@ -961,6 +966,8 @@ export function createReplayCheckpointCache(maxEntries = 32) {
 }
 
 function refreshCampTopologyAndDerived(state, config, campCtx) {
+    // 只用于展示层以 camp 单参读取效率；重放与日结始终从出征记录即时裁定。
+    state.camp.protagonistAway = isProtagonistAway(state);
     syncZonesWithCampState(state);
     const zoneSpecialization = evaluateZoneSpecialization(state.camp, state.zones, config, state.customRegistry);
     const adjacency = evaluateLotAdjacency(state.camp, config, state.customRegistry);
@@ -1074,6 +1081,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
     if (fullConfig) {
         const campCtx = {
             state,
+            commandSeed: `${state.startConfig?.seed || sessionId}|${ordinal}|${opIndex}|${state.clock.totalSlots}`,
             day: state.clock.day,
             survivors: state.survivors,
             orders: state.orders,
@@ -1293,6 +1301,16 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             state.camp.ops.push({ ...op, turnId, ordinal });
             return { ok: true };
         }
+        if (op.op === 'camp-deputy' || op.op === 'camp-intrigue-action' || op.op === 'expel') {
+            const res = op.op === 'camp-deputy'
+                ? applyCampDeputyOp(state, config, op)
+                : applyCampIntrigueActionOp(state, config, op.op === 'expel'
+                    ? { action: 'expel', targetId: op.survivorId } : op, ctx);
+            if (!res.ok) return res;
+            state.camp.ops.push({ ...op, turnId, ordinal });
+            recomputeCampDerived(state.camp, config, campCtx);
+            return res;
+        }
         if (op.op === 'assign') {
             const memberCheck = canAssignSurvivorToCamp(state, op.survivorId);
             if (!memberCheck.ok) return memberCheck;
@@ -1325,6 +1343,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             }
             const res = applySurvivorRecruit(state, config, op, ctx);
             if (res.ok) {
+                registerCampRecruits(state, [res.survivor]);
                 const pendingEst = tryCompletePendingCampEstablishment(state, config);
                 if (pendingEst.completed) {
                     rollDailySpecialEvent(state, config, { sessionId, day: state.clock.day });
@@ -1333,13 +1352,9 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             }
             return res;
         }
-        if (op.op === 'expel') {
-            const res = applySurvivorExpel(state, config, op, ctx);
-            if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
-            return res;
-        }
         if (op.op === 'attack') {
             const res = applySurvivorAttack(state, config, op, ctx);
+            if (res.ok) clearMemberIntrigue(state, res.survivor);
             if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
             return res;
         }
@@ -1358,6 +1373,10 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             return { ok: true };
         }
         if (op.op === 'edict') {
+            if (op.edictId === 'overtime') {
+                const refusal = checkAwayDisobedience(state, null, 'edict', campCtx.commandSeed);
+                if (refusal.disobeyed) return { ok: false, reason: 'away-disobedience', message: refusal.reason };
+            }
             const res = applyEdictOp(state.camp, op);
             if (!res.ok) return res;
             recomputeCampDerived(state.camp, config, campCtx);
@@ -1400,6 +1419,9 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             return res;
         }
         if (op.op === 'expedition-depart') {
+            if ([op.leader, ...(op.squad || [])].some(id => isDetained(state.camp, id))) {
+                return { ok: false, reason: 'member-detained', message: '禁闭成员不能出征。' };
+            }
             const res = applyExpeditionDepart(state, config, op, { ...ctx, sessionId });
             if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
             return res;
@@ -1506,7 +1528,9 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             return applyQuestStepOp(state, op);
         }
         if (op.op === 'quest-resolve') {
+            const before = new Set(Object.keys(state.survivors.byId));
             const res = applyQuestResolveOp(state, config, op);
+            if (res.ok) registerCampRecruits(state, Object.values(state.survivors.byId).filter(s => !before.has(s.id) && s.status === 'member'));
             if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
             return res;
         }
@@ -1585,6 +1609,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             const step = applyClockOp(state.clock, op);
             if (!step.ok) return step;
             state.clock = step.clock;
+            advanceCampOrderBySlots(state, step.advanced);
             const spire = activeSpire(state);
             if (spire) advanceAwayCampRaid(state, config, spire, step.advanced, sessionId);
             ensureLotsDurability(state.camp);
@@ -1632,6 +1657,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
                 });
                 state.camp = settled.state.camp;
                 state.survivors = settled.state.survivors;
+                if (settled.state.threat) state.threat = settled.state.threat;
                 state.raids = settled.state.raids || state.raids;
                 state.orders = settled.state.orders || state.orders;
                 state.milestones = settled.state.milestones || state.milestones;
@@ -1952,6 +1978,7 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
             let unlockedThisTurn = false;
             if (turnCompanionTags.length) {
                 const compOutcome = applyBodyCompanionTags(state, config, turnCompanionTags, ctx);
+                registerCampRecruits(state, compOutcome.joined);
                 for (const d of compOutcome.diagnostics) {
                     state.diagnostics.push({ ...d, turnId: entry.turnId, ordinal: entry.ordinal });
                 }
@@ -2149,6 +2176,7 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
             if (timeOutcome) {
                 state.clock = timeOutcome.clock;
                 if (timeOutcome.advanced > 0) {
+                    advanceCampOrderBySlots(state, timeOutcome.advanced);
                     ensureLotsDurability(state.camp);
                     advanceWorkQueueBySlots(state, timeOutcome.advanced, {
                         onGearRepairComplete: (st, job) => finalizeArmoryRepairJob(st.camp, job.targetId),
@@ -2178,6 +2206,7 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                     });
                     state.camp = settled.state.camp;
                     state.survivors = settled.state.survivors;
+                    if (settled.state.threat) state.threat = settled.state.threat;
                     state.raids = settled.state.raids || state.raids;
                     state.orders = settled.state.orders || state.orders;
                     state.milestones = settled.state.milestones || state.milestones;
@@ -2288,6 +2317,13 @@ export function replayWithPendingDrafts(lineageOrTurns, pendingOps = [], config 
         const raw = pendingOps[i];
         const op = raw && raw.op ? raw : (raw?.op?.op ? raw.op : null);
         if (!op) continue;
+        if (op.op === 'camp-deputy' || op.op === 'camp-intrigue-action') {
+            const check = validateOp(op);
+            if (!check.ok) {
+                pendingRejected.push({ index: i, op, reason: check.reason, message: check.message });
+                continue;
+            }
+        }
         const res = applySingleOpToState(
             preview,
             op,

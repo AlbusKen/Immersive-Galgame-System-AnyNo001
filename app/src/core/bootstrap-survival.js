@@ -6,6 +6,7 @@ import { createMediaRuntime } from '../media/media-runtime.js';
 import { createPublicApi, attachPublicApi, detachPublicApi } from '../api/public-api.js';
 import { getSillyTavernContext } from '../survival/tavern-helper-adapter-survival.js';
 import { readMorale } from '../survival/morale.js';
+import { formatPrivateIntrigue } from '../survival/camp-intrigue-engine.js';
 import { createLogicalChatSource } from '../survival/logical-chat-source.js';
 import { stripCotBlocks, toLogicalChatList, toLogicalMessageView, toOpeningSeedView } from '../survival/logical-message-view.js';
 import { normalizeCombatExpansionSettings } from '../visual/igs-ui/combat-settings.js';
@@ -70,7 +71,7 @@ import { createRadioPanel } from '../visual/survival/radio-panel.js';
 import { validateOp as validateRadioOp } from '../survival/turn-journal/ops-schema.js';
 import { createProtagonistCreatorPanel } from '../visual/survival/protagonist-creator.js';
 import { createSurvivalWelcomePanel } from '../visual/survival/welcome-panel.js';
-import { createSurvivalIgsHud, deriveActiveSystemQuest } from '../visual/survival/survival-igs-hud.js';
+import { createSurvivalIgsHud, deriveActiveSystemQuest, IGS_HUD_STYLE_ID } from '../visual/survival/survival-igs-hud.js';
 import { createSurvivalCombatHost } from '../visual/survival/survival-combat-host.js';
 import { createSurvivalAudioController } from '../visual/survival/survival-audio-controller.js';
 import { resolveSpriteAsset } from '../scene/asset-match.js';
@@ -314,6 +315,8 @@ export function buildSurvivalZeroLayerContextSegment(liveState, config = {}) {
     if (!liveState || typeof liveState !== 'object') return null;
     const blocks = [];
     const unlock = getCampUnlockStatus(liveState);
+    const intrigue = unlock.unlocked && formatPrivateIntrigue(liveState);
+    if (intrigue) blocks.push(intrigue);
 
     if (!unlock.unlocked) {
         const hunger = getPrologueHungerStatus(liveState);
@@ -6047,6 +6050,7 @@ export function bootstrapIGS(options = {}) {
         close(() => survivalAudioController.destroy());
         close(() => survivalCombatHost.destroy?.());
         close(() => survivalIgsHud.destroy?.());
+        close(() => globalObject.document?.getElementById?.(IGS_HUD_STYLE_ID)?.remove());
         close(() => protagonistCreator.destroy?.());
         close(() => welcomePanel.destroy());
         close(() => {

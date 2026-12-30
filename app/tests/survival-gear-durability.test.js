@@ -16,6 +16,7 @@ import { ALL_SUPPORTED_OPS, SUPPORTED_OPS, validateOp } from '../src/survival/tu
 import { replayJournal, replayWithPendingDrafts } from '../src/survival/turn-journal/replay.js';
 import { createCampPanel } from '../src/visual/survival/camp-panel.js';
 import { CAMP_PANEL_STYLE_ID } from '../src/visual/survival/camp-panel-style.js';
+import { RECORD_ICONS } from '../src/visual/igs-ui/record-icons.js';
 
 const config = validateSurvivalConfig(buildSampleSurvivalConfig()).value;
 const scope = { sessionId: 'gear', branchId: 'main', headTurnId: 't1' };
@@ -268,7 +269,7 @@ test('零层严格校验，战报、维修、拆解和重铸经序列化重放�
     const damaged = { ...report, gearWear: [row] };
     const repair = { v: 1, op: 'armory-repair', instanceId: gear.instanceId };
     const dismantle = { ...repair, op: 'armory-dismantle' };
-    assert.deepEqual(ALL_SUPPORTED_OPS, [...SUPPORTED_OPS, repair.op, dismantle.op]);
+    assert.deepEqual(ALL_SUPPORTED_OPS, [...SUPPORTED_OPS, repair.op, dismantle.op, 'camp-deputy', 'camp-intrigue-action']);
     for (const op of [forge, report, damaged, repair, dismantle]) assert.ok(validateOp(op).ok);
     for (const gearWear of [null, {}, [null], [row, row], [{ ...row, extra: true }],
         ...[0, -1, 1.5, '1', Infinity].map(loss => [{ ...row, loss }])]) {
@@ -308,7 +309,7 @@ test('零层严格校验，战报、维修、拆解和重铸经序列化重放�
     assert.notEqual(result.forgedGear[0].instanceId, gear.instanceId);
 });
 
-test('仓库五档品质色随选中装备同步至格子与详情，仅用于品质字与当前耐久段', async t => {
+test('仓库五档品质色随选中装备同步至图标格与详情', async t => {
     const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost/' });
     const replay = replayWithPendingDrafts(turns([forge]), [], workConfig, scope);
     const sample = replay.preview.camp.forgedGear[0];
@@ -328,17 +329,57 @@ test('仓库五档品质色随选中装备同步至格子与详情，仅用于�
     for (const [quality, { color, label }] of tiers) {
         const selector = `[data-forged-instance="gear_${quality}"]`;
         doc.querySelector(selector).click();
-        const cell = doc.querySelector(`${selector}[aria-pressed="true"]`);
+        const cell = doc.querySelector(`${selector}[aria-current="true"]`);
         const detail = doc.querySelector('#igs-depot-gear .igs-depot-detail');
         for (const element of [cell, detail]) {
             assert.equal(element.style.getPropertyValue('--gear'), color);
             assert.equal(element.querySelector('b').textContent, label);
+            assert.ok(element.querySelector('svg[stroke-width="1.3"]'));
             assert.ok(element.querySelector('.igs-armory-track > i > i'));
         }
     }
     const css = doc.getElementById(CAMP_PANEL_STYLE_ID).textContent;
     assert.match(css, /:is\(\.igs-depot-corners,\.igs-gear-summary\) b \{ color: var\(--gear\)/);
     assert.match(css, /\.igs-armory-track i i \{ background: var\(--gear\)/);
+});
+
+test('空仓只显示收纳图标，物资按实有库存复用手绘与背包细线图标', async t => {
+    const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost/' });
+    const replay = replayWithPendingDrafts(turns([]), [], config, scope);
+    const resources = replay.preview.camp.resources;
+    for (const id of Object.keys(resources)) resources[id] = 0;
+    const panel = createCampPanel({
+        global: dom.window,
+        replayCampWithDrafts: async () => ({
+            ok: true, config, scope, pendingItems: [], pendingOps: [],
+            snapshot: { status: 'published', turns: turns([]) }, ...replay,
+        }),
+    });
+    t.after(() => { panel.destroy(); dom.window.close(); });
+    assert.ok((await panel.open({ lotId: 'lot-1a' })).ok);
+    const doc = dom.window.document;
+    const query = selector => doc.querySelector(`.igs-depot ${selector}`);
+    doc.querySelector('[data-camp-action="toggle-t2-resources"]').click();
+    assert.equal(query('.igs-depot-bays').textContent, '无维修点');
+    assert.equal(query('.igs-depot-empty').textContent, '暂无装备');
+    assert.ok(query('.igs-depot-empty svg'));
+    assert.equal(query('.igs-depot-cell'), null);
+    query('[data-depot-tab="stock"]').click();
+    assert.equal(query('.igs-depot-empty').textContent, '暂无物资');
+    assert.equal(query('.igs-depot-detail'), null);
+    query('[data-depot-tab="gear"]').click();
+    Object.assign(resources, { power: 8, fuel: 6, core_cell: 3, scrip: 12 });
+    query('[data-depot-tab="stock"]').click();
+    assert.equal(query('.igs-depot-grid').children.length, 4);
+    assert.match(query('[data-camp-res="power"] img').src, /res-power\.webp/);
+    for (const [id, key] of [['fuel', 'flame'], ['core_cell', 'gem'], ['scrip', 'ticket']]) {
+        query(`[data-camp-res="${id}"]`).click();
+        const template = doc.createElement('template');
+        template.innerHTML = RECORD_ICONS[key];
+        for (const icon of ['.igs-depot-cell[aria-current="true"] svg', '.igs-depot-stand svg']) {
+            assert.ok(query(icon).isEqualNode(template.content.firstChild));
+        }
+    }
 });
 
 test('打造恒显数量和单一动作，仓库弹窗支持双分页、三种关闭方式和原地维修拆解', async t => {
@@ -386,21 +427,28 @@ test('打造恒显数量和单一动作，仓库弹窗支持双分页、三种�
     assert.equal(query('#igs-depot-stock').hidden, true);
     const grid = '#igs-depot-gear .igs-depot-grid';
     const detail = () => query('#igs-depot-gear .igs-depot-detail');
-    const selected = () => query(`${grid} [aria-pressed="true"]`);
+    const selected = () => query(`${grid} [aria-current="true"]`);
     const clubCell = `[data-forged-instance="${gear.instanceId}"]`;
-    assert.equal(query(grid).children.length, 15);
-    assert.equal(query(grid).querySelectorAll('.igs-depot-cell[aria-hidden="true"]').length, 13);
+    assert.equal(query(grid).children.length, 2);
+    assert.equal(query(grid).querySelectorAll('button.igs-depot-cell .igs-depot-icon svg').length, 2);
+    assert.ok(query('[data-camp-action="close-depot"] svg'));
+    assert.equal(selected().querySelector('.igs-depot-corners span'), null);
     assert.equal(selected().dataset.forgedInstance, vest.instanceId);
-    assert.equal(detail().querySelector('strong').textContent, vest.name);
+    assert.equal(detail().querySelector('h3').textContent, vest.name);
+    assert.ok(detail().querySelector('.igs-depot-stand svg'));
+    assert.equal(selected().querySelector('.igs-depot-icon').innerHTML, detail().querySelector('.igs-depot-stand').innerHTML);
     assert.doesNotMatch(query(grid).textContent, /维修|拆解|耐久|攻击/);
     assert.ok(query(`${clubCell} .igs-armory-track i i`));
     await click('[data-depot-tab="stock"]');
     assert.equal(query('#igs-depot-gear').hidden, true);
-    assert.ok(query('#igs-depot-stock:not([hidden]) [data-camp-res="power"]'));
+    assert.equal(query('#igs-depot-stock').hidden, false);
+    assert.equal(query('#igs-depot-stock [data-camp-res="power"]'), null);
     assert.equal(dom.window.document.querySelectorAll('.igs-depot-metrics [data-camp-metric]').length, 4);
     const stock = '#igs-depot-stock';
-    assert.equal(query(`${stock} .igs-depot-grid`).children.length % 5, 0);
+    assert.equal(query(`${stock} .igs-depot-grid`).children.length, 5);
+    assert.equal(query(`${stock} .igs-depot-grid`).querySelectorAll('button img').length, 5);
     await click(`${stock} [data-camp-res="wood"]`);
+    assert.match(query(`${stock} .igs-depot-stand img`).src, /res-wood\.webp/);
     assert.match(query(`${stock} .igs-depot-detail`).textContent, /木材[\s\S]+库存/);
     await click(`${stock} [data-camp-res="scrap"]`);
     assert.match(query(`${stock} .igs-depot-detail`).textContent, /废铁[\s\S]+日净/);
@@ -408,8 +456,8 @@ test('打造恒显数量和单一动作，仓库弹窗支持双分页、三种�
     await click(`${clubCell}[data-camp-action="select-depot-item"]`);
     assert.equal(selected().dataset.forgedInstance, gear.instanceId);
     assert.match(selected().textContent, /毁/);
-    assert.equal(detail().querySelector('strong').textContent, gear.name);
-    assert.match(detail().textContent, /损毁[\s\S]+攻击\+\d+[\s\S]+造成 \d+ 点伤害/);
+    assert.equal(detail().querySelector('h3').textContent, gear.name);
+    assert.match(detail().textContent, /攻击\+\d+损毁[\s\S]+造成 \d+ 点伤害/);
     assert.match(detail().textContent, /耐久\s*0\/\d+/);
     assert.doesNotMatch(query('.igs-depot').textContent, /原\s*\d+/);
     assert.match(query('.igs-gear-actions').textContent, /上限-/);
@@ -422,13 +470,13 @@ test('打造恒显数量和单一动作，仓库弹窗支持双分页、三种�
     assert.ok(query('[data-camp-action="armory-repair"]').disabled);
     assert.ok(query('[data-camp-action="armory-dismantle"]').disabled);
     assert.match(query('.igs-depot:not([hidden])').textContent, /维修中 · 废土工坊 · 剩1段/);
-    assert.match(query('.igs-depot-head').textContent, /维修点 1\/1/);
+    assert.match(query('.igs-depot-head').textContent, /维修点 ◆ 1\/1/);
     assert.match(query('[data-drawer-pane="industry"] .igs-work-row').textContent, /维修 · /);
     dom.window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape' }));
     assert.equal(query('.igs-depot').hidden, true);
     assert.equal(dom.window.document.activeElement.dataset.campAction, 'toggle-t2-resources');
     await click('[data-camp-action="toggle-t2-resources"]');
-    await click('.igs-depot-window');
+    await click('.igs-depot-detail');
     assert.equal(query('.igs-depot').hidden, false);
     await click('.igs-depot');
     assert.equal(query('.igs-depot').hidden, true);
@@ -441,7 +489,7 @@ test('打造恒显数量和单一动作，仓库弹窗支持双分页、三种�
     assert.equal(ops.at(-1).allowDuplicate, true);
     assertForge(2);
     await click('[data-camp-action="toggle-t2-resources"]');
-    assert.match(query('.igs-depot-head').textContent, /维修点 0\/1/);
+    assert.match(query('.igs-depot-head').textContent, /维修点 ◇ 0\/1/);
     assert.equal(selected().dataset.forgedInstance, vest.instanceId);
     await click(clubCell);
     assert.doesNotMatch(query('.igs-depot').textContent, /原\s*\d+/);

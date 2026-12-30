@@ -3,6 +3,7 @@
 
 import { normalizeSpriteGender } from '../sprite/recipe.js';
 import { SUPPORTED_CRAFT_IDS } from '../camp-arsenal.js';
+import { INTRIGUE_ACTIONS } from '../camp-intrigue-engine.js';
 import {
     CAMP_TERRAIN_CATALOG,
     REGION_BIOME_BG_MAP,
@@ -1057,6 +1058,19 @@ const OP_SPECS = Object.freeze({
         },
     },
     'armory-dismantle': gearInstanceSpec,
+    'camp-deputy': {
+        allowed: ['v', 'op', 'survivorId'],
+        validate: raw => raw.survivorId === null || isNonEmptyString(raw.survivorId, 64) ? null : 'survivorId',
+    },
+    'camp-intrigue-action': {
+        allowed: ['v', 'op', 'action', 'targetId', 'clueId'],
+        validate(raw) {
+            if (!INTRIGUE_ACTIONS.includes(raw.action)) return 'action';
+            if ((raw.action !== 'audit' || raw.targetId !== undefined) && !isNonEmptyString(raw.targetId, 64)) return 'targetId';
+            if (raw.clueId !== undefined && !isNonEmptyString(raw.clueId, 64)) return 'clueId';
+            return null;
+        },
+    },
 });
 export const ALL_SUPPORTED_OPS = Object.freeze(Object.keys(OP_SPECS));
 

@@ -15,6 +15,7 @@ import { getBiomeResourceMultiplier, getZoneBiomeRule } from './zone-biome-rules
 import { ensureSurvivorVitals, adjustSurvivorVitals } from './survivor-vitals.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
 import { readMorale } from './morale.js';
+import { activeSquadIds, computeOrderEfficiencyMult, isDetained, isProtagonistAway, releaseCampDuty, settleCampOrderAndIntrigue } from './camp-intrigue-engine.js';
 import {
     computeLotModBonuses,
     ensureV2ResourcesOnCamp,
@@ -144,7 +145,7 @@ function applyResourceDelta(resources, resDefs, resId, delta) {
     return { resId, before, after, delta: after - before, requested: delta, deficit };
 }
 
-function defaultSettleBuild(state, config) {
+function defaultSettleBuild(state, config, orderMult) {
     const completed = [];
     const delayed = [];
     const basePower = Number(config?.rules?.baseBuildPower) || 1;
@@ -169,7 +170,7 @@ function defaultSettleBuild(state, config) {
                 power += basePower * (getBuildingSpecialtyBonus(state.survivors?.byId?.[id], null, { isConstruction: true }).mult - 1);
             }
         }
-        proj.progress = Math.round(((Number(proj.progress) || 0) + power) * 100) / 100;
+        proj.progress = Math.round(((Number(proj.progress) || 0) + power * orderMult) * 100) / 100;
         if (proj.progress >= (Number(proj.buildDays) || 1)) {
             const projectWorkers = Array.isArray(proj.workers) ? proj.workers.slice() : [];
             lot.building = {
@@ -213,7 +214,7 @@ function dailyEfficiency(state, lot, bDef, lvDef, fallback) {
 }
 
 
-function defaultSettleProduce(state, config, resDefs, bDefs, diff, { gridReport = null, customRegistry = null, isV2Mode = false } = {}) {
+function defaultSettleProduce(state, config, resDefs, bDefs, diff, { gridReport = null, customRegistry = null, isV2Mode = false, orderMult } = {}) {
     const produced = {};
     const resourceMult = Number(diff?.resourceMult) || 1;
     const moralePenalty = Number(state.camp?.workPenalty) || 0;
@@ -246,7 +247,7 @@ function defaultSettleProduce(state, config, resDefs, bDefs, diff, { gridReport 
         const lotBiome = lot.biome || 'yard';
         for (const [resId, baseAmt] of Object.entries(prod)) {
             const biomeMult = getBiomeResourceMultiplier(lotBiome, resId);
-            const gain = Math.round(baseAmt * mult * biomeMult * 100) / 100;
+            const gain = Math.round(baseAmt * mult * biomeMult * orderMult * 100) / 100;
             if (gain <= 0) continue;
             const res = applyResourceDelta(state.camp.resources, resDefs, resId, gain);
             produced[resId] = Math.round(((produced[resId] || 0) + res.delta) * 100) / 100;
@@ -341,12 +342,7 @@ function defaultSettleVitalsAndBurnout(state, shortages, nextDay, {
     const hasBed = (Number(camp?.memberCount) || members.length || 1) <= (Number(camp?.beds) || 0);
     const edict = camp?.activeEdict || 'none';
     const edictVitals = EDICT_VITALS_MODIFIERS[edict] || EDICT_VITALS_MODIFIERS.none;
-    const activeExpMembers = new Set();
-    for (const exp of Object.values(state?.expeditions?.byId || {})) {
-        if (exp && exp.status === 'active' && Array.isArray(exp.squad)) {
-            for (const mId of exp.squad) activeExpMembers.add(mId);
-        }
-    }
+    const activeExpMembers = activeSquadIds(state);
     const exhaustedNames = [];
     const overworkWarnings = [];
     const burnoutWorsened = [];
@@ -403,6 +399,7 @@ function defaultSettleVitalsAndBurnout(state, shortages, nextDay, {
             && member.energy >= 28
             && (Number(member.injury) || 0) < 70
             && !activeExpMembers.has(member.id)
+            && !isDetained(camp, member.id)
         ) {
             const rawReturnPost = String(member.autoRestReturnPost || '').trim();
             let resolvedPost = '';
@@ -721,7 +718,7 @@ function resolveInstalledModsForCustomBuilding(lot, customRegistry) {
     return out;
 }
 
-function settleCustomBuildingsDaily(state, config, resDefs, { gridReport = null, customRegistry = null, isV2Mode = false, produceTarget = null } = {}) {
+function settleCustomBuildingsDaily(state, config, resDefs, { gridReport = null, customRegistry = null, isV2Mode = false, produceTarget = null, orderMult } = {}) {
     const items = [];
     let totalMorale = 0;
     let totalNoise = 0;
@@ -746,7 +743,7 @@ function settleCustomBuildingsDaily(state, config, resDefs, { gridReport = null,
             ? (Number.isFinite(lot.efficiencyMult) ? lot.efficiencyMult : 1)
             : 1;
         const installedMods = resolveInstalledModsForCustomBuilding(lot, customRegistry);
-        const fx = evaluateCustomBuildingDailyEffects(bp, { powered, workersEff, installedMods });
+        const fx = evaluateCustomBuildingDailyEffects(bp, { powered, workersEff: workersEff * orderMult, installedMods });
 
         for (const [resId, amt] of Object.entries(fx.resources || {})) {
             if (!Number.isFinite(Number(amt)) || Number(amt) === 0) continue;
@@ -1000,6 +997,11 @@ export function settleDay(inputState, config, {
     if (!state.camp) state.camp = { lots: {}, resources: {}, morale: 60 };
     if (!state.camp.resources) state.camp.resources = {};
     if (!state.camp.lots) state.camp.lots = {};
+    // settleDay 也可独立处理快照；对旧岗位缓存执行同一撤岗规则，成员身份和日耗不变。
+    for (const id of state.camp.intrigue?.detainedIds || []) {
+        const detained = state.survivors?.byId?.[id];
+        if (detained) releaseCampDuty(state, detained);
+    }
     const isV2Mode = enableV2Systems === true || (enableV2Systems !== false && hasV2IndustryActive(state, config));
     if (isV2Mode) ensureV2ResourcesOnCamp(state.camp);
     const customRegistry = state.customRegistry || null;
@@ -1011,6 +1013,7 @@ export function settleDay(inputState, config, {
     const diff = config?.difficulty?.[diffKey] || {};
 
     const daySeed = `${sessionId}|${settledDay}`;
+    const orderMult = computeOrderEfficiencyMult(state.camp, isProtagonistAway(state));
     const stagesExecuted = [];
     const briefLines = [];
     const weather = getWeatherForDay(settledDay, config);
@@ -1043,7 +1046,7 @@ export function settleDay(inputState, config, {
     stagesExecuted.push('build');
     const build = typeof callbacks.build === 'function'
         ? callbacks.build(state, config, { seed: `${daySeed}|build`, settledDay, nextDay })
-        : defaultSettleBuild(state, config);
+        : defaultSettleBuild(state, config, orderMult);
     for (const c of build?.completed || []) {
         const bName = bDefs.get(c.buildingId)?.name || c.buildingId;
         briefLines.push(`第 ${nextDay} 天：${bName}（Lv.${c.level}）已竣工。`);
@@ -1053,8 +1056,9 @@ export function settleDay(inputState, config, {
     stagesExecuted.push('produce');
     const produce = typeof callbacks.produce === 'function'
         ? callbacks.produce(state, config, { seed: `${daySeed}|produce`, settledDay, nextDay, diff, gridReport })
-        : defaultSettleProduce(state, config, resDefs, bDefs, diff, { gridReport, customRegistry, isV2Mode });
+        : defaultSettleProduce(state, config, resDefs, bDefs, diff, { gridReport, customRegistry, isV2Mode, orderMult });
     const customDaily = settleCustomBuildingsDaily(state, config, resDefs, {
+        orderMult,
         gridReport,
         customRegistry,
         isV2Mode,
@@ -1200,6 +1204,14 @@ export function settleDay(inputState, config, {
     const morale = typeof callbacks.morale === 'function'
         ? callbacks.morale(state, config, { rng: moraleRng, diff, shortages: consume?.shortages || [], injury, settledDay, nextDay })
         : defaultSettleMorale(state, config, bDefs, diff, consume?.shortages || [], injury, moraleRng, { customDaily, customRegistry });
+    const beforeIntrigue = readMorale(state.camp.morale);
+    settleCampOrderAndIntrigue(state, config, { sessionId, settledDay });
+    const intrigueDelta = readMorale(state.camp.morale) - beforeIntrigue;
+    if (intrigueDelta && morale) {
+        morale.after = state.camp.morale;
+        morale.delta = (morale.delta || 0) + intrigueDelta;
+        morale.breakdown?.push({ key: 'intrigue', label: '禁闭争议', delta: intrigueDelta });
+    }
     for (const ev of morale?.triggeredEvents || []) {
         briefLines.push(ev.brief);
     }
@@ -1408,6 +1420,7 @@ export function settleDay(inputState, config, {
         resourcesAfter,
         resourceDeltas,
         moraleFinal: readMorale(state.camp?.morale),
+        orderFinal: state.camp.order,
         gameOver: state.camp?.gameOver ? { ...state.camp.gameOver } : null,
         build,
         produce,

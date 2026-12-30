@@ -11,6 +11,7 @@
 
 import { extractAcuChroniclesFromTables, recallCampMemories } from './camp-chronicles.js';
 import { getWeatherForDay } from './grid-thermal-engine.js';
+import { activeSquadIds, formatPrivateIntrigue, isDetained } from './camp-intrigue-engine.js';
 
 const DIRECTOR_STORAGE_PREFIX = 'igs_surv_event_director_v1:';
 const DIRECTOR_ENABLED_KEY = 'igs_surv_event_director_enabled_v1';
@@ -53,20 +54,10 @@ function clampInt(val, min, max, fallback = 0) {
     return Math.max(min, Math.min(max, Math.round(n)));
 }
 
-function getActiveOutIds(state) {
-    const out = new Set();
-    for (const exp of Object.values(state?.expeditions?.byId || {})) {
-        if (exp && exp.status === 'active') {
-            for (const id of exp.squad || []) out.add(id);
-        }
-    }
-    return out;
-}
-
 function listPresentNpcs(state) {
-    const outIds = getActiveOutIds(state);
+    const outIds = activeSquadIds(state);
     return Object.values(state?.survivors?.byId || {}).filter(
-        (s) => s && s.id !== 'lead' && (s.status === 'member' || s.status === 'wild') && !outIds.has(s.id),
+        (s) => s && s.id !== 'lead' && (s.status === 'member' || s.status === 'wild') && !outIds.has(s.id) && !isDetained(state.camp, s.id),
     );
 }
 
@@ -287,13 +278,14 @@ export function evaluateDirectorEventPreconditions(ev, state) {
     if (Number.isFinite(Number(pre.maxDay)) && currentDay > Number(pre.maxDay)) {
         return { ok: false, reason: 'expired', drop: true };
     }
-    const outIds = getActiveOutIds(state);
+    const outIds = activeSquadIds(state);
     const byId = state.survivors?.byId || {};
     for (const reqId of Array.isArray(pre.requiredInCampIds) ? pre.requiredInCampIds : []) {
         const s = byId[reqId];
         if (!s || (s.status !== 'member' && s.status !== 'wild')) {
             return { ok: false, reason: 'npc-missing-or-hostile', drop: true };
         }
+        if (isDetained(state.camp, reqId)) return { ok: false, reason: 'member-detained', drop: false };
         if (outIds.has(reqId)) {
             // 仅暂时外出探险 -> 延后不丢弃
             return { ok: false, reason: 'npc-away-on-expedition', drop: false };
@@ -489,6 +481,7 @@ export function buildDirectorPromptMessages({
 
     const systemPrompt = [
         '你是末日生存策略游戏《末日求生卡》的幕后「事件导演」。',
+        formatPrivateIntrigue(state),
         '任务：根据当前据点状况与过往纪要伏笔，一次性提前编写 2~3 个将在未来 1~4 天内发生的具体营地突发/奇遇/同伴互动事件，使玩家点击地图气泡时能立刻游玩、无需等待。',
         '强硬规则：',
         '1. 必须高度承接给定过往纪要里的真实人物、伏笔、伤势、承诺或物资短板，写出画面感与角色台词，拒绝空洞泛泛模板；若据点已建成玩家自创设施（如 KTV/酒坊/澡堂等）、面临电网过载/极端气候/高噪音，或已接入聚落商队、工种大师、前哨补给线与奇迹工程，应优先围绕这些真实元素自然取材（如设施烧保险丝、噪音引怪、商队密约或奇迹施工难题）。',

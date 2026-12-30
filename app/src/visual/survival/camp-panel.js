@@ -193,6 +193,8 @@ import {
     listHomesteadForZone,
 } from '../../survival/homestead-engine.js';
 import { deriveActiveSystemQuest } from './survival-igs-hud.js';
+import { inventoryIconKey, RECORD_ICONS } from '../igs-ui/record-icons.js';
+import { activeSquadIds, INTRIGUE_ACTIONS, isDetained, isProtagonistAway, readCampOrder } from '../../survival/camp-intrigue-engine.js';
 import {
     buildingArtImg,
     getEmotionArtUrl,
@@ -202,7 +204,7 @@ import {
     tileArtImg,
     uiArtImg,
 } from './camp-panel-icons.js';
-import { describeInjuryTier, resolveDestinationBgSpec, renderExpeditionPlan, EXPEDITION_PLAN_CSS } from './expedition-panel.js';
+import { bindPassiveChips, renderPassiveChips, describeInjuryTier, resolveDestinationBgSpec, renderExpeditionPlan, EXPEDITION_PLAN_CSS } from './expedition-panel.js';
 export { describeInjuryTier, resolveDestinationBgSpec };
 import { computeIsoLayout, renderRingMapHtml } from './camp-panel-map.js';
 import { collectActiveExpeditionMemberIds, createCampRoamingController } from './camp-roaming.js';
@@ -1345,12 +1347,18 @@ export function resolveCampRoster(state, getAbilityScore) {
 }
 
 // 格式化单条待提交 op 的简洁中文标签
+const INTRIGUE_LABELS = Object.freeze({
+    audit: '暗查', interrogate: '盘问', detain: '看管', release: '解除看管', expel: '逐出', execute: '流放',
+});
+
 export function formatPendingOpLabel(op, config) {
     const bDefs = getBuildingDefsMap(config);
     const lotLabel = (lotId) => config?.lots?.find((l) => l.id === lotId)?.label || lotId;
     const bName = (bId) => bDefs.get(bId)?.name || bId;
     if (!op || typeof op !== 'object') return '未知操作';
     switch (op.op) {
+        case 'camp-deputy': return op.survivorId === null ? '卸任代理' : '委任代理';
+        case 'camp-intrigue-action': return INTRIGUE_LABELS[op.action] || '营地治安';
         case 'build-start':
             return `开工 · ${bName(op.buildingId)}（${lotLabel(op.lotId)}）`;
         case 'build-upgrade':
@@ -1539,6 +1547,7 @@ export function createCampPanel({
     onStartLocalCombat = null,
 } = {}) {
     let root = null;
+    let passives;
     let launcher = null;
     let panelStyle = null;
     let isOpen = false;
@@ -2411,6 +2420,7 @@ export function createCampPanel({
             root.addEventListener('input', handleInput);
             root.addEventListener('change', handleInput);
             root.addEventListener('keydown', handleKeydown);
+            passives = bindPassiveChips(root);
             (d.documentElement || d.body).appendChild(root);
         }
         if (!windowKeydownBound && global && typeof global.addEventListener === 'function') {
@@ -3216,9 +3226,10 @@ export function createCampPanel({
     }
 
     async function handleClick(event) {
+        if (passives.click(event)) return;
         const target = event.target?.closest?.('[data-camp-action], [data-camp-select-lot], [data-bp-action]');
         if (!target) {
-            if (event.target?.classList?.contains('igs-depot')) {
+            if (event.target?.matches?.('.igs-depot, .igs-depot-window, .igs-depot-page, .igs-depot-body, .igs-depot-main, .igs-depot-grid')) {
                 closeDepot();
                 return;
             }
@@ -3300,7 +3311,7 @@ export function createCampPanel({
         if (action === 'select-depot-item' && depotTab) {
             depotSelection[depotTab] = target.dataset.forgedInstance ?? target.dataset.campRes;
             renderCurrentView();
-            root.querySelector('.igs-depot-page:not([hidden]) [aria-pressed="true"]')?.focus({ preventScroll: true });
+            root.querySelector('.igs-depot-page:not([hidden]) [aria-current="true"]')?.focus({ preventScroll: true });
             return;
         }
         if (action !== 'armory-repair' && action !== 'armory-dismantle') depotTab = null;
@@ -4053,6 +4064,51 @@ export function createCampPanel({
             const res = await enqueueCampOp(op, `已打通新分区：${name || zoneId}`);
             if (res.ok) {
                 switchToZone(zoneId);
+            }
+            return;
+        }
+        if (action === 'inspect-member') {
+            const targetId = target.dataset.survivorId;
+            if (lastView?.preview?.survivors?.byId?.[targetId]?.status !== 'member') return;
+            interactState = { targetId, profileOnly: true };
+            renderCurrentView();
+            return;
+        }
+        if (action === 'camp-deputy' || action === 'camp-intrigue-action') {
+            const state = lastView?.preview;
+            if (!state || target.disabled) return;
+            const { targetId, clueId, intrigueAction } = target.dataset;
+            if (intrigueAction === 'audit') {
+                if (activeDrawer !== 'quests' || interactState) return;
+            } else if (!targetId || targetId !== (interactState?.targetId || (activeTab === 'survivors' && selectedSurvivorId))) return;
+            let op;
+            if (action === 'camp-deputy') {
+                const revoke = state.camp.intrigue?.deputyId === targetId;
+                op = { v: 1, op: action, survivorId: revoke ? null : targetId };
+            } else {
+                if (isProtagonistAway(state) || !INTRIGUE_ACTIONS.includes(intrigueAction)) return;
+                // 确认只属于当前按钮，移焦、切页或快照刷新后即失效。
+                if (intrigueAction === 'execute' && !target.hasAttribute('data-confirm')) {
+                    target.focus({ preventScroll: true });
+                    target.dataset.confirm = '1';
+                    target.textContent = `确认${INTRIGUE_LABELS.execute}`;
+                    target.addEventListener('blur', () => {
+                        target.removeAttribute('data-confirm');
+                        target.textContent = INTRIGUE_LABELS.execute;
+                    }, { once: true });
+                    return;
+                }
+                op = { v: 1, op: action, action: intrigueAction, ...(intrigueAction === 'audit' ? { clueId } : { targetId }) };
+            }
+            target.disabled = true;
+            try {
+                const result = await enqueueCampOp(op);
+                if (result.ok && ['expel', 'execute'].includes(intrigueAction) && interactState?.targetId === targetId) {
+                    interactState = null;
+                    renderCurrentView();
+                }
+            } finally {
+                target.disabled = false;
             }
             return;
         }
@@ -4828,6 +4884,11 @@ export function createCampPanel({
             const locLabel = target.getAttribute('data-location-label') || '营地';
             const leadBusyLock = getProtagonistBusyLock(lastView?.preview);
             if (leadBusyLock) {
+                if (clickedId !== 'lead' && lastView?.preview?.survivors?.byId?.[clickedId]?.status === 'member') {
+                    interactState = { targetId: clickedId, profileOnly: true };
+                    renderCurrentView();
+                    return;
+                }
                 showToast(leadBusyLock.message, 'info');
                 return;
             }
@@ -5223,7 +5284,8 @@ export function createCampPanel({
         if (action === 'exp-toggle-member') {
             const memberId = target.getAttribute('data-member-id');
             if (!memberId) return;
-            const outIds = collectActiveExpeditionMemberIds(lastView?.preview?.expeditions);
+            if (isDetained(lastView?.preview?.camp, memberId)) return;
+            const outIds = activeSquadIds(lastView?.preview);
             if (outIds.has(memberId)) {
                 showToast('该成员正在外出探险中', 'bad');
                 return;
@@ -5339,19 +5401,20 @@ export function createCampPanel({
             if (!destId || !lastView?.preview) return;
             const preview = lastView.preview;
             const byId = preview.survivors?.byId || {};
-            const outIds = collectActiveExpeditionMemberIds(preview.expeditions);
-            const membersInCamp = Object.values(byId).filter((s) => s && s.status === 'member' && !outIds.has(s.id));
+            const outIds = activeSquadIds(preview);
+            const available = id => byId[id]?.status === 'member' && !outIds.has(id) && !isDetained(preview.camp, id);
+            const membersInCamp = Object.values(byId).filter(s => s && available(s.id));
 
             let squad = [];
             if (action === 'exp-depart-squad') {
-                squad = selectedExpSquad.filter((id) => !outIds.has(id) && byId[id]?.status === 'member');
+                squad = selectedExpSquad.filter(available);
             } else {
                 const reqMode = target.getAttribute('data-mode') || 'led';
                 if (reqMode === 'led') {
-                    squad = selectedExpSquad.filter((id) => !outIds.has(id) && byId[id]?.status === 'member');
+                    squad = selectedExpSquad.filter(available);
                     if (!squad.includes('lead') && !outIds.has('lead')) squad = ['lead', ...squad];
                 } else {
-                    const nonLead = selectedExpSquad.filter((id) => id !== 'lead' && !outIds.has(id) && byId[id]?.status === 'member');
+                    const nonLead = selectedExpSquad.filter(id => id !== 'lead' && available(id));
                     const fallback = membersInCamp.find((s) => s.id !== 'lead');
                     squad = nonLead.length ? nonLead : (fallback ? [fallback.id] : []);
                 }
@@ -6994,29 +7057,63 @@ export function createCampPanel({
         support: '支援',
     };
 
-    function renderDepotGrid(cells, detail, qualityColor) {
-        const count = Math.max(15, Math.ceil(cells.length / 5) * 5);
-        const empty = '<span class="igs-depot-cell" aria-hidden="true"></span>';
-        return `<div class="igs-depot-body">
-            <div class="igs-depot-grid">${cells.join('')}${empty.repeat(count - cells.length)}</div>
-            <div class="igs-depot-detail" aria-live="polite"${qualityColor ? ` style="--gear:${qualityColor}"` : ''}>${detail}</div>
+    const depotStockIcons = {
+        fuel: 'flame', ration: 'food', alloy: 'tool', component: 'compass',
+        chemical: 'potion', core_cell: 'gem', scrip: 'ticket',
+    };
+    const depotSlotIcons = { weapon: 'weapon', armor: 'armor', ammo: 'box', gadget: 'tool', optic: 'glasses', support: 'box' };
+
+    function depotGearIcon({ name, slot }) {
+        const key = inventoryIconKey(name);
+        return RECORD_ICONS[key === 'generic' ? depotSlotIcons[slot] : key] || RECORD_ICONS.box;
+    }
+
+    function depotStockIcon({ id, name }) {
+        if (['food', 'water', 'wood', 'scrap', 'medicine', 'meds', 'power'].includes(id)) return resourceArtImg(id, 48);
+        return RECORD_ICONS[depotStockIcons[id] || inventoryIconKey(name)] || RECORD_ICONS.box;
+    }
+
+    function renderDepotHead(icon, kicker, name, tags) {
+        return `<div class="igs-depot-item-head">
+            <span class="igs-depot-stand">${icon}</span>
+            <div class="igs-depot-copy">
+                <div class="igs-gear-summary">${kicker}</div>
+                <h3>${escapeHtml(name)}</h3>
+                <div class="igs-depot-tags">${tags}</div>
+            </div>
         </div>`;
     }
 
-    function renderDepotStockHtml(camp, resources, dailyNet) {
-        const selected = resources.find(r => r.id === depotSelection.stock) || resources[0];
-        const stock = r => formatStockInteger(Number(camp.resources?.[r.id]) || 0);
-        const cells = resources.map(r => `
+    function renderDepotGrid(cells, detail, { qualityColor, metrics = '' } = {}) {
+        const empty = `<div class="igs-depot-empty">${RECORD_ICONS.box}暂无${metrics ? '物资' : '装备'}</div>`;
+        return `<div class="igs-depot-body">
+            <div class="igs-depot-main">
+                <div class="igs-depot-grid">${cells.length ? cells.join('') : empty}</div>
+                ${metrics}
+            </div>
+            ${detail ? `<div class="igs-depot-detail" aria-live="polite"${qualityColor ? ` style="--gear:${qualityColor}"` : ''}>${detail}</div>` : ''}
+        </div>`;
+    }
+
+    function renderDepotStockHtml(camp, resources, dailyNet, metrics) {
+        const stock = r => formatStockInteger(camp.resources?.[r.id]);
+        // 旧剧本资源表可能没有燃料等工业系统后续入账的物资。
+        const defined = new Set(resources.map(r => r.id));
+        const fallback = INDUSTRY_RESOURCES_V2.filter(r => !defined.has(r.id));
+        const owned = [...resources, ...fallback].filter(r => Number(camp.resources?.[r.id]) > 0);
+        const selected = owned.find(r => r.id === depotSelection.stock) || owned[0];
+        if (!selected) return renderDepotGrid([], '', { metrics });
+        const cells = owned.map(r => `
             <button type="button" class="igs-depot-cell" data-camp-action="select-depot-item"
-              data-camp-res="${escapeHtml(r.id)}" aria-pressed="${selected === r}">
-              <strong>${escapeHtml(r.name)}</strong><span class="igs-chip-val">${stock(r)}</span>
+              data-camp-res="${escapeHtml(r.id)}" aria-current="${selected === r}">
+              <span class="igs-depot-icon">${depotStockIcon(r)}</span>
+              <span class="igs-depot-caption"><strong>${escapeHtml(r.name)}</strong><span>${stock(r)}</span></span>
             </button>`);
-        if (!selected) return renderDepotGrid(cells, '暂无物资');
-        const delta = Number(dailyNet[selected.id]) || 0;
+        const category = INDUSTRIAL_TIER_RESOURCE_SET.has(selected.id) ? '工业物资' : '基础物资';
+        const tags = `<span>库存 ${stock(selected)}${escapeHtml(selected.unit || '')}</span>`;
         return renderDepotGrid(cells, `
-            <strong>${escapeHtml(selected.name)}</strong>
-            <div>库存 ${stock(selected)}</div>
-            <small>日净 ${Math.abs(delta) < 1e-6 ? '0' : formatDailyDelta(delta)}</small>`);
+            ${renderDepotHead(depotStockIcon(selected), category, selected.name, tags)}
+            <div class="igs-depot-description">日净 <span>${formatDailyDelta(dailyNet[selected.id])}</span></div>`, { metrics });
     }
 
     function renderDurabilityTrack({ durability, maxDurability, baseMaxDurability }) {
@@ -7025,14 +7122,16 @@ export function createCampPanel({
 
     function renderDepotGearHtml(camp, config, items) {
         const selected = items.find(g => g.instanceId === depotSelection.gear) || items[0];
-        if (!selected) return renderDepotGrid([], '暂无装备');
+        if (!selected) return renderDepotGrid([], '');
         const cells = items.map(gear => {
             const badge = getActiveGearRepairJob(camp, gear.instanceId) ? '修'
                 : computeArmoryRepairPlan(gear).reason === 'armory-gear-fatigued' ? '疲' : gear.broken ? '毁' : '';
             return `<button type="button" class="igs-depot-cell" data-camp-action="select-depot-item"
-                data-forged-instance="${escapeHtml(gear.instanceId)}" style="--gear:${gear.qualityColor}" aria-pressed="${selected === gear}">
-                <span class="igs-depot-corners"><b>${gear.qualityLabel}</b><span>${badge}</span></span>
-                <strong>${escapeHtml(gear.name)}</strong>${renderDurabilityTrack(gear)}
+                data-forged-instance="${escapeHtml(gear.instanceId)}" style="--gear:${gear.qualityColor}" aria-current="${selected === gear}">
+                <span class="igs-depot-corners"><b>${gear.qualityLabel}</b>${badge ? `<span>${badge}</span>` : ''}</span>
+                <span class="igs-depot-icon">${depotGearIcon(gear)}</span>
+                <span class="igs-depot-caption"><strong>${escapeHtml(gear.name)}</strong><span>${gear.durability}/${gear.maxDurability}</span></span>
+                ${renderDurabilityTrack(gear)}
             </button>`;
         });
         const resDefs = getResourceDefsMap(config);
@@ -7046,27 +7145,28 @@ export function createCampPanel({
         };
         const { instanceId, durability, maxDurability, broken, slot, card } = selected;
         const { job, ok, reason, cost, loss } = canRepairArmoryGear(camp, config, selected);
-        const refund = computeArmorySalvage(getArmoryForgeRecipe(selected.gearId));
+        const recipe = getArmoryForgeRecipe(selected.gearId);
+        const refund = computeArmorySalvage(recipe);
         const status = job ? `维修中 · ${job.buildingName} · 剩${Math.ceil(job.durationSlots - job.progressSlots)}段`
             : reason === 'armory-gear-fatigued' ? '疲劳' : broken ? '损毁' : '';
-        const stats = Object.entries(selected.statBonus).map(([k, v]) => `${ARMORY_STAT_LABELS[k] || k}+${v}`).join(' · ');
+        const stats = Object.entries(selected.statBonus).map(([k, v]) => `<span>${escapeHtml(`${ARMORY_STAT_LABELS[k] || k}+${v}`)}</span>`).join('');
+        const tags = stats + (status ? `<span data-repair-state="${job ? 'running' : 'bad'}">${escapeHtml(status)}</span>` : '');
+        const kicker = `<b>${selected.qualityLabel}</b> · ${ARMORY_SLOT_LABELS[slot] || '装备'}`;
+        const description = card?.description || recipe?.description || card?.name;
         const attrs = `type="button" data-instance-id="${escapeHtml(instanceId)}"`;
         return renderDepotGrid(cells, `
-            <div class="igs-gear-summary">
-              <b>${selected.qualityLabel}</b><strong>${escapeHtml(selected.name)}</strong>
-              <small>${ARMORY_SLOT_LABELS[slot] || '装备'}</small>
-            </div>
-            ${status ? `<span data-repair-state="${job ? 'running' : 'bad'}">${escapeHtml(status)}</span>` : ''}
-            <div>${escapeHtml(stats)}</div>
-            ${card ? `<small>${escapeHtml(card.description || card.name)}</small>` : ''}
-            <div class="igs-armory-condition">
-              <span>耐久</span><span>${durability}/${maxDurability}</span>${renderDurabilityTrack(selected)}
+            ${renderDepotHead(depotGearIcon(selected), kicker, selected.name, tags)}
+            <div class="igs-depot-description">
+              ${description ? `<div>${escapeHtml(description)}</div>` : ''}
+              <div class="igs-armory-condition">
+                <span>耐久</span><span>${durability}/${maxDurability}</span>${renderDurabilityTrack(selected)}
+              </div>
             </div>
             <div class="igs-gear-actions">
               ${cost ? `<small>${escapeHtml(materials(cost))} · 上限-${loss}</small>` : ''}
               <button ${attrs} data-camp-action="armory-repair" ${ok ? '' : 'disabled'}>${repairLabels[reason] || '维修'}</button>
               <button ${attrs} data-camp-action="armory-dismantle" title="${refund ? `回收 ${escapeHtml(materials(refund))}` : ''}" ${refund && !job ? '' : 'disabled'}>拆解</button>
-            </div>`, selected.qualityColor);
+            </div>`, { qualityColor: selected.qualityColor });
     }
 
     function renderCampArsenalHtml(view, forgedGear) {
@@ -7235,13 +7335,13 @@ export function createCampPanel({
             preloadDestinationBgUrls(allDestinations, { ImageCtor: global?.Image });
         }
         const byId = preview?.survivors?.byId || {};
-        const outIds = collectActiveExpeditionMemberIds(preview?.expeditions);
+        const outIds = activeSquadIds(preview);
         const activeExps = Object.values(preview?.expeditions?.byId || {}).filter((e) => e.status === 'active');
         const chronicles = sortChroniclesChronologically(preview?.chronicles, { descending: true });
         const turns = Array.isArray(snapshot?.turns) ? [...snapshot.turns].reverse() : [];
 
         // 保持已选队员列表仅包含当前在营成员
-        const validSelected = selectedExpSquad.filter((id) => !outIds.has(id) && byId[id]?.status === 'member');
+        const validSelected = selectedExpSquad.filter(id => !outIds.has(id) && byId[id]?.status === 'member' && !isDetained(preview.camp, id));
         const hasLeadSelected = validSelected.includes('lead');
         const selectedModeLabel = validSelected.length
             ? (hasLeadSelected ? `主角带队 (${validSelected.length}人)` : `小队代行 (${validSelected.length}人)`)
@@ -7487,6 +7587,11 @@ export function createCampPanel({
         });
     }
 
+    function memberPassives(preview, member, spotlight = false) {
+        const fallback = member.id === 'lead' && !member.specialties?.length && preview.startConfig?.protagonist?.specialties;
+        return renderPassiveChips(fallback ? { ...member, specialties: fallback } : member, { spotlight });
+    }
+
     function renderSurvivorsAndChatTabHtml(view) {
         const preview = view.preview;
         const survs = Object.values(preview?.survivors?.byId || {});
@@ -7653,18 +7758,14 @@ export function createCampPanel({
                 ? getSoleWorkerFacilityWarning(preview?.camp, lastView?.config, s.id)
                 : null;
             const isSelected = activeSurv && activeSurv.id === s.id;
-            const survSpecialties = Array.isArray(s.specialties) && s.specialties.length
-                ? s.specialties
-                : (s.id === 'lead' && Array.isArray(preview?.startConfig?.protagonist?.specialties)
-                    ? preview.startConfig.protagonist.specialties
-                    : []);
+            const survSpecialties = memberPassives(preview, s);
             const survProfileSummary = String(
                 s.profileSummary
                 || (s.id === 'lead' ? preview?.startConfig?.protagonist?.profileSummary : '')
                 || '',
             ).trim();
             const specialtiesHtml = survSpecialties.length
-                ? `<div class="igs-camp-chr-tags" data-surv-specialties="${escapeHtml(s.id)}">${survSpecialties.map((sp) => `<span class="igs-camp-tag" data-tone="good" title="${escapeHtml(sp.desc || '')}">★ ${escapeHtml(sp.name || sp.id)}${sp.bonusLabel ? ` · ${escapeHtml(sp.bonusLabel)}` : ''}</span>`).join('')}</div>`
+                ? `<div class="igs-camp-chr-tags" data-surv-specialties="${escapeHtml(s.id)}">${survSpecialties}</div>`
                 : '';
             const profileSummaryHtml = survProfileSummary
                 ? `<div class="igs-camp-surv-meta" data-surv-profile-summary="${escapeHtml(s.id)}">${escapeHtml(survProfileSummary)}</div>`
@@ -7776,11 +7877,7 @@ export function createCampPanel({
             const spInjTier = describeInjuryTier(spInjVal);
             const spCountdown = estimateDeathCountdown(activeSurv, preview?.camp, rosterDailyNet);
             const spTraits = activeSurv.id !== 'lead' ? (deriveNpcBehaviorProfile(activeSurv, preview)?.traitLabels || []) : ['据点核心', '指挥决策'];
-            const spSpecialties = Array.isArray(activeSurv.specialties) && activeSurv.specialties.length
-                ? activeSurv.specialties
-                : (activeSurv.id === 'lead' && Array.isArray(preview?.startConfig?.protagonist?.specialties)
-                    ? preview.startConfig.protagonist.specialties
-                    : []);
+
             const spProfileSummary = String(
                 activeSurv.profileSummary
                 || (activeSurv.id === 'lead' ? preview?.startConfig?.protagonist?.profileSummary : '')
@@ -7809,8 +7906,9 @@ export function createCampPanel({
                     ${(activeSurv.id !== 'lead' && activeSurv.status === 'member' && Number(spFavor) >= 30) ? '<span class="igs-camp-tag" data-tone="good">挚友被动</span>' : ''}
                     ${(activeSurv.id !== 'lead' && activeSurv.status === 'member' && Number(spFavor) >= 60) ? '<span class="igs-camp-tag" data-tone="good">助战×1.35</span>' : ''}
                     ${spTraits.map((t) => `<span class="igs-camp-chr-chip">${escapeHtml(t)}</span>`).join('')}
-                    ${spSpecialties.map((sp) => `<span class="igs-camp-tag" data-tone="good" data-spotlight-specialty="1" title="${escapeHtml(sp.desc || '')}">★ ${escapeHtml(sp.name || sp.id)}${sp.bonusLabel ? ` · ${escapeHtml(sp.bonusLabel)}` : ''}</span>`).join('')}
+                    ${memberPassives(preview, activeSurv, true)}
                   </div>
+                  ${renderGovernance(preview, activeSurv)}
                   ${spProfileSummary ? `<div class="igs-camp-op-appearance" data-spotlight-profile-summary="1">${escapeHtml(spProfileSummary)}</div>` : ''}
                   ${spWildPersuasionRecord?.breakdown ? `<div class="igs-camp-op-appearance" data-spotlight-persuasion-result="1" style="color:${spWildPersuasionRecord.ok ? '#8de4b5' : '#f5b49b'};">游说检定：${escapeHtml(spWildPersuasionRecord.breakdown)}${!spWildPersuasionRecord.ok && spWildPersuasionRecord.failAdvice ? ` · ${escapeHtml(spWildPersuasionRecord.failAdvice)}` : ''}</div>` : ''}
                   ${(activeSurv.id !== 'lead' && activeSurv.status === 'member' && activeSurv.personalQuest) ? `<div class="igs-camp-pq-line" data-done="${activeSurv.personalQuest.completed ? '1' : '0'}">${activeSurv.personalQuest.completed ? '✓' : '◇'} 心愿「${escapeHtml(activeSurv.personalQuest.title)}」· ${escapeHtml(activeSurv.personalQuest.completed ? '已达成' : activeSurv.personalQuest.desc)}</div>` : ''}
@@ -8758,6 +8856,51 @@ export function createCampPanel({
         `;
     }
 
+    function renderGovernance(state, member) {
+        if (member.status !== 'member' || member.id === 'lead') return '';
+        const { deputyId, clues = [], recentDisobey = [] } = state.camp.intrigue || {};
+        const detained = isDetained(state.camp, member.id);
+        const absent = activeSquadIds(state).has(member.id);
+        const appointed = member.id === deputyId;
+        const trust = Number(member.dims?.信任 ?? member.trust ?? 50);
+        const expanded = detained || clues.length || trust < 55 || recentDisobey.some(r => r.targetId === member.id);
+        const disabled = isProtagonistAway(state) || absent;
+        const id = escapeHtml(member.id);
+        const actions = ['interrogate', detained ? 'release' : 'detain', 'expel', 'execute'];
+        return `<section class="igs-governance" aria-label="营地治营" data-governance-id="${id}">
+            <span>信任 ${trust}${detained ? ' · 看管中' : absent ? ' · 离营' : ''}</span>
+            <button type="button" data-camp-action="camp-deputy" data-target-id="${id}" ${!appointed && (detained || absent) ? 'disabled' : ''}>${appointed ? '卸任代理' : '委任代理'}</button>
+            <details ${expanded ? 'open' : ''}><summary>治营</summary>
+                ${actions.map(key => `<button type="button" data-camp-action="camp-intrigue-action" data-intrigue-action="${key}" data-target-id="${id}" ${disabled ? 'disabled' : ''}>${INTRIGUE_LABELS[key]}</button>`).join('')}
+            </details>
+        </section>`;
+    }
+
+    function renderCampSecurity(state) {
+        const { camp } = state;
+        const { deputyId, clues = [], recentDisobey = [] } = camp.intrigue || {};
+        const byId = state.survivors?.byId || {};
+        const leadAway = isProtagonistAway(state);
+        const memberLink = id => byId[id]?.status === 'member' && id !== 'lead'
+            ? `<button type="button" data-camp-action="inspect-member" data-survivor-id="${escapeHtml(id)}">${escapeHtml(byId[id].name || id)}</button>` : '';
+        const clueRows = clues.map(({ id, severity, summary, suspectIds = [] }) => {
+            const label = severity === 'proof' ? '实锤' : severity === 'strong' ? '强证' : '线索';
+            return `<div class="igs-security-clue">
+                <span class="igs-security-mark">${label}</span>
+                <div>${escapeHtml(summary)}<div class="igs-security-names">${suspectIds.map(memberLink).join('')}</div></div>
+                ${severity === 'proof' ? '' : `<button type="button" data-camp-action="camp-intrigue-action" data-intrigue-action="audit" data-clue-id="${escapeHtml(id)}" ${leadAway ? 'disabled' : ''}>暗查</button>`}
+            </div>`;
+        }).join('');
+        const refusals = recentDisobey.slice(-2).reverse().map(({ day, reason }) =>
+            `<div class="igs-security-fact">第${Number(day)}天 · ${escapeHtml(reason)}</div>`).join('');
+        return `<section class="igs-security" aria-label="营地治安">
+            <h3>营地治安</h3>
+            <div class="igs-security-meta"><span>秩序 ${readCampOrder(camp)}</span><span>代理：${memberLink(deputyId) || '未设'}</span><span>营长${leadAway ? '离营' : '在营'}</span></div>
+            ${clueRows ? `<h4>异常线索</h4>${clueRows}` : ''}
+            ${refusals ? `<h4>近期抗命</h4>${refusals}` : ''}
+        </section>`;
+    }
+
     function renderQuestsDrawerHtml(view) {
         const preview = view?.preview;
         if (!preview) return '';
@@ -8835,7 +8978,7 @@ export function createCampPanel({
             `
             : '';
 
-        return `<div class="igs-threat-drawer">${activeHtml}${historyHtml}</div>`;
+        return `<div class="igs-threat-drawer">${activeDrawer === 'quests' ? renderCampSecurity(preview) : ''}${activeHtml}${historyHtml}</div>`;
     }
 
     function renderHomesteadDrawerHtml(view) {
@@ -9351,6 +9494,24 @@ export function createCampPanel({
         const targetSurv = byId[interactState.targetId];
         if (!targetSurv) return '';
 
+        const profile = `<div class="igs-member-profile">
+            <div class="igs-camp-chr-tags">${memberPassives(preview, targetSurv)}</div>
+            ${renderGovernance(preview, targetSurv)}
+        </div>`;
+        if (interactState.profileOnly) {
+            const name = escapeHtml(targetSurv.name || targetSurv.id);
+            const portrait = portraitUrls.get(targetSurv.id) || targetSurv.portraitUrl;
+            return `<div class="igs-camp-interact-backdrop" data-camp-interact-modal="1" data-target-id="${escapeHtml(targetSurv.id)}">
+                <div class="igs-member-sheet" role="dialog" aria-label="${name}">
+                    <button type="button" data-camp-action="interact-close" aria-label="返回">×</button>
+                    ${portrait ? `<img src="${escapeHtml(portrait)}" alt="">` : ''}
+                    <h3>${name}</h3>
+                    <div>${escapeHtml(targetSurv.roleTitle || '幸存者')} · 好感 ${Number(targetSurv.dims?.好感 ?? 0)}</div>
+                    ${profile}
+                </div>
+            </div>`;
+        }
+
         const isSelfOnly = targetSurv.id === 'lead';
         const nearbyObjs = (interactState.nearbyEntries || [])
             .map((entry) => byId[entry.id])
@@ -9406,6 +9567,7 @@ export function createCampPanel({
               </div>
               <div class="igs-camp-interact-stage">${stageFigure}</div>
               <div class="igs-camp-interact-body">
+                ${profile}
                 <div class="igs-camp-greet-list">${greetLinesHtml}</div>
                 <div class="igs-camp-kv-row">${outlookBadgesHtml}${nearbyTagHtml}${recalledTagHtml}</div>
                 <div class="igs-camp-interact-input-row">
@@ -9466,7 +9628,7 @@ export function createCampPanel({
         const moraleAfter = Number.isFinite(Number(r.moraleFinal)) ? Number(r.moraleFinal) : (Number.isFinite(Number(r.morale?.after)) ? Number(r.morale.after) : moraleBefore);
         const moraleNet = Math.round(moraleAfter - moraleBefore);
         const moraleBreakdown = [
-            ...(Array.isArray(r.morale?.breakdown) ? r.morale.breakdown : []),
+            ...(Array.isArray(r.morale?.breakdown) ? r.morale.breakdown : []).map(m => m.key === 'intrigue' ? { ...m, label: '看管争议' } : m),
             ...autoRaids.filter((rd) => Number(rd.moraleDelta) !== 0).map((rd) => ({ label: `袭击「${rd.title}」`, delta: Number(rd.moraleDelta) })),
             ...((r.timeline?.dueNodes || []).filter((n) => Number(n?.effects?.morale)).map((n) => ({ label: n.title, delta: Number(n.effects.morale) }))),
             ...(r.randomEvents?.triggered && Number(r.randomEvents.triggered.morale) !== 0
@@ -10639,6 +10801,7 @@ export function createCampPanel({
     }
 
     function renderCurrentView() {
+        passives?.dismiss();
         const el = ensureMounted();
         if (!el) return;
         el.setAttribute('data-primary', primaryMode ? '1' : '0');
@@ -10672,6 +10835,7 @@ export function createCampPanel({
         const remainingSlotsToday = Math.max(1, TIME_SLOTS.length - slotIdx);
         const dailyNet = estimateDailyNet(camp, config, preview.startConfig?.difficulty);
         const morale = Math.max(0, Math.min(100, Math.round(Number(camp.morale) || 0)));
+        const order = readCampOrder(camp);
         const moraleTier = morale >= 55 ? 'good' : (morale >= 30 ? 'warn' : 'bad');
         const isExploreBusy = snapshot?.status === 'busy' || snapshot?.status === 'preparing';
         const isRecovery = snapshot?.status === 'recovery-required';
@@ -11224,9 +11388,26 @@ export function createCampPanel({
             depotOpen,
         );
         const isZeroPowerGrid = (Number(powerGridReport.capacityKw) || 0) <= 0 && (Number(powerGridReport.loadKw) || 0) <= 0;
-        const depotStock = depotOpen ? renderDepotStockHtml(camp,
-            [...resPartition.baseResources, ...resPartition.industrialResources], dailyNet) : '';
         const thermalCovPct = Math.round((Number(thermalReport.overallCoverage) || 0) * 100);
+        const depotMetrics = depotTab === 'stock' ? `
+            <div class="igs-depot-metrics">
+              <div class="igs-camp-chip" data-camp-metric="lead-vitals" data-tone="${leadVitalTier.tone}" title="营长体力 ${Math.round(leadVitals.stamina)} / 精力 ${Math.round(leadVitals.energy)}（${escapeHtml(leadVitalTier.label)}）">
+                <span class="igs-chip-label">体/精</span>
+                <span class="igs-chip-val">${Math.round(leadVitals.stamina)}/${Math.round(leadVitals.energy)}</span>
+              </div>
+              <button type="button" class="igs-camp-chip igs-camp-metric-btn" data-camp-metric="power-grid" data-zero-grid="${isZeroPowerGrid ? '1' : '0'}" data-tone="${powerGridReport.overloaded ? 'bad' : 'good'}" data-camp-action="toggle-drawer" data-drawer="industry" title="${isZeroPowerGrid ? '电网未接入' : `营地电网：发电 ${formatNumber(powerGridReport.capacityKw)}kW / 负载 ${formatNumber(powerGridReport.loadKw)}kW${powerGridReport.overloaded ? '（过载）' : ''}`}">
+                <span class="igs-chip-label">电网</span>
+                <span class="igs-chip-val">${formatStockInteger(powerGridReport.capacityKw)}/${formatStockInteger(powerGridReport.loadKw)}kW</span>
+              </button>
+              <button type="button" class="igs-camp-chip igs-camp-metric-btn" data-camp-metric="thermal" data-zero-grid="${isZeroPowerGrid ? '1' : '0'}" data-tone="${thermalReport.frostbiteRisk >= 0.35 ? 'bad' : 'accent'}" data-camp-action="toggle-drawer" data-drawer="industry" title="${escapeHtml(`${curWeather.name} ${Math.round(curWeather.ambientTemp)}°C · 供暖覆盖 ${thermalCovPct}%${isZeroPowerGrid ? ' · 电网未接入' : ''}`)}">
+                <span class="igs-chip-label">温控</span>
+                <span class="igs-chip-val">${thermalCovPct}%</span>
+              </button>
+              <button type="button" class="igs-camp-chip igs-camp-metric-btn" data-camp-metric="noise" data-tone="${noiseReport.noiseLevel >= 35 ? 'bad' : (noiseReport.noiseLevel >= 15 ? 'warn' : 'good')}" data-camp-action="toggle-drawer" data-drawer="industry" title="营地噪音 ${noiseReport.noiseLevel}（${escapeHtml(noiseReport.label)}）· 袭击压力 +${noiseReport.raidPressureBonus}">
+                <span class="igs-chip-label">噪音</span>
+                <span class="igs-chip-val">${noiseReport.noiseLevel}</span>
+              </button>
+            </div>` : '';
         const hoursSinceDawn = ((Number(clock24.hour) || 0) + (Number(clock24.minute) || 0) / 60 + 18) % 24;
         const dayRemainHours = Math.max(1, Math.min(24, Math.round(24 - hoursSinceDawn) || remainingSlotsToday * 6));
         const headerInitialTerrain = camp?.initialTerrain && typeof camp.initialTerrain === 'object' ? camp.initialTerrain : null;
@@ -11303,6 +11484,10 @@ export function createCampPanel({
                 <span class="igs-camp-morale-bar"><span class="igs-camp-morale-fill" data-tier="${moraleTier}" style="width:${morale}%"></span></span>
                 ${collapseGrace ? `<span class="igs-chip-collapse-tag" data-camp-morale-grace-tag="1">${escapeHtml(collapseGrace.hudBadge)}</span>` : ''}
               </div>
+              <button type="button" class="igs-ledger-item" data-camp-metric="order" data-critical="${order < 60 ? '1' : '0'}"
+                data-camp-action="toggle-drawer" data-drawer="quests" aria-expanded="${activeDrawer === 'quests'}">
+                <span class="igs-chip-label">秩序</span><span class="igs-chip-val">${order}</span>
+              </button>
               <div class="igs-ledger-item" data-camp-metric="defense">
                 <span class="igs-chip-label">防线</span>
                 <span class="igs-chip-val">${formatStockInteger(camp.defense)}</span>
@@ -11317,38 +11502,21 @@ export function createCampPanel({
           <div class="igs-depot" ${depotOpen ? '' : 'hidden'}>
             <section class="igs-depot-window" role="dialog" aria-modal="true" aria-label="仓库">
               <div class="igs-depot-head">
+                <button type="button" data-camp-action="close-depot" aria-label="返回营地">${RECORD_ICONS.back}</button>
                 <div role="tablist" aria-label="仓库分类">
                   ${[['gear', `装备 <small>${forgedGear.length}</small>`], ['stock', '物资']].map(([id, label]) => `
                     <button type="button" id="igs-depot-tab-${id}" role="tab" aria-selected="${depotTab === id}"
                       aria-controls="igs-depot-${id}" tabindex="${depotTab === id ? 0 : -1}"
                       data-camp-action="depot-tab" data-depot-tab="${id}">${label}</button>`).join('')}
                 </div>
-                <span>${totalBays ? `维修点 ${busyBays}/${totalBays}` : '无维修点'}</span>
-                <button type="button" data-camp-action="close-depot" aria-label="关闭仓库">×</button>
+                <span class="igs-depot-bays">${totalBays ? `维修点 <span aria-hidden="true">${'◆'.repeat(busyBays)}${'◇'.repeat(Math.max(0, totalBays - busyBays))}</span> ${busyBays}/${totalBays}` : '无维修点'}</span>
               </div>
               <div class="igs-depot-page igs-depot-equipment" role="tabpanel" id="igs-depot-gear" aria-labelledby="igs-depot-tab-gear" ${depotTab === 'gear' ? '' : 'hidden'}>
                 ${depotTab === 'gear' ? renderDepotGearHtml(camp, config, forgedGear) : ''}
               </div>
               <div class="igs-depot-page" role="tabpanel" id="igs-depot-stock" aria-labelledby="igs-depot-tab-stock" ${depotTab === 'stock' ? '' : 'hidden'}>
-                <div class="igs-depot-stock">${depotStock}</div>
-                <div class="igs-depot-metrics">
-                  <div class="igs-camp-chip" data-camp-metric="lead-vitals" data-tone="${leadVitalTier.tone}" title="营长体力 ${Math.round(leadVitals.stamina)} / 精力 ${Math.round(leadVitals.energy)}（${escapeHtml(leadVitalTier.label)}）">
-                    <span class="igs-chip-label">体/精</span>
-                    <span class="igs-chip-val">${Math.round(leadVitals.stamina)}/${Math.round(leadVitals.energy)}</span>
-                  </div>
-                  <button type="button" class="igs-camp-chip igs-camp-metric-btn" data-camp-metric="power-grid" data-zero-grid="${isZeroPowerGrid ? '1' : '0'}" data-tone="${powerGridReport.overloaded ? 'bad' : 'good'}" data-camp-action="toggle-drawer" data-drawer="industry" title="${isZeroPowerGrid ? '电网未接入' : `营地电网：发电 ${formatNumber(powerGridReport.capacityKw)}kW / 负载 ${formatNumber(powerGridReport.loadKw)}kW${powerGridReport.overloaded ? '（过载）' : ''}`}">
-                    <span class="igs-chip-label">电网</span>
-                    <span class="igs-chip-val">${formatStockInteger(powerGridReport.capacityKw)}/${formatStockInteger(powerGridReport.loadKw)}kW</span>
-                  </button>
-                  <button type="button" class="igs-camp-chip igs-camp-metric-btn" data-camp-metric="thermal" data-zero-grid="${isZeroPowerGrid ? '1' : '0'}" data-tone="${thermalReport.frostbiteRisk >= 0.35 ? 'bad' : 'accent'}" data-camp-action="toggle-drawer" data-drawer="industry" title="${escapeHtml(`${curWeather.name} ${Math.round(curWeather.ambientTemp)}°C · 供暖覆盖 ${thermalCovPct}%${isZeroPowerGrid ? ' · 电网未接入' : ''}`)}">
-                    <span class="igs-chip-label">温控</span>
-                    <span class="igs-chip-val">${thermalCovPct}%</span>
-                  </button>
-                  <button type="button" class="igs-camp-chip igs-camp-metric-btn" data-camp-metric="noise" data-tone="${noiseReport.noiseLevel >= 35 ? 'bad' : (noiseReport.noiseLevel >= 15 ? 'warn' : 'good')}" data-camp-action="toggle-drawer" data-drawer="industry" title="营地噪音 ${noiseReport.noiseLevel}（${escapeHtml(noiseReport.label)}）· 袭击压力 +${noiseReport.raidPressureBonus}">
-                    <span class="igs-chip-label">噪音</span>
-                    <span class="igs-chip-val">${noiseReport.noiseLevel}</span>
-                  </button>
-                </div>
+                ${depotTab === 'stock' ? renderDepotStockHtml(camp,
+                    [...resPartition.baseResources, ...resPartition.industrialResources], dailyNet, depotMetrics) : ''}
               </div>
             </section>
           </div>
@@ -11371,7 +11539,10 @@ export function createCampPanel({
             <button type="button" data-camp-action="toggle-drawer" data-drawer="tech" data-active="${activeDrawer === 'tech' ? '1' : '0'}">发展</button>
             <button type="button" class="igs-camp-tab" data-camp-action="switch-tab" data-tab="survivors" data-active="0">关系</button>
           </nav>`;
-        const depotScroll = depotOpen && el.querySelector(`#igs-depot-${depotTab} .igs-depot-grid`)?.scrollTop;
+        const depotPage = depotOpen && el.querySelector(`#igs-depot-${depotTab}`);
+        const depotScroll = depotPage && depotPage.querySelector('.igs-depot-grid')?.scrollTop;
+        const pageScroll = depotPage && depotPage.scrollTop;
+        const securityScroll = activeDrawer === 'quests' && el.querySelector('[data-drawer-tab="quests"] .igs-camp-detail-scroll')?.scrollTop;
         el.innerHTML = `
           <div class="igs-camp-shell" data-camp-day="${clock.day}" data-camp-slot="${slotIdx}" data-view-mode="${activeTab === 'build' ? mapViewMode : 'oil'}" data-page="${escapeHtml(activeTab)}">
             ${activeTab === 'build' ? campHud : ''}
@@ -11395,8 +11566,12 @@ export function createCampPanel({
           </div>
         `;
 
+        if (securityScroll && activeTab === 'build') {
+            el.querySelector('[data-drawer-tab="quests"] .igs-camp-detail-scroll').scrollTop = securityScroll;
+        }
         if (depotOpen && activeTab === 'build') {
             el.querySelector('[data-depot-tab][aria-selected="true"]').focus({ preventScroll: true });
+            if (pageScroll) el.querySelector(`#igs-depot-${depotTab}`).scrollTop = pageScroll;
             if (depotScroll) el.querySelector(`#igs-depot-${depotTab} .igs-depot-grid`).scrollTop = depotScroll;
         }
         if (survivalBgCache) {
@@ -11675,6 +11850,7 @@ export function createCampPanel({
     }
 
     function close() {
+        passives?.dismiss();
         isOpen = false;
         interactState = null;
         storyArchiveOpen = false;
@@ -11812,6 +11988,7 @@ export function createCampPanel({
             root.removeEventListener('input', handleInput);
             root.removeEventListener('change', handleInput);
             root.removeEventListener('keydown', handleKeydown);
+            passives.destroy();
             root.remove();
             root = null;
         }

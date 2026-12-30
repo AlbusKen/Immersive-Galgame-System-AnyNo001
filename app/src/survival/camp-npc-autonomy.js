@@ -9,6 +9,7 @@ import { applyResourceChange, getResourceDefsMap } from './camp-engine.js';
 import { applySurvivorWounds, deriveDefaultAbilities } from './survivor-engine.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
 import { readMorale } from './morale.js';
+import { activeSquadIds, canVolunteerForCamp, isProtagonistAway } from './camp-intrigue-engine.js';
 
 export const NPC_TRAIT_DEFS = Object.freeze({
     dutiful: { id: 'dutiful', label: '热心责任', desc: '主动照看据点杂务与突发险情，愿在营长缺席时扛事' },
@@ -207,16 +208,6 @@ function createPrng(seedText) {
     };
 }
 
-function getActiveExpeditionMemberSet(state) {
-    const out = new Set();
-    for (const exp of Object.values(state?.expeditions?.byId || {})) {
-        if (exp && exp.status === 'active') {
-            for (const id of exp.squad || []) out.add(id);
-        }
-    }
-    return out;
-}
-
 // 1. 确定性推导幸存者的自主行为特质画像（可直接用于 UI 展示与算法评分）
 export function deriveNpcBehaviorProfile(survivor, state = null) {
     if (!survivor) return null;
@@ -310,7 +301,8 @@ export function evaluateAutonomousEventHandling(state, ev, {
 } = {}) {
     if (!state || !ev) return { intervened: false, reason: 'invalid-input', candidates: [] };
     const spec = getEventBehaviorSpec(ev);
-    const outIds = getActiveExpeditionMemberSet(state);
+    const outIds = activeSquadIds(state);
+    const away = isProtagonistAway(state);
     const campMorale = readMorale(state.camp?.morale);
     const rand = createPrng(`npc-autonomy|${sessionId}|${ev.id}|${state.clock?.day || 1}|${triggerReason}`);
     const isDeadMember = (s) => !s || s.status === 'dead' || (Number(s.injury) || 0) >= 100;
@@ -329,6 +321,7 @@ export function evaluateAutonomousEventHandling(state, ev, {
         && !isDeadMember(s)
         && s.id !== 'lead'
         && !outIds.has(s.id)
+        && canVolunteerForCamp(state, s, away)
         && s.id !== ev.npcId
         && (
             s.status === 'member'

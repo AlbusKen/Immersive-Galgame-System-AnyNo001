@@ -1,7 +1,7 @@
 // 亲征从规划页直接进入地图；保留代行和旧存档的多段探险。
 
 import { getDestinationBgSpec } from './camp-panel-icons.js';
-import { collectActiveExpeditionMemberIds } from './camp-roaming.js';
+import { activeSquadIds, evaluateAwayRisk, isDetained, isProtagonistAway } from '../../survival/camp-intrigue-engine.js';
 import { getSurvivorVitalTier } from '../../survival/survivor-vitals.js';
 import { resolveSurvivorSpecialties } from '../../survival/specialty-bonuses.js';
 import { previewCampSkillCheck, resolveProtagonistStatScore } from '../../survival/camp-skill-check.js';
@@ -19,7 +19,7 @@ export const EXPEDITION_PANEL_ROOT_ID = 'igs-survival-expedition-panel';
 // 两个入口共用同一套规划舞台，派遣与战报仍由各自原有的控制器处理。
 export const EXPEDITION_PLAN_CSS = `
 .igs-exp-plan {
-  --paper: #f0ebe1; --cold: #9ec2d8; --rust: #d45855; --gutter: clamp(18px,4vw,58px);
+  --paper: #eceae4; --cold: rgba(236,234,228,.86); --rust: #d96b6b; --gutter: clamp(18px,4vw,58px);
   --song: "Noto Serif SC","Songti SC","SimSun",${IGS_UI_FONT_SERIF};
   position: relative; display: grid; grid-template-rows: 56% 44%; width: 100%; height: 100%;
   min-height: 580px; overflow: hidden; background: #090c10; color: var(--paper);
@@ -38,7 +38,9 @@ export const EXPEDITION_PLAN_CSS = `
 .igs-exp-plan summary { list-style: none; }
 .igs-exp-plan summary::-webkit-details-marker { display: none; }
 .igs-exp-plan button:disabled { opacity: .4; cursor: not-allowed; }
-.igs-exp-plan :is(button:not(:disabled),summary):hover { color: var(--paper); text-shadow: 0 0 12px #9ec2d8aa; }
+.igs-exp-plan :is(button,summary):focus { outline: none; }
+.igs-exp-plan :is(button,summary):focus-visible { filter: drop-shadow(0 0 4px #eceae477); }
+.igs-exp-plan :is(button:not(:disabled),summary):hover { color: var(--paper); text-shadow: 0 0 12px #eceae466; }
 .igs-exp-plan .igs-exp-scene { position: relative; overflow: hidden; }
 .igs-exp-scene .igs-exp-landscape, .igs-exp-scene::after { position: absolute; inset: 0; pointer-events: none; }
 .igs-exp-scene .igs-exp-landscape img { width: 100%; height: 100%; object-fit: cover; transform: scale(1.02); filter: saturate(.2) contrast(1.16) brightness(.76); }
@@ -60,37 +62,60 @@ export const EXPEDITION_PLAN_CSS = `
 .igs-exp-sites .igs-exp-site[aria-pressed="true"] { color: var(--paper); font-size: 20px; font-weight: 600; }
 .igs-exp-site[aria-pressed="true"] small { color: #9eacba; }
 .igs-exp-plan :is(.igs-exp-story,[aria-pressed="true"]) .igs-exp-risk, .igs-exp-plan [data-danger="1"], .igs-exp-injury { color: var(--rust); }
-.igs-exp-site[aria-pressed="true"]::after { content: ''; position: absolute; right: 0; top: 4px; bottom: 4px; width: 2px; background: linear-gradient(#e0a860d9,#ece6daad); box-shadow: 0 0 10px #e0a86047; }
-.igs-exp-lower { display: grid; grid-template-columns: minmax(0,1fr) clamp(250px,22vw,316px); gap: 3vw; padding: 0 var(--gutter) 22px; }
+.igs-exp-site[aria-pressed="true"]::after { content: ''; position: absolute; right: 0; top: 4px; bottom: 4px; width: 2px; background: #eceae4aa; }
+.igs-exp-lower { display: grid; grid-template-columns: minmax(0,1fr) clamp(322px,27vw,388px); gap: 3vw; padding: 0 var(--gutter) 22px; }
 .igs-exp-formation { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
-.igs-exp-formation .igs-exp-kicker { margin-top: -18px; }
+.igs-exp-formation .igs-exp-kicker { margin-bottom: 4px; }
 .igs-exp-formation .igs-exp-kicker span { margin-left: 16px; color: #e2dcd0; font-size: 13px; letter-spacing: .1em; }
-.igs-exp-people { flex: 1; display: flex; align-items: stretch; overflow: auto; gap: min(2.5vw,36px); }
+.igs-exp-people { flex: 1; display: flex; align-items: stretch; overflow: auto; gap: min(1.8vw,26px); }
 .igs-exp-people .igs-exp-member {
   flex: 0 0 clamp(150px, 14vw, 200px); width: clamp(150px, 14vw, 200px); max-width: 204px; min-width: 0; overflow: hidden;
   display: flex; flex-direction: column; text-align: left; justify-content: flex-end; padding: 0 8px 3px; position: relative;
+  cursor: pointer; letter-spacing: .1em; text-shadow: 0 2px 12px #000; outline: none;
 }
 .igs-exp-member span { min-width: 0; max-width: 100%; }
-.igs-exp-member[data-selected="0"] { opacity: .44; filter: saturate(.32); }
-.igs-exp-member:not(:disabled):hover { opacity: 1; }
+.igs-exp-member[aria-disabled="true"] { cursor: not-allowed; }
+.igs-exp-member[data-selected="0"]:not(:hover,:focus-within) > span:not(.igs-exp-skill) { opacity: .44; filter: saturate(.32); }
+:is(.igs-exp-plan,.igs-camp-shell) :is(.igs-exp-member,.igs-exp-passive-chip):focus-visible { outline: none; box-shadow: inset 0 0 12px #eceae42b; }
 .igs-exp-member .igs-exp-figure { position: relative; flex: 1; width: 100%; min-height: 75px; max-height: 235px; background: radial-gradient(ellipse 68% 64% at 50% 62%,#84adc51c,transparent 82%); }
 .igs-exp-member .igs-exp-figure img { position: absolute; width: 100%; height: 100%; object-fit: contain; object-position: center bottom; filter: saturate(.46) contrast(1.08) brightness(.95); mask-image: linear-gradient(#000 70%,transparent); }
 .igs-exp-figure small { position: relative; font-size: 10.5px; letter-spacing: 2px; }
 .igs-exp-person { display: flex; align-items: baseline; justify-content: space-between; width: 100%; margin-top: -12px; position: relative; font: 500 20px/1.35 var(--song); }
 .igs-exp-injury { flex: none; font: 600 11.5px ${IGS_UI_FONT_SANS}; }
-.igs-exp-name, .igs-exp-role, .igs-exp-skill { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.igs-exp-role, .igs-exp-skill { font-size: 12px; color: #8693a0; }
-.igs-exp-skill { color: #84adc5; margin-top: 6px; letter-spacing: .05em; }
+.igs-exp-name, .igs-exp-role { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.igs-exp-role { font-size: 12px; color: #8693a0; }
+.igs-exp-skill { display: flex; flex: none; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+:is(.igs-exp-plan,.igs-camp-shell) .igs-exp-passive-chip {
+  flex: none; max-width: 100%; padding: 3px 5px; margin: 0; border: none; border-radius: 7px; cursor: pointer;
+  background: rgba(255,255,255,0.065); color: #eceae4; font: 400 11.5px/1.35 ${IGS_UI_FONT_SANS};
+  letter-spacing: normal; text-shadow: none; overflow-wrap: anywhere; pointer-events: auto;
+}
+.igs-exp-passive-chip:is(:hover,:focus-visible,[data-passive-open="1"]) { background: rgba(255,255,255,.14); }
+.igs-exp-passive-tip {
+  position: fixed; z-index: 2147483647; pointer-events: none; box-sizing: border-box;
+  width: max-content; max-width: min(300px,calc(100vw - 24px)); padding: 10px 14px; overflow-wrap: anywhere;
+  background: rgba(14, 16, 20, 0.92); backdrop-filter: blur(16px); border: none; border-radius: 8px;
+  box-shadow: 0 12px 28px rgba(0,0,0,0.58); color: rgba(236,234,228,.78);
+  font: 12px/1.55 ${IGS_UI_FONT_SANS}; letter-spacing: .03em; text-align: left;
+}
+.igs-exp-passive-tip strong { display: block; color: #eceae4; font-size: 13px; font-weight: 500; margin-bottom: 3px; }
 .igs-exp-stamina { display: flex; width: 100%; gap: 8px; align-items: center; font: 10.5px Bahnschrift,sans-serif; color: #7f8d9c; margin-top: 10px; }
 .igs-exp-stamina i { flex: 1; height: 2px; background: linear-gradient(90deg,var(--fill) var(--pct),#ece6da1c var(--pct)); }
 .igs-exp-command { min-height: 0; align-self: end; max-height: 100%; overflow: auto; padding-bottom: 16px; color: #96a2ae; }
-.igs-exp-summary { display: grid; gap: 10px; padding-bottom: 18px; border-bottom: 1px solid #ece6da17; font-size: 12.5px; letter-spacing: .09em; }
+.igs-exp-summary { display: grid; gap: 10px; padding-bottom: 18px; font-size: 12.5px; letter-spacing: .09em; }
 .igs-exp-summary > div, .igs-exp-launch { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 8px; }
 .igs-exp-summary strong { color: #e2dcd0; font-weight: 500; font-size: 14px; }
 .igs-exp-summary .igs-exp-chance { color: var(--cold); }
-.igs-exp-launch { margin-top: 28px; }
+.igs-exp-away {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 8px;
+  padding: 10px 12px; background: rgba(255,255,255,.045); backdrop-filter: blur(16px); border-radius: 8px;
+  color: rgba(236,234,228,.74); font-size: 12px; letter-spacing: .02em; overflow-wrap: anywhere;
+}
+.igs-exp-away strong { font-weight: 500; color: var(--paper); }
+.igs-exp-away span::before { content: '·'; margin-right: 8px; color: rgba(236,234,228,.38); }
+.igs-exp-launch { margin-top: 18px; }
 .igs-exp-plan .igs-exp-launch button[data-primary="1"] { font: 500 clamp(21px,2vw,27px)/1.1 var(--song); letter-spacing: .18em; min-width: min(168px,55%); text-align: right; color: var(--paper); }
-.igs-exp-plan button[data-primary="1"]::after { content: ''; display: block; height: 1px; margin-top: 9px; background: linear-gradient(270deg,#e0a860c7,#ece6da3d 68%,transparent); }
+.igs-exp-plan button[data-primary="1"]::after { content: ''; display: block; height: 1px; margin-top: 9px; background: linear-gradient(270deg,#eceae498,#eceae43d 68%,transparent); }
 .igs-exp-plan .igs-exp-links, .igs-exp-plan .igs-exp-actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: baseline; justify-content: flex-end; }
 .igs-exp-links { margin-bottom: 14px; }
 .igs-exp-plan details[open] { position: absolute; z-index: 4; bottom: 0; right: 0; width: min(620px,100%); max-height: 92%; overflow-y: auto; padding: 20px 32px 30px; background: #090c10f5; backdrop-filter: blur(22px); }
@@ -100,7 +125,7 @@ export const EXPEDITION_PLAN_CSS = `
 .igs-exp-plan .igs-exp-card-top { color: var(--paper); font: 16px var(--song); }
 .igs-exp-plan .igs-exp-meta { font: 12px ${IGS_UI_FONT_SANS}; color: #96a2ae; }
 .igs-exp-plan .igs-exp-btn { color: #e2dcd0; }
-.igs-exp-plan .igs-exp-alert, .igs-exp-plan .igs-exp-notice, .igs-exp-plan .igs-exp-confirm { color: #e0a860; margin-bottom: 12px; }
+.igs-exp-plan .igs-exp-alert, .igs-exp-plan .igs-exp-notice, .igs-exp-plan .igs-exp-confirm { color: var(--paper); margin-bottom: 12px; }
 @media (max-width: 720px) {
   .igs-exp-plan { grid-template-rows: 46% 54%; min-height: 750px; }
   .igs-exp-story, .igs-exp-sites { top: 6%; }
@@ -174,21 +199,109 @@ function breakoutChance(preview, dest, party, getAbilityScore) {
     return `${check.chancePct}%`;
 }
 
+export function renderPassiveChips(member, { spotlight = false } = {}) {
+    return resolveSurvivorSpecialties(member).map(({ name, bonusLabel }) => {
+        const effect = bonusLabel || member.specialties?.find?.(s => s?.name === name)?.desc || '';
+        return `<button type="button" class="igs-exp-passive-chip" data-exp-passive="1"${spotlight ? ' data-spotlight-specialty="1"' : ''} data-effect="${escapeHtml(effect)}" aria-label="${escapeHtml(effect ? `${name} · ${effect}` : name)}">${escapeHtml(name)}</button>`;
+    }).join('');
+}
+
+// 只在气泡可见时监听视口事件。独立挂到文档根，避开卡片的滚动、滤镜和裁剪。
+export function bindPassiveChips(root) {
+    const doc = root.ownerDocument;
+    const win = doc?.defaultView;
+    let current, tip;
+
+    function dismiss() {
+        if (!current) return;
+        current.removeAttribute('data-passive-open');
+        tip.remove();
+        tip = current = null;
+        win.removeEventListener('click', outside, true);
+        win.removeEventListener('keydown', escape, true);
+        win.removeEventListener('resize', dismiss);
+        win.removeEventListener('scroll', scroll, true);
+    }
+    function outside(event) {
+        if (!current.contains(event.target)) dismiss();
+    }
+    function escape(event) {
+        if (event.key !== 'Escape') return;
+        event.preventDefault();
+        event.stopPropagation();
+        dismiss();
+    }
+    function scroll(event) {
+        if (event.target === doc || event.target.contains?.(current)) dismiss();
+    }
+    function show(chip) {
+        if (current === chip) return;
+        dismiss();
+        current = chip;
+        tip = doc.createElement('div');
+        tip.className = 'igs-exp-passive-tip';
+        tip.setAttribute('role', 'tooltip');
+        const title = doc.createElement('strong');
+        title.textContent = chip.textContent;
+        tip.append(title, chip.dataset.effect);
+        doc.documentElement.appendChild(tip);
+        const anchor = chip.getBoundingClientRect();
+        const { width, height } = tip.getBoundingClientRect();
+        const left = anchor.left + (anchor.width - width) / 2;
+        tip.style.left = `${Math.max(12, Math.min(left, win.innerWidth - width - 12))}px`;
+        tip.style.top = `${anchor.top >= height + 20 ? anchor.top - height - 8 : anchor.bottom + 8}px`;
+        win.addEventListener('click', outside, true);
+        win.addEventListener('keydown', escape, true);
+        win.addEventListener('resize', dismiss);
+        win.addEventListener('scroll', scroll, true);
+    }
+    function preview(event) {
+        const chip = event.target.closest?.('[data-exp-passive]');
+        if (!chip || (event.type === 'focusin' && !chip.matches(':focus-visible'))) return;
+        show(chip);
+    }
+    function leave(event) {
+        if (current === event.target && !current.dataset.passiveOpen) dismiss();
+    }
+    function keydown(event) {
+        if (!event.target.matches?.('.igs-exp-member') || !['Enter', ' '].includes(event.key)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) event.target.click();
+    }
+    function click(event) {
+        const chip = event.target.closest?.('[data-exp-passive]');
+        if (!chip) return false;
+        event.stopPropagation();
+        if (chip.dataset.passiveOpen) dismiss();
+        else {
+            show(chip);
+            chip.dataset.passiveOpen = '1';
+        }
+        return true;
+    }
+    const events = { mouseover: preview, focusin: preview, mouseout: leave, focusout: leave, keydown };
+    for (const [type, fn] of Object.entries(events)) root.addEventListener(type, fn);
+    return { click, dismiss, destroy() {
+        dismiss();
+        for (const [type, fn] of Object.entries(events)) root.removeEventListener(type, fn);
+    } };
+}
+
 function renderMember(member, selected, away, portrait, action) {
     const vitals = getSurvivorVitalTier({ ...member });
     const injury = describeInjuryTier(member.injury);
-    const skills = resolveSurvivorSpecialties(member).map((sp) => sp.bonusLabel || sp.name).join(' · ');
     const role = member.roleTitle || member.occupation || '幸存者';
-    return `<button type="button" class="igs-exp-member" ${action} data-member-id="${escapeHtml(member.id)}"
-        data-selected="${selected ? '1' : '0'}" aria-pressed="${selected}" ${away ? 'disabled' : ''}>
+    return `<div role="button" tabindex="0" class="igs-exp-member" ${action} data-member-id="${escapeHtml(member.id)}"
+        data-selected="${selected ? '1' : '0'}" aria-pressed="${selected}" aria-disabled="${away}">
       <span class="igs-exp-figure">${portrait ? `<img src="${escapeHtml(portrait)}" alt="" draggable="false">` : ''}
         <small>${away ? '探险中' : (selected ? '出征' : '留守')}</small>
       </span>
       <span class="igs-exp-person"><span class="igs-exp-name" title="${escapeHtml(member.name)}">${escapeHtml(member.name)}</span><span class="igs-exp-injury">${injury.pct >= 60 ? '重伤' : injury.pct ? '轻伤' : vitals.tier === 'collapsed' ? '力竭' : ''}</span></span>
       <span class="igs-exp-role" title="${escapeHtml(role)}">${member.id === 'lead' ? '队长 · ' : ''}${escapeHtml(role)}</span>
-      <span class="igs-exp-skill" title="${escapeHtml(skills)}">${escapeHtml(skills)}</span>
+      <span class="igs-exp-skill">${renderPassiveChips(member)}</span>
       <span class="igs-exp-stamina" title="体力 ${vitals.stamina} · 精力 ${vitals.energy}"><i style="--pct:${vitals.stamina}%;--fill:${injury.pct || vitals.stamina < 40 ? '#c8504d' : '#e2dcd0'}"></i>${vitals.stamina}</span>
-    </button>`;
+    </div>`;
 }
 
 function renderSiteFacts(dest) {
@@ -237,6 +350,19 @@ export function expeditionSupplies(camp, squad) {
     return supplies;
 }
 
+function renderAwayRisk(state, config, squad) {
+    if (!squad.includes('lead') && !isProtagonistAway(state)) {
+        return '<div class="igs-exp-away" role="status">营长留守 · 秩序稳固</div>';
+    }
+    const risk = evaluateAwayRisk(state, config, { squad });
+    const label = { low: '低', mid: '中', high: '高' }[risk.riskLevel];
+    const proxy = risk.deputyInCamp ? `代理 ${escapeHtml(risk.deputyName || risk.deputyId)}` : '无代理';
+    return `<div class="igs-exp-away" role="status">
+        <strong>离营风险 ${label}</strong><span>留守 ${risk.stayingCount} 人</span>
+        <span>${proxy}</span><span>秩序 ${risk.orderDriftPerSlot}/段</span>
+    </div>`;
+}
+
 export function renderExpeditionPlan({
     view, destinations, destinationId, selectedIds, getPortrait, getAbilityScore, bgImgSrcAttrs,
     memberAction, siteAction, backAction, renderDispatch, status, links, filters = '', notice = '', travelTime,
@@ -255,8 +381,8 @@ export function renderExpeditionPlan({
     }
     const clock = preview.clock || {};
     const dest = destinations.find((d) => d.id === destinationId) || destinations[0];
-    const out = collectActiveExpeditionMemberIds(preview.expeditions);
-    const members = Object.values(preview.survivors?.byId || {}).filter((s) => s?.status === 'member');
+    const out = activeSquadIds(preview);
+    const members = Object.values(preview.survivors?.byId || {}).filter(s => s?.status === 'member' && !isDetained(preview.camp, s.id));
     const party = members.filter((m) => selectedIds.includes(m.id) && !out.has(m.id));
     const squad = party.map(m => m.id);
     const carry = spirePlanning && squad.includes('lead') ? computeExpeditionCarryState(preview, {
@@ -294,6 +420,7 @@ export function renderExpeditionPlan({
             <div>消耗时段<strong>${dest ? escapeHtml(travelTime(dest)) : '—'}</strong></div>
             <div>小队状态<strong>${status}</strong></div>
           </div>
+          ${preview.camp && preview.camp.established !== false ? renderAwayRisk(preview, view.config, squad) : ''}
           <div class="igs-exp-launch"><button type="button" ${backAction}>返回营地</button>${dest ? renderDispatch(dest) : ''}</div>
         </div>
       </div>
@@ -317,6 +444,7 @@ export function createExpeditionPanel({
     onEnterSpire = null,
 } = {}) {
     let root = null;
+    let passives;
     let isOpen = false;
     let destroyed = false;
     let lastView = null;
@@ -347,6 +475,7 @@ export function createExpeditionPanel({
             root.id = EXPEDITION_PANEL_ROOT_ID;
             root.setAttribute('data-open', '0');
             root.addEventListener('click', handleClick);
+            passives = bindPassiveChips(root);
             (d.documentElement || d.body).appendChild(root);
         }
         return root;
@@ -431,6 +560,7 @@ export function createExpeditionPanel({
     }
 
     async function handleClick(event) {
+        if (passives.click(event)) return;
         const btn = event.target?.closest?.('[data-exp-action]');
         if (!btn) {
             if (event.target === root) close();
@@ -553,6 +683,7 @@ export function createExpeditionPanel({
             return;
         }
         if (action === 'toggle-member') {
+            if (btn.getAttribute('aria-disabled') === 'true') return;
             const id = btn.getAttribute('data-member-id');
             selectedIds = selectedIds.includes(id) ? selectedIds.filter((m) => m !== id) : [...selectedIds, id];
             render();
@@ -560,9 +691,9 @@ export function createExpeditionPanel({
         }
         if (action === 'depart-led' || action === 'depart-delegated') {
             const destId = btn.getAttribute('data-dest-id');
-            const out = collectActiveExpeditionMemberIds(lastView.preview.expeditions);
+            const out = activeSquadIds(lastView.preview);
             const available = Object.values(lastView.preview.survivors?.byId || {})
-                .filter((m) => m.status === 'member' && m.id !== 'lead' && !out.has(m.id));
+                .filter(m => m.status === 'member' && m.id !== 'lead' && !out.has(m.id) && !isDetained(lastView.preview.camp, m.id));
             const squad = selectedIds.filter((id) => available.some((m) => m.id === id));
             if (action === 'depart-delegated' && !squad.length) {
                 if (!available.length) {
@@ -591,6 +722,7 @@ export function createExpeditionPanel({
     }
 
     function render() {
+        passives?.dismiss();
         const el = ensureMounted();
         if (!el) return;
         const pillState = explorationStatus?.getState?.() || { phase: 'idle', label: '空闲' };
@@ -655,7 +787,7 @@ export function createExpeditionPanel({
         const leadBusyLock = typeof getProtagonistBusyLock === 'function'
             ? getProtagonistBusyLock(lastView?.preview)
             : null;
-        const leadAway = collectActiveExpeditionMemberIds(lastView?.preview?.expeditions).has('lead');
+        const leadAway = isProtagonistAway(lastView?.preview);
         const led = selectedIds.includes('lead') && !leadAway;
         const blocked = isExploring || Boolean(leadBusyLock) || leadAway;
         const active = destinations.find((d) => d.id === destinationId) || destinations[0];
@@ -697,6 +829,7 @@ export function createExpeditionPanel({
     }
 
     function close() {
+        passives?.dismiss();
         isOpen = false;
         if (root) root.setAttribute('data-open', '0');
         return { ok: true };
@@ -715,6 +848,7 @@ export function createExpeditionPanel({
         if (typeof offPill === 'function') { try { offPill(); } catch { /* ignore */ } }
         if (root) {
             root.removeEventListener('click', handleClick);
+            passives.destroy();
             root.remove();
             root = null;
         }

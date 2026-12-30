@@ -8,6 +8,7 @@ import { assignPersonalQuest, evaluateRecruitPersuasionCheck, resolveCampResourc
 import { spawnWastelandVisitor } from './expedition-planner.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
 import { readMorale } from './morale.js';
+import { activeSquadIds, isDetained, isProtagonistAway, registerCampRecruits } from './camp-intrigue-engine.js';
 import { applyAutonomousEventResolution, evaluateAutonomousEventHandling } from './camp-npc-autonomy.js';
 import { applyThreatClueOp } from './threat-intel-engine.js';
 import { resolveProtagonistStatScore, runCampSkillCheck } from './camp-skill-check.js';
@@ -765,16 +766,6 @@ export function getEventChoices(ev) {
     return Array.isArray(tpl?.choices) ? tpl.choices : [];
 }
 
-function getActiveExpeditionMemberSet(state) {
-    const out = new Set();
-    for (const exp of Object.values(state?.expeditions?.byId || {})) {
-        if (exp && exp.status === 'active') {
-            for (const id of exp.squad || []) out.add(id);
-        }
-    }
-    return out;
-}
-
 export function listActiveSpecialEvents(state) {
     return Object.values(state?.events?.byId || {}).filter((ev) => ev && ev.status === 'active');
 }
@@ -845,9 +836,9 @@ export function rollDailySpecialEvent(state, config, { sessionId = 'default', da
         (ev) => ev && Number(ev.day) === targetDay && !shouldEventAutoPopup(ev.kind),
     );
 
-    const outIds = getActiveExpeditionMemberSet(state);
+    const outIds = activeSquadIds(state);
     const presentNpcs = Object.values(state.survivors?.byId || {}).filter(
-        (s) => s && s.id !== 'lead' && (s.status === 'member' || s.status === 'wild') && !outIds.has(s.id),
+        (s) => s && s.id !== 'lead' && (s.status === 'member' || s.status === 'wild') && !outIds.has(s.id) && !isDetained(state.camp, s.id),
     );
     const eligibleNpcPairs = hasNonUrgentToday ? [] : [];
     if (!hasNonUrgentToday) {
@@ -1215,6 +1206,7 @@ export function applyEventResolveOp(state, config, op, ctx = {}) {
                     camp.memberCount = Math.max(Number(camp.memberCount) || 1, memberCountNow);
                 }
                 recruitedMember = spawned;
+                registerCampRecruits(state, [spawned]);
                 spawnedVisitor = spawned;
                 recruitNote = `魅力/口才交涉通过（${persuasionCheck.breakdown}），${spawned.name}正式加入营地！`;
                 impactBits.push(`魅力/口才交涉通过（${persuasionCheck.breakdown}），新成员「${spawned.name}」正式入营`);
@@ -1524,15 +1516,9 @@ function applyIgnoreConsequence(state, config, ev, reasonNote = '') {
     return { line, effects };
 }
 
-function isProtagonistAwayOnExpedition(state) {
-    return Object.values(state?.expeditions?.byId || {}).some(
-        (exp) => exp && exp.status === 'active' && (exp.mode === 'led' || (Array.isArray(exp.squad) && exp.squad.includes('lead'))),
-    );
-}
-
 // 主角不在据点（外出探险）期间：留守且符合特质的 NPC 会按自主行为算法主动上前处理突发事件，结果完整落账并记入纪要
 export function settleLeadAwayAutonomousEvents(state, config, { sessionId = 'default', getAbilityScore = null } = {}) {
-    if (!state?.events?.byId || !isProtagonistAwayOnExpedition(state)) return [];
+    if (!state?.events?.byId || !isProtagonistAway(state)) return [];
     const resolved = [];
     for (const ev of Object.values(state.events.byId)) {
         if (!ev || ev.status !== 'active') continue;
@@ -1565,7 +1551,7 @@ export function settleLeadAwayAutonomousEvents(state, config, { sessionId = 'def
 export function settleExpiredSpecialEvents(state, config, { currentDay = 1, sessionId = 'default', getAbilityScore = null } = {}) {
     if (!state?.events?.byId) return [];
     const settled = [];
-    const leadAway = isProtagonistAwayOnExpedition(state);
+    const leadAway = isProtagonistAway(state);
     for (const ev of Object.values(state.events.byId)) {
         if (!ev || ev.status !== 'active') continue;
         if (currentDay <= (ev.expiresDay || ev.day || 1)) continue;
@@ -1622,7 +1608,7 @@ export function applyEventIgnoreOp(state, config, op, ctx = {}) {
     // 玩家选择不管突发事件时，评估场上符合特质的留守同伴是否会主动接手处理
     const decision = evaluateAutonomousEventHandling(state, ev, {
         sessionId: ctx?.sessionId || state.startConfig?.seed || 'default',
-        triggerReason: isProtagonistAwayOnExpedition(state) ? 'lead-away' : 'unhandled',
+        triggerReason: isProtagonistAway(state) ? 'lead-away' : 'unhandled',
         getAbilityScore: ctx?.getAbilityScore || null,
     });
     if (decision.intervened) {
