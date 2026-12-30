@@ -17,11 +17,9 @@ import {
 
 export const BLUEPRINT_DIRECTOR_LEASE_KEY = 'survival_blueprint_director';
 
-const PROPOSAL_ACTION_RE =
-    /(?:想|打算|不如|可以|准备|试着|干脆|咱们|我们|我要|能不能)?(?:建个|建一座|建一个|造个|造一座|造一个|搭个|搭一座|搭一个|改造成|改装成|改装|改造|开个|开一家|做个|做一个|发明|设计|研制|研发|焊个|焊一个|拼个|拼一个|弄个|弄一个|搞个|搞一个|修个|修一个|配个|立项|画张蓝图|出个图纸)/;
-
-const PROPOSAL_DOMAIN_HINT_RE =
-    /(?:KTV|ktv|歌厅|酒馆|酒吧|澡堂|浴室|温室|蘑菇|菌房|炮台|机枪|哨塔|隔音|消音|插件|配件|模组|配方|酿酒|蒸馏|发电|太阳能|风力|沼气|医疗|诊所|工坊|车库|图书馆|茶馆|广播|电台|战术卡|燃烧瓶|诱饵|陷阱|科技|工艺|铁皮棚|集装箱|地窖|水塔|蒸馏器|热泵|取暖)/i;
+const PROPOSAL_INTENT_RE = /立项|画(?:一?[张个份])?蓝图|出(?:一?[张个份套])?图纸|设计新设施|改装设计|研制|发明|改造成|改装成|自创(?:配方|战术卡)/;
+// 只有玩家的同一短句可以通过「动作 + 设施」补足立项意图。
+const PLAYER_PROJECT_RE = /(?:建造|新建|搭建|修建|建一座|改装|改造|加装|设计|研发)[^，。！？,.!?；;]{0,10}?(?:设施|建筑|KTV|歌厅|酒馆|酒吧|澡堂|浴室|温室|菌房|炮台|哨塔|插件|模组|配方|发电机|电站|诊所|工坊|车库|图书馆|茶馆|电台|战术卡|铁皮棚|地窖|水塔|蒸馏器|热泵)/i;
 
 function cleanText(text, maxLen = 220) {
     return String(text ?? '')
@@ -65,34 +63,25 @@ export function detectStoryProposalHints(narrativeText = '', userInput = '') {
     const cleanInput = cleanText(userInput, 260);
     const cleanNar = cleanText(narrativeText, 600);
 
-    const checkText = (str, baseBoost) => {
+    const checkText = (str, isPlayer) => {
         if (!str) return null;
-        const actionMatch = str.match(PROPOSAL_ACTION_RE);
-        const domainMatch = str.match(PROPOSAL_DOMAIN_HINT_RE);
-        if (!actionMatch && !domainMatch) return null;
-
-        let confidence = 0;
-        if (actionMatch) confidence += 0.45 + baseBoost;
-        if (domainMatch) confidence += 0.35 + baseBoost * 0.5;
-        if (actionMatch && domainMatch) confidence += 0.15;
-        if (confidence < 0.55) return null;
+        const actionMatch = str.match(PROPOSAL_INTENT_RE) || (isPlayer && str.match(PLAYER_PROJECT_RE));
+        if (!actionMatch) return null;
 
         // 提取包含触发词的短句片段
-        const anchorIdx = actionMatch ? actionMatch.index : domainMatch.index;
+        const anchorIdx = actionMatch.index;
         const start = Math.max(0, anchorIdx - 12);
         const snippet = str.slice(start, Math.min(str.length, anchorIdx + 56)).trim();
         return {
-            confidence: Number(Math.min(0.98, confidence).toFixed(2)),
-            matchedTrigger: `${actionMatch ? actionMatch[0] : ''}${actionMatch && domainMatch ? '+' : ''}${domainMatch ? domainMatch[0] : ''}`,
+            confidence: isPlayer ? 0.95 : 0.8,
+            matchedTrigger: actionMatch[0],
             proposalSnippet: snippet,
             suggestedKind: inferKindFromText(snippet),
-            suggestedTitle: extractCompactTitle(snippet, domainMatch ? `废土${domainMatch[0]}` : '自研提案'),
+            suggestedTitle: extractCompactTitle(snippet, '自研提案'),
         };
     };
 
-    const fromInput = checkText(cleanInput, 0.12);
-    const fromNar = checkText(cleanNar, 0.0);
-    const best = (fromInput && (!fromNar || fromInput.confidence >= fromNar.confidence)) ? fromInput : fromNar;
+    const best = checkText(cleanInput, true) || checkText(cleanNar, false);
 
     if (!best) {
         return {

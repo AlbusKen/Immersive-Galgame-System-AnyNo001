@@ -3,7 +3,7 @@
 // - 一键切换「布防图纸」态：营长木桌煤油灯＋泛黄手绘地形等高线图 + 正片叠底（multiply）炭笔建筑草图，墨线直接吃进纸纹褶皱与灯火暖光中；
 // - 全程零 SVG，完整保留幸存者漫步互动、派驻值守、突发事件气泡与昼夜氛围。
 
-import { getBuildingDefsMap } from '../../survival/camp-engine.js';
+import { getBuildingDefsMap, isManufacturingBuilding, resolveBuildingWorkerSlots } from '../../survival/camp-engine.js';
 import { getLotsForZone } from '../../survival/zone-map-engine.js';
 import { getCropDef, getLivestockDef } from '../../survival/homestead-engine.js';
 import { getThreatActionLabels, getCounterPrepDef } from '../../survival/threat-intel-engine.js';
@@ -432,7 +432,7 @@ function renderCommandMap(hud, command, survivors, terrainUrl) {
       </div>
       <section class="igs-command-title">
         <small>情报 ${hud.intelLevel} / ${hud.maxIntel}</small><h2>${hud.modeTitle}</h2>
-        <div>${escapeHtml(hud.displayTitle)}</div><div data-live-threat-countdown="1">${escapeHtml(hud.timing.gameText)} · ${escapeHtml(hud.timing.realRemainText || hud.timing.realText)}</div>
+        <div>${escapeHtml(hud.displayTitle)}</div><div data-live-threat-countdown="1">${escapeHtml(hud.timing.gameText)} · 剩余：${escapeHtml(hud.timing.realText)}</div>
         ${!unknown && hud.intelLevel < hud.maxIntel ? recon : ''}
       </section>
       ${command.card}
@@ -542,6 +542,7 @@ export function renderRingMapHtml({
         let modelHtml = '';
         let nameText = lot.label || lot.id;
         let metaText = '';
+        let liveMetaAttrs = '';
         let progressHtml = '';
         let isRunning = false;
         let fxHtml = '';
@@ -582,8 +583,10 @@ export function renderRingMapHtml({
             nameText = `${pDef?.name || proj.buildingId}${proj.kind === 'upgrade' ? ` ↑${toRomanLevel(proj.targetLevel)}` : ''}`;
             const liveBuildTask = liveTaskMap instanceof Map ? liveTaskMap.get(`build:${lot.id}`) : null;
             const livePct = liveBuildTask ? liveBuildTask.liveProgressPct : pct;
+            const prefix = proj.kind === 'upgrade' ? '扩建 ' : '施工 ';
+            if (workers) liveMetaAttrs = ` data-live-job-rem="build:${escapeHtml(lot.id)}" data-live-job-prefix="${prefix}"`;
             metaText = workers > 0
-                ? `${proj.kind === 'upgrade' ? '扩建' : '施工'} ${livePct}%${liveBuildTask ? ` · 剩 ${liveBuildTask.liveRemainingText}` : ` · ${workers}人`}`
+                ? `${prefix}${livePct}%${liveBuildTask ? ` · 剩余：${liveBuildTask.liveRemainingText}` : ` · ${workers}人`}`
                 : `待派工 · ${proj.progress}/${proj.buildDays}天`;
             progressHtml = `<div class="igs-lot-progress"><div class="igs-lot-progress-bar" data-live-job-bar="build:${escapeHtml(lot.id)}" style="width:${livePct}%"></div></div>`;
             if (!isDesk) fxHtml = renderBuildingFxHtml(kind, { building: true, level: proj.targetLevel || 1 });
@@ -591,10 +594,10 @@ export function renderRingMapHtml({
             const lvDef = (curLevel >= 3 && lot.building.branch && bDef?.branches?.[lot.building.branch])
                 ? bDef.branches[lot.building.branch]
                 : bDef?.levels?.[curLevel - 1];
-            const slots = Number(lvDef?.workerSlots) || 0;
+            const slots = resolveBuildingWorkerSlots(bDef, lvDef);
             assignedIds = (Array.isArray(lot.workers) ? lot.workers : []).filter((id) => !outOnExpIds.has(id));
             const workers = assignedIds.length;
-            isRunning = (lot.powerEnabled !== false) && (slots === 0 || workers > 0);
+            isRunning = lot.powerEnabled !== false && (workers > 0 || !isManufacturingBuilding(lot.building.buildingId, bDef));
             pipStatus = isRunning ? 'run' : 'idle';
             if (customBp && customBp.visualSpec) {
                 const fallbackUrl = getKitbashShellFallbackUrl(customBp, { viewMode: mode, level: curLevel });
@@ -623,7 +626,7 @@ export function renderRingMapHtml({
             metaText = lot.powerEnabled === false
                 ? '已拉闸停电'
                 : (slots > 0
-                    ? (workers > 0 ? `值守 ${workers}/${slots}` : `空岗 0/${slots}`)
+                    ? (workers > 0 ? `值守 ${workers}/${slots}` : isRunning ? '无人值守 · 低效运转' : '无人值守 · 停工')
                     : (lot.ring === 0 ? '据点核心' : '正常运转'));
             if (!isDesk) {
                 nameText = `${bDef?.name || lot.building.buildingId}${branchSuffix}${customTag}`;
@@ -739,7 +742,7 @@ export function renderRingMapHtml({
               ${heatmapBadgeHtml}
               <span class="igs-iso-plate igs-painterly-plate">
                 <span class="igs-lot-name">${escapeHtml(nameText)}</span>
-                <span class="igs-lot-meta">${escapeHtml(metaText)}</span>
+                <span class="igs-lot-meta"${liveMetaAttrs}>${escapeHtml(metaText)}</span>
                 ${progressHtml}
               </span>
             </button>
@@ -977,8 +980,7 @@ export function renderRingMapHtml({
     const runningCount = Object.values(camp?.lots || {}).filter((lot) => {
         if (!lot || !lot.building) return false;
         const bDef = bDefs.get(lot.building.buildingId);
-        const slots = Number(bDef?.levels?.[(lot.building.level || 1) - 1]?.workerSlots) || 0;
-        return slots === 0 || (lot.workers?.length || 0) > 0;
+        return lot.powerEnabled !== false && (lot.workers?.length || !isManufacturingBuilding(lot.building.buildingId, bDef));
     }).length;
 
     // 多段沉浸式 IGS 事件标（若该事件已绑定地图活跃事件，状态已直接合并到上面的单一事件气泡，绝不再重复叠出第二个气泡！）
@@ -1388,7 +1390,7 @@ export function renderRingMapHtml({
             <div class="igs-threat-strip-main">
               <span class="igs-threat-badge">${threatHud.arrived ? '压境' : '预警'}</span>
               <span class="igs-threat-title">${escapeHtml(threatHud.displayTitle)}</span>
-              <span class="igs-threat-countdown" data-live-threat-countdown="1">${threatHud.arrived ? '已抵达' : `${escapeHtml(threatHud.timing.gameText)} · ${escapeHtml(threatHud.timing.realRemainText || threatHud.timing.realText)}`}</span>
+              <span class="igs-threat-countdown" data-live-threat-countdown="1">${threatHud.arrived ? '已抵达' : `${escapeHtml(threatHud.timing.gameText)} · 剩余：${escapeHtml(threatHud.timing.realText)}`}</span>
               <span class="igs-threat-intel-pill">${threatHud.intelLevel}/${threatHud.maxIntel}</span>
             </div>
             <div class="igs-threat-strip-sub">

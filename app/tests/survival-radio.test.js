@@ -35,7 +35,12 @@ function climb(floors, op = null) {
         const routes = exp.spireMap.floors[i].filter(n => !i || n.prevIds.includes(exp.currentNodeId));
         const node = routes.find(n => !n.threat) || routes[0];
         ops.push({ v: 1, op: 'spire-move', expId: 'run', nodeId: node.id });
-        const encounter = replay(ops).expeditions.byId.run.pendingEncounter;
+        const { pendingEncounter: encounter, pendingRoom } = replay(ops).expeditions.byId.run;
+        if (pendingRoom) {
+            const choose = optionId => ops.push({ v: 1, op: 'spire-move', expId: 'run', nodeId: node.id, optionId });
+            choose(({ rest: 'rest', scout: 'mark', event: 'avoid' })[node.kind] || 'leave');
+            if (['scout', 'event'].includes(node.kind)) choose('continue');
+        }
         if (encounter) ops.push({ v: 1, op: 'combat-report', reportId: `report_${encounter.combatId}`, combatId: encounter.combatId, outcome: 'victory' });
         if (i === 1 && op) ops.push(op);
         if (i === 4 && floors > 5) ops.push({ v: 1, op: 'spire-story-settle', expId: 'run', nodeId: node.id, outcomeText: '继续向前。' });

@@ -25,11 +25,17 @@ import {
     getFacilityModDef,
     getProductionRecipe,
     isBuildingUnlocked,
+    isManufacturingBuilding,
     isProductionRecipeUnlocked,
+    resolveBuildingWorkerSlots,
+    UNMANNED_BASE_EFFICIENCY,
 } from './industry-engine.js';
 import { evaluateCampNoise, evaluatePowerGrid } from './grid-thermal-engine.js';
 
-export { applyResourceChange, getBuildingDefsMap, getResourceDefsMap };
+export {
+    applyResourceChange, getBuildingDefsMap, getResourceDefsMap,
+    isManufacturingBuilding, resolveBuildingWorkerSlots, UNMANNED_BASE_EFFICIENCY,
+};
 
 export const DEFAULT_ABILITY_SCORE = 10;
 
@@ -284,28 +290,31 @@ export function recomputeCampDerived(camp, config, context = {}) {
                 // 岗位效率 = 基础 × 六维倍率 × 体力精力倍率 × 耐久系数 × 电力加成 × 排班修正 × 基石班组修正 × 插件/邻接修正 × 初始地形加成
                 const modAdjMult = Math.max(0.5, 1 + modBonus.effMult + (adjInfo?.effDelta || 0) + ((zoneSpec?.bonuses?.prodMult || 1) - 1));
                 const terrainOutMult = computeTerrainLotOutputMult(bDef.id, lvDef, terrainBonuses);
-                const slots = Number(lvDef.workerSlots) || 0;
+                const slots = lvDef.workerSlots;
+                const baseMult = durMult * powerMult * edictWorkMult * crewSynergyMult * modAdjMult * terrainOutMult;
                 let stationBonus = 0;
                 if (slots <= 0) {
-                    lot.efficiencyMult = round2(1 * durMult * powerMult * edictWorkMult * crewSynergyMult * modAdjMult * terrainOutMult);
+                    lot.efficiencyMult = round2(baseMult);
                 } else if (prodWorkers.length === 0) {
-                    lot.efficiencyMult = 0;
+                    lot.efficiencyMult = isManufacturingBuilding(bDef.id, bDef) ? 0 : round2(UNMANNED_BASE_EFFICIENCY * baseMult);
                 } else {
-                    const activeWorkers = prodWorkers.slice(0, slots);
                     const curDay = Number(context.currentDay ?? context.day) || 1;
                     const facility = { id: bDef.id, category: bDef.category, effects: eff };
-                    let sumMult = 0;
-                    for (const wId of activeWorkers) {
+                    const contributions = prodWorkers.map(wId => {
                         const score = getWorkerAbilityScore(wId, bDef.ability || 'str', context);
                         const wSurv = context.survivors?.byId?.[wId];
                         const vitalMult = wSurv ? getSurvivorVitalTier(wSurv).workMult : 1;
                         const motivatedBonus = (Number(wSurv?.motivatedUntilDay) || 0) >= curDay ? 1.25 : 1;
                         const { mult } = getBuildingSpecialtyBonus(wSurv, facility);
-                        // 六维上限 1.8 × 单项专精最高 1.25；只加成该成员贡献的岗位份额。
-                        sumMult += abilityEfficiencyMultiplier(score) * mult * vitalMult * motivatedBonus;
-                        stationBonus += (mult - 1) / slots;
+                        return { value: abilityEfficiencyMultiplier(score) * mult * vitalMult * motivatedBonus, bonus: mult - 1 };
+                    }).sort((a, b) => b.value - a.value).slice(0, slots);
+                    let sumMult = 0;
+                    for (const [index, contribution] of contributions.entries()) {
+                        const weight = [1, 0.5, 0.4][index] ?? 0.3;
+                        sumMult += contribution.value * weight;
+                        stationBonus += contribution.bonus * weight;
                     }
-                    lot.efficiencyMult = round2((sumMult / slots) * durMult * powerMult * edictWorkMult * crewSynergyMult * modAdjMult * terrainOutMult);
+                    lot.efficiencyMult = round2(sumMult * baseMult);
                 }
                 // 常驻防线和面板治疗力原本不随空岗下降，保留基础值，只加对口增量。
                 defense += Math.round(((Number(eff.defense) || 0) + modBonus.defense) * (Number(biomeRule.defenseMult) || 1) * wallSpecMult * durMult * powerMult * (lotPowerOn ? 1 : 0.4) * (1 + stationBonus));
@@ -486,8 +495,7 @@ export function transitionProjectWorkersOnComplete(camp, lotId, config, context 
     const lot = camp.lots?.[lotId];
     const bDefs = getBuildingDefsMap(config, context.customRegistry);
     const bDef = lot?.building ? bDefs.get(lot.building.buildingId) : null;
-    const lvDef = bDef?.levels?.[(lot?.building?.level || 1) - 1] || null;
-    const slots = Math.max(0, Number(lvDef?.workerSlots) || 0);
+    const slots = getEffectiveBuildingLevelDef(bDef?.id, lot?.building?.level, lot?.building?.branch, config, context.customRegistry)?.workerSlots || 0;
 
     const existingOnLot = new Set(
         Object.entries(camp.assignments)
@@ -573,7 +581,7 @@ export function applyBuildStart(camp, config, op, context = {}) {
             buildDays: lvDef.buildDays,
             progress: 0,
             paidCost: { ...lvDef.cost },
-            requiredWorkers: Math.max(1, lvDef.workerSlots > 0 ? 1 : 1),
+            requiredWorkers: 1,
             workers: [],
             buildPower: 0,
             delayedDays: 0,
@@ -953,8 +961,7 @@ export function applyCampAssign(camp, config, op, context = {}) {
         }
     } else if (lot.building) {
         const bDef = getBuildingDefsMap(config, context.customRegistry).get(lot.building.buildingId);
-        const lvDef = bDef?.levels?.[(lot.building.level || 1) - 1];
-        const slots = Number(lvDef?.workerSlots) || 0;
+        const slots = getEffectiveBuildingLevelDef(bDef?.id, lot.building.level, lot.building.branch, config, context.customRegistry)?.workerSlots || 0;
         if (slots <= 0) {
             return { ok: false, reason: 'post-no-worker-slots', message: `${bDef?.name || lotId} 无需派驻工人` };
         }

@@ -12,6 +12,7 @@ import { parseEventChoicesTag, replayJournal, replayWithPendingDrafts } from '..
 import { DEFAULT_REALTIME_DAY_MS } from '../src/survival/world-clock-sync.js';
 import { computeGameClock24h, computeSyncedRealtimeAdvance } from '../src/survival/realtime-clock-engine.js';
 import {
+    applyThreatClueOp,
     getReconCluesCap,
     getThreatActionLabels,
     getThreatHudView,
@@ -260,7 +261,12 @@ test('AI-driven roamer chatter director: generates fog-safe dynamic lines via se
     // 验证 0/3 迷雾时发给 AI 的提示词绝对不剧透真实威胁名「铁锈帮秘密摸点」
     const msgs = buildChatterPromptMessages({ state: st, config: cfg });
     assert.equal(msgs[1].content.includes('铁锈帮秘密摸点'), false, 'chatter prompt must respect 0/N fog of war');
-    assert.ok(msgs[1].content.includes('远山坡闪过一道反光'));
+    assert.equal(st.threat.active.intelLevel, 0);
+    assert.doesNotMatch(msgs[1].content, /远山坡闪过一道反光/);
+    assert.match(msgs[1].content, /目前防线暂静/);
+    assert.equal(applyThreatClueOp(st, { channel: 'igs-event', threatId: 'thr_hidden' }).intelLevel, 1);
+    const detected = buildChatterPromptMessages({ state: st, config: cfg });
+    assert.ok(detected[1].content.includes(getThreatHudView(st).displayTitle));
 
     const memStore = new Map();
     const storage = {
@@ -318,6 +324,34 @@ test('AI-driven roamer chatter director: generates fog-safe dynamic lines via se
     assert.ok(fb.solo.m1.length >= 3);
 });
 
+test('主角施工、值守锚定地块，取消途中回调，撤岗后恢复移动', () => {
+    const ctrl = createCampRoamingController();
+    const camp = { assignments: {}, lots: { a: { id: 'a' } } };
+    const sync = () => ctrl.sync({ camp, lotCoords: new Map([['a', { xPct: 26, yPct: 40 }]]) });
+    const arrived = () => assert.fail('派驻后不应执行走近回调');
+    sync();
+    ctrl.moveLeadTo(85, 82, { onArrive: arrived });
+    camp.assignments.lead = 'build:a';
+    camp.lots.a.project = { buildingId: 'well', status: 'building', workers: ['lead'] };
+    const check = () => {
+        sync();
+        assert.equal(ctrl.getSnapshot().some(actor => actor.id === 'lead'), false);
+        assert.deepEqual(ctrl.getActorPosition('lead'), { x: 26, y: 40, source: 'station' });
+        assert.deepEqual(ctrl.moveLeadTo(12, 30, { onArrive: arrived }), { ok: false, reason: 'busy' });
+    };
+    check();
+    delete camp.assignments.lead;
+    check();
+    delete camp.lots.a.project;
+    camp.lots.a.building = { buildingId: 'well', level: 1 };
+    camp.assignments.lead = 'a';
+    check();
+    delete camp.assignments.lead;
+    sync();
+    assert.equal(ctrl.moveLeadTo(30, 50).ok, true);
+    ctrl.destroy();
+});
+
 test('Homestead z-index stacking & protagonist facility-use movement lock', () => {
     // 1. CSS 层级：小人漫游层（z-index: 48）必须严格高于农牧种养层（z-index: 16），且悬停农田不得越层遮挡小人
     const roamingZMatch = CAMP_PANEL_CSS.match(/\.igs-iso-roaming-layer\s*\{\s*z-index:\s*(\d+)/);
@@ -326,7 +360,7 @@ test('Homestead z-index stacking & protagonist facility-use movement lock', () =
     assert.ok(Number(roamingZMatch[1]) > Number(homesteadZMatch[1]), 'roamers must paint cleanly ABOVE homestead beds/pens');
     assert.equal(CAMP_PANEL_CSS.includes('z-index: 88 !important'), false, 'homestead hover must not leapfrog roamers');
 
-    // 2. 设施使用互斥锁：主角正在帐篷小憩期间，不得并发启动第二项设施使用，且漫游控制器禁止自由移动直到完工释放
+    // 2. 主角在井边打水期间，不得并发启动第二项设施使用，且禁止移动直到完工。
     const cfg = buildSampleSurvivalConfig();
     const t1 = makeTurn(1, [
         {
@@ -342,10 +376,14 @@ test('Homestead z-index stacking & protagonist facility-use movement lock', () =
         { v: 1, op: 'clock', advance: 4, reason: '日1' },
         { v: 1, op: 'clock', advance: 4, reason: '落成水井' },
     ]);
+    const assigned = replayJournal([t1], cfg, { sessionId: 's-lock' });
+    assert.equal(assigned.camp.assignments.lead, 'lot-1b', '竣工自动转值守');
     const started = replayWithPendingDrafts([t1], [
+        { v: 1, op: 'unassign', survivorId: 'lead' },
         { v: 1, op: 'camp-work-start', kind: 'building-use', targetId: 'lot-1b:draw_water', jobId: 'job_nap_1' },
         { v: 1, op: 'camp-work-start', kind: 'building-use', targetId: 'lot-core:stoke_fire', jobId: 'job_fire_2' },
     ], cfg, { sessionId: 's-lock' });
+    assert.equal(started.preview.camp.assignments.lead, undefined);
     assert.ok(started.pendingRejected.some((r) => r.reason === 'protagonist-busy-building-use'), 'concurrent building-use rejected');
 
     const hearthView = getBuildingUseView(started.preview, cfg, 'lot-core', { dayMs: DEFAULT_REALTIME_DAY_MS });
@@ -371,7 +409,7 @@ test('Homestead z-index stacking & protagonist facility-use movement lock', () =
         targetX: 38,
         targetY: 54,
         phase: 'building-use',
-        arriveBubbles: { lead: '▶ 棚内小憩…' },
+        arriveBubbles: { lead: '井边打水' },
     });
     const blockedMove = ctrl.moveLeadTo(70, 62);
     assert.equal(blockedMove.ok, false);
@@ -613,35 +651,30 @@ test('RPG Maker twinkling star sparkle clues: Oil map renders subtle sparkles wi
         ]),
     ], cfg, { sessionId: 's-sparkle' });
 
+    assert.deepEqual(listZoneThreatTraces(st, 'outer_wall'), [], '情报为零时不暴露地面痕迹');
+    assert.equal(applyThreatClueOp(st, { channel: 'igs-event', threatId: 'thr_sparkle' }).intelLevel, 1);
     const traces = listZoneThreatTraces(st, 'outer_wall');
     assert.ok(traces.length >= 1, 'outer_wall should have at least one threat trace');
 
-    const oilHtml = renderRingMapHtml({
+    const map = {
         camp: st.camp,
         config: cfg,
         survivors: st.survivors,
         clock: st.clock,
-        viewMode: 'oil',
         activeZone: st.zones.byId.outer_wall,
         unlockedZones: listUnlockedZones(st),
+        threatHud: getThreatHudView(st),
         threatTraces: traces,
-    });
+    };
+    const oilHtml = renderRingMapHtml({ ...map, viewMode: 'oil' });
+    assert.ok(oilHtml.includes('igs-threat-trace-pin'));
     assert.ok(oilHtml.includes('igs-zone-clue-pin') && oilHtml.includes('igs-clue-sparkle'), 'oil map renders subtle RPG Maker sparkle clue pin');
     assert.ok(oilHtml.includes('igs-sparkle-star'), 'sparkle pin contains 4-point star glimmer element');
     assert.equal(oilHtml.includes('igs-clue-label'), false, 'loud bordered clue text pill must be removed');
     assert.equal(oilHtml.includes('<svg'), false, 'sparkle clue must use zero inline SVG');
     assert.ok(CAMP_PANEL_CSS.includes('@keyframes igsSparkleTwinkle'), 'CSS includes organic star twinkle animation');
 
-    const deskHtml = renderRingMapHtml({
-        camp: st.camp,
-        config: cfg,
-        survivors: st.survivors,
-        clock: st.clock,
-        viewMode: 'desk',
-        activeZone: st.zones.byId.outer_wall,
-        unlockedZones: listUnlockedZones(st),
-        threatTraces: traces,
-    });
+    const deskHtml = renderRingMapHtml({ ...map, viewMode: 'desk' });
     assert.equal(deskHtml.includes('igs-clue-sparkle'), false, 'desk mode must not render ground sparkles');
 });
 
@@ -1481,6 +1514,8 @@ test('Established prologue camp never re-locks if sole companion dies, and IGS e
     });
     // 切换全屏 web 模式并通知单页末页（即使 readerIsLastPage 已为 true，也必须重绘）
     dom.window.document.getElementById('igs-overlay').classList.remove('igs-mode-embedded');
+    hud.setReaderLastPage(false, { messageId: 7 });
+    assert.equal(dom.window.document.querySelector('[data-sh-event-skip-cue], [data-sh-action="jump-event-choices"], .igs-sh-choice-btn'), null);
     hud.setReaderLastPage(true, { messageId: 7 });
     const btns = dom.window.document.querySelectorAll('#igs-overlay #igs-survival-event-dock-slot .igs-sh-galgame-bar.igs-sh-choice-btn');
     assert.equal(btns.length, 2, 'event choice dock must render full-width Galgame choice buttons inside #igs-overlay after embedded->web transition');

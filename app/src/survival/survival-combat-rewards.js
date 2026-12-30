@@ -1,15 +1,14 @@
-// 生存版零层战后单层明牌翻牌奖励、分解积分、废土基础物资缴获与每 5 胜删卡/升级规划器（纯函数，零物理写楼、零 LLM 等待）：
-// 复用 IGS 原生 rewards.js / flip.js / ledger.js / fixed-cards / relics，采用 1A 单层明牌翻牌（每卡牌槽直出 1 张明牌，
-// 支持「收进卡组」或「分解 +X 积分」）、2A 生存积分提档与战术表现加分、胜利必得废土基础物资，以及每满 5 胜删卡/免费升级。
-
+// 生存版单层翻牌、探险奖励与主角战斗账本。
+import { createSeededRng } from './seeded-rng.js';
+import { COMBAT_RULES, cardCopyLimit } from '../combat/rules.js';
 import { planRewardSlots } from '../combat/rewards.js';
 import { planRewardMarks, settleRewardOffer } from '../combat/reward-cards.js';
 import { fixedCard, FIXED_GENERAL_CARDS, fixedClassPool } from '../combat/fixed-cards/index.js';
 import { resolveRelic, relicText } from '../combat/relics/draw.js';
 import { upgradedCardFace } from '../combat/card-upgrade.js';
-import { purgeChance, SURVIVAL_COMBAT_TAG_HASH, upgradableRows, upgradeChance } from '../combat/ledger.js';
+import { SURVIVAL_COMBAT_TAG_HASH, upgradableRows } from '../combat/ledger.js';
 import { INSCRIPTION_LABELS } from '../combat/mechanics/inscription.js';
-import { PURGE_COST_VERSION, SURVIVAL_POINTS_ECONOMY } from '../combat/points.js';
+import { SURVIVAL_POINTS_ECONOMY } from '../combat/points.js';
 import { hash32 } from '../combat/random.js';
 import { reportIdFor } from '../combat/report.js';
 import { getArmoryForgeRecipe, listForgedGear, mergeUnifiedTacticalBag, UNIFIED_TACTICAL_ITEM_DEFS } from './camp-arsenal.js';
@@ -227,7 +226,7 @@ function materializeGearSlot(slot, seed, encounterTitle = '') {
 }
 
 function materializeItemSlot(slot, seed, encounterTitle = '') {
-    const tpl = pickFrom(WASTELAND_ITEM_CATALOG, `${seed}|item|${slot.index}`) || WASTELAND_ITEM_CATALOG[0];
+    const tpl = slot.template || pickFrom(WASTELAND_ITEM_CATALOG, `${seed}|item|${slot.index}`) || WASTELAND_ITEM_CATALOG[0];
     return {
         index: slot.index,
         kind: 'item',
@@ -342,7 +341,7 @@ export function buildUpgradeCardRows(rows, catalog) {
     });
 }
 
-// 规划一场生存胜利的完整翻牌奖励上下文（含 1A 单层明牌/废土物资缴获、2A 积分提档加分明细与每 5 胜删卡/升级）
+// 规划一场生存胜利的完整翻牌奖励上下文（含 1A 单层明牌/废土物资缴获、2A 积分提档加分明细）
 export function buildSurvivalFlipContext({
     combatId,
     reportId = reportIdFor(String(combatId || '')),
@@ -394,31 +393,6 @@ export function buildSurvivalFlipContext({
     const currentPoints = (Number(heroView.points) || 0) + winPoints;
     const survivalPricing = SURVIVAL_POINTS_ECONOMY.pricing;
 
-    // 每满 5 场普通胜利触发一次删卡（purge）与免费升级（upgrade）
-    const pChance = purgeChance(heroView, reportId, survivalPricing);
-    let purge = null;
-    if (pChance.reason !== 'combat-purge-not-due' && pChance.reason !== 'combat-purge-kind-mismatch') {
-        const short = pChance.available && currentPoints < pChance.cost;
-        const base = {
-            battle: pChance.battle,
-            cost: pChance.cost,
-            available: pChance.available && !short,
-            ...(short ? { reason: 'combat-points-insufficient' } : (pChance.reason ? { reason: pChance.reason } : {})),
-        };
-        purge = base.available ? { ...base, cards: buildPurgeCardRows(heroView.deckEntries, heroView.catalog) } : base;
-    }
-
-    const uChance = upgradeChance(heroView, reportId);
-    let upgrade = null;
-    if (uChance.reason !== 'combat-card-upgrade-not-due' && uChance.reason !== 'combat-card-upgrade-kind-mismatch') {
-        const base = {
-            battle: uChance.battle,
-            available: uChance.available,
-            ...(uChance.reason ? { reason: uChance.reason } : {}),
-        };
-        upgrade = base.available ? { ...base, cards: buildUpgradeCardRows(upgradableRows(heroView), heroView.catalog) } : base;
-    }
-
     const victorySummary = {
         exp: Math.max(10, Number(offer.exp) || 25),
         pointsBreakdown,
@@ -440,23 +414,21 @@ export function buildSurvivalFlipContext({
         character: heroView.name || heroName,
         heroName: heroView.name || heroName,
         hpLost,
-        purge,
-        upgrade,
+        purge: null,
+        upgrade: null,
         freeReroll: false,
     };
 }
 
-// 将本场生存胜利的经验/胜场、积分（含单卡分解换积分）、翻牌战利品、满 5 胜删卡与升级编码为标准零层 IGS ledger 条目
+// 将本场生存胜利的经验/胜场、积分（含单卡分解换积分）、翻牌战利品编码为标准零层 IGS ledger 条目
 export function buildSurvivalCombatLedgerEntries({
     flipContext,
     loot = null,
-    purgeCard = null,
-    upgradeCard = null,
     turnId = 'root',
     now = Date.now(),
 } = {}) {
     if (!flipContext || !flipContext.characterId) return [];
-    const { combatId, reportId, offer, characterId, winPoints, purge, upgrade } = flipContext;
+    const { combatId, reportId, offer, characterId, winPoints } = flipContext;
     const baseOcc = (hash32(`surv-occ|${combatId}|${reportId}`) % 9000) + 10;
     const mkAnchor = (offset) => ({
         turnId: String(turnId || 'root'),
@@ -476,7 +448,7 @@ export function buildSurvivalCombatLedgerEntries({
         createdAt: now,
     });
 
-    // 2. 战斗胜利经验与胜场计数（累计满 5 场触发删卡与升级）
+    // 2. 战斗胜利经验与胜场计数
     entries.push({
         id: `sexp_${safePrefix}`,
         type: 'exp',
@@ -536,42 +508,80 @@ export function buildSurvivalCombatLedgerEntries({
         });
     }
 
-    // 5. 每 5 胜免费/积分删卡（purge）
-    if (purgeCard && purge?.available) {
-        entries.push({
-            id: `spurge_${safePrefix}`,
-            type: 'purge',
-            character: characterId,
-            anchor: mkAnchor(5),
-            payload: {
-                copyId: purgeCard.copyId,
-                cost: Number(purge.cost) || 0,
-                battle: purge.battle,
-                reportId,
-                costVersion: PURGE_COST_VERSION,
-            },
-            createdAt: now + 4,
-        });
-    }
-
-    // 6. 每 5 胜免费升级（card-upgrade）
-    if (upgradeCard && upgrade?.available) {
-        entries.push({
-            id: `supg_${safePrefix}`,
-            type: 'card-upgrade',
-            character: characterId,
-            anchor: mkAnchor(6),
-            payload: {
-                copyId: upgradeCard.copyId,
-                cardId: upgradeCard.cardId,
-                battle: upgrade.battle,
-                reportId,
-            },
-            createdAt: now + 5,
-        });
-    }
-
     return entries;
+}
+
+// 商店与奇遇使用同一批可在战斗账本重放的真实卡牌、装备和战术道具。
+export function spireReward(kind, seed, index = 0, rarity = 'rare') {
+    if (kind === 'card') return materializeCardSlot({ index, rarity }, seed);
+    if (kind === 'keepsake') return materializeKeepsakeSlot({ index, rarity, junk: true }, seed);
+    return materializeGearSlot({ index, gearSlot: kind, rarity }, seed, '荒野');
+}
+
+export function createMerchantStock(seed) {
+    const rng = createSeededRng(seed);
+    const cards = ['common', 'uncommon', 'rare'].map((rarity, i) => spireReward('card', seed, i, rarity));
+    const gear = ['weapon', 'armor', 'accessory'];
+    gear.splice(rng.int(0, 2), 1);
+    const equipment = gear.map((kind, i) => spireReward(kind, seed, i, 'uncommon'));
+    const pool = [...WASTELAND_ITEM_CATALOG];
+    const supplies = Array.from({ length: 3 }, (_, index) => {
+        const [template] = pool.splice(rng.int(0, pool.length - 1), 1);
+        return materializeItemSlot({ index, template }, seed);
+    });
+    return { cards, equipment, supplies, purgePrice: SURVIVAL_POINTS_ECONOMY.pricing.purgeBase, purgeUsed: false };
+}
+
+export function spireBagItem(slot) {
+    if (!['gear', 'item', 'keepsake'].includes(slot?.kind)) return null;
+    const detail = slot.gear || slot.item || {};
+    return { name: slot.name, kind: slot.kind, slot: detail.slot, weight: detail.weight ?? slot.weight,
+        count: detail.count || 1, reward: slot };
+}
+
+export function spireDeckChoices(hero) {
+    return {
+        points: hero?.points || 0,
+        upgrades: buildUpgradeCardRows(upgradableRows(hero), hero?.catalog),
+        removals: hero?.deckEntries?.length > COMBAT_RULES.deckMin
+            ? buildPurgeCardRows(hero.deckEntries, hero.catalog).filter(row => row.rarity !== 'signature') : [],
+    };
+}
+
+// 每个节点服务一个稳定条目。复用原生账本载荷的 reportId 标明服务来源，battle 记录所在层。
+export function buildSpireLedgerEntries(hero, expId, transactions, turnId, now = Date.now()) {
+    const entries = [];
+    let balance = hero.points || 0;
+    for (const tx of transactions) {
+        const combatId = `spire-room:${expId}:${tx.id}`;
+        const reportId = reportIdFor(combatId);
+        const add = (type, payload) => entries.push({ id: `${combatId}:${type}`, type, character: hero.id,
+            anchor: { turnId, tagHash: SURVIVAL_COMBAT_TAG_HASH, occurrence: entries.length + 1 },
+            createdAt: now + entries.length, payload });
+        if (tx.points > 0) {
+            add('battle-points', { amount: tx.points, tier: 'normal', combatId, reportId });
+            balance += tx.points;
+        }
+        if (tx.cost > balance) return { ok: false, reason: 'combat-points-insufficient', message: '生存积分不足' };
+        balance -= tx.cost || 0;
+        if (tx.action) {
+            const upgrade = tx.action === 'upgrade';
+            const row = spireDeckChoices(hero)[upgrade ? 'upgrades' : 'removals'][tx.index];
+            if (!row) return { ok: false, reason: 'spire-card-missing', message: '卡牌不可用' };
+            const { cardId, copyId } = row;
+            if (upgrade) add('card-upgrade', { cardId, copyId, battle: tx.floor, reportId: 'spire-rest' });
+            else add('purge', { copyId, cost: tx.cost, battle: tx.floor, reportId: 'spire-merchant' });
+        } else if (tx.slot) {
+            const slot = tx.slot;
+            const card = slot.kind === 'card';
+            if (card && (hero.owned?.get(slot.card.id) || 0) >= cardCopyLimit(slot.rarity)) {
+                return { ok: false, reason: 'combat-loot-copy-limit', message: '同名卡已满' };
+            }
+            add('loot', { combatId, reportId, set: 'main', slot, cost: tx.cost || 0,
+                ...(card ? { pick: 0, added: true } : tx.cost ? { pick: 'skip' } : {}) });
+        }
+    }
+    return { ok: true, entries };
 }
 
 // 3A 主角随身背包投影（严格只含个人装备/遗物与兵工厂锻造装、统一战术战备袋、战利品杂物；绝不混入 camp.resources 基地大宗物资）

@@ -25,7 +25,7 @@ import { combatBodyText, extractGainDirectives, extractGrowthDirectives, extract
 import { combatReportResult } from '../scene/combat-prompt.js';
 import { reportHpLostOf, reportIdFor, reportIdOf, reportWeakOf } from './report.js';
 import { parseChallengeReport } from './challenge-report.js';
-import { ASCEND_TIERS, CARD_DRAW_COST, DAILY_PURGE_EVERY, DAILY_UPGRADE_EVERY, PURGE_COST_VERSION, PURGE_EVERY, REBUILD_COST, RESPEC_COST, REROLL_COST, TRAIT_DRAW_COST, UPGRADE_EVERY, purgeCost, purgeCostFor, resolvePointsPricing, sellPrice } from './points.js';
+import { ASCEND_TIERS, CARD_DRAW_COST, DAILY_PURGE_EVERY, DAILY_UPGRADE_EVERY, PURGE_COST_VERSION, PURGE_EVERY, SURVIVAL_POINTS_ECONOMY, REBUILD_COST, RESPEC_COST, REROLL_COST, TRAIT_DRAW_COST, UPGRADE_EVERY, purgeCost, purgeCostFor, resolvePointsPricing, sellPrice } from './points.js';
 import { passiveAtTier } from './card-templates.js';
 import { CLASS_PASSIVE_VERSION, fixedClassPassive } from './class-passives.js';
 import { TRAIT_BASE_SLOTS, TRAIT_SLOT_COSTS, nextTraitSlot, traitFits, traitSwap } from './traits.js';
@@ -112,8 +112,11 @@ const SURVIVAL_SUB_RANK = Object.freeze({
     offer: 0, exp: 1, 'battle-points': 2, loot: 3, purge: 4, 'card-upgrade': 5,
 });
 const isSurvivalCombatEntry = (entry) => entry?.anchor?.tagHash === SURVIVAL_COMBAT_TAG_HASH;
+// 探险来源只在零层生存锚点下生效。节点服务按出征和节点去重，不占胜场或等级额度。
+const isSpireEntry = entry => isSurvivalCombatEntry(entry) && entry.id.startsWith('spire-room:');
 const survivalBattleKey = (entry) => {
     if (!isSurvivalCombatEntry(entry)) return '';
+    if (isSpireEntry(entry)) return entry.id;
     const p = entry.payload || {};
     if (typeof p.reportId === 'string' && p.reportId) return p.reportId;
     if (entry.type === 'offer' && p.combatId) return reportIdFor(p.combatId);
@@ -1208,8 +1211,20 @@ const handlers = Object.freeze({
         offers.set(payload.combatId, { entryId: entry.id, character: state.id, anchor: { ...entry.anchor }, ...payload });
         return null;
     },
-    loot(state, payload, { entry, offers, loots, heroId, heroStock, floorReport }) {
+    loot(state, payload, { entry, offers, loots, heroId, heroStock, floorReport, zeroLayer }) {
         if (loots.has(payload.combatId)) return 'combat-loot-duplicate';
+        // 游商实物在购买时只付费，返营时才按实际持有物入库；奇遇和返营没有翻牌奖励单。
+        if (zeroLayer && isSpireEntry(entry)) {
+            if (heroId && state.id !== heroId) return 'combat-points-not-protagonist';
+            if (payload.cost > state.points) return 'combat-points-insufficient';
+            if (payload.pick !== 'skip') {
+                const failure = applyLootSlot(state, payload.slot, entry, false);
+                if (failure) return failure;
+            }
+            state.points -= payload.cost;
+            loots.set(payload.combatId, { entryId: entry.id, character: state.id, set: payload.set, index: payload.slot.index });
+            return null;
+        }
         const offer = offers.get(payload.combatId);
         if (!offer) return 'combat-loot-offer-missing';
         if (offer.character !== state.id) return 'combat-loot-owner-mismatch';
@@ -1407,14 +1422,22 @@ const handlers = Object.freeze({
         return null;
     },
     // 规则 v6 删卡：只主角卡组角色；当前胜场须正好是 PURGE_EVERY 的倍数且这次机会未用过（过期作废），费用按已删次数，删后不少于 deckMin 张。
-    purge(state, payload, { heroId, pricing }) {
+    purge(state, payload, { heroId, pricing, zeroLayer, entry }) {
         if (state.kind !== 'deck-character') return 'combat-purge-kind-mismatch';
         if (heroId && state.id !== heroId) return 'combat-points-not-protagonist';
-        const opportunity = purgeOpportunity(state, pricing);
-        if (!opportunity.available || payload.battle !== opportunity.battle) return 'combat-purge-unavailable';
-        const activeCost = purgeCostFor(state.purges || 0, payload.costVersion ?? 0, pricing);
-        const legacyCost = purgeCost(state.purges || 0, payload.costVersion ?? 0);
-        if (payload.cost !== activeCost && payload.cost !== legacyCost) return 'combat-purge-cost-invalid';
+        const merchant = zeroLayer && isSpireEntry(entry) && payload.reportId === 'spire-merchant';
+        if (merchant) {
+            if (state.deck.length <= COMBAT_RULES.deckMin) return 'combat-purge-deck-min';
+            if (payload.cost !== SURVIVAL_POINTS_ECONOMY.pricing.purgeBase) return 'combat-purge-cost-invalid';
+            if (state.points < payload.cost) return 'combat-points-insufficient';
+            if (state.catalog.get(state.copies.get(payload.copyId)?.cardId)?.rarity === 'signature') return 'combat-forget-signature';
+        } else {
+            const opportunity = purgeOpportunity(state, pricing);
+            if (!opportunity.available || payload.battle !== opportunity.battle) return 'combat-purge-unavailable';
+            const activeCost = purgeCostFor(state.purges || 0, payload.costVersion ?? 0, pricing);
+            const legacyCost = purgeCost(state.purges || 0, payload.costVersion ?? 0);
+            if (payload.cost !== activeCost && payload.cost !== legacyCost) return 'combat-purge-cost-invalid';
+        }
         const at = state.deckCopies.indexOf(payload.copyId);
         if (at < 0 || !state.copies.has(payload.copyId)) return 'combat-purge-copy-missing';
         state.copies.delete(payload.copyId);
@@ -1422,8 +1445,10 @@ const handlers = Object.freeze({
         state.deckCopies.splice(at, 1);
         syncOwned(state);
         state.points -= payload.cost;
-        state.purges += 1;
-        state.purgedAt.add(payload.battle);
+        if (!merchant) {
+            state.purges += 1;
+            state.purgedAt.add(payload.battle);
+        }
         return null;
     },
     // 剧情遗忘/删卡（[igs-combat:forget|角色|牌名|原因]）或面板放弃剧情习得牌（source: 'panel'）：
@@ -1480,14 +1505,15 @@ const handlers = Object.freeze({
     },
     // 规则 v6 G3c 升级机会：只主角卡组角色；当前胜场须正好是 UPGRADE_EVERY 的倍数且这次升级机会未用过（与删卡各记各的，过期作废）。
     // 只升卡组里这一张副本：须为非专属、有升级版、尚未升级（含旧记录按张数分到的升级）的牌；免费。
-    'card-upgrade'(state, payload, { heroId }) {
+    'card-upgrade'(state, payload, { heroId, zeroLayer, entry }) {
+        const rest = zeroLayer && isSpireEntry(entry) && payload.reportId === 'spire-rest';
         if (state.kind !== 'deck-character') return 'combat-card-upgrade-kind-mismatch';
         if (heroId && state.id !== heroId) return 'combat-points-not-protagonist';
         const free = payload.level !== undefined;
         if (free) {
             const reason = freeLevelReason(state, payload.level, state.freeUpgradedAt);
             if (reason) return `combat-card-upgrade-free-${reason}`;
-        } else {
+        } else if (!rest) {
             const opportunity = upgradeOpportunity(state);
             if (!opportunity.available || payload.battle !== opportunity.battle) return 'combat-card-upgrade-unavailable';
         }
@@ -1497,7 +1523,7 @@ const handlers = Object.freeze({
         if (!liftCopy(state, payload.copyId, payload.cardId)) return 'combat-card-upgrade-invalid';
         syncOwned(state);
         if (free) state.freeUpgradedAt.add(payload.level);
-        else state.upgradedAt.add(payload.battle);
+        else if (!rest) state.upgradedAt.add(payload.battle);
         return null;
     },
     // 规则 v6 积分抽卡：只主角卡组角色；付 CARD_DRAW_COST 抽出 3 张本职业候选成为待选（有待选时不能再抽）。
@@ -2089,7 +2115,7 @@ export function replayCharacterState(snapshot, chat, options = {}) {
         }
         const characterId = canonicalCharacterId(index, entry.character);
         if (!FLOOR_ONLY_TYPES.has(entry.type)) {
-            const dedupKey = entryDedupKey(characterId ?? looseHeroKey(entry.character), entry);
+            const dedupKey = zeroLayer && isSpireEntry(entry) ? entry.id : entryDedupKey(characterId ?? looseHeroKey(entry.character), entry);
             if (seenTags.has(dedupKey)) { pushDiagnostic(diagnostics, 'combat-entry-duplicate-tag', entry); continue; }
             seenTags.add(dedupKey);
         }

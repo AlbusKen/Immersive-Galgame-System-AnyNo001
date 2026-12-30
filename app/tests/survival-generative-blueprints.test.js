@@ -459,7 +459,7 @@ test('10. 0ms 剧情创意捕捉（detectStoryProposalHints）：精准识别建
     assert.ok(ktvHint.suggestedTitle.includes('KTV'));
 
     const modHint = detectStoryProposalHints(
-        '苏晴提议用废蛋托和旧棉被做一个隔音插件贴在铁皮墙内侧。',
+        '苏晴提议用废蛋托和旧棉被研制隔音插件贴在铁皮墙内侧。',
         '好主意，按她说的办。',
     );
     assert.equal(modHint.detected, true);
@@ -470,4 +470,12 @@ test('10. 0ms 剧情创意捕捉（detectStoryProposalHints）：精准识别建
         '嗯，我点点头去门口吹会儿风。',
     );
     assert.equal(chitchatHint.detected, false, '纯日常闲聊绝不应误触发创意提案气泡');
+    for (const text of ['搞个', '弄个', '做个', '修个', '配个', '建个']) {
+        assert.equal(detectStoryProposalHints('', `${text}温室`).detected, false);
+    }
+    assert.equal(detectStoryProposalHints('在工坊发现一张设计图，准备继续探索。', '先改造旧车。回到工坊').detected, false);
+    assert.equal(detectStoryProposalHints('', `新建${'荒地'.repeat(20)}水塔`).detected, false);
+    for (const text of ['立项', '画蓝图', '出图纸', '改装设计', '自创配方', '自创战术卡', '建造一座地下温室']) {
+        assert.equal(detectStoryProposalHints('', text).detected, true, text);
+    }
 });

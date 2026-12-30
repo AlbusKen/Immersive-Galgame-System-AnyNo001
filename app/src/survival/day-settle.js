@@ -25,8 +25,11 @@ import {
     getEffectiveBuildingLevelDef,
     hasV2IndustryActive,
     INDUSTRY_RESOURCES_BY_ID,
+    isManufacturingBuilding,
     processProductionBills,
+    resolveBuildingWorkerSlots,
     settleFacilityWearAndMaintenance,
+    UNMANNED_BASE_EFFICIENCY,
 } from './industry-engine.js';
 import {
     evaluateCampNoise,
@@ -161,8 +164,12 @@ export function classifyShortageKind(shortages) {
 }
 
 function dailyEfficiency(state, lot, bDef, lvDef, fallback) {
+    const slots = resolveBuildingWorkerSlots(bDef, lvDef);
+    if (slots && !lot.workers?.length) {
+        if (isManufacturingBuilding(lot.building.buildingId, bDef)) return 0;
+        return lot.efficiencyMult > 0 ? lot.efficiencyMult : UNMANNED_BASE_EFFICIENCY;
+    }
     if (Number.isFinite(lot.efficiencyMult)) return lot.efficiencyMult;
-    const slots = Number(lvDef?.workerSlots) || 0;
     if (!slots || !Array.isArray(lot.workers)) return fallback;
     const facility = { id: lot.building.buildingId, category: bDef?.category, effects: lvDef.effects };
     let bonus = 0;
@@ -197,7 +204,8 @@ function defaultSettleProduce(state, config, resDefs, bDefs, diff, { gridReport 
         if (powerMult <= 0) continue;
 
         let mult = Math.max(0, effMult * resourceMult * (1 - moralePenalty) * (1 + modBonus.prodMult) * powerMult);
-        if (effMult > 0) {
+        // 人工产线的保底不能把无人低效运转抬回 60%。
+        if (effMult > 0 && (!lvDef.workerSlots || lot.workers?.length)) {
             const prodKeys = Object.keys(prod);
             const isBasicSurvivalLine = prodKeys.some((k) => k === 'food' || k === 'water' || k === 'wood');
             const floorMult = (isBasicSurvivalLine ? 0.6 : 0.5) * resourceMult * powerMult;
@@ -255,21 +263,21 @@ function defaultSettleConsume(state, config, resDefs, bDefs, diff, { gridReport 
         if (remainDeficit > 0) shortages.push({ resource: def.id, deficit: remainDeficit });
     }
 
-    // 2. 建筑每日维护消耗（空岗停转的需人设施不白扣维护费；高阶用电设施有电时消耗 1 点电力换取 +15% 增效）
+    // 2. 无人产线轻耗，停机的加工设施不扣维护费。
     let poweredFacilityCount = 0;
     for (const lot of Object.values(state.camp?.lots || {})) {
         if (!lot?.building) continue;
         const bDef = bDefs.get(lot.building.buildingId);
-        const lvDef = bDef?.levels?.[(lot.building.level || 1) - 1];
-        const slots = Number(lvDef?.workerSlots) || 0;
-        const isIdleUnstaffed = slots > 0 && (Number(lot.efficiencyMult) || 0) <= 0;
-        if (['workshop', 'watchtower', 'medical', 'clinic'].includes(lot.building.buildingId) && !isIdleUnstaffed) {
+        const lvDef = getEffectiveBuildingLevelDef(lot.building.buildingId, lot.building.level, lot.building.branch, config, state.customRegistry);
+        if (lvDef?.workerSlots && dailyEfficiency(state, lot, bDef, lvDef, 1) <= 0) continue;
+        const upkeepMult = lvDef?.workerSlots && !lot.workers?.length ? UNMANNED_BASE_EFFICIENCY : 1;
+        if (['workshop', 'watchtower', 'medical', 'clinic'].includes(lot.building.buildingId)) {
             poweredFacilityCount += 1;
         }
         const upkeep = lvDef?.upkeep;
-        if (!upkeep || isIdleUnstaffed) continue;
+        if (!upkeep) continue;
         for (const [resId, amt] of Object.entries(upkeep)) {
-            const res = applyResourceDelta(state.camp.resources, resDefs, resId, -amt);
+            const res = applyResourceDelta(state.camp.resources, resDefs, resId, -amt * upkeepMult);
             consumed[resId] = Math.round(((consumed[resId] || 0) + Math.abs(res.delta)) * 100) / 100;
             if (res.deficit > 0) shortages.push({ resource: resId, deficit: res.deficit });
         }
@@ -391,7 +399,7 @@ function defaultSettleVitalsAndBurnout(state, shortages, nextDay, {
                         config,
                         customRegistry,
                     ) || bDef?.levels?.[(lot.building.level || 1) - 1] || null;
-                    const slots = Math.max(0, Number(lvDef?.workerSlots) || 0);
+                    const slots = resolveBuildingWorkerSlots(bDef, lvDef);
                     const currentOnLot = Object.entries(camp.assignments)
                         .filter(([id, p]) => p === lotId && id !== member.id)
                         .length;
@@ -698,9 +706,9 @@ function settleCustomBuildingsDaily(state, config, resDefs, { gridReport = null,
         const gridEntry = gridReport?.lotPowerMap?.[lot.id] || null;
         const needsPower = (Number(bp.powerDrawKw) || 0) > 0;
         const powered = lot.powerEnabled !== false && (!needsPower || !gridEntry || gridEntry.powered !== false);
-        const workersEff = Number(bp.workSlots) > 0
-            ? (Number.isFinite(lot.efficiencyMult) ? lot.efficiencyMult : 1)
-            : 1;
+        const bDef = getBuildingDefV2(lot.building.buildingId, config, customRegistry);
+        const workersEff = dailyEfficiency(state, lot, bDef, bDef?.levels?.[0], 1);
+        if (workersEff <= 0) continue;
         const installedMods = resolveInstalledModsForCustomBuilding(lot, customRegistry);
         const fx = evaluateCustomBuildingDailyEffects(bp, { powered, workersEff: workersEff * orderMult, installedMods });
 
@@ -1025,6 +1033,7 @@ export function settleDay(inputState, config, {
     });
     const billsReport = processProductionBills(state.camp, state.camp.productionBills, {
         state,
+        config,
         powerScale: gridReport.ratio,
         workerEfficiency: Math.max(0.5, 1 - (Number(state.camp?.workPenalty) || 0)),
         customRegistry,

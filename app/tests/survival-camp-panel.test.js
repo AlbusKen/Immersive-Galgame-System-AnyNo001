@@ -6,6 +6,7 @@ import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/surviv
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
 import { createDraftsStore } from '../src/survival/turn-journal/drafts-store.js';
 import { replayJournal } from '../src/survival/turn-journal/replay.js';
+import { saveRealtimeAnchor } from '../src/survival/realtime-clock-engine.js';
 import {
     aggregateShortages,
     createCampPanel,
@@ -25,7 +26,7 @@ function getConfig() {
     return res.value;
 }
 
-function makePanelHarness(cfg, { initialOps = [], mutatePreview = null } = {}) {
+function makePanelHarness(cfg, { initialOps = [], mutatePreview = null, body = '营地已建立。', worldClockSync = null } = {}) {
     const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://127.0.0.1:8000/' });
     const draftsStore = createDraftsStore({ indexedDB: null });
     const scope = { sessionId: 'sess-camp-opt3', branchId: 'main', headTurnId: 't-1' };
@@ -40,7 +41,7 @@ function makePanelHarness(cfg, { initialOps = [], mutatePreview = null } = {}) {
                 ...initialOps,
             ],
         }).block}`,
-        body: '营地已建立。',
+        body,
     }];
 
     const replayCampWithDrafts = async () => {
@@ -66,11 +67,69 @@ function makePanelHarness(cfg, { initialOps = [], mutatePreview = null } = {}) {
 
     const panel = createCampPanel({
         global: dom.window,
+        worldClockSync,
         draftsStore,
         replayCampWithDrafts,
     });
     return { dom, draftsStore, scope, panel };
 }
+
+test('剧情创意关闭不打开抽屉，同一片段刷新后不再提示', async t => {
+    const { dom, panel } = makePanelHarness(getConfig(), { body: '把这间铁皮屋改造成温室。' });
+    t.after(() => { panel.destroy(); dom.window.close(); });
+    await panel.open();
+    const root = dom.window.document.getElementById(CAMP_PANEL_ROOT_ID);
+    const dismiss = root.querySelector('[data-camp-action="bp-dismiss-story-hint"]');
+    assert.equal(dismiss.textContent, '×');
+    assert.ok(dismiss.parentElement.querySelector('[data-camp-action="bp-open-story-hint"]'));
+    dismiss.click();
+    assert.equal(root.querySelector('[data-story-bp-hint], [data-drawer-pane="blueprints"][data-active="1"]'), null);
+    await panel.refresh();
+    assert.equal(root.querySelector('[data-story-bp-hint]'), null);
+});
+
+test('地图心跳同步刷新施工/扩建文字和进度，派驻拦截走动但保留地块管理', async t => {
+    let now = 100000;
+    let tick;
+    const nativeInterval = globalThis.setInterval;
+    t.mock.method(globalThis, 'setInterval', (fn, ms, ...args) => {
+        if (ms !== 1000) return nativeInterval(fn, ms, ...args);
+        tick = fn;
+        return null;
+    });
+    const { dom, panel, scope } = makePanelHarness(getConfig(), {
+        worldClockSync: { nowUtcMs: () => now, sync: async () => {}, getDayMs: () => 240000 },
+        mutatePreview: ({ camp }) => {
+            camp.assignments.lead = 'build:lot-1a';
+            const project = { status: 'building', kind: 'build', buildingId: 'well', workers: ['lead'], progress: 0, buildDays: 1, buildPower: 1 };
+            camp.lots['lot-1a'].project = project;
+            camp.lots['lot-1b'].building = { buildingId: 'well', level: 1 };
+            camp.lots['lot-1b'].project = { ...project, workers: ['s1'], kind: 'upgrade', targetLevel: 2 };
+        },
+    });
+    t.after(() => { panel.destroy(); dom.window.close(); });
+    await panel.open();
+    const root = dom.window.document.getElementById(CAMP_PANEL_ROOT_ID);
+    const preview = panel.getState().lastView.preview;
+    saveRealtimeAnchor(`${scope.sessionId}|${scope.branchId}`, { anchorUtcMs: now, lastTotalSlots: preview.clock.totalSlots, wasActive: true }, dom.window.localStorage);
+    const text = root.querySelector('.igs-lot-meta[data-live-job-rem="build:lot-1a"]');
+    const upgrade = root.querySelector('.igs-lot-meta[data-live-job-rem="build:lot-1b"]');
+    for (let i = 1; i <= 2; i++) {
+        now += 1000;
+        tick();
+        assert.match(text.textContent, new RegExp(`^施工 \\d+% · 剩余：\\d+:${60 - i}$`));
+        assert.equal(upgrade.textContent, text.textContent.replace('施工', '扩建'));
+        assert.ok(text.textContent.includes(root.querySelector('[data-live-job-bar="build:lot-1a"]').style.width));
+    }
+    const lock = panel.getProtagonistBusyLock(preview);
+    assert.match(lock.message, /施工（集水井）/);
+    root.querySelector('[data-camp-walk-surface="1"]').click();
+    assert.equal(root.querySelector('[data-camp-toast]').textContent, lock.message);
+    root.querySelector('[data-camp-select-lot="lot-1a"]').click();
+    assert.ok(root.querySelector('[data-camp-action="unassign-worker"][data-survivor-id="lead"]'));
+    preview.camp.assignments.lead = 'lot-1b';
+    assert.match(panel.getProtagonistBusyLock(preview).message, /值守（集水井）/);
+});
 
 test('T19: formatBattleLedgerLine outputs all non-zero resources (including wood/water) in fixed order and handles all-zero', () => {
     const line1 = formatBattleLedgerLine({ scrap: -4, wood: -6, water: -5, food: -7, medicine: 1 }, -14);
@@ -152,9 +211,13 @@ test('T20 / T06 / T22 / T05: threat drawer forecast (intel 0 vs intel >= 1), rea
         assert.equal(launcher.getAttribute('data-panel-open'), '1', 'T05: launcher marks panel-open=1 when panel opens');
 
         const root = dom.window.document.getElementById(CAMP_PANEL_ROOT_ID);
-        // 切到布防图纸并打开威胁抽屉
-        root.querySelector('[data-camp-tab-mode="desk"]').click();
-        root.querySelector('[data-camp-action="toggle-drawer"][data-drawer="threat"]').click();
+        // 压境时先弹迎战决策；「暂缓整备」才进入布防图纸的威胁抽屉。
+        const arrival = root.querySelector('[data-camp-threat-arrival-modal="1"]');
+        assert.ok(arrival);
+        assert.doesNotMatch(arrival.textContent, /黄绿强酸|强度 24/);
+        arrival.querySelector('[data-camp-action="defer-threat-arrival-modal"]').click();
+        assert.equal(panel.getState().mapViewMode, 'desk');
+        assert.ok(root.querySelector('[data-drawer-pane="threat"][data-active="1"]'));
 
         // T20 情报 0 级：不剧透，展示当前防御、布防数 0/3 与明确预警
         const forecast0 = root.querySelector('[data-threat-auto-forecast="1"]');
@@ -175,15 +238,6 @@ test('T20 / T06 / T22 / T05: threat drawer forecast (intel 0 vs intel >= 1), rea
         assert.ok(clueTag, 'T22: threat clue tag carries dynamic cap explanation title');
         assert.ok(clueTag.getAttribute('title').includes('0/5'));
 
-        // T22 压境态顶栏时间推进需二次确认
-        const advBtn = root.querySelector('.igs-camp-header-actions [data-camp-action="clock-advance"][data-steps="1"]');
-        assert.ok(advBtn);
-        assert.equal(advBtn.getAttribute('data-threat-arrived-warn'), '1');
-        advBtn.click();
-        await new Promise((r) => setTimeout(r, 15));
-        const armed = root.querySelector('.igs-camp-header-actions [data-camp-action="clock-advance"][data-steps="1"]');
-        assert.equal(armed?.textContent.trim(), '确认推进', 'first click during arrived threat arms confirmation instead of advancing immediately');
-
         // 切至情报 >= 1 级：展示同源量化预测
         threatIntel = 2;
         await panel.refresh();
@@ -192,6 +246,15 @@ test('T20 / T06 / T22 / T05: threat drawer forecast (intel 0 vs intel >= 1), rea
         assert.notEqual(forecast1.getAttribute('data-forecast-tier'), 'unknown');
         assert.ok(forecast1.textContent.includes('防御 14 vs 强度 24'));
         assert.ok(/稳住守住|苦战险守|防线重创/.test(forecast1.textContent));
+
+        // T22 收起覆盖顶栏的抽屉，再验证压境时推进需二次确认。
+        root.querySelector('[data-camp-action="close-drawer"]').click();
+        const advance = () => root.querySelector('.igs-camp-header-actions [data-camp-action="clock-advance"][data-steps="1"]');
+        assert.equal(advance().getAttribute('data-threat-arrived-warn'), '1');
+        const before = panel.getState().slotIndex;
+        advance().click();
+        assert.equal(advance().textContent.trim(), '确认推进');
+        assert.equal(panel.getState().slotIndex, before);
 
         panel.close();
         assert.equal(launcher.getAttribute('data-panel-open'), '0', 'T05: launcher restores data-panel-open=0 after close');

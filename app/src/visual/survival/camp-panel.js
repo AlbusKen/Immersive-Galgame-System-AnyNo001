@@ -15,7 +15,10 @@ import {
     getBuildingDefsMap,
     getCampUnlockStatus,
     getResourceDefsMap,
+    isManufacturingBuilding,
     recomputeCampDerived,
+    resolveBuildingWorkerSlots,
+    UNMANNED_BASE_EFFICIENCY,
 } from '../../survival/camp-engine.js';
 import { EDICT_VITALS_MODIFIERS } from '../../survival/day-settle.js';
 import {
@@ -211,7 +214,7 @@ import {
 import { bindPassiveChips, renderPassiveChips, describeInjuryTier, resolveDestinationBgSpec, renderExpeditionPlan, renderRegionFilters, validExpeditionDeputy, EXPEDITION_PLAN_CSS } from './expedition-panel.js';
 export { describeInjuryTier, resolveDestinationBgSpec };
 import { computeIsoLayout, renderRingMapHtml } from './camp-panel-map.js';
-import { collectActiveExpeditionMemberIds, createCampRoamingController } from './camp-roaming.js';
+import { collectActiveExpeditionMemberIds, createCampRoamingController, getLeadStation } from './camp-roaming.js';
 import { createCamp3dController } from './camp-3d-atmosphere.js';
 import { createCampOnboardingGuide } from './camp-onboarding-guide.js';
 import { CAMP_LAUNCHER_ID, CAMP_PANEL_CSS, CAMP_PANEL_ROOT_ID, CAMP_PANEL_STYLE_ID } from './camp-panel-style.js';
@@ -502,10 +505,10 @@ export function describeDailyNetAttributions(camp, config, resId) {
         } else if (dur < 80) {
             notes.push(`${bName}受损减产(${dur}%)`);
         }
-        const slots = Number(lvDef.workerSlots) || 0;
+        const slots = resolveBuildingWorkerSlots(bDef, lvDef);
         const workers = Array.isArray(lot.workers) ? lot.workers.length : 0;
         if (slots > 0 && workers === 0) {
-            notes.push(`${bName}空岗停转`);
+            notes.push(`${bName}无人值守 · ${isManufacturingBuilding(bDef.id, bDef) ? '停工' : '低效运转'}`);
         }
     }
     return notes;
@@ -1220,9 +1223,11 @@ export function estimateDailyNet(camp, config, difficultyId = null) {
                 net[resId] += (Number(amt) || 0) * mult * getBiomeResourceMultiplier(lotBiome, resId);
             }
         }
+        const unmanned = resolveBuildingWorkerSlots(bDef, lvDef) && !lot.workers?.length;
+        const upkeepMult = unmanned ? (isManufacturingBuilding(bDef.id, bDef) ? 0 : UNMANNED_BASE_EFFICIENCY) : 1;
         for (const [resId, amt] of Object.entries(lvDef.upkeep || {})) {
             if (Object.prototype.hasOwnProperty.call(net, resId)) {
-                net[resId] -= Number(amt) || 0;
+                net[resId] -= (Number(amt) || 0) * upkeepMult;
             }
         }
     }
@@ -1490,7 +1495,7 @@ export function formatPendingOpLabel(op, config) {
     }
 }
 
-function summarizeEffects(lvDef, resDefs) {
+function summarizeEffects(lvDef, resDefs, bDef) {
     const eff = lvDef?.effects || {};
     const tags = [];
     if (eff.capacity?.beds) tags.push(`床位 +${eff.capacity.beds}`);
@@ -1502,7 +1507,8 @@ function summarizeEffects(lvDef, resDefs) {
         const rName = resolveCampResourceLabel(resId, resDefs);
         tags.push(`日产 ${rName}+${amt}`);
     }
-    if (lvDef?.workerSlots > 0) tags.push(`工位 ${lvDef.workerSlots}`);
+    const slots = resolveBuildingWorkerSlots(bDef, lvDef);
+    if (slots) tags.push(`工位 ${slots}`);
     return tags;
 }
 
@@ -2769,6 +2775,16 @@ export function createCampPanel({
                 message: `${leadName}正在外出探险，暂无法在营内行动`,
             };
         }
+        const station = getLeadStation(preview?.camp);
+        if (station) {
+            const def = getBuildingDefsMap(lastView?.config, preview.customRegistry).get(station.buildingId);
+            const name = def?.name || preview.camp.lots?.[station.lotId]?.label;
+            return {
+                kind: 'station',
+                ...station,
+                message: `主角正在${station.label}${name ? `（${name}）` : ''}，请先撤回岗位`,
+            };
+        }
         const segLock = segmentRunner?.getProtagonistLockInfo?.() || null;
         if (segLock) {
             const lbl = segLock.badgeLabel || segLock.title || '营地事件';
@@ -3953,7 +3969,7 @@ export function createCampPanel({
                         faceX: pos.x,
                     });
                 }
-                showToast(`开始「${act.label}」（${act.timing.gameText} · ${act.timing.realRemainText || `现实剩余 ${act.timing.realText}`}；作业期间现实时间推进游戏时钟）`, 'info');
+                showToast(`开始「${act.label}」· 剩余：${act.timing.realText}`, 'info');
             }
             return;
         }
@@ -4073,11 +4089,11 @@ export function createCampPanel({
             return;
         }
         if (action === 'walk-portal') {
-            const busyLock = getProtagonistBusyLock(lastView?.preview);
+            const busyLock = mapViewMode === 'oil' ? getProtagonistBusyLock(lastView?.preview) : null;
             if (busyLock && busyLock.kind !== 'expedition') {
                 const toZoneHint = target.getAttribute('data-to-zone') || '';
                 const isExtHint = target.getAttribute('data-is-external') === '1' || toZoneHint === EXTERNAL_EXPEDITION_ZONE_ID;
-                showToast(isExtHint ? '主角正在忙，无法进行探索' : busyLock.message, 'info');
+                showToast(isExtHint && busyLock.kind !== 'station' ? '主角正在忙，无法进行探索' : busyLock.message, 'info');
                 return;
             }
             const toZone = target.getAttribute('data-to-zone') || '';
@@ -4252,6 +4268,10 @@ export function createCampPanel({
                 renderCurrentView();
             };
             const leadBusyLock = getProtagonistBusyLock(lastView?.preview);
+            if (mapViewMode === 'oil' && leadBusyLock?.kind === 'station') {
+                showToast(leadBusyLock.message, 'info');
+                return;
+            }
             if (mapViewMode === 'oil' && !leadBusyLock) {
                 spawnWalkRipple(hx, hy);
                 const mv = roaming.moveLeadTo(hx, hy, { arriveThreshold: 11, onArrive: openFn });
@@ -5030,6 +5050,13 @@ export function createCampPanel({
             const member = preview?.survivors?.byId?.[clickedId];
             if (!member || (action === 'inspect-member' && member.status !== 'member')) return;
             const npcPos = action === 'interact-survivor' && clickedId !== 'lead' && roaming.getActorPosition(clickedId);
+            if (action === 'interact-survivor' && clickedId !== 'lead' && mapViewMode === 'oil') {
+                const lock = getProtagonistBusyLock(preview);
+                if (lock?.kind === 'station') {
+                    showToast(lock.message, 'info');
+                    return;
+                }
+            }
             if (npcPos && mapViewMode === 'oil' && !interactionLocked(preview, member)) {
                 const standX = npcPos.x > 50 ? Math.max(16, npcPos.x - 5) : Math.min(84, npcPos.x + 5);
                 const standY = Math.min(84, npcPos.y + 1.5);
@@ -6222,10 +6249,10 @@ export function createCampPanel({
             if (!lot.building) return [];
             const bDef = bDefs.get(lot.building.buildingId);
             const lv = bDef?.levels?.[(lot.building.level || 1) - 1];
-            const slots = Number(lv?.workerSlots) || 0;
+            const slots = resolveBuildingWorkerSlots(bDef, lv);
             const workers = Array.isArray(lot.workers) ? lot.workers.length : 0;
             if (!(Number(lv?.effects?.produce?.[rid]) > 0) || slots <= 0 || workers >= slots) return [];
-            return [{ kind: 'staff', lotId: lot.id, buildingId: lot.building.buildingId, text: `「${bDef?.name || lot.building.buildingId}」· ${lot.label || lot.id} ${workers === 0 ? '空岗' : `缺人 ${workers}/${slots}`}，派人值守即恢复${resName(rid)}产出` }];
+            return [{ kind: 'staff', lotId: lot.id, buildingId: lot.building.buildingId, text: `「${bDef?.name || lot.building.buildingId}」· ${lot.label || lot.id} · 值守 ${workers}/${slots} · ${resName(rid)}增产` }];
         });
         const producers = (rid) => (config?.buildings || []).flatMap((bDef) => {
             if (!isBuildingUnlocked(bDefs.get(bDef.id) || bDef, preview)) return [];
@@ -6472,8 +6499,8 @@ export function createCampPanel({
                 : (proj.buildDays > 0 ? Math.min(100, Math.round((proj.progress / proj.buildDays) * 100)) : 0);
             const buildRemText = liveBuildTask
                 ? (liveBuildTask.pausedByLeadExpedition
-                    ? `${buildPct}% · 亲征暂停（剩 ${liveBuildTask.liveRemainingText}）`
-                    : `${buildPct}% · 现实剩余 ${liveBuildTask.liveRemainingText}`)
+                    ? `${buildPct}% · 亲征暂停（剩余：${liveBuildTask.liveRemainingText}）`
+                    : `${buildPct}% · 剩余：${liveBuildTask.liveRemainingText}`)
                 : (activeWorkers.length > 0
                     ? `${buildPct}% · 施工中`
                     : '待派工');
@@ -6510,11 +6537,11 @@ export function createCampPanel({
         if (lot.building) {
             const bDef = bDefs.get(lot.building.buildingId);
             const curLv = lot.building.level || 1;
-            const lvDef = bDef?.levels?.[curLv - 1];
+            const lvDef = getEffectiveBuildingLevelDef(lot.building.buildingId, curLv, lot.building.branch, config, customRegistry);
             const nextLvDef = bDef?.levels?.[curLv] || null;
             const slots = Number(lvDef?.workerSlots) || 0;
             const abKey = bDef?.ability || 'str';
-            const effectTags = summarizeEffects(lvDef, resDefs);
+            const effectTags = summarizeEffects(lvDef, resDefs, bDef);
 
             let workerSection = '';
             if (slots > 0) {
@@ -6533,7 +6560,7 @@ export function createCampPanel({
                           </div>
                         `;
                     }).join('')
-                    : '<div class="igs-camp-muted-note">空岗</div>';
+                    : `<div class="igs-camp-muted-note">无人值守 · ${isManufacturingBuilding(bDef?.id, bDef) ? '停工' : '低效运转'}</div>`;
 
                 const postAssign = activeWorkers.length < slots && candidates.length
                     ? renderAssignSelect(post, candidates, (m) => formatCompactAbilityTag(abKey, m.abilityScore(abKey)))
@@ -6566,7 +6593,7 @@ export function createCampPanel({
                     { v: 1, op: 'build-upgrade', lotId: lot.id, buildingId: lot.building.buildingId, level: nextLvDef.level },
                     { day: clock.day, customRegistry },
                 );
-                const nextEffects = summarizeEffects(nextLvDef, resDefs);
+                const nextEffects = summarizeEffects(nextLvDef, resDefs, bDef);
                 upgradeSection = `
                   <div class="igs-camp-build-card" data-disabled="${probe.ok ? '0' : '1'}">
                     ${buildingArtImg(lot.building.buildingId, bDef?.category, 66, 'igs-camp-card-art', nextLvDef.level)}
@@ -6591,7 +6618,7 @@ export function createCampPanel({
                         { v: 1, op: 'upgrade-branch', lotId: lot.id, branch: brKey, buildingId: lot.building.buildingId },
                         { day: clock.day, customRegistry },
                     );
-                    const brEffects = summarizeEffects(brDef, resDefs);
+                    const brEffects = summarizeEffects({ ...brDef, level: 3 }, resDefs, bDef);
                     if (brDef.powerGenKw) brEffects.push(`发电 +${brDef.powerGenKw}kW`);
                     if (brDef.powerDrawKw) brEffects.push(`功耗 ${brDef.powerDrawKw}kW`);
                     if (brDef.heatOutput) brEffects.push(`产热 +${brDef.heatOutput}`);
@@ -6792,7 +6819,7 @@ export function createCampPanel({
                     { v: 1, op: 'build-start', lotId: lot.id, buildingId: bDef.id },
                     { day: clock.day, customRegistry, state: preview },
                 );
-                const effects = summarizeEffects(lv1, resDefs);
+                const effects = summarizeEffects(lv1, resDefs, bDef);
                 if (bDef.powerGenKw) effects.push(`发电 +${bDef.powerGenKw}kW`);
                 if (bDef.powerDrawKw) effects.push(`功耗 ${bDef.powerDrawKw}kW`);
                 if (bDef.heatOutput) effects.push(`产热 +${bDef.heatOutput}`);
@@ -8445,7 +8472,7 @@ export function createCampPanel({
         const cdEl = root?.querySelector('[data-live-threat-countdown="1"]');
         const thHud = cdEl && getThreatHudView(preview, { dayMs, subSlotRatio: adv.subSlotRatio });
         if (cdEl && thHud) {
-            cdEl.textContent = thHud.arrived ? '已抵达' : `${thHud.timing.gameText} · ${thHud.timing.realRemainText || thHud.timing.realText}`;
+            cdEl.textContent = thHud.arrived ? '已抵达' : `${thHud.timing.gameText} · 剩余：${thHud.timing.realText}`;
         }
         if (!adv.tasks?.length) return;
         const tasks = new Map(adv.tasks.map(t => [t.id, t]));
@@ -8455,7 +8482,7 @@ export function createCampPanel({
         }
         for (const txt of root.querySelectorAll('[data-live-job-rem]')) {
             const task = tasks.get(txt.dataset.liveJobRem);
-            if (task) txt.textContent = `${task.liveProgressPct}% · 现实剩余 ${task.liveRemainingText}`;
+            if (task) txt.textContent = `${txt.dataset.liveJobPrefix || ''}${task.liveProgressPct}% · 剩余：${task.liveRemainingText}`;
         }
     }
 
@@ -8585,9 +8612,9 @@ export function createCampPanel({
                 </div>
                 ${act.running && act.runningJobId ? `
                   <div class="igs-work-row" style="margin-top:2px;">
-                    <div style="display:flex;justify-content:space-between;font-size:11px;color:#a8cef2;">
+                    <div style="display:flex;justify-content:space-between;font-size:11px;color:#eceae4;">
                       <span>▶ 处理中</span>
-                      <span data-live-job-rem="${escapeHtml(act.runningJobId)}">${livePct}% · 现实剩余 ${escapeHtml(liveRem)}</span>
+                      <span data-live-job-rem="${escapeHtml(act.runningJobId)}">${livePct}% · 剩余：${escapeHtml(liveRem)}</span>
                     </div>
                     <div class="igs-work-bar-track"><div class="igs-work-bar-fill" data-live-job-bar="${escapeHtml(act.runningJobId)}" style="width:${livePct}%"></div></div>
                   </div>
@@ -9298,7 +9325,7 @@ export function createCampPanel({
               ${threatHud ? `
                 <div style="font-size:11.5px;color:#b8c5d6;line-height:1.45;">${escapeHtml(threatHud.displaySubtitle)}</div>
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;flex-wrap:wrap;">
-                  <span style="color:#a8cef2;">${threatHud.arrived ? '已抵近防线' : `${escapeHtml(threatHud.timing.gameText)} · ${escapeHtml(threatHud.timing.realRemainText || `现实剩余 ${threatHud.timing.realText}`)}`}</span>
+                  <span style="color:#eceae4;">${threatHud.arrived ? '已抵近防线' : `${escapeHtml(threatHud.timing.gameText)} · 剩余：${escapeHtml(threatHud.timing.realText)}`}</span>
                   ${readiness ? `<span class="igs-threat-readiness-pill" data-adv="${escapeHtml(readiness.advantageMode)}" aria-label="当前战备态势">态势 · ${escapeHtml(readiness.label)}</span>` : ''}
                 </div>
                 ${threatHud.cluesFound.length ? `
@@ -9350,7 +9377,7 @@ export function createCampPanel({
 
             ${runningJobs.length ? `
               <div style="display:flex;flex-direction:column;gap:6px;">
-                <div style="font-size:11.5px;font-weight:700;color:#a8cef2;">施工队列</div>
+                <div style="font-size:11.5px;font-weight:700;color:#eceae4;">施工队列</div>
                 ${renderWorkRows(runningJobs)}
               </div>
             ` : ''}
@@ -9866,7 +9893,7 @@ export function createCampPanel({
               <div class="igs-work-row">
                 <div style="display:flex;justify-content:space-between;font-size:11.5px;color:#e8edf5;">
                   <span>${escapeHtml(job.label)}</span>
-                  <span data-live-job-rem="${escapeHtml(job.id)}">${pct}% · 现实剩余 ${escapeHtml(remTxt)}</span>
+                  <span data-live-job-rem="${escapeHtml(job.id)}">${pct}% · 剩余：${escapeHtml(remTxt)}</span>
                 </div>
                 <div class="igs-work-bar-track"><div class="igs-work-bar-fill" data-live-job-bar="${escapeHtml(job.id)}" style="width:${pct}%"></div></div>
               </div>
@@ -10932,7 +10959,11 @@ export function createCampPanel({
             urgentAlertBits.push(`<button type="button" class="igs-camp-urgent-pill" data-tone="warn" data-camp-quick-assign-builder="1" data-camp-action="quick-assign-builder" data-lot-id="${escapeHtml(unassignedProjectLot.id)}" title="${escapeHtml(`优先派空闲成员或从富余产线急调 1 名健康人手前往「${projName}」施工`)}">施工缺人 · 急调人手</button>`);
         }
         if (activeStoryHint) {
-            urgentAlertBits.push(`<button type="button" class="igs-camp-urgent-pill igs-story-bp-hint" data-story-bp-hint="1" data-tone="accent" data-camp-action="bp-open-story-hint" data-bp-kind="${escapeHtml(activeStoryHint.suggestedKind || 'custom_building')}" data-bp-text="${escapeHtml(activeStoryHint.proposalSnippet)}">剧情创意立项 · ${escapeHtml(activeStoryHint.suggestedTitle || '新构想')}</button>`);
+            const snippet = escapeHtml(activeStoryHint.proposalSnippet);
+            urgentAlertBits.push(`<span class="igs-camp-urgent-pill igs-story-bp-hint" data-story-bp-hint="1">
+                <button type="button" data-camp-action="bp-open-story-hint" data-bp-kind="${escapeHtml(activeStoryHint.suggestedKind || 'custom_building')}" data-bp-text="${snippet}">剧情创意立项 · ${escapeHtml(activeStoryHint.suggestedTitle || '新构想')}</button>
+                <button type="button" data-camp-action="bp-dismiss-story-hint" data-bp-text="${snippet}" aria-label="关闭">×</button>
+            </span>`);
         }
         const urgentAlertHtml = urgentAlertBits.join('');
         const drawerOpen = Boolean(activeDrawer);

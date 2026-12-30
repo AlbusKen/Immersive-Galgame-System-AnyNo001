@@ -85,7 +85,7 @@ function spireFixture() {
             [{ id: 'c', floor: 3, kind: 'rest', prevIds: ['b'] }],
         ] } };
     const state = { camp: {}, survivors: { byId: { lead } }, expeditions: { byId: { run: exp } } };
-    const move = nodeId => assert.equal(applySpireOp(state, config, { expId: 'run', op: 'spire-move', nodeId }, () => {}).ok, true);
+    const move = (nodeId, optionId) => assert.equal(applySpireOp(state, config, { expId: 'run', op: 'spire-move', nodeId, optionId }, () => {}).ok, true);
     move('a');
     return { state, exp, lead, move };
 }
@@ -100,8 +100,12 @@ test('尖塔移动和战斗消耗体力精力，战报生命值优先于伤口�
     assert.deepEqual([lead.hp, lead.maxHp, lead.injury, lead.stamina, lead.energy], [60, 120, 50, 84, 90]);
     move('b');
     assert.deepEqual([lead.stamina, lead.energy], [77, 86]);
+    move('b', 'mark');
+    move('b', 'continue');
     move('c');
-    assert.deepEqual([lead.hp, lead.maxHp, lead.injury, lead.stamina, lead.energy], [90, 120, 25, 95, 98]);
+    assert.equal(lead.hp, 60);
+    move('c', 'rest');
+    assert.deepEqual([lead.hp, lead.maxHp, lead.injury, lead.stamina, lead.energy], [96, 120, 20, 97, 100]);
 });
 
 test('旧尖塔战报无生命快照时仅按本次伤势回写生命值', () => {

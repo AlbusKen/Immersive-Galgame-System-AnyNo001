@@ -52,7 +52,7 @@ const returnTurn = makeTurn(7, 't-4', 't-3', [
     { v: 1, op: 'expedition-return', expId: 'exp_r24', outcome: 'returned' },
 ]);
 
-// 基于真实重放得到「林晚已入队」的营地，再在地块 lot-1b 放一座已建成的急救帐篷（工位 1）
+// 基于真实重放得到「林晚已入队」的营地，再在地块 lot-1b 放一座已建成的急救帐篷（工位 2）
 function buildCampWithClinic(cfg) {
     const state = replayJournal(baseTurns, cfg, { sessionId: 'sess-r24' });
     assert.equal(state.survivors.byId.s_lin.status, 'member');
@@ -86,8 +86,10 @@ test('R24: occupied prior post is not overwritten, returning member gets a re-as
     const dep = applyExpeditionDepart(state, cfg, { v: 1, op: 'expedition-depart', expId: 'exp_occ', leader: 's_lin', squad: ['s_lin'], destId: 'ruined-gas' }, { turnId: 't-occ' });
     assert.equal(dep.ok, true);
     assert.deepEqual(dep.expedition.priorPosts, { s_lin: 'lot-1b' });
-    // 林晚外出期间，主角顶上急救帐篷唯一工位
+    // 林晚外出期间，主角和另一名成员占满两个工位
     assert.equal(applyCampAssign(state.camp, cfg, { survivorId: 'lead', post: 'lot-1b' }, ctx).ok, true);
+    state.survivors.byId.s2 = { id: 's2', name: '阿木', status: 'member' };
+    assert.equal(applyCampAssign(state.camp, cfg, { survivorId: 's2', post: 'lot-1b' }, ctx).ok, true);
 
     const ret = applyExpeditionReturnOp(state, cfg, { v: 1, op: 'expedition-return', expId: 'exp_occ' });
     assert.equal(ret.ok, true);

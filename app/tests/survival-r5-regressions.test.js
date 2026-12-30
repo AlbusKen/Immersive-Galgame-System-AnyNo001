@@ -110,14 +110,20 @@ test('R5-04 & R5-06: stripThinkBlocksForReader and parseBodySurvivalTags strip <
     assert.equal(choices.choices[0].label, '隔窗交涉');
 });
 
-test('R5-08: companion appearance with 冲锋衣 picks parka instead of engineer and skips unrequested glasses', () => {
+test('R5-08: 冲锋衣仅匹配兼容素体，女性按工装裤选装，男性优先派克而非工程师，不附加眼镜', () => {
     const rolled = rollRecipe(WASTELAND_V2_MANIFEST, {
         seed: 'xuning-r5',
         appearanceText: '前水利站技术员｜二十四岁女性，深褐齐肩发束在脑后，灰蓝旧冲锋衣与防水工装裤，腰挂简易滤水筒与活动管钳',
     });
     assert.equal(rolled.ok, true);
-    assert.equal(rolled.recipe.picks.outfit, 'parka');
+    assert.equal(rolled.recipe.picks.outfit, 'work_overalls');
     assert.equal(rolled.recipe.picks.gear, undefined);
+    const male = rollRecipe(WASTELAND_V2_MANIFEST, {
+        seed: 'xuning-r5',
+        appearanceText: '前水利站技术员｜二十四岁男性，深褐齐肩发束在脑后，灰蓝旧冲锋衣与防水工装裤，腰挂简易滤水筒与活动管钳',
+    });
+    assert.equal(male.recipe.picks.outfit, 'parka');
+    assert.equal(male.recipe.picks.gear, undefined);
 });
 
 test('R5-16: world-clock-sync prefers same-origin HTTP Date over cross-origin timeapi.io', async () => {
@@ -289,14 +295,20 @@ test('R6-P1-9 & P1-10 & P1-14: Day 21 caravan spawns active caravan + chronicle;
     assert.equal(raidEnc.enemyTier, 'raider_squad', 'Day 14 scripted raid (strength 22) should spawn raider_squad tier');
 });
 
-test('R6-P2-16: medic in windbreaker with hand bandage picks parka outfit and no forehead bandage', () => {
+test('R6-P2-16: 医护按素体兼容性选择冲锋衣或医护服，手部绷带不映射为头部配饰', () => {
     const rolled = rollRecipe(WASTELAND_V2_MANIFEST, {
         seed: 'xulan-r6',
         appearanceText: '流浪医护｜二十七岁短发女性，灰蓝防风冲锋衣，背半瘪帆布药箱，左手缠旧绷带',
     });
     assert.equal(rolled.ok, true);
-    assert.equal(rolled.recipe.picks.outfit, 'parka');
+    assert.equal(rolled.recipe.picks.outfit, 'medic');
     assert.equal(rolled.recipe.picks.gear, undefined);
+    const male = rollRecipe(WASTELAND_V2_MANIFEST, {
+        seed: 'xulan-r6',
+        appearanceText: '流浪医护｜二十七岁短发男性，灰蓝防风冲锋衣，背半瘪帆布药箱，左手缠旧绷带',
+    });
+    assert.equal(male.recipe.picks.outfit, 'parka');
+    assert.equal(male.recipe.picks.gear, undefined);
 });
 
 test('R6-Layering: projectSurvivalPromptInput strips <surv-turn> raw ops JSON and keeps player text + brief', () => {
@@ -533,9 +545,10 @@ test('R7-P1-7: segment-ready auto-transitions to viewing on advanceWithAction an
     assert.equal(adv.ok, true);
     assert.equal(submitted, 2);
 
-    // Drawer tabs wrap cleanly and split-pane only engages >= 1100px
-    assert.ok(CAMP_PANEL_CSS.includes('@media (min-width: 1100px)'), 'drawer split pane should only shift map at >= 1100px');
-    assert.ok(!CAMP_PANEL_CSS.includes('flex-wrap: nowrap;\n  overflow-x: auto;'), 'drawer tabs must wrap instead of clipping');
+    // 抽屉已经改为覆盖舞台，宽窄屏均不得挤压 16:9 地图。
+    assert.match(CAMP_PANEL_CSS, /\.igs-camp-body\[data-drawer-open="1"\] \.igs-camp-map-pane\s*\{\s*right: 0;\s*\}/);
+    assert.match(CAMP_PANEL_CSS, /\.igs-camp-drawer-tabs\s*\{[^}]*flex-wrap: wrap;[^}]*overflow-x: visible;/);
+    assert.doesNotMatch(CAMP_PANEL_CSS, /\.igs-camp-drawer-tabs\s*\{[^}]*flex-wrap: nowrap;/);
 });
 
 test('R8-P0-1: pausedByLeadExpedition preserves sub-slot clock ratio without rewinding build progress', () => {

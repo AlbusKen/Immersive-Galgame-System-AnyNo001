@@ -108,7 +108,7 @@ test('R4-2.1: vital workMult curve, production floor under collapsed+low-morale,
     // 2. 极低体精(0/0 -> 0.55) + 极低士气(workPenalty=0.40) 下：
     //    - 基础生存产线（well: water 6, farm: food 6）乘数保底 0.60 * resourceMult -> 产出 >= 3.6
     //    - 非基础产线（仅产 power）乘数保底 0.50 * resourceMult
-    //    - 空岗设施产出仍为 0
+    //    - 无人值守按 35% 运行，不套用人工产线的保底
     const floorCfg = structuredClone(cfg);
     floorCfg.buildings.push({
         id: 'gen',
@@ -127,7 +127,7 @@ test('R4-2.1: vital workMult curve, production floor under collapsed+low-morale,
     camp.lots['lot-1a'].building = { buildingId: 'well', level: 1 }; // water: 6, 2 slots
     camp.lots['lot-1b'].building = { buildingId: 'farm', level: 1 }; // food: 6, 2 slots
     camp.lots['lot-1c'].building = { buildingId: 'gen', level: 1 };  // power: 4, 1 slot
-    camp.lots['lot-1d'].building = { buildingId: 'well', level: 1 }; // unstaffed -> 0
+    camp.lots['lot-1d'].building = { buildingId: 'well', level: 1 };
     camp.assignments = { lead: 'lot-1a', s1: 'lot-1b', s2: 'lot-1c' };
     const lowState = {
         clock: { day: 3, slot: 3, slotIndex: 3, slotName: '夜晚', totalSlots: 15 },
@@ -145,11 +145,11 @@ test('R4-2.1: vital workMult curve, production floor under collapsed+low-morale,
     };
     recomputeCampDerived(lowState.camp, floorCfg, { survivors: lowState.survivors, currentDay: 3 });
     assert.ok(lowState.camp.lots['lot-1a'].efficiencyMult > 0 && lowState.camp.lots['lot-1a'].efficiencyMult < 0.6);
-    assert.equal(lowState.camp.lots['lot-1d'].efficiencyMult, 0);
+    assert.equal(lowState.camp.lots['lot-1d'].efficiencyMult, 0.35);
 
     const floorRes = settleDay(lowState, floorCfg, { sessionId: 'r4-floor', settledDay: 3, nextDay: 4 });
     // well (6 * 0.60 = 3.6), farm (6 * 0.60 = 3.6), gen (4 * 0.50 = 2.0)
-    assert.equal(floorRes.report.produce.produced.water, 3.6, 'basic water line must respect 0.60 * resourceMult floor');
+    assert.equal(floorRes.report.produce.produced.water, 4.86, 'staffed 3.6 + unattended 6 × 0.35 × 0.6');
     assert.equal(floorRes.report.produce.produced.food, 3.6, 'basic food line must respect 0.60 * resourceMult floor');
     assert.equal(floorRes.report.produce.produced.power, 2, 'non-basic power line must respect 0.50 * resourceMult floor');
 
@@ -284,7 +284,7 @@ test('R4-2.1: vital workMult curve, production floor under collapsed+low-morale,
 // ③ 建筑竣工自动转值守（含超槽位释放与 dayReports 文案）
 test('R4-2.2: transitionProjectWorkersOnComplete auto-assigns builders up to workerSlots, releases overflow, and records transition copy in dayReports', () => {
     const cfg = getSampleConfig();
-    // 修改 well Lv.1 为 1 工位以便测试 2 人施工 -> 1 人转值守、1 人释放为空闲
+    // 旧配置仅一工位，也能转入两人，第三人释放为空闲。
     const testCfg = structuredClone(cfg);
     testCfg.buildings.find((b) => b.id === 'well').levels[0].workerSlots = 1;
 
@@ -301,11 +301,11 @@ test('R4-2.2: transitionProjectWorkersOnComplete auto-assigns builders up to wor
         progress: 0,
         paidCost: { wood: 10, scrap: 6 },
         requiredWorkers: 1,
-        workers: ['lead', 's1'],
+        workers: ['lead', 's1', 's2'],
         buildPower: 2,
         delayedDays: 0,
     };
-    camp.assignments = { lead: 'build:lot-1a', s1: 'build:lot-1a' };
+    camp.assignments = { lead: 'build:lot-1a', s1: 'build:lot-1a', s2: 'build:lot-1a' };
 
     const state = {
         clock: { day: 1, slotIndex: 3, slotName: '夜晚' },
@@ -323,21 +323,23 @@ test('R4-2.2: transitionProjectWorkersOnComplete auto-assigns builders up to wor
         pendingBriefLines: [],
     };
 
+    state.survivors.byId.s2 = { ...state.survivors.byId.s1, id: 's2', name: '老陶' };
     const settled = settleCampDay(state, testCfg, { sessionId: 'r4-build-trans', settledDay: 1, nextDay: 2 });
     assert.equal(settled.ok, true);
     assert.equal(settled.state.camp.lots['lot-1a'].building?.buildingId, 'well');
     assert.equal(settled.state.camp.assignments.lead, 'lot-1a', 'first builder must auto-transition into facility post');
-    assert.equal(settled.state.camp.assignments.s1, undefined, 'overflow builder beyond workerSlots must be released to idle');
-    assert.deepEqual(settled.state.camp.lots['lot-1a'].workers, ['lead']);
+    assert.equal(settled.state.camp.assignments.s1, 'lot-1a');
+    assert.equal(settled.state.camp.assignments.s2, undefined, 'overflow builder beyond workerSlots must be released to idle');
+    assert.deepEqual(settled.state.camp.lots['lot-1a'].workers, ['lead', 's1']);
 
     const comp = settled.report.build.completed[0];
     assert.equal(comp.lotId, 'lot-1a');
     assert.equal(comp.buildingId, 'well');
     assert.equal(comp.level, 1);
-    assert.deepEqual(comp.assignedIds, ['lead']);
-    assert.deepEqual(comp.releasedIds, ['s1']);
-    assert.ok(comp.transitionNote.includes('【集水井 Lv.1】已竣工，林野已自动转入值守'), `unexpected transitionNote: ${comp.transitionNote}`);
-    assert.ok(settled.report.briefLines.some((l) => l.includes('【集水井 Lv.1】已竣工，林野已自动转入值守')));
+    assert.deepEqual(comp.assignedIds, ['lead', 's1']);
+    assert.deepEqual(comp.releasedIds, ['s2']);
+    assert.ok(comp.transitionNote.includes('【集水井 Lv.1】已竣工，林野、苏禾已自动转入值守'), `unexpected transitionNote: ${comp.transitionNote}`);
+    assert.ok(settled.report.briefLines.some((l) => l.includes(comp.transitionNote)));
 
     // 0 工位建筑（如帆布帐篷）竣工时全部施工人员释放为空闲
     const campZeroSlot = createInitialCampState(testCfg, { difficultyId: 'standard' });

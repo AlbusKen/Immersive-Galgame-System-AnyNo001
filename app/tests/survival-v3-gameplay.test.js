@@ -112,7 +112,7 @@ function makeFakeHeroLedgerView({ battleWins = 0 } = {}) {
     };
 }
 
-test('Phase 1: victory flip reward + 5-win purge/upgrade roundtrip into zero-layer combatLedger', async () => {
+test('Phase 1: victory flip reward + no post-combat purge/upgrade roundtrip into zero-layer combatLedger', async () => {
     // 1. Verify flip context on regular victory (battleWins = 0 -> no purge/upgrade yet)
     const hero0 = makeFakeHeroLedgerView({ battleWins: 0 });
     const ctx0 = buildSurvivalFlipContext({
@@ -127,11 +127,11 @@ test('Phase 1: victory flip reward + 5-win purge/upgrade roundtrip into zero-lay
     });
     assert.ok(ctx0);
     assert.equal(ctx0.offer.slots.length, 3);
-    assert.equal(ctx0.offer.slots.some((s) => s.kind === 'card' && Array.isArray(s.choices) && s.choices.length === 3), true);
+    assert.equal(ctx0.offer.slots.some((s) => s.kind === 'card' && Array.isArray(s.choices) && s.choices.length === 1), true);
     assert.equal(ctx0.purge, null);
     assert.equal(ctx0.upgrade, null);
 
-    // 2. Verify 5th win triggers BOTH purge and card-upgrade!
+    // 2. 5th win retains only flip rewards.
     const hero4 = makeFakeHeroLedgerView({ battleWins: 4 });
     const ctx5 = buildSurvivalFlipContext({
         combatId: 'surv_cbt_v3_05',
@@ -144,12 +144,10 @@ test('Phase 1: victory flip reward + 5-win purge/upgrade roundtrip into zero-lay
         seedKey: 'v3-flip-05',
     });
     assert.ok(ctx5);
-    assert.equal(ctx5.purge.available, true);
-    assert.equal(ctx5.upgrade.available, true);
-    assert.ok(ctx5.purge.cards.length > 0);
-    assert.ok(ctx5.upgrade.cards.length > 0);
+    assert.equal(ctx5.purge, null);
+    assert.equal(ctx5.upgrade, null);
 
-    // 3. Full session flip -> choose -> pickCard -> pickPurge -> pickUpgrade -> finish() -> combatLedger.append()
+    // 3. Full session flip -> choose -> pickCard -> finish() -> combatLedger.append()
     const appendedBatches = [];
     const fakeLedger = {
         async append(entries) {
@@ -179,22 +177,20 @@ test('Phase 1: victory flip reward + 5-win purge/upgrade roundtrip into zero-lay
     assert.equal(sess.state().battle.outcome, 'victory');
     const flip0 = sess.state().flip;
     assert.equal(flip0.status, 'ready');
-    assert.equal(flip0.purge.available, true);
-    assert.equal(flip0.upgrade.available, true);
+    assert.ok(!flip0.purge);
+    assert.ok(!flip0.upgrade);
 
     // Finishing before choosing flip must be rejected unless allowIncompleteFlip
     const blockedFinish = await sess.finish();
     assert.equal(blockedFinish.ok, false);
     assert.equal(blockedFinish.reason, 'combat-flip-required');
 
-    // Flip slot 0 (1-flip auto-selects it per native IGS rules); if card slot, pick choice index 0; also pick purge + upgrade
+    // Flip slot 0 (1-flip auto-selects it per native IGS rules); if card slot, pick choice index 0
     assert.equal((await sess.flip(0)).ok, true);
     const revealed = sess.state().flip;
     if (revealed.cards[0]?.kind === 'card' && revealed.cards[0]?.choices?.length) {
         assert.equal((await sess.pickCard(0)).ok, true);
     }
-    assert.equal((await sess.pickPurge('copy_s_0')).ok, true);
-    assert.equal((await sess.pickUpgrade('copy_s_1')).ok, true);
 
     const doneRes = await sess.finish();
     assert.equal(doneRes.ok, true);
@@ -205,8 +201,8 @@ test('Phase 1: victory flip reward + 5-win purge/upgrade roundtrip into zero-lay
     assert.ok(kinds.includes('exp'));
     assert.ok(kinds.includes('battle-points'));
     assert.ok(kinds.includes('loot'));
-    assert.ok(kinds.includes('purge'));
-    assert.ok(kinds.includes('card-upgrade'));
+    assert.ok(!kinds.includes('purge'));
+    assert.ok(!kinds.includes('card-upgrade'));
 
     // 4. Verify zero-layer combatLedger accepts survival entries & rolls back cleanly if anchor turn disappears
     const entries = buildSurvivalCombatLedgerEntries({
@@ -217,8 +213,6 @@ test('Phase 1: victory flip reward + 5-win purge/upgrade roundtrip into zero-lay
             slot: ctx5.offer.slots[0],
             ...(ctx5.offer.slots[0].kind === 'card' ? { pick: 0 } : {}),
         },
-        purgeCard: ctx5.purge.cards[0],
-        upgradeCard: ctx5.upgrade.cards[1] || ctx5.upgrade.cards[0],
         turnId: 'turn-1',
     });
     assert.ok(entries.length >= 4);
@@ -239,14 +233,14 @@ test('Phase 2: camp-craft prepares hot_meal buff & tacticalBag items, injects in
     const turns = [makeStartTurn('v3-p2')];
     const res = replayWithPendingDrafts(turns, [
         { v: 1, op: 'camp-craft', recipeId: 'hot_meal' },
-        { v: 1, op: 'camp-craft', recipeId: 'frag_grenade' },
-        { v: 1, op: 'camp-craft', recipeId: 'stim_shot' },
+        { v: 1, op: 'camp-craft', recipeId: 'caltrops' },
+        { v: 1, op: 'camp-craft', recipeId: 'smoke_bomb' },
     ], config);
 
     assert.equal(res.pendingRejected.length, 0);
     assert.equal(res.preview.camp.battleBuff?.id, 'hot_meal');
-    assert.equal(res.preview.camp.tacticalBag?.frag_grenade, 1);
-    assert.equal(res.preview.camp.tacticalBag?.stim_shot, 1);
+    assert.equal(res.preview.camp.tacticalBag?.caltrops, 1);
+    assert.equal(res.preview.camp.tacticalBag?.smoke_bomb, 1);
 
     // Duplicate hot_meal while active is rejected
     const dupCheck = canCraftRecipe(res.preview.camp, config, 'hot_meal');
@@ -264,34 +258,34 @@ test('Phase 2: camp-craft prepares hot_meal buff & tacticalBag items, injects in
         tacticalBag: res.preview.camp.tacticalBag,
     });
     assert.equal(buffedSetup.setup.units[0].maxHp, baseSetup.setup.units[0].maxHp + 14);
-    assert.ok(buffedSetup.setup.items.some((it) => it.itemId === 'craft_frag_grenade' && it.count === 1));
-    assert.ok(buffedSetup.setup.items.some((it) => it.itemId === 'craft_stim_shot' && it.count === 1));
+    assert.ok(buffedSetup.setup.items.some((it) => it.itemId === 'craft_caltrops' && it.count === 1));
+    assert.ok(buffedSetup.setup.items.some((it) => it.itemId === 'craft_smoke_bomb' && it.count === 1));
 
     const battle = createBattle(buffedSetup.setup, 42);
     assert.equal(battle.ok, true);
     // Start energy should be 3 + 1 = 4 thanks to hot_meal battle-start passive!
     assert.equal(battle.state.units.hero.energy, 4);
 
-    // Post-combat report consumes hot_meal buff and used frag_grenade, keeping unused stim_shot
+    // Post-combat report consumes hot_meal buff and used caltrops, keeping unused smoke_bomb
     const afterCombat = replayWithPendingDrafts(turns, [
         { v: 1, op: 'camp-craft', recipeId: 'hot_meal' },
-        { v: 1, op: 'camp-craft', recipeId: 'frag_grenade' },
-        { v: 1, op: 'camp-craft', recipeId: 'stim_shot' },
+        { v: 1, op: 'camp-craft', recipeId: 'caltrops' },
+        { v: 1, op: 'camp-craft', recipeId: 'smoke_bomb' },
         {
             v: 1,
             op: 'combat-report',
             combatId: 'cbt_buffed',
             reportId: 'rep_buffed',
             outcome: 'victory',
-            used: [{ resource: 'craft_frag_grenade', amount: 1 }],
+            used: [{ resource: 'craft_caltrops', amount: 1 }],
             wounds: [],
             growth: [],
         },
     ], config);
     assert.equal(afterCombat.preview.camp.battleBuff, null);
-    assert.equal(afterCombat.preview.camp.tacticalBag?.frag_grenade, undefined);
-    assert.equal(afterCombat.preview.camp.tacticalBag?.stim_shot, 1);
-    assert.equal(CAMP_CRAFT_RECIPES.length, 5);
+    assert.equal(afterCombat.preview.camp.tacticalBag?.caltrops, undefined);
+    assert.equal(afterCombat.preview.camp.tacticalBag?.smoke_bomb, 1);
+    assert.equal(CAMP_CRAFT_RECIPES.length, 9);
 });
 
 test('Phase 3: short-term orders unlock deterministic 3-choice cornerstones with real economy & combat effects', () => {

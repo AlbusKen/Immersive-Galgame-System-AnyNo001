@@ -1,5 +1,7 @@
 // 探险地图与队伍快照只读取零层数据；地图、撤离、诱饵分别使用稳定的种子流。
-import { createSeededRng, hashSeed32 } from './day-settle.js';
+import { createSeededRng, hashSeed32 } from './seeded-rng.js';
+import { createMerchantStock, spireBagItem } from './survival-combat-rewards.js';
+import { drawSpireEvents } from './spire-events.js';
 import { resolveSurvivorSpecialties } from './specialty-bonuses.js';
 
 const PLACES = {
@@ -16,6 +18,8 @@ const ROOMS = {
     scavenge: ['搜刮', '散落物资', '破帆布下露出几只封好的木箱。', ['旧货棚', '废车场', '装卸台', '补给站']],
     rest: ['休整', '恢复体力', '背风的角落还留着熄灭的炭火。', ['避风棚', '废弃岗亭', '临时营地']],
     scout: ['侦察', '撤离路线', '从这里能看清来路上的车辙。', ['水塔平台', '瞭望台']],
+    merchant: ['游商', '交易', '篷布下挂着手写价目单。', ['流动货摊', '驮车商队']],
+    event: ['事件', '未知', '废墟里有些不寻常的动静。', ['破败街口', '旧营地']],
     story: ['', '未知', '门缝里透出一线昏黄的灯光。'],
     'story-finale': ['', '未知', '锁链落在地上，门内一片寂静。'],
 };
@@ -66,6 +70,17 @@ const BIOME_ROOM_TITLES = {
     },
 };
 
+function merchantStock(seed) {
+    const stock = createMerchantStock(seed);
+    const goods = [...stock.cards, ...stock.equipment, ...stock.supplies].map(slot => {
+        const item = spireBagItem(slot);
+        const price = slot.kind === 'card' ? { common: 20, uncommon: 36, rare: 54 }[slot.rarity]
+            : slot.kind === 'gear' ? 42 : 12;
+        return { slot, price, weight: item ? spireWeight([item]) : 0 };
+    });
+    return { goods, purgePrice: stock.purgePrice, purgeUsed: false };
+}
+
 function floorKinds(floor, rng) {
     if (floor === 1) return ['combat', 'scavenge'];
     if (floor === 5) return ['story'];
@@ -86,17 +101,36 @@ function floorKinds(floor, rng) {
 export function generateSpireMap({ seed, destId, destName, biome = 'urban_ruin', ring = 1 }) {
     const rng = createSeededRng(`spire|${seed}|${destId}|${biome}|${ring}`);
     const places = PLACES[biome] || PLACES.urban_ruin;
+    // 独立种子分配特别房间，不扰动原路线、束腰和安全层。
+    const special = createSeededRng(`rooms|${seed}|${destId}`);
+    const merchants = [special.int(2, 3)];
+    if (special.next() < 0.5) merchants.push(special.int(6, 8));
+    const candidates = [2, 3, 6, 7, 8].filter(f => !merchants.includes(f));
+    const events = new Map();
+    const draw = drawSpireEvents(seed);
+    for (let n = special.int(2, Math.min(4, candidates.length)); n; n--) {
+        const [floor] = candidates.splice(special.int(0, candidates.length - 1), 1);
+        events.set(floor, draw.pop());
+    }
     const floors = [];
     for (let floor = 1; floor <= 10; floor++) {
         const kinds = floorKinds(floor, rng);
+        const replacement = merchants.includes(floor) ? 'merchant' : events.has(floor) ? 'event' : null;
+        if (replacement) {
+            const side = kinds.findIndex(k => k !== 'elite' && k !== 'combat');
+            kinds[side < 0 ? kinds.indexOf('combat') : side] = replacement;
+        }
         const row = kinds.map((kind, i) => {
             const [kindLabel, lootHint, flavor, defaultTitles] = ROOMS[kind];
             const titles = BIOME_ROOM_TITLES[biome]?.[kind] || defaultTitles;
             const title = titles ? titles[rng.int(0, titles.length - 1)] : places[floor === 5 ? 0 : 1];
             const threat = kind === 'combat' || kind === 'elite'
                 ? 8 + ring * 4 + floor * 2 + (kind === 'elite' ? 9 : 0) : 0;
+            const id = `f${floor}_${i}`;
             return {
-                id: `f${floor}_${i}`, floor, col: (i + 1) / (kinds.length + 1), kind, title,
+                ...(kind === 'merchant' ? { stock: merchantStock(`${seed}|${id}`) } : {}),
+                ...(kind === 'event' ? { eventId: events.get(floor) } : {}),
+                id, floor, col: (i + 1) / (kinds.length + 1), kind, title,
                 kindLabel, flavor, nextIds: [], prevIds: [], threat, lootHint,
             };
         });
@@ -115,7 +149,7 @@ export function generateSpireMap({ seed, destId, destName, biome = 'urban_ruin',
 }
 
 export function shouldTriggerSpirePrefetch(exp) {
-    if (exp.status !== 'active' || exp.pendingEncounter || exp.pendingAmbush) return null;
+    if (exp.status !== 'active' || exp.pendingRoom || exp.pendingEncounter || exp.pendingAmbush) return null;
     const targetFloor = exp.currentFloor === 3 ? 5 : exp.currentFloor === 8 ? 10 : null;
     if (!targetFloor) return null;
     return { targetFloor, targetNodeId: `f${targetFloor}_0`, stage: targetFloor === 5 ? 'mid' : 'finale' };
@@ -136,14 +170,7 @@ function severe(s) {
 
 export function computeSpireTeamFingerprint(state, exp) {
     const members = team(state, exp);
-    const alive = members.filter(s => !isSpireDowned(s));
-    const ids = list => list.map(s => s.id).sort();
-    const health = alive.reduce((sum, s) => sum + (s.maxHp > 0 && s.hp != null
-        ? s.hp / s.maxHp : 1 - (s.injury || 0) / 100), 0) / (alive.length || 1);
-    return JSON.stringify({
-        aliveIds: ids(alive), downedIds: ids(members.filter(isSpireDowned)),
-        severeInjuredIds: ids(alive.filter(severe)), teamHpBand: Math.ceil(health * 4),
-    });
+    return JSON.stringify({ ids: members.map(s => s.id).sort(), wiped: members.every(isSpireDowned) });
 }
 
 export function isSpirePrefetchStale(prefetchFp, currentFp) {
@@ -163,6 +190,7 @@ export function evaluateSpireGameOver(state, exp) {
 }
 
 export const SPIRE_ITEM_WEIGHTS = Object.freeze({
+    weapon: 2.2, armor: 2.8, accessory: 0.6, keepsake: 0.5, misc: 0.5, item: 0.6, consumable: 0.6,
     food: 0.5, water: 1, wood: 2, scrap: 1.5, meds: 0.4, medicine: 0.4, ammo: 0.3, fuel: 1.5, blueprint: 0.1,
     ration: 0.5, bandage: 0.3, antibiotic: 0.2, stim: 0.2, purifier: 0.1, flashbang: 0.5, smoke_bomb: 0.5,
     grenade: 0.6, frag_grenade: 0.6, stim_shot: 0.2, firearm: 3.5, 枪械: 3.5, equip: 1.2, treasure: 1.2,
@@ -171,17 +199,25 @@ const kg = value => Math.round(value * 100) / 100;
 
 export function computePartyCarryCapacity(survivors) {
     const perMember = survivors.filter(s => s.status !== 'left').map(s => {
-        const str = Number(s.attrs?.str ?? s.str ?? s.abilities?.str) || 10;
+        const str = Number(s.attrs?.str ?? s.str ?? s.abilities?.str ?? s.attributes?.str) || 10;
         const base = Math.max(8, Math.round(str * 2.5));
-        const capacity = isSpireDowned(s) ? 0 : kg(base * (severe(s) ? 0.65 : 1));
+        const capacity = isSpireDowned(s) ? 0 : kg((s.maxWeight ?? base) * (severe(s) ? 0.65 : 1));
         return { id: s.id, name: s.name || s.id, str, capacity };
     });
     return { totalCapacity: kg(perMember.reduce((sum, s) => sum + s.capacity, 0)), perMember };
 }
 
-function weight(bag) {
+export const SPIRE_LOAD_LIMIT = '负重已达临界上限，请先丢弃行囊物品减负后再前进';
+
+export function computeEncumbranceTier(weight, capacity) {
+    if (weight >= capacity) return 'overloaded';
+    const ratio = weight / capacity;
+    return ratio < 0.7 ? 'light' : ratio < 0.85 ? 'heavy' : 'strained';
+}
+
+export function spireWeight(bag) {
     if (Array.isArray(bag)) return bag.reduce((sum, item) => {
-        const unit = item.weight ?? SPIRE_ITEM_WEIGHTS[item.kind] ?? SPIRE_ITEM_WEIGHTS[item.id] ?? 1.2;
+        const unit = item.weight ?? SPIRE_ITEM_WEIGHTS[item.slot] ?? SPIRE_ITEM_WEIGHTS[item.kind] ?? SPIRE_ITEM_WEIGHTS[item.id] ?? 1.2;
         return sum + unit * (item.count ?? 1);
     }, 0);
     return Object.entries(bag || {}).reduce((sum, [key, count]) => sum + (SPIRE_ITEM_WEIGHTS[key] ?? 1.2) * count, 0);
@@ -189,12 +225,19 @@ function weight(bag) {
 
 export function computeExpeditionCarryState(state, exp) {
     const { totalCapacity: capacityKg } = computePartyCarryCapacity(team(state, exp));
-    const broughtKg = kg(weight(exp.broughtSupplies) + weight(exp.tacticalBag));
-    const lootKg = kg(weight(exp.bagLoot) + weight(exp.bagItems));
+    const broughtKg = kg(spireWeight(exp.broughtSupplies) + spireWeight(exp.tacticalBag));
+    const lootKg = kg(spireWeight(exp.bagLoot) + spireWeight(exp.bagItems));
     const usedKg = kg(broughtKg + lootKg);
     const ratio = usedKg ? usedKg / capacityKg : 0;
-    const overloaded = ratio > 1;
-    return { usedKg, broughtKg, lootKg, capacityKg, ratio, overloaded, status: overloaded ? 'overloaded' : ratio >= 0.8 ? 'heavy' : 'light' };
+    const status = computeEncumbranceTier(usedKg, capacityKg);
+    return { usedKg, broughtKg, lootKg, capacityKg, ratio, overloaded: status === 'overloaded', status };
+}
+
+export function checkSpireLoad({ usedKg, capacityKg }, resources, items) {
+    const deltaKg = kg(spireWeight(resources) + spireWeight(items));
+    const excessKg = kg(usedKg + deltaKg - capacityKg);
+    return excessKg > 0 ? { ok: false, reason: 'overweight', excessKg, message: `超出 ${excessKg} kg，先减负或放弃携带` }
+        : { ok: true, deltaKg };
 }
 
 export function computeExtractionAmbushChance(state, exp) {
@@ -202,12 +245,13 @@ export function computeExtractionAmbushChance(state, exp) {
     const add = (label, percent) => { if (percent) factors.push({ label, percent }); };
     add('区域风险', [0, 15, 25, 35][exp.ring] || 15);
     add('深入腹地', (exp.currentFloor || 0) * 4);
-    const { ratio, overloaded } = computeExpeditionCarryState(state, exp);
+    const { status } = computeExpeditionCarryState(state, exp);
     const valuable = exp.bagLoot?.blueprint || exp.bagItems?.some(item =>
         ['blueprint', 'treasure'].includes(item.slot || item.kind) || /图纸|宝物/.test(item.name));
-    if (valuable || ratio >= 0.8) add(valuable ? '贵重战利品' : '行囊显眼', 10);
-    if (overloaded) add('超载', 18);
-    else if (ratio >= 0.8) add('重载', 8);
+    if (valuable) add('贵重战利品', 10);
+    if (status === 'heavy') add('偏重', 10);
+    if (status === 'strained') add('沉重', 22);
+    if (status === 'overloaded') add('满载', 28);
     add('营地警戒', Math.min(15, Math.max(0, state.camp?.noise?.raidPressureBonus || 0)));
     const scout = team(state, exp).some(s => !isSpireDowned(s) && resolveSurvivorSpecialties(s).some(sp =>
         sp.tags.includes('recon') || /侦察|斥候|scout|recon/.test(`${sp.id} ${sp.name} ${sp.category}`)));

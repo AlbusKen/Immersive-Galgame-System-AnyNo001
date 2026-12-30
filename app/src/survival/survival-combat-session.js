@@ -19,12 +19,13 @@ import { buildSurvivalStarterCombatRecords, resolveSurvivalStarterSpec } from '.
 import { characterCombatStats, deckCardLoadout } from '../combat/session.js';
 import { keptInnateKinds } from '../combat/traits.js';
 import { equippedGear } from '../combat/gear-slots.js';
-import { chooseCard, emptyPick, flipCard, flipView, hasCardChoices, lootOf, pickCardChoice, pickPurgeChoice, pickUpgradeChoice, rerollPick } from '../combat/flip.js';
+import { chooseCard, emptyPick, flipCard, flipView, hasCardChoices, lootOf, pickCardChoice, rerollPick } from '../combat/flip.js';
 import { SURVIVAL_COMBAT_TAG_HASH } from '../combat/ledger.js';
 import { SURVIVAL_POINTS_ECONOMY } from '../combat/points.js';
 import { hash32 } from '../combat/random.js';
 import { STATUSES } from '../combat/schema.js';
-import { buildSurvivalCombatLedgerEntries, buildSurvivalFlipContext, computeSurvivalVictorySpoils } from './survival-combat-rewards.js';
+import { checkSpireLoad } from './spire-map-engine.js';
+import { spireBagItem, buildSurvivalCombatLedgerEntries, buildSurvivalFlipContext, computeSurvivalVictorySpoils } from './survival-combat-rewards.js';
 import { CAMP_CRAFT_RECIPES, mergeUnifiedTacticalBag, UNIFIED_TACTICAL_ITEM_DEFS } from './camp-arsenal.js';
 import { buildAllyBondPassive, buildSurvivorSkillCharacter, deriveDefaultAbilities } from './survivor-engine.js';
 import { buildAllySpecialtyCombatPassive } from './specialty-bonuses.js';
@@ -634,6 +635,16 @@ export function buildSurvivalCombatSetup({
         });
     }
 
+    const load = tacticalPackage?.spire;
+    if (load && load.status !== 'light') {
+        const heavy = load.status === 'heavy';
+        heroPassives.push({ id: 'spire_load', name: heavy ? '负重迟缓' : '沉重负重', trigger: 'battle-start',
+            effects: [{ op: 'status', status: 'frail', stacks: heavy ? 1 : 2, target: 'self' },
+                ...(!heavy ? [{ op: 'status', status: 'weak', stacks: 2, target: 'self' }] : [])] });
+    }
+    if (load?.scoutAdvantage) heroPassives.push({ id: 'spire_scout', name: '敌情先机', trigger: 'battle-start',
+        effects: [{ op: 'draw', amount: 1 }, { op: 'block', amount: 5, target: 'self' }] });
+
     const allyBindings = [];
     const uniqueAllies = (Array.isArray(allies) ? allies : [])
         .filter((s) => s && s.id !== 'lead' && s.status !== 'dead' && s.status !== 'hostile')
@@ -915,6 +926,7 @@ export function createSurvivalCombatSession(config = {}) {
     const combatLedger = config.combatLedger || null;
     const getAnchorTurnId = typeof config.getAnchorTurnId === 'function' ? config.getAnchorTurnId : null;
     const heroLedgerView = config.heroLedgerView || null;
+    const spire = config.tacticalPackage?.spire;
     const listeners = new Set();
 
     let disposed = false;
@@ -1010,6 +1022,13 @@ export function createSurvivalCombatSession(config = {}) {
         }
         const next = compute(flipContext);
         if (!next.ok) return { ok: false, reason: next.reason };
+        if (spire) {
+            const item = spireBagItem(lootOf(flipContext.offer, next.pick)?.slot);
+            if (item) {
+                const check = checkSpireLoad(spire, {}, [item]);
+                if (!check.ok) return { ...check, reason: check.message };
+            }
+        }
         flipContext = { ...flipContext, pick: next.pick };
         current = { ...current, flip: viewOfFlip(flipContext) };
         notify();
@@ -1025,9 +1044,6 @@ export function createSurvivalCombatSession(config = {}) {
         free: ctx.freeReroll === true,
         rerollCost: Number.isFinite(Number(ctx.rerollCost)) ? Number(ctx.rerollCost) : SURVIVAL_POINTS_ECONOMY.pricing.reroll,
     }));
-    const pickPurge = (value) => updateFlip((ctx) => pickPurgeChoice(ctx.purge, ctx.pick, value));
-    const pickUpgrade = (value) => updateFlip((ctx) => pickUpgradeChoice(ctx.upgrade, ctx.pick, value));
-
     function state() {
         return {
             ...current,
@@ -1236,33 +1252,14 @@ export function createSurvivalCombatSession(config = {}) {
             if (!escRes.ok) return escRes;
         }
 
-        // 胜利时校验翻牌奖励与每 5 胜删卡/升级选择（玩家点右上角关闭 allowIncompleteFlip 时不卡死结算）
         let resolvedLoot = null;
-        let resolvedPurgeCard = null;
-        let resolvedUpgradeCard = null;
         if (current.battle.outcome === 'victory') {
             const ctx = ensureVictoryFlipContext(current.battle);
             if (ctx) {
                 resolvedLoot = lootOf(ctx.offer, ctx.pick);
-                if (!allowIncompleteFlip) {
-                    if (!resolvedLoot) return { ok: false, reason: 'combat-flip-required' };
-                    if (hasCardChoices(resolvedLoot.slot) && resolvedLoot.pick === undefined) {
-                        return { ok: false, reason: 'combat-flip-card-required' };
-                    }
-                    if (ctx.purge?.available && ctx.pick.purge === undefined) {
-                        return { ok: false, reason: 'combat-purge-required' };
-                    }
-                    if (ctx.upgrade?.available && ctx.pick.upgrade === undefined) {
-                        return { ok: false, reason: 'combat-card-upgrade-required' };
-                    }
-                }
-                if (ctx.purge?.available && ctx.pick.purge && ctx.pick.purge !== 'skip') {
-                    resolvedPurgeCard = (ctx.purge.cards || []).find((c) => c.copyId === ctx.pick.purge) || null;
-                }
-                if (ctx.upgrade?.available && ctx.pick.upgrade && ctx.pick.upgrade !== 'skip') {
-                    resolvedUpgradeCard = (ctx.upgrade.cards || []).find((c) => c.copyId === ctx.pick.upgrade) || null;
-                }
+                if (!resolvedLoot && !allowIncompleteFlip) return { ok: false, reason: 'combat-flip-required' };
                 if (resolvedLoot && hasCardChoices(resolvedLoot.slot) && resolvedLoot.pick === undefined) {
+                    if (!allowIncompleteFlip) return { ok: false, reason: 'combat-flip-card-required' };
                     resolvedLoot = null;
                 }
             }
@@ -1270,6 +1267,9 @@ export function createSurvivalCombatSession(config = {}) {
 
         const run = async () => {
             const reportOp = buildCombatReportOp(current.battle);
+            // 战报成长项携带所选实物；战斗只结经验、积分和卡牌，返营时按行囊实存入账。
+            const carried = spire && spireBagItem(resolvedLoot?.slot);
+            if (carried) reportOp.growth.push({ spireLoot: resolvedLoot });
             const summary = {
                 kind: built.kind,
                 encounterTitle: built.title,
@@ -1285,10 +1285,8 @@ export function createSurvivalCombatSession(config = {}) {
                         return { name: u.name, hp: u.hp, maxHp: u.maxHp, injury: alignedInjury };
                     }),
                 loot: resolvedLoot,
-                purgedCard: resolvedPurgeCard,
-                upgradedCard: resolvedUpgradeCard,
             };
-            // 先把本场胜利经验、积分、翻牌新卡/装备/遗物/刻印、满 5 胜删卡/升级以及战中消耗的主角账本道具写入零层战斗账本（零物理写楼）
+            // 先把本场胜利经验、积分、翻牌新卡/装备/遗物/刻印以及战中消耗的主角账本道具写入零层战斗账本（零物理写楼）
             let ledgerFailure = '';
             const { ledgerUsed } = splitTacticalConsumption(current.battle);
             const needLedgerWrite = (current.battle.outcome === 'victory' && Boolean(flipContext))
@@ -1299,9 +1297,7 @@ export function createSurvivalCombatSession(config = {}) {
                     const ledgerEntries = current.battle.outcome === 'victory' && flipContext
                         ? buildSurvivalCombatLedgerEntries({
                             flipContext,
-                            loot: resolvedLoot,
-                            purgeCard: resolvedPurgeCard,
-                            upgradeCard: resolvedUpgradeCard,
+                            loot: carried ? null : resolvedLoot,
                             turnId: turnId || 'root',
                         })
                         : [];
@@ -1436,8 +1432,6 @@ export function createSurvivalCombatSession(config = {}) {
         flip,
         choose,
         pickCard,
-        pickPurge,
-        pickUpgrade,
         reroll,
         dropSuperseded: () => false,
         reset: () => {

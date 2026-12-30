@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { JSDOM } from 'jsdom';
 
-import { bootstrapSurvivalIGS, readSurvivalCombatLore } from '../src/core/bootstrap-survival.js';
+import { bootstrapSurvivalIGS, buildSurvivalZeroLayerContextSegment, readSurvivalCombatLore, sanitizeSurvivalPromptChat } from '../src/core/bootstrap-survival.js';
 import { createZeroLayerMessageHost } from '../src/survival/zero-layer-message-host.js';
 import { buildGenerationRequest, deckProfileEntities, withCharacterLore } from '../src/combat/generation.js';
 import { createStatsRuntime } from '../src/core/stats-runtime.js';
@@ -400,6 +400,29 @@ const emptyNames = ['...', '…', '—', '暂无', '--', '·', '/', '无', '未�
 const ghostNames = ['{{user}}', ...emptyNames];
 const lead = { id: 'lead', isLead: true, name: '林野', bio: '北线工兵', appearance: '高马尾' };
 const identity = { leadName: lead.name, tavernUserName: '陈默', tavernUserBio: persona };
+
+test('提示词隔离仅作用于异名预设与元数据，保留已发布同名角色和本次输入', () => {
+    const chat = [
+        { role: 'system', content: `[Persona: ${persona}]` },
+        { role: 'user', content: `User Persona: ${persona}` },
+        { role: 'assistant', content: `预设：陈默\n${persona}` },
+        { role: 'system', name: '陈默', content: '主角：陈默' },
+        { role: 'assistant', content: '同伴陈默走向营门。' },
+        { role: 'user', name: '陈默', content: `陈默：${persona}` },
+    ];
+    const original = structuredClone(chat);
+    assert.deepEqual(sanitizeSurvivalPromptChat(chat, identity), [
+        { role: 'assistant', content: `预设：${lead.name}` },
+        { role: 'system', name: lead.name, content: `主角：${lead.name}` },
+        chat[4], { ...chat[5], name: lead.name },
+    ]);
+    assert.deepEqual(chat, original);
+    for (const leadName of ['', '陈默']) assert.equal(sanitizeSurvivalPromptChat(chat, { ...identity, leadName }), chat);
+    assert.equal(sanitizeSurvivalPromptChat(chat, { ...identity, tavernUserName: '' }), chat);
+    const state = { survivors: { byId: { lead } } };
+    assert.ok(buildSurvivalZeroLayerContextSegment(state, identity).content.includes(`【主角身份锁】当前唯一主角为「${lead.name}」`));
+    assert.doesNotMatch(buildSurvivalZeroLayerContextSegment(state, { tavernUserName: lead.name }).content, /主角身份锁/);
+});
 
 test('自建林野：回放拒绝完整人设与占位标签；正常机械师仍有立绘、属性和技能', async (t) => {
     const cfg = buildSampleSurvivalConfig();

@@ -13,9 +13,15 @@ import {
     applyLotPowerToggle,
     applyProductionBillSet,
     createInitialCampState,
+    applyCampAssign,
+    deductResources,
+    hasEnoughResources,
+    isManufacturingBuilding,
+    resolveBuildingWorkerSlots,
     recomputeCampDerived,
 } from '../src/survival/camp-engine.js';
 import { settleDay } from '../src/survival/day-settle.js';
+
 import {
     applyEventSpawnOp,
     createInitialEventsState,
@@ -33,6 +39,8 @@ import {
 } from '../src/survival/clock.js';
 import {
     FACILITY_MODS_CATALOG,
+    getEffectiveBuildingLevelDef,
+    getFacilityModDef,
     getDurabilityStatus,
     INDUSTRY_RESOURCES_V2,
     PRODUCTION_RECIPES,
@@ -70,6 +78,43 @@ function makeTurn(turnId, parentTurnId, ordinal, ops, body = '') {
 // ---------------------------------------------------------------------------
 // Phase 0: P0-3 / P0-4 / P0-5
 // ---------------------------------------------------------------------------
+test('旧配置工位扩容、首人满效、贡献排序递减、无人低效与制造停工', () => {
+    const cfg = buildSampleSurvivalConfig();
+    const well = cfg.buildings.find(b => b.id === 'well');
+    well.levels[0].workerSlots = 1;
+    well.levels[0].upkeep = { scrap: 2 };
+    well.levels[1].workerSlots = 1;
+    assert.equal(resolveBuildingWorkerSlots(well, well.levels[0]), 2);
+    assert.equal(resolveBuildingWorkerSlots(well, well.levels[1]), 3);
+    assert.equal(resolveBuildingWorkerSlots(well, { workerSlots: 0 }), 0);
+    for (const id of ['workshop', 'smelter', 'machine_shop', 'chem_lab']) assert.ok(isManufacturingBuilding(id));
+    for (const def of [{ requiresOperator: true }, { category: 'manufacturing' }, { customKind: 'custom_recipe' }]) {
+        assert.ok(isManufacturingBuilding('custom', def));
+    }
+    const camp = createInitialCampState(cfg, { difficultyId: 'standard' });
+    camp.resources.scrap = 10;
+    const lot = camp.lots['lot-1a'];
+    lot.building = { buildingId: 'well', level: 1 };
+    recomputeCampDerived(camp, cfg);
+    assert.equal(lot.efficiencyMult, 0.35);
+    const { report } = settleDay({ camp, survivors: { byId: {} } }, cfg, { difficultyId: 'standard' });
+    assert.equal(report.produce.produced.water, 2.1);
+    assert.equal(report.consume.consumed.scrap, 0.7);
+    const ctx = { getAbilityScore: id => id === 'best' ? 20 : 10 };
+    const assign = survivorId => applyCampAssign(camp, cfg, { post: lot.id, survivorId }, ctx);
+    assert.ok(assign('first').ok);
+    assert.equal(lot.efficiencyMult, 1);
+    assert.ok(assign('best').ok);
+    assert.equal(lot.efficiencyMult, 2);
+    assert.equal(assign('third').reason, 'post-capacity-full');
+    lot.building.level = 2;
+    assert.ok(assign('third').ok);
+    assert.equal(lot.efficiencyMult, 2.4);
+    well.levels[1].workerSlots = 4;
+    assert.ok(assign('fourth').ok);
+    assert.equal(lot.efficiencyMult, 2.7);
+});
+
 test('P0-3: day-settle morale breakdown replaces legacy 法令影响 with 作息排班影响', () => {
     const cfg = getConfig();
     const camp = createInitialCampState(cfg, { difficultyId: 'standard' });
@@ -289,6 +334,16 @@ test('Phase 1A: Lv.3A/3B branch upgrade, facility mod install/remove transfer, a
     assert.equal(applyProductionBillSet(camp, cfg, { billId: 'b_ration', recipeId: 'cook_ration', mode: 'make_count', targetAmount: 2 }).ok, true);
     assert.equal(applyProductionBillSet(camp, cfg, { billId: 'b_comp', recipeId: 'craft_component', mode: 'continuous', targetAmount: 0 }).ok, true);
 
+    recomputeCampDerived(camp, cfg);
+    assert.equal(camp.lots['lot-1a'].efficiencyMult, 0);
+    assert.equal(camp.lots['lot-1c'].efficiencyMult, 0);
+    const beforeIdle = { ...camp.resources };
+    const idle = processProductionBills(camp, camp.productionBills.filter(b => b.id !== 'b_ration'));
+    assert.equal(idle.executed.length, 0);
+    assert.equal(idle.skipped.length, 2);
+    assert.deepEqual(camp.resources, beforeIdle);
+    camp.assignments = { lead: 'lot-1a', s1: 'lot-1c' };
+    recomputeCampDerived(camp, cfg);
     const billRes = processProductionBills(camp, camp.productionBills, { powerScale: 1, workerEfficiency: 1, maxBatchesPerBill: 3 });
     assert.equal(billRes.executed.length, 3);
     assert.ok((billRes.totalOutputs.alloy || 0) >= 4);
@@ -534,6 +589,12 @@ test('Phase 1A 40-day deterministic economy sandbox: no deadlock, healthy scrap/
                 ops.push({ v: 1, op: 'bill-set', billId: 'b_ration', recipeId: 'cook_ration', mode: 'keep_stock', targetAmount: 10, priority: 2 });
                 ops.push({ v: 1, op: 'bill-set', billId: 'b_water_distill', recipeId: 'distill_water', mode: 'keep_stock', targetAmount: 14, priority: 0 });
             } else {
+                // 按实际科研进度解锁零件工单与炼钢炉，不向尚未开放的产线派单。
+                const techs = state.tech.unlockedIds;
+                if (!state.tech.activeTechId) {
+                    const next = ['eng_manual_salvage', 'eng_dc_microgrid', 'eco_rain_filter', 'eco_acid_greenhouse', 'eco_livestock_biogas', 'eco_hydroponic_tower', 'eco_bio_fermentation'].find(id => !techs.includes(id));
+                    if (next) ops.push({ v: 1, op: 'tech-start', techId: next });
+                }
                 const camp = state.camp;
                 for (const ev of Object.values(state.events?.byId || {})) {
                     if (ev && ev.status === 'active') ops.push({ v: 1, op: 'event-trigger', eventId: ev.id, resolution: 'handled' });
@@ -549,20 +610,27 @@ test('Phase 1A 40-day deterministic economy sandbox: no deadlock, healthy scrap/
                         ops.push({ v: 1, op: 'build-start', lotId: 'lot-1c', buildingId: 'salvage_shed' });
                     } else if (camp.lots['lot-1c'].building && !camp.lots['lot-1d'].building && (camp.resources.wood || 0) >= 12 && (camp.resources.scrap || 0) >= 10) {
                         ops.push({ v: 1, op: 'build-start', lotId: 'lot-1d', buildingId: 'wall' });
-                    } else if (camp.unlockedRing >= 2 && !camp.lots['lot-2a'].building && (camp.resources.scrap || 0) >= 16 && (camp.resources.wood || 0) >= 10) {
+                    } else if (techs.includes('eng_dc_microgrid') && camp.unlockedRing >= 2 && !camp.lots['lot-2a'].building && (camp.resources.scrap || 0) >= 16 && (camp.resources.wood || 0) >= 10) {
                         ops.push({ v: 1, op: 'build-start', lotId: 'lot-2a', buildingId: 'smelter' });
-                    } else if (camp.unlockedRing >= 2 && camp.lots['lot-2a'].building && !camp.lots['lot-2b'].building && (camp.resources.wood || 0) >= 12 && (camp.resources.scrap || 0) >= 8 && (camp.resources.water || 0) >= 4) {
+                    } else if (techs.includes('eco_livestock_biogas') && camp.unlockedRing >= 2 && camp.lots['lot-2a'].building && !camp.lots['lot-2b'].building && (camp.resources.wood || 0) >= 12 && (camp.resources.scrap || 0) >= 8 && (camp.resources.water || 0) >= 4) {
                         ops.push({ v: 1, op: 'build-start', lotId: 'lot-2b', buildingId: 'biogas_digester' });
                     }
                 }
-                if (camp.lots['lot-1c']?.building?.buildingId === 'salvage_shed' && !(camp.productionBills || []).some((b) => b.id === 'b_parts')) {
+                if (techs.includes('eng_manual_salvage') && camp.lots['lot-1c']?.building?.buildingId === 'salvage_shed' && !(camp.productionBills || []).some((b) => b.id === 'b_parts')) {
                     ops.push({ v: 1, op: 'bill-set', billId: 'b_parts', recipeId: 'salvage_to_parts', mode: 'keep_stock', targetAmount: 8, priority: 3 });
                 }
                 if (camp.lots['lot-2a']?.building?.buildingId === 'smelter' && !(camp.productionBills || []).some((b) => b.id === 'b_alloy')) {
                     ops.push({ v: 1, op: 'bill-set', billId: 'b_alloy', recipeId: 'smelt_alloy', mode: 'keep_stock', targetAmount: 16, priority: 4 });
+                }
+                if (techs.includes('eco_bio_fermentation') && !camp.productionBills.some(b => b.id === 'b_chem')) {
                     ops.push({ v: 1, op: 'bill-set', billId: 'b_chem', recipeId: 'brew_chemical', mode: 'keep_stock', targetAmount: 10, priority: 5 });
                 }
-                if (camp.lots['lot-1a']?.building && !(camp.lots['lot-1a'].mods || []).includes('acid_canopy') && (camp.resources.alloy || 0) >= 3 && (camp.resources.wood || 0) >= 4) {
+                // 同一回合先扣建设费，再检查剩余物资是否够装棚顶。
+                const build = ops.find(op => op.op === 'build-start');
+                const budget = { resources: { ...camp.resources } };
+                if (build) deductResources(budget, getEffectiveBuildingLevelDef(build.buildingId, 1, null, cfg).cost);
+                if (camp.lots['lot-1a']?.building && !camp.lots['lot-1a'].mods.includes('acid_canopy')
+                    && hasEnoughResources(budget.resources, getFacilityModDef('acid_canopy').cost).ok) {
                     ops.push({ v: 1, op: 'mod-install', lotId: 'lot-1a', modId: 'acid_canopy' });
                 }
 
@@ -637,6 +705,7 @@ test('Phase 1A 40-day deterministic economy sandbox: no deadlock, healthy scrap/
     assert.equal(run1.state.camp.gameOver || null, null, `40-day sandbox must not game over: ${JSON.stringify(run1.state.camp.gameOver)}`);
     assert.equal(run1.state.camp.deaths, 0, '40-day sandbox must have 0 deaths');
     assert.equal(run1.state.rejectedOps.length, 0, `40-day sandbox must have 0 rejected ops: ${JSON.stringify(run1.state.rejectedOps)}`);
+    assert.ok(run1.state.camp.lots['lot-1a'].mods.includes('acid_canopy'), '延期后必须实际装上防酸棚顶');
     assert.ok(run1.seasonsSeen.includes('ash_mist') && run1.seasonsSeen.includes('acid_rain') && run1.seasonsSeen.includes('dust_storm'), `must cross multiple seasons, saw: ${run1.seasonsSeen.join(',')}`);
     assert.ok(run1.maxRation >= 6, `ration bill should produce rations (max=${run1.maxRation})`);
     assert.ok(run1.maxAlloy >= 4, `smelter/bills should produce alloy (max=${run1.maxAlloy})`);

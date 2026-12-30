@@ -9,6 +9,9 @@ import { compileDynamicRegion } from '../src/survival/region-compiler.js';
 import { SEGMENT_PHASES } from '../src/survival/immersive-segment-runner.js';
 import { createSurvivalCombatHost } from '../src/visual/survival/survival-combat-host.js';
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
+import { createSurvivalCombatSession } from '../src/survival/survival-combat-session.js';
+import { buildSurvivalFlipContext, spireReward, buildSpireLedgerEntries } from '../src/survival/survival-combat-rewards.js';
+import { flipOrder } from '../src/combat/flip.js';
 import { createSpirePanel, SPIRE_PANEL_STYLE_ID } from '../src/visual/survival/spire-panel.js';
 import { getSpireMapBgUrl } from '../src/visual/survival/camp-panel-icons.js';
 import { extractPendingStoryCombat } from '../src/visual/survival/survival-igs-hud.js';
@@ -69,7 +72,7 @@ test('星图、真实行囊、二击选路、急电、撤退和终局', async t 
     let state = replay(ops), encounter, mode, exit;
     state.awayRaidWarning = { enemyName: '铁锈帮游骑', etaSlots: 2, defense: 14 };
     const panel = createSpirePanel({ global: dom.window, replayState: () => state,
-        onMoveNode: data => { ops.push(move(data.nodeId)); state = replay(ops); },
+        onMoveNode: data => { ops.push({ ...move(data.nodeId), ...data }); state = replay(ops); },
         onOpenEncounter: (_, pending) => { encounter = pending; },
         onDiscardLoot: data => { ops.push({ v: 1, op: 'spire-discard', ...data }); state = replay(ops); },
         onExtract: data => { mode = data.mode; }, onLoadGame: () => { exit = 'load'; }, onNewGame: () => { exit = 'new'; },
@@ -97,7 +100,11 @@ test('星图、真实行囊、二击选路、急电、撤退和终局', async t 
     assert.equal(node('f1_1').getAttribute('aria-pressed'), 'true');
     node('f1_1').click();
     await tick();
-    assert.match(root.querySelector('.notice').textContent, /\+\d/);
+    assert.ok(root.querySelector('.room-art'));
+    root.querySelector('[data-choice="take-all"]').click();
+    await tick();
+    root.querySelector('[data-choice="leave"]').click();
+    await tick();
     click(doc, 'discard');
     click(doc, 'confirm');
     await tick();
@@ -113,6 +120,7 @@ test('星图、真实行囊、二击选路、急电、撤退和终局', async t 
     assert.equal(mode, 'decoy-drop');
     state = replay(ops);
     await panel.refresh();
+    node('f2_1').click();
     click(doc, 'advance');
     await tick();
     assert.equal(encounter.combatId, state.expeditions.byId.run.pendingEncounter.combatId);
@@ -140,13 +148,14 @@ test('新旧正文遭遇均能解析，保留空友军列，战报去重', () =>
     assert.equal(extractPendingStoryCombat(view).threat, 26);
 });
 
-function runtime(t, ops, survivalConfig = config) {
+function runtime(t, ops, survivalConfig = config, spireStoryTimeoutMs) {
     const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost/' });
     const doc = dom.window.document;
     const turns = [{ turnId: 't1', ordinal: 1, parentTurnId: null, input: `开局\n${formatTurnBlock({ batchId: 'test-init', ops }).block}`, body: '灰烬散去。' }];
     const requests = [], encounters = [], outcomes = [], reader = [];
     const scope = { sessionId: 'spire', branchId: 'main' };
     let overlay;
+    dom.window.SillyTavern = { getContext: () => ({ chatId: 'spire', name1: '林野', chat: [] }) };
     dom.window.AutoCardUpdaterAPI = {
         async submitZeroLayerConcurrent(input, opts) {
             requests.push({ input, opts });
@@ -169,7 +178,7 @@ function runtime(t, ops, survivalConfig = config) {
         },
     };
     const api = bootstrapSurvivalIGS({ global: dom.window, indexedDB: null, startupDelayMs: 0, autoAttachMagicWand: false,
-        survivalConfig, autoAttachExplorationPill: false,
+        survivalConfig, spireStoryTimeoutMs, autoAttachExplorationPill: false,
         survivalIgsHud: { setEventStageOverlay(value) { overlay = value; }, showOutcomeModal(value) { outcomes.push(value); }, async refresh() {} },
         survivalCombatHost: {
             open(e) { encounters.push(e); return { ok: true }; },
@@ -284,11 +293,18 @@ test('爬塔携行弹药进入战斗库存，NPC 射击后真实战报重放同�
 });
 
 function beforeThirdFloor() {
-    const ops = [start, depart, move('f1_1'), move('f2_0')];
+    const ops = [start, depart, move('f1_0')];
     const { combatId } = replay(ops).expeditions.byId.run.pendingEncounter;
-    return [...ops, { v: 1, op: 'combat-report', combatId, reportId: 'rep1', outcome: 'victory', spoils: { scrap: 3 } }];
+    return [...ops, { v: 1, op: 'combat-report', combatId, reportId: 'rep1', outcome: 'victory', spoils: { scrap: 3 } },
+        move('f2_0'), { ...move('f2_0'), optionId: 'avoid' }, { ...move('f2_0'), optionId: 'continue' }];
 }
 
+async function leaveRoom(doc) {
+    for (const choice of ['rest', 'mark', 'avoid', 'continue', 'leave']) {
+        const button = doc.querySelector(`[data-choice="${choice}"]`);
+        if (button) { button.click(); await tick(); }
+    }
+}
 const storyId = 'spire_run_f5_0';
 async function walkToStory({ api, doc }, phase = SEGMENT_PHASES.SEGMENT_READY) {
     assert.ok((await api.openSpireMap()).ok);
@@ -297,6 +313,7 @@ async function walkToStory({ api, doc }, phase = SEGMENT_PHASES.SEGMENT_READY) {
         click(doc, 'advance');
         await until(async () => (await api.replayCampWithDrafts()).preview.expeditions.byId.run.currentFloor === floor);
         await tick();
+        await leaveRoom(doc);
     }
 }
 
@@ -324,90 +341,24 @@ test('第05层预取 scope-changed 只按当前存档重投已生成的正文，
     assert.equal(ctx.api.spirePanel.isOpen(), false);
 });
 
-async function assertSilentPass({ api, doc, requests, reader, turns, getOverlay }, requestCount = 1, turnCount = 1) {
-    await until(() => doc.querySelector('[data-node-id="f6_0"]')?.disabled === false);
-    assert.equal(api.segmentRunner.getState(storyId), null);
-    assert.equal(api.spirePanel.isOpen(), true);
-    assert.equal(doc.querySelector('#igs-survival-spire-panel .notice').textContent, '');
-    assert.doesNotMatch(doc.documentElement.textContent, /静候回音|剧情连接超时|暂时失去联络|略过剧情继续/);
-    assert.equal(doc.querySelector('#igs-survival-radio-panel .notice'), null);
-    assert.ok(!getOverlay());
-    const after = await api.replayCampWithDrafts();
-    assert.equal(after.preview.expeditions.byId.run.pendingStory, null);
-    const settled = after.pendingOps.filter(op => op.op === 'spire-story-settle');
-    assert.deepEqual(settled, [{ v: 1, op: 'spire-story-settle', expId: 'run', nodeId: 'f5_0', outcomeText: '', resources: {}, items: [] }]);
-    assert.deepEqual([requests.length, reader.length, turns.length], [requestCount, 0, turnCount]);
-}
-
-test('第05层预取 FAILED 时无提示、无现场重试，静默放行', async t => {
+test('第05层失败不放行，重试或主动改走奇遇', async t => {
     const ctx = runtime(t, beforeThirdFloor());
     const host = ctx.doc.defaultView.AutoCardUpdaterAPI;
-    const submit = host.submitZeroLayerConcurrent;
-    host.submitZeroLayerConcurrent = async (...args) => ({ ...await submit(...args), ok: false, message: '剧情连接超时' });
+    host.submitZeroLayerConcurrent = async () => ({ok:false,message:'连接失败'});
     await walkToStory(ctx, SEGMENT_PHASES.FAILED);
-    await assertSilentPass(ctx);
+    await until(() => ctx.doc.querySelector('[data-choice="emergency"]'));
+    assert.ok((await ctx.api.replayCampWithDrafts()).preview.expeditions.byId.run.pendingStory);
+    click(ctx.doc, 'retry');
+    await until(() => ctx.doc.querySelector('[data-choice="emergency"]'));
+    ctx.doc.querySelector('[data-choice="emergency"]').click();
+    await until(() => ctx.doc.querySelector('[data-choice="avoid"]'));
+    await leaveRoom(ctx.doc);
+    assert.equal((await ctx.api.replayCampWithDrafts()).preview.expeditions.byId.run.pendingStory, null);
 });
 
-test('读档重进第05层 pendingStory 无预取记录，零请求直接解锁第06层', async t => {
-    const ctx = runtime(t, [...beforeThirdFloor(), move('f3_0'), move('f4_0'), move('f5_0')]);
-    assert.equal((await ctx.api.replayCampWithDrafts()).preview.expeditions.byId.run.pendingStory.nodeId, 'f5_0');
-    await ctx.api.openSpireMap();
-    await assertSilentPass(ctx, 0);
-});
-
-test('第05层已有 SEGMENT_READY 但队伍指纹失配，静默放行', async t => {
-    const ctx = runtime(t, [...beforeThirdFloor(), move('f3_0'), move('f4_0')]);
-    const { api, doc } = ctx;
-    await api.openSpireMap();
-    await api.segmentRunner.start('expedition', storyId, {
-        pregenerate: true, previewOnly: true, playerText: '抵达第五层',
-        meta: { spire: { expId: 'run', nodeId: 'f5_0', fingerprint: 'old-team' } },
-    });
-    assert.equal(api.segmentRunner.getState(storyId).phase, SEGMENT_PHASES.SEGMENT_READY);
-    click(doc, 'advance');
-    await assertSilentPass(ctx);
-});
-
-test('第10层无预取立即结算返营，不打开剧情或结局浮层', async t => {
-    const ops = [...beforeThirdFloor(), move('f3_0'), move('f4_0'), move('f5_0'),
-        { v: 1, op: 'spire-story-settle', expId: 'run', nodeId: 'f5_0', outcomeText: '', resources: {}, items: [] },
-        move('f6_1')];
-    for (const floor of [7, 8, 9]) {
-        const run = replay(ops).expeditions.byId.run;
-        const next = run.spireMap.floors[floor - 1].find(n => n.prevIds.includes(run.currentNodeId));
-        ops.push(move(next.id));
-        const pending = replay(ops).expeditions.byId.run.pendingEncounter;
-        if (pending) ops.push({ v: 1, op: 'combat-report', combatId: pending.combatId, reportId: `rep${floor}`, outcome: 'victory' });
-    }
-    const { api, doc, requests, outcomes, reader } = runtime(t, ops);
-    await api.openSpireMap();
-    assert.equal(doc.querySelector('[data-node-id="f10_0"]').disabled, false);
-    click(doc, 'advance');
-    await until(() => !api.spirePanel.isOpen() && api.campPanel.getState().open);
-    const run = (await api.replayCampWithDrafts()).preview.expeditions.byId.run;
-    assert.equal(run.status, 'returned');
-    assert.equal(run.pendingStory, null);
-    assert.deepEqual([requests, reader, outcomes], [[], [], []]);
-});
-
-test('第05层已就绪但正文提交失败，不重新生成、不弹错误，自动解锁第06层', async t => {
+test('第05层等待在途生成，完成后进入阅读器', async t => {
     const ctx = runtime(t, beforeThirdFloor());
-    ctx.doc.defaultView.AutoCardUpdaterAPI.commitZeroLayerPreparedTurn = async () => ({ ok: false, message: '剧情连接超时' });
-    await walkToStory(ctx);
-    await assertSilentPass(ctx);
-});
-
-test('第05层提交后阅读器抛错，清除阅读浮层并按新楼层静默结算', async t => {
-    const ctx = runtime(t, beforeThirdFloor());
-    ctx.api.openViewerFromMessage = async () => { throw new Error('暂时失去联络'); };
-    await walkToStory(ctx);
-    await assertSilentPass(ctx, 1, 2);
-});
-
-test('第05层抵达时仍在 GENERATING 立即放行，迟到的正文不能重新锁定地图或提交', async t => {
-    const ctx = runtime(t, beforeThirdFloor());
-    const { api, doc, requests, reader, turns } = ctx;
-    const host = doc.defaultView.AutoCardUpdaterAPI;
+    const host = ctx.doc.defaultView.AutoCardUpdaterAPI;
     const submit = host.submitZeroLayerConcurrent;
     let release;
     const stalled = new Promise(resolve => { release = resolve; });
@@ -417,15 +368,55 @@ test('第05层抵达时仍在 GENERATING 立即放行，迟到的正文不能重
         return result;
     };
     await walkToStory(ctx, SEGMENT_PHASES.GENERATING);
-    await assertSilentPass(ctx);
-    assert.equal(requests[0].opts.signal.aborted, true);
-    click(doc, 'advance');
-    await until(() => doc.querySelector('[data-node-id="f6_0"]').disabled);
+    assert.match(ctx.doc.documentElement.textContent, /正在展开废土遭遇/);
     release();
+    await until(() => ctx.reader.length === 1);
+    assert.equal(ctx.requests.length, 1);
+});
+
+test('在途超时仍停在剧情层，原地重试后迟到的首轮正文不得覆盖或重复提交', async t => {
+    const ctx = runtime(t, beforeThirdFloor(), config, 100);
+    const host = ctx.doc.defaultView.AutoCardUpdaterAPI;
+    const submit = host.submitZeroLayerConcurrent;
+    const stalled = Promise.withResolvers();
+    t.after(stalled.resolve);
+    host.submitZeroLayerConcurrent = async (...args) => {
+        const res = await submit(...args);
+        if (ctx.requests.length === 1) await stalled.promise;
+        return res;
+    };
+    await walkToStory(ctx, SEGMENT_PHASES.GENERATING);
+    await until(() => ctx.doc.querySelector('[data-spire-action="retry"]'));
+    assert.match(ctx.doc.querySelector('.room-body').textContent, /生成超时/);
+    assert.ok((await ctx.api.replayCampWithDrafts()).preview.expeditions.byId.run.pendingStory);
+    assert.equal(ctx.turns.length, 1);
+    click(ctx.doc, 'retry');
+    await until(() => ctx.reader.length === 1);
+    stalled.resolve();
     await tick();
-    assert.equal(api.segmentRunner.getState(storyId), null);
-    assert.equal((await api.replayCampWithDrafts()).preview.expeditions.byId.run.currentFloor, 6);
-    assert.deepEqual([requests.length, reader.length, turns.length], [1, 0, 1]);
+    assert.equal(ctx.requests.length, 2);
+    assert.equal(ctx.turns.length, 2);
+    assert.equal(ctx.api.segmentRunner.getState(storyId).phase, SEGMENT_PHASES.VIEWING);
+});
+
+test('搜刮、侦察、奇遇均弹出场景并提供独立交互，不发起生成', async t => {
+    const dom = new JSDOM('<!doctype html><body></body>');
+    const state = replay([start, depart, move('f1_1')]);
+    const exp = state.expeditions.byId.run;
+    const panel = createSpirePanel({ global: dom.window, replayState: () => state });
+    t.after(() => { panel.destroy(); dom.window.close(); });
+    for (const [kind, choices] of [['scavenge', ['take:0', 'take-all', 'leave']],
+        ['scout', ['mark', 'cache']], ['event', ['event:0', 'event:1', 'avoid']]]) {
+        exp.nodes.at(-1).kind = kind;
+        Object.assign(exp.pendingRoom, { kind, eventId: kind === 'event' ? 0 : undefined });
+        await panel.open();
+        const room = dom.window.document.querySelector('.room[role="dialog"]');
+        assert.ok(room.querySelector('img').src.endsWith(`/survival-bg/spire-room-${kind}.webp`));
+        for (const choice of choices) {
+            const btn = room.querySelector(`[data-choice="${choice}"]`);
+            assert.ok(btn && !btn.disabled, choice);
+        }
+    }
 });
 
 test('第3/8层预取不落盘，5/10层直接接入阅读器，自定义输入、行囊和结算回切', async t => {
@@ -433,8 +424,11 @@ test('第3/8层预取不落盘，5/10层直接接入阅读器，自定义输入�
     assert.equal((await api.openSpireMap()).ok, true);
     const advance = async floor => {
         click(doc, 'advance');
+        await tick();
+        assert.equal(doc.querySelector('#igs-survival-spire-panel .notice')?.textContent || '', '', `第${floor}层：${doc.querySelector('#igs-survival-spire-panel .notice')?.textContent}`);
         await until(async () => (await api.replayCampWithDrafts()).preview.expeditions.byId.run.currentFloor === floor);
         await tick();
+        await leaveRoom(doc);
     };
     await advance(3);
     await until(() => requests.length === 1);
@@ -460,6 +454,8 @@ test('第3/8层预取不落盘，5/10层直接接入阅读器，自定义输入�
     assert.equal(api.spirePanel.isOpen(), true);
     assert.equal(outcomes[0].outcomeText, '背上包裹。');
     assert.ok(outcomes[0].chips.some(c => c.label === '废铁 +2'));
+    const ledger = await api.combatServices.getLedger().effectiveState({ raw: true, includePendingRewards: true });
+    assert.ok(ledger.ok && ledger.characters.size, JSON.stringify({ reason: ledger.reason, diagnostics: ledger.diagnostics, count: ledger.characters?.size }));
     doc.querySelector('[data-node-id="f6_1"]').click();
     await advance(6);
     await advance(7);
@@ -475,4 +471,177 @@ test('第3/8层预取不落盘，5/10层直接接入阅读器，自定义输入�
     assert.equal(api.spirePanel.isOpen(), false);
     assert.equal(outcomes.length, 2);
     assert.equal(requests.length, 3);
+});
+
+test('单人读档在第5层无预取时现场生成，提交失败可重试，不重复提交已读正文', async t => {
+    const ops = [...beforeThirdFloor(), move('f3_0'), { ...move('f3_0'), optionId: 'leave' },
+        move('f4_0'), { ...move('f4_0'), optionId: 'rest' }, move('f5_0')];
+    const { api, doc, reader, requests, turns } = runtime(t, ops);
+    const host = doc.defaultView.AutoCardUpdaterAPI;
+    const commit = host.commitZeroLayerPreparedTurn;
+    host.commitZeroLayerPreparedTurn = async () => ({ ok: false, message: '连接超时' });
+    await api.openSpireMap();
+    assert.equal(requests.length, 1);
+    assert.ok(doc.querySelector('[data-spire-action="retry"]'));
+    assert.equal(turns.length, 1);
+    host.commitZeroLayerPreparedTurn = commit;
+    click(doc, 'retry');
+    await until(() => reader.length === 1);
+    assert.equal(turns.length, 2);
+});
+
+test('异步合成立绘替换剪影，旧渲染结果不覆盖新头像，临界禁用推进', async t => {
+    const dom = new JSDOM('<!doctype html><body></body>');
+    const state = replay([start, { ...depart, squad: ['lead', 'm1'] }]);
+    const run = state.expeditions.byId.run;
+    run.bagLoot.water = computeExpeditionCarryState(state, run).capacityKg - 3;
+    dom.window.__IGS_SURVIVAL_SPRITE_RESOLVE__ = () => ({ source: 'silhouette', url: '/shadow' });
+    const pending = [];
+    const panel = createSpirePanel({ global: dom.window, replayState: () => state,
+        resolvePortrait: member => new Promise(resolve => pending.push(url => resolve({ url: `/${member.id}-${url}` }))) });
+    t.after(() => { panel.destroy(); dom.window.close(); });
+    await panel.open();
+    const doc = dom.window.document;
+    assert.ok(doc.querySelector('[data-spire-action="advance"]').disabled);
+    assert.match(doc.documentElement.textContent, /负重已达临界上限/);
+    run.bagLoot.water--;
+    await panel.refresh();
+    assert.equal(doc.querySelector('[data-spire-action="advance"]').disabled, false);
+    assert.equal(pending.length, 4);
+    pending[2]('new'); pending[3]('new'); await tick();
+    pending[0]('old'); pending[1]('old'); await tick();
+    const urls = () => [...doc.querySelectorAll('img[data-spire-portrait]')].map(el => el.getAttribute('src'));
+    assert.deepEqual(urls(), ['/lead-new', '/m1-new']);
+    await panel.refresh();
+    assert.deepEqual(urls(), ['/lead-new', '/m1-new']);
+    assert.equal(pending.length, 4);
+});
+
+async function heroOf(api) {
+    const state = await api.combatServices.getLedger().effectiveState({ raw: true, includePendingRewards: true });
+    assert.ok(state.ok, state.reason);
+    return [...state.characters.values()].find(hero => hero.kind === 'deck-character');
+}
+
+test('游商交易与打磨接真实零层账本，按副本删升，积分即时结算', async t => {
+    const { doc, api } = runtime(t, beforeThirdFloor());
+    await api.openSpireMap();
+    const hero = await heroOf(api);
+    const ledger = api.combatServices.getLedger();
+    const award = await ledger.append([{ type: 'battle-points', id: 'battle1', character: hero.id,
+        anchor: { turnId: 't1', tagHash: 'surv-combat', occurrence: 1 }, createdAt: 1,
+        payload: { combatId: 'battle1', reportId: 'report1', tier: 'normal', amount: 200 } }]);
+    assert.ok(award.ok, JSON.stringify(award));
+    const option = async id => {
+        const btn = doc.querySelector(`[data-choice="${id}"]`);
+        assert.ok(btn && !btn.disabled, id);
+        btn.click();
+        await tick();
+        assert.equal(doc.querySelector('#igs-survival-spire-panel .notice').textContent, '');
+    };
+    click(doc, 'advance'); await tick();
+    assert.match(doc.querySelector('.room-body').textContent, /生存积分 200/);
+    for (const [i, kind] of [[0, '卡牌'], [3, '装备'], [5, '道具']]) {
+        assert.ok(doc.querySelector(`[data-choice="buy:${i}"]`).textContent.includes(kind));
+    }
+    assert.match(doc.querySelector('[data-menu="purge"]').textContent, /限 1 次/);
+    await option('buy:0'); await option('buy:3'); await option('buy:5');
+    const bought = await heroOf(api);
+    assert.equal(bought.points, 126);
+    assert.equal(bought.deck.length, hero.deck.length + 1);
+    assert.equal(bought.gear.bag.length, hero.gear.bag.length);
+    assert.equal(bought.items.length, hero.items.length);
+    const run = (await api.replayCampWithDrafts()).preview.expeditions.byId.run;
+    assert.equal(run.bagItems.length, 2);
+    const target = bought.deckEntries.find(row => bought.catalog.get(row.cardId)?.rarity !== 'signature');
+    doc.querySelector('[data-menu="purge"]').click();
+    await option('purge:0');
+    const after = await heroOf(api);
+    assert.equal(after.points, 86);
+    assert.equal(after.deck.length, hero.deck.length);
+    assert.ok(!after.deckEntries.some(row => row.copyId === target.copyId));
+    assert.ok(doc.querySelector('[data-menu="purge"]').disabled);
+    await option('leave');
+    click(doc, 'advance'); await tick();
+    doc.querySelector('[data-menu="upgrade"]').click();
+    const eligible = after.deckEntries.filter(row => !row.upgraded && after.catalog.get(row.cardId)?.upgraded && after.catalog.get(row.cardId).rarity !== 'signature');
+    const i = eligible.findIndex((row, index) => eligible.some((other,j) => j !== index && other.cardId === row.cardId));
+    assert.ok(i >= 0);
+    await option(`upgrade:${i}`);
+    const upgraded = await heroOf(api);
+    assert.deepEqual(upgraded.deckEntries.filter(row => row.upgraded).map(row => row.copyId), [eligible[i].copyId]);
+    assert.equal(upgraded.points, 86);
+});
+
+
+test('翻牌超重不锁选择，装备和杂物入行囊，丢弃后仅返营留存实物入账一次', async t => {
+    const { api } = runtime(t, [start, depart]);
+    await api.openSpireMap();
+    const hero = await heroOf(api);
+    const ledger = api.combatServices.getLedger();
+    const ops = [start, depart, move('f1_0')];
+    const exp = replay(ops).expeditions.byId.run;
+    const { combatId } = exp.pendingEncounter;
+    const fight = (status, usedKg) => {
+        const session = createSurvivalCombatSession({ combatId, protagonist: { id: 'lead', name: '林野' },
+            enemyThreat: 6, defenseBonus: 30, heroLedgerView: hero, combatLedger: ledger,
+            tacticalPackage: { spire: { status, usedKg, capacityKg: 25 } }, getAnchorTurnId: () => 't1' });
+        assert.ok(session.start().ok);
+        return session;
+    };
+    const strained = fight('strained', 24.9);
+    const heavy = fight('heavy', 18);
+    assert.equal(heavy.state().battle.units.hero.statuses.frail, 1);
+    assert.equal(strained.state().battle.units.hero.statuses.frail, 2);
+    assert.equal(strained.state().battle.units.hero.statuses.weak, 2);
+    const { tier, enemyTiers } = strained.getMeta();
+    const { offer } = buildSurvivalFlipContext({ combatId, heroView: hero, tier, enemyTiers });
+    const index = offer.slots.findIndex(slot => ['item', 'gear', 'keepsake'].includes(slot.kind));
+    assert.ok(index >= 0);
+    const position = flipOrder(offer, 'main').indexOf(index);
+    assert.ok(strained.autoPlay().ok);
+    const blocked = await strained.flip(position);
+    assert.equal(blocked.ok, false);
+    assert.ok(blocked.excessKg > 0);
+    assert.equal(strained.state().flip.done, false);
+    const session = fight('light', 3);
+    assert.ok(session.autoPlay().ok);
+    assert.ok((await session.flip(position)).ok);
+    const { reportOp, ledgerOk } = await session.finish();
+    assert.equal(ledgerOk, true);
+    assert.ok(reportOp.growth.some(x => x.spireLoot));
+    const afterBattle = await heroOf(api);
+    assert.ok(afterBattle.points > hero.points);
+    assert.deepEqual(afterBattle.items, hero.items);
+    assert.deepEqual(afterBattle.gear, hero.gear);
+    assert.deepEqual(afterBattle.collection, hero.collection);
+    const withFlip = replay([...ops, reportOp]);
+    assert.equal(withFlip.expeditions.byId.run.bagItems.length, 1);
+    const gear = spireReward('weapon', 'gear');
+    const keepsake = spireReward('keepsake', 'junk');
+    const route = [...ops, { ...reportOp, growth: [{ spireLoot: { slot: gear } }], spoils: undefined },
+        move('f2_0'), { ...move('f2_0'), optionId: 'avoid' }, { ...move('f2_0'), optionId: 'continue' }, move('f3_1')];
+    const second = replay(route).expeditions.byId.run.pendingEncounter;
+    assert.ok(second);
+    route.push({ ...reportOp, combatId: second.combatId, reportId: 'second', spoils: undefined, growth: [{ spireLoot: { slot: keepsake } }] });
+    const packed = replay(route);
+    const run = packed.expeditions.byId.run;
+    assert.equal(computeExpeditionCarryState(packed, run).lootKg, 2.7);
+    route.push({ op: 'spire-discard', v: 1, expId: 'run', itemIds: [run.bagItems[0].id] });
+    route.push({ op: 'spire-extract', v: 1, expId: 'run', mode: 'attempt' });
+    if (replay(route).expeditions.byId.run.pendingAmbush) {
+        route.push({ op: 'spire-extract', v: 1, expId: 'run', mode: 'fight-ambush' });
+        const enemy = replay(route).expeditions.byId.run.pendingEncounter;
+        route.push({ ...reportOp, combatId: enemy.combatId, reportId: 'third', growth: [] });
+    }
+    const returned = replay(route).expeditions.byId.run;
+    assert.equal(returned.status, 'retreated');
+    assert.equal(returned.bagItems.length, 0);
+    const plan = buildSpireLedgerEntries(afterBattle, 'run', returned.spireRewards, 't1');
+    assert.deepEqual(plan.entries.map(e => e.payload.slot.name), [keepsake.name]);
+    assert.ok((await ledger.append(plan.entries)).ok);
+    assert.ok((await ledger.append(plan.entries)).ok);
+    const final = await heroOf(api);
+    assert.equal(final.collection.length, hero.collection.length + 1);
+    assert.deepEqual(final.gear, hero.gear);
 });

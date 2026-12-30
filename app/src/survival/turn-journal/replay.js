@@ -1446,7 +1446,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             if (res.ok) {
                 const exp = state.expeditions.byId[op.expId];
                 if (exp.status !== 'active') finishExpeditionRadio(state, config, exp);
-                else if (op.op === 'spire-move') tickSpireRadioCalls(state, config, exp, { seedKey: sessionId });
+                else if (op.op === 'spire-move' && !op.optionId) tickSpireRadioCalls(state, config, exp, { seedKey: sessionId });
                 state.expeditions.ops.push({ ...op, turnId, ordinal });
                 recomputeCampDerived(state.camp, config, { ...campCtx, day: state.clock.day, survivors: state.survivors });
             }
@@ -2057,7 +2057,20 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                 if (gains.directives.length) packStoryItems(state, spire, gains.directives);
             }
             if (turnResTags.length) {
-                const resOutcome = applyBodyResourceTags(spire ? { resources: spire.bagLoot } : state.camp, config, turnResTags);
+                // 先在副本中按原规则解析别名和单回合额度，再逐条经过行囊门禁。拒收正增量不妨碍后续消耗。
+                const resOutcome = applyBodyResourceTags(spire ? { resources: { ...spire.bagLoot } } : state.camp, config, turnResTags);
+                if (spire) {
+                    for (const { resId, delta } of resOutcome.applied) {
+                        if (delta > 0) {
+                            const result = packStoryItems(state, spire, [], { [resId]: delta });
+                            if (!result.ok) resOutcome.diagnostics.push({ code: result.reason, resource: resId, message: result.message });
+                        } else if (delta < 0) {
+                            const left = (spire.bagLoot[resId] || 0) + delta;
+                            if (left > 0) spire.bagLoot[resId] = left;
+                            else delete spire.bagLoot[resId];
+                        }
+                    }
+                }
                 for (const d of resOutcome.diagnostics) {
                     state.diagnostics.push({ ...d, turnId: entry.turnId, ordinal: entry.ordinal });
                 }

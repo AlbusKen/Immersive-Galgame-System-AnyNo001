@@ -24,8 +24,8 @@ const ASH_3 = '#202938';
 const BONE = '#e8edf5';
 const BONE_SUB = '#b8c4d6';
 const MUTED = '#7d8a9e';
-const COPPER = '#7aaee0';
-const COPPER_LIGHT = '#a8cef2';
+const COPPER = 'rgba(232, 232, 232, 0.78)';
+const COPPER_LIGHT = '#eceae4';
 const GOOD = '#6fd19c';
 const WARN = '#9aaef0';
 const BAD = '#e06666';
@@ -1138,7 +1138,7 @@ export const CAMP_PANEL_CSS = `
 }
 #${CAMP_PANEL_ROOT_ID} .igs-lot-meta { font-size: 9.5px; color: ${MUTED}; line-height: 1.15; white-space: nowrap; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-lot-node[data-running="1"] .igs-lot-meta { color: ${GOOD}; }
-#${CAMP_PANEL_ROOT_ID} .igs-lot-progress { width: 100%; height: 3px; margin-top: 2px; background: rgba(225, 232, 241, 0.14); overflow: hidden; }
+#${CAMP_PANEL_ROOT_ID} .igs-lot-progress { width: 100%; height: 2px; margin-top: 2px; background: rgba(255, 255, 255, 0.14); overflow: hidden; }
 #${CAMP_PANEL_ROOT_ID} .igs-lot-progress-bar { height: 100%; background: ${COPPER}; }
 
 /* ====== 纯 CSS 建筑运行动画（0 SVG） ====== */
@@ -2552,13 +2552,13 @@ export const CAMP_PANEL_CSS = `
 }
 #${CAMP_PANEL_ROOT_ID} .igs-work-bar-track {
   width: 100%;
-  height: 5px;
-  background: rgba(225, 232, 241, 0.12);
+  height: 2px;
+  background: rgba(255, 255, 255, 0.14);
   overflow: hidden;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-work-bar-fill {
   height: 100%;
-  background: linear-gradient(90deg, ${COPPER}, #c4d9f1);
+  background: ${COPPER};
   transition: width 0.35s linear;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-offline-banner {
@@ -5305,7 +5305,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
 }
 #${CAMP_PANEL_ROOT_ID} .igs-needs-fill[data-tone="good"] { background: ${GOOD}; }
 #${CAMP_PANEL_ROOT_ID} .igs-needs-fill[data-tone="warn"] { background: ${WARN}; }
-#${CAMP_PANEL_ROOT_ID} .igs-needs-fill[data-tone="accent"] { background: #7aaee0; }
+#${CAMP_PANEL_ROOT_ID} .igs-needs-fill[data-tone="accent"] { background: ${COPPER}; }
 #${CAMP_PANEL_ROOT_ID} .igs-needs-val {
   font-family: ${FONT_NUM};
   font-size: 11px;
@@ -6070,8 +6070,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   display: block;
   height: 100%;
   border-radius: 999px;
-  background: linear-gradient(90deg, #5e94cc 0%, #98c8f6 65%, #e8d8b2 100%);
-  box-shadow: 0 0 10px rgba(122, 174, 224, 0.45);
+  background: ${COPPER};
   transition: width 0.28s ease;
 }
 
@@ -6500,7 +6499,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage[data-view-mode="oil"] .igs-camp-lot-node[data-ring="0"] .igs-painterly-plate { bottom: calc(-6% - 36px); }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage[data-view-mode="oil"] .igs-painterly-plate .igs-lot-name { font: 500 12px var(--song); letter-spacing: .14em; color: #f2ede4ef; }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage[data-view-mode="oil"] .igs-painterly-plate .igs-lot-meta { font: 10.5px Bahnschrift,sans-serif; color: var(--ice); }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage[data-view-mode="oil"] .igs-painterly-plate .igs-lot-meta { font: 10.5px Bahnschrift,sans-serif; color: ${COPPER_LIGHT}; font-variant-numeric: tabular-nums; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage[data-view-mode="oil"] .igs-painterly-plate::after { content: ''; position: absolute; bottom: 0; left: 14%; width: 72%; height: 1px; background: linear-gradient(90deg,transparent,#ece6da47,transparent); }
 /* 全景右抽屉：暖暗墨幕布，页签与目录只用发丝线区分层次。 */
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-camp-body .igs-camp-side-pane {
@@ -6765,6 +6764,13 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] :is(.igs-camp-btn,.igs-iso-exp-cmd-btn,.igs-iso-exp-pill,.igs-camp-urgent-pill,.igs-iso-event-bubble,.igs-clock-speed-btn) {
   background: none !important; border: none !important; box-shadow: none !important; color: #d8dfe6; text-shadow: 0 1px 8px #000; backdrop-filter: none;
 }
+#${CAMP_PANEL_ROOT_ID} .igs-story-bp-hint > button {
+  color: #eceae4; background: transparent; border: none; box-shadow: none; font: inherit; padding: 0; cursor: pointer;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-story-bp-hint > button[data-camp-action="bp-dismiss-story-hint"] {
+  flex: 0 0 24px; height: 24px; font: 18px/1 sans-serif; opacity: .7;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-story-bp-hint > button[data-camp-action="bp-dismiss-story-hint"]:hover { opacity: 1; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] button.igs-camp-btn:is([data-variant="primary"],[data-primary="1"]) {
   color: var(--paper); font-family: var(--song); letter-spacing: .1em; position: relative;
 }

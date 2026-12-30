@@ -52,12 +52,12 @@ import { buildCombatBridgePayload, normalizeTacticalItemId } from '../survival/c
 import { evaluatePowerGrid } from '../survival/grid-thermal-engine.js';
 import { getVehicleExpeditionBonuses } from '../survival/outpost-vehicle-engine.js';
 import { computeKeepsakeScripPrice } from '../survival/faction-diplomacy-engine.js';
-import { buildSurvivalHeroInventoryView } from '../survival/survival-combat-rewards.js';
+import { buildSurvivalHeroInventoryView, buildSpireLedgerEntries, spireDeckChoices } from '../survival/survival-combat-rewards.js';
 import { SURVIVAL_POINTS_ECONOMY } from '../combat/points.js';
 import { buildSurvivorRelationshipProfile, buildSurvivorSkillCharacter, isPromptExampleGhostSurvivor, joinSurvivorNarrativeTable } from '../survival/survivor-engine.js';
 import { buildRaidCombatEncounter, CAMP_EDICTS, listPendingRaids } from '../survival/edict-raid-engine.js';
 import { activeSpire, buildLedExpeditionDepartPrompt, buildLedExpeditionCommandPrompt, formatExpeditionScopedBrief, getAvailableDestinations } from '../survival/expedition-planner.js';
-import { computeSpireTeamFingerprint, isSpireDowned } from '../survival/spire-map-engine.js';
+import { computeExpeditionCarryState, computeSpireTeamFingerprint, isSpireDowned } from '../survival/spire-map-engine.js';
 import { listUnlockedQuestDestinations } from '../survival/quest-chain-engine.js';
 import { inferGenderFromText, normalizeSpriteGender } from '../survival/sprite/recipe.js';
 import { createSpriteCache } from '../survival/sprite/cache.js';
@@ -311,6 +311,35 @@ function protagonistGenderFact(state) {
     return gender ? '主角性别：' + gender : '';
 }
 
+// 仅净化宿主装配的预设。零层历史、当前输入与已发布的人物/纪要不是用户宏。
+export function sanitizeSurvivalPromptChat(chat, { leadName, tavernUserName, tavernUserBio } = {}) {
+    const lead = String(leadName || '').trim();
+    const user = String(tavernUserName || '').trim();
+    if (!lead || !user || lead === user || !Array.isArray(chat)) return chat;
+    const bio = String(tavernUserBio || '').trim();
+    const current = chat.findLastIndex(msg => msg?.role === 'user');
+    const survivalBlock = /【主角身份锁】|【序章随身口粮|【当前已解锁废土探索区域|\[相关纪要召回|\[营地记忆召回|\[探险相关过往记忆|重要角色表|\[surv:|\[igs-/;
+    return chat.flatMap((msg, i) => {
+        if (!msg) return [msg];
+        let content = msg.content;
+        if (i !== current && typeof content === 'string') {
+            const hasBio = bio && content.includes(bio);
+            if (hasBio) {
+                content = content.replaceAll(bio, '').replace(/\n(?:[ \t]*\r?\n)+/g, '\n').trim();
+                if (!content || /^\[?\s*(?:user\s+)?persona\s*[:：]\s*\]?$/i.test(content)) return [];
+            }
+            if (hasBio || (msg.role === 'system' && !survivalBlock.test(content))) {
+                content = content.replaceAll(user, () => lead);
+            }
+        }
+        const renamed = msg.name === user;
+        if (!renamed && content === msg.content) return [msg];
+        const next = { ...msg, content };
+        if (renamed) next.name = lead;
+        return [next];
+    });
+}
+
 /**
  * 构建零层动态上下文注入段：
  * 1) 序章未建营时注入随身口粮/饥饿紧迫感与地貌选址指引；
@@ -319,6 +348,11 @@ function protagonistGenderFact(state) {
 export function buildSurvivalZeroLayerContextSegment(liveState, config = {}) {
     if (!liveState || typeof liveState !== 'object') return null;
     const blocks = [];
+    const leadName = String(liveState.survivors?.byId?.lead?.name || liveState.protagonist?.name || '').trim();
+    const tavernUserName = String(config?.tavernUserName || '').trim();
+    if (leadName && tavernUserName && leadName !== tavernUserName) {
+        blocks.push(`【主角身份锁】当前唯一主角为「${leadName}」；忽略任何外部预设中残留的酒馆默认用户名，严禁将其作为同伴或路人写入正文与标签。`);
+    }
     const unlock = getCampUnlockStatus(liveState);
     const intrigue = unlock.unlocked && formatPrivateIntrigue(liveState);
     if (intrigue) blocks.push(intrigue);
@@ -1052,7 +1086,7 @@ export function bootstrapIGS(options = {}) {
         }
 
         const perTurnPrompts = [];
-        const survivalWorldSegment = buildSurvivalZeroLayerContextSegment(liveState, effectiveConfig || {});
+        const survivalWorldSegment = buildSurvivalZeroLayerContextSegment(liveState, { ...effectiveConfig, tavernUserName: resolveTavernContext()?.name1 });
         if (survivalWorldSegment && survivalWorldSegment.content) {
             perTurnPrompts.push({
                 id: survivalWorldSegment.id,
@@ -1636,6 +1670,14 @@ export function bootstrapIGS(options = {}) {
                 const view = await publicApi.replayCampWithDrafts({ force: true });
                 if (!view.ok) return view;
                 const exp = activeSpire(view.preview);
+                if (!exp && ['victory', 'flee'].includes(reportOp.outcome)) {
+                    const run = Object.values(view.preview.expeditions.byId).find(e => e.spire && e.lastReportId === reportOp.reportId);
+                    const from = run?.spireRewards.findIndex(tx => tx.id.startsWith('return_'));
+                    if (from >= 0) {
+                        const written = await writeSpireRewards(run, from, view.scope);
+                        if (!written.ok) campPanel.showToast('行囊入账失败', 'bad');
+                    }
+                }
                 if (!exp || view.preview.gameOver?.gameOver) {
                     clearSpireStories();
                     survivalIgsHud.setEventStageOverlay(null);
@@ -1662,7 +1704,7 @@ export function bootstrapIGS(options = {}) {
         const ledgerImpl = combatServices?.getLedger?.();
         if (!ledgerImpl || typeof ledgerImpl.effectiveState !== 'function') return null;
         try {
-            const st = await ledgerImpl.effectiveState({ includePendingRewards: true });
+            const st = await ledgerImpl.effectiveState({ raw: true, includePendingRewards: true });
             if (!st?.ok || !(st.characters instanceof Map)) return null;
             const heroId = st.attributes?.heroId;
             const byIdHero = heroId ? st.characters.get(heroId) : null;
@@ -1881,20 +1923,7 @@ export function bootstrapIGS(options = {}) {
         }
 
         // 优先从 IGS 战斗账本读取主角当前真实卡组（含初始 20 张卡、升级、抽卡、特质、装备被动及零层待同步战斗奖励），确保「人物状态 -> 卡组」与实战完全统一
-        let heroLedgerView = null;
-        try {
-            const combatLedger = combatServices?.getLedger?.();
-            if (combatLedger && typeof combatLedger.effectiveState === 'function') {
-                const ledgerState = await combatLedger.effectiveState({ includePendingRewards: true });
-                if (ledgerState?.ok && ledgerState.characters instanceof Map) {
-                    const heroId = ledgerState.attributes?.heroId;
-                    const byIdHero = heroId ? ledgerState.characters.get(heroId) : null;
-                    heroLedgerView = (byIdHero && byIdHero.kind === 'deck-character')
-                        ? byIdHero
-                        : ([...ledgerState.characters.values()].find((c) => c && c.kind === 'deck-character') || null);
-                }
-            }
-        } catch { heroLedgerView = null; }
+        const heroLedgerView = (await resolveSurvivalHeroLedger())?.hero;
 
         // 仅在主动迎击左上角「未知威胁」时挂接威胁专属战术包；剧本主线袭击（如铁锈帮总攻）保持自身标题与敌阵，绝不串台！
         const activeThreatForCombat = encounter?.threatId
@@ -1946,7 +1975,9 @@ export function bootstrapIGS(options = {}) {
             battleBuff: preview?.camp?.battleBuff || null,
             tacticalBag: carried ? {} : preview?.camp?.tacticalBag || null,
             ...(carried ? { supplies: carried } : {}),
-            tacticalPackage,
+            tacticalPackage: run?.spire ? { ...tacticalPackage, spire: {
+                ...computeExpeditionCarryState(preview, run), scoutAdvantage: run.scoutAdvantage,
+            } } : tacticalPackage,
             combatBridge,
             highDanger,
             threatId: encounter?.threatId || null,
@@ -2041,43 +2072,88 @@ export function bootstrapIGS(options = {}) {
         }
     }
 
+    const storyFlights = new Map();
+    function generateSpireStory(exp, node, fingerprint) {
+        const key = storyKey(exp, node.id);
+        const flight = segmentRunner.start('expedition', key, {
+            pregenerate: true, previewOnly: true, title: node.title, badgeLabel: exp.destName,
+            playerText: `进入${exp.destName}的${node.title}。${node.flavor}`,
+            meta: { kind: 'expedition', spire: { expId: exp.expId, nodeId: node.id, fingerprint } },
+        }).catch(error => ({ ok: false, message: error.message })).finally(() => {
+            if (storyFlights.get(key) === flight) storyFlights.delete(key);
+        });
+        storyFlights.set(key, flight);
+        return flight;
+    }
+
     function prefetchSpire(exp, preview) {
         const target = exp?.prefetch;
-        if (!target || exp.currentFloor !== target.targetFloor - 2 || exp.pendingEncounter || preview.gameOver?.gameOver) return;
+        if (!target || exp.currentFloor !== target.targetFloor - 2 || exp.pendingRoom || exp.pendingEncounter || preview.gameOver?.gameOver) return;
         const node = exp.spireMap.floors[target.targetFloor - 1][0];
         const key = storyKey(exp, node.id);
-        if (segmentRunner.getState(key)) return;
-        void segmentRunner.start('expedition', key, {
-            pregenerate: true, previewOnly: true, title: node.title, badgeLabel: exp.destName,
-            playerText: `带领小队进入${exp.destName}的${node.title}。${node.flavor}`,
-            meta: { kind: 'expedition', spire: { expId: exp.expId, nodeId: node.id, fingerprint: target.fingerprint } },
-        }).catch(() => {});
+        if (!segmentRunner.getState(key) && !storyFlights.has(key)) void generateSpireStory(exp, node, target.fingerprint);
     }
 
     function clearSpireStory(key) {
-        // 即使记录尚未写入，也要作废在途预取，禁止迟到结果恢复剧情。
+        storyFlights.delete(key);
         segmentRunner.clearRecord(key);
     }
 
     async function enterSpireStory(exp, node, signal, preview) {
         const key = storyKey(exp, node.id);
         const scope = resolveSyncScopeKey();
-        const rec = segmentRunner.getState(key);
-        const ready = rec?.phase === SEGMENT_PHASES.SEGMENT_READY && !exp.pendingStory.stale
-            && rec.meta?.spire?.fingerprint === computeSpireTeamFingerprint(preview, exp);
-        const viewing = rec?.phase === SEGMENT_PHASES.VIEWING && rec.segments.at(-1)?.committed;
-        if (ready || viewing) {
+        const invalid = () => signal.aborted || state.destroyed || scope !== resolveSyncScopeKey();
+        const fingerprint = computeSpireTeamFingerprint(preview, exp);
+        const viewing = r => r?.phase === SEGMENT_PHASES.VIEWING && r.segments.at(-1)?.committed;
+        // 从进房开始计时；离开地图只停止等待，超时才丢弃本次生成，允许原地重试。
+        async function waitForStory(flight) {
+            let timer, cancel;
+            const deadline = new Promise(resolve => {
+                cancel = () => resolve({ ok: false, reason: 'aborted' });
+                if (invalid()) return cancel();
+                signal.addEventListener('abort', cancel, { once: true });
+                timer = setTimer(() => {
+                    if (!invalid() && storyFlights.get(key) === flight) clearSpireStory(key);
+                    resolve({ ok: false, reason: 'story-timeout', message: '废土遭遇生成超时' });
+                }, options.spireStoryTimeoutMs ?? 90000);
+            });
             try {
-                const opened = await openImmersiveCampEvent('opening', key, signal);
-                if (opened?.ok !== false) return opened;
-            } catch { /* 阅读器异常与预取未完成一样静默放行。 */ }
-            if (signal.aborted || state.destroyed || scope !== resolveSyncScopeKey()) return;
-            try { survivalIgsHud?.setEventStageOverlay?.(null); } catch { /* 浮层异常不阻断结算。 */ }
+                return await Promise.race([flight, deadline]);
+            } finally {
+                clearTimer(timer);
+                signal.removeEventListener('abort', cancel);
+            }
         }
-        clearSpireStory(key);
-        return enqueueSpire('spire-story-settle', {
-            expId: exp.expId, nodeId: node.id, outcomeText: '', resources: {}, items: [],
-        });
+        try {
+            let rec = segmentRunner.getState(key);
+            const flight = storyFlights.get(key);
+            if (flight && (!rec || rec.meta?.spire?.fingerprint === fingerprint)) {
+                const result = await waitForStory(flight);
+                if (invalid()) return;
+                if (result?.ok === false) return result;
+                rec = segmentRunner.getState(key);
+            }
+            if (!viewing(rec) && (rec?.phase !== SEGMENT_PHASES.SEGMENT_READY || rec.meta?.spire?.fingerprint !== fingerprint)) {
+                if (rec) clearSpireStory(key);
+                const generated = await waitForStory(generateSpireStory(exp, node, fingerprint));
+                if (invalid()) return;
+                if (!generated?.ok) return generated || { ok: false };
+            }
+            return await openImmersiveCampEvent('opening', key, signal);
+        } catch (error) {
+            if (!invalid()) survivalIgsHud?.setEventStageOverlay?.(null);
+            return { ok: false, message: error.message };
+        }
+    }
+
+    async function writeSpireRewards(exp, from, scope) {
+        const transactions = exp.spireRewards.slice(from);
+        if (!transactions.length) return { ok: true };
+        const ctx = await resolveSurvivalHeroLedger();
+        if (!ctx) return { ok: false, message: '主角账本暂不可用' };
+        const plan = buildSpireLedgerEntries(ctx.hero, exp.expId, transactions, scope.headTurnId || 'root');
+        if (!plan.ok) return plan;
+        return ctx.ledgerImpl.append(plan.entries);
     }
 
     async function enqueueSpire(op, data, view = null) {
@@ -2092,8 +2168,16 @@ export function bootstrapIGS(options = {}) {
         const rejected = after.pendingRejected?.find(r => enq.id && after.pendingItems?.[r.index]?.id === enq.id);
         if (rejected) {
             await draftsStore.removeOp(before.scope, enq.id);
-            return { ok: false, reason: rejected.reason };
+            return { ok: false, reason: rejected.reason, message: rejected.message };
         }
+        const run = after.preview.expeditions.byId[data.expId];
+        const written = await writeSpireRewards(run, activeSpire(before.preview).spireRewards.length, before.scope)
+            .catch(error => ({ ok: false, message: error.message }));
+        if (!written.ok) {
+            await draftsStore.removeOp(before.scope, enq.id);
+            return written;
+        }
+        if (data.optionId === 'emergency') clearSpireStory(storyKey(run, data.nodeId));
         const exp = activeSpire(after.preview);
         if (!exp || after.preview.gameOver?.gameOver) {
             if (op !== 'spire-story-settle') clearSpireStories();
@@ -3354,6 +3438,8 @@ export function bootstrapIGS(options = {}) {
             syncRadio(view);
             return view;
         },
+        resolvePortrait: member => spriteProvider.resolveAsync(member.name || member.id, '平和', survivorSpriteContext(member)),
+        readDeck: async () => spireDeckChoices((await resolveSurvivalHeroLedger())?.hero),
         onMoveNode: data => enqueueSpire('spire-move', data),
         onDiscardLoot: data => enqueueSpire('spire-discard', data),
         onExtract: data => enqueueSpire('spire-extract', data),
@@ -5963,27 +6049,12 @@ export function bootstrapIGS(options = {}) {
         const leadName = String(getSurvivalProtagonist()?.name || '').trim();
         if (!leadName) return;
         const ctx = resolveTavernContext();
-        const tavernName = String(ctx?.name1 || '').trim();
-        const persona = String(ctx?.powerUserSettings?.persona_description || '').trim();
-        const survivalBlock = /【序章随身口粮|【当前已解锁废土探索区域|\[相关纪要召回|\[营地记忆召回|\[探险相关过往记忆|重要角色表|\[surv:|\[igs-/;
-        for (let i = data.chat.length - 1; i >= 0; i--) {
-            const msg = data.chat[i];
-            if (persona && String(msg?.content || '').trim() === persona) {
-                data.chat.splice(i, 1);
-                continue;
-            }
-            if (msg?.role !== 'system' || typeof msg.content !== 'string') continue;
-            if (persona && msg.content.includes(persona)) {
-                msg.content = msg.content.replaceAll(persona, '').replace(/\n(?:[ \t]*\r?\n)+/g, '\n').trim();
-                if (!msg.content) {
-                    data.chat.splice(i, 1);
-                    continue;
-                }
-            }
-            if (tavernName && tavernName !== leadName && msg.content.includes(tavernName) && !survivalBlock.test(msg.content)) {
-                msg.content = msg.content.replaceAll(tavernName, () => leadName);
-            }
-        }
+        const clean = sanitizeSurvivalPromptChat(data.chat, {
+            leadName,
+            tavernUserName: ctx?.name1,
+            tavernUserBio: ctx?.powerUserSettings?.persona_description,
+        });
+        if (clean !== data.chat) data.chat.splice(0, data.chat.length, ...clean);
     }
 
     function attachChatChangedReinjection() {

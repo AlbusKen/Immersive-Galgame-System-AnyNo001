@@ -1,16 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    generateSpireMap, computeSpireTeamFingerprint, isSpirePrefetchStale, shouldTriggerSpirePrefetch,
+    computeEncumbranceTier, generateSpireMap, computeSpireTeamFingerprint, isSpirePrefetchStale, shouldTriggerSpirePrefetch,
     computeExtractionAmbushChance, resolveSpireExtractionRoll, evaluateSpireGameOver,
     computePartyCarryCapacity, computeExpeditionCarryState,
 } from '../src/survival/spire-map-engine.js';
 import { evaluateAwayCampRaidWarning } from '../src/survival/edict-raid-engine.js';
+import { SPIRE_EVENTS } from '../src/survival/spire-events.js';
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
 import { replayJournal, replayWithPendingDrafts } from '../src/survival/turn-journal/replay.js';
 import { validateOp } from '../src/survival/turn-journal/ops-schema.js';
-import { buildLedExpeditionCommandPrompt, buildLedExpeditionDepartPrompt } from '../src/survival/expedition-planner.js';
+import { applySpireOp, packStoryItems, buildLedExpeditionCommandPrompt, buildLedExpeditionDepartPrompt } from '../src/survival/expedition-planner.js';
 
 const config = validateSurvivalConfig(buildSampleSurvivalConfig()).value;
 const start = { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'spire-test', protagonist: { name: '李明' } };
@@ -57,6 +58,16 @@ test('10 层地图：两次束腰、缓冲层非致死、每条边双向一致�
         assert.deepEqual(map, generateSpireMap(args));
         const { floors } = map;
         assert.equal(floors.length, 10);
+        const merchants = floors.flat().filter(n => n.kind === 'merchant');
+        const events = floors.flat().filter(n => n.kind === 'event');
+        assert.ok(merchants.length >= 1 && merchants.length <= 2);
+        assert.ok(events.length >= 2 && events.length <= 4);
+        assert.equal(new Set(events.map(n => n.eventId)).size, events.length);
+        for (const { stock } of merchants) {
+            assert.deepEqual(stock.goods.map(g => g.slot.kind), ['card','card','card','gear','gear','item','item','item']);
+            assert.ok(stock.goods.every(g => g.price > 0 && (g.slot.kind === 'card' || g.weight > 0)));
+            assert.equal(stock.purgeUsed, false);
+        }
         assert.deepEqual(floors[0].map(n => n.kind), ['combat', 'scavenge']);
         assert.equal(floors[4][0].title, '诊所配药室');
         assert.equal(floors[9][0].title, '地下冷库');
@@ -105,14 +116,14 @@ test('队伍快照只看伤亡与健康区间，力量、物品重量、重伤�
     const risk = computeExtractionAmbushChance(state, exp);
     assert.equal(risk.percent, 15 + 12 - 12);
     scout.injury = 75;
-    assert.ok(isSpirePrefetchStale(fp, computeSpireTeamFingerprint(state, exp)));
+    assert.equal(isSpirePrefetchStale(fp, computeSpireTeamFingerprint(state, exp)), false);
     scout.status = 'dead';
     assert.equal(computeExpeditionCarryState(state, exp).capacityKg, 38);
     assert.equal(computeExpeditionCarryState(state, exp).overloaded, true);
     assert.equal(computeExtractionAmbushChance(state, exp).percent, 15 + 12 + 10 + 18);
     exp.bagLoot.wood = 12;
-    assert.equal(computeExpeditionCarryState(state, exp).status, 'heavy');
-    assert.equal(computeExtractionAmbushChance(state, exp).percent, 15 + 12 + 10 + 8);
+    assert.equal(computeExpeditionCarryState(state, exp).status, 'strained');
+    assert.equal(computeExtractionAmbushChance(state, exp).percent, 15 + 12 + 22);
     lead.hp = 0;
     assert.equal(evaluateSpireGameOver(state, exp).reason, 'lead-dead');
     medic.downed = true;
@@ -155,8 +166,14 @@ test('草稿与正式回放：10 层含真实战报、剧情停驻、预生成�
         if (run(state).pendingEncounter) {
             assert.equal(shouldTriggerSpirePrefetch(run(state)), null);
             const before = state.camp.resources.scrap;
-            step(report(run(state), { spoils: { scrap: 3 } }));
+            step(report(run(state), { spoils: { scrap: 1 } }));
             assert.equal(state.camp.resources.scrap, before);
+        }
+        const room = run(state).pendingRoom;
+        if (room) {
+            const optionId = ({ rest: 'rest', scout: 'mark', event: 'avoid' })[room.kind] || 'leave';
+            step({ ...move(node.id), optionId });
+            if (run(state).pendingRoom) step({ ...move(node.id), optionId: 'continue' });
         }
         if (i === 3 || i === 8) {
             const target = shouldTriggerSpirePrefetch(run(state));
@@ -166,7 +183,7 @@ test('草稿与正式回放：10 层含真实战报、剧情停驻、预生成�
         }
         if (i === 5 || i === 10) {
             assert.equal(run(state).pendingStory.nodeId, node.id);
-            if (i === 5) assert.equal(run(state).pendingStory.stale, true);
+            if (i === 5) assert.equal(run(state).pendingStory.stale, false);
             step(op('spire-story-settle', { nodeId: node.id, resources: { food: 5 }, items: ['门禁卡'],
                 outcomeText: '取得门禁卡。', combat: i === 10, completeExpedition: i === 10 }), '[surv:time|+1段|重复]');
             if (i === 10) {
@@ -187,12 +204,12 @@ test('草稿与正式回放：10 层含真实战报、剧情停驻、预生成�
 
 test('自由 RP 正文过滤、伤势恢复、物资与宝物入袋、丢弃原子性', () => {
     const body = '<think>[surv:injury|李明|重伤|误读]</think><content>[surv:injury|李明|轻伤|擦伤][igs-fx:item|获得|铁牌|残缺|宝物|稀有][surv:res|wood|+10|旧棚]</content>';
-    const one = turn([start, { ...depart, carriedSupplies: { firearm: 2, water: 5 } }], body);
+    const one = turn([start, { ...depart, carriedSupplies: { water: 1 } }], body);
     const state = replayJournal([one], config);
     assert.equal(state.survivors.byId.lead.wounds.length, 1);
     assert.equal(run(state).bagItems[0].slot, 'treasure');
     assert.equal(run(state).bagLoot.wood, 10);
-    assert.equal(computeExpeditionCarryState(state, run(state)).overloaded, true);
+    assert.equal(computeExpeditionCarryState(state, run(state)).overloaded, false);
     const discard = op('spire-discard', { resources: { wood: 9 }, itemIds: [run(state).bagItems[0].id] });
     const rejected = replayJournal([one, turn([{ ...discard, itemIds: ['missing'] }], '', 2)], config);
     assert.equal(run(rejected).bagLoot.wood, 10);
@@ -225,7 +242,7 @@ test('撤离检定种子锁定，掩护消耗一次，诱饵和正面突围互�
     assert.ok(loss >= 35 && loss <= 50);
     assert.deepEqual(exp.bagLoot, { food: 40, wood: 60 });
     assert.equal(dropped.pendingEncounter, null);
-    const ops = [{ ...depart, carriedSupplies: { flashbang: 1, water: 50 } }, move('f1_1'), extract('attempt')];
+    const ops = [{ ...depart, carriedSupplies: { flashbang: 1, water: 5 } }, move('f1_1'), { ...move('f1_1'), optionId: 'leave' }, extract('attempt')];
     const find = ambushed => {
         for (let i = 1; i <= 100; i++) {
             const session = `ambush-${i}`;
@@ -279,4 +296,113 @@ test('偷家：两时段预警、手动留守/到期真实损失、不伤在外�
     const route = run(back).pendingAmbush ? [extract('decoy-drop')] : [];
     const returned = replay([depart, clock, extract('attempt'), ...route, { ...auto, mode: 'fight-in-person' }], '', session);
     assert.equal(returned.raids.byId[raidId].status, 'in-combat');
+});
+
+test('整队负重累加、严格入包与临界停步', () => {
+    assert.deepEqual([69,70,85,100,101].map(w => computeEncumbranceTier(w,100)), ['light','heavy','strained','overloaded','overloaded']);
+    const state = replay([{ ...depart, squad: ['m1'] }]);
+    const exp = run(state);
+    const members = exp.squad.map(id => state.survivors.byId[id]);
+    const total = members.reduce((n,m) => n + computePartyCarryCapacity([m]).totalCapacity,0);
+    assert.equal(members.length, 2);
+    assert.equal(computeExpeditionCarryState(state,exp).capacityKg, total);
+    exp.broughtSupplies = { food: 1 };
+    exp.tacticalBag = { grenade: 1 };
+    assert.equal(packStoryItems(state,exp,[{name:'行李',weight: total - 1.1}]).ok,true);
+    assert.equal(packStoryItems(state,exp,[],{water:1}).excessKg,1);
+    const act = op => applySpireOp(state,config,op,()=>{});
+    assert.equal(act(move('f1_1')).reason,'overweight');
+    assert.equal(act(op('spire-discard',{index:0})).ok,true);
+    assert.equal(act(move('f1_1')).ok,true);
+    assert.equal(exp.pendingRoom.kind,'scavenge');
+    assert.equal(exp.nodes[0].resolved,false);
+});
+
+test('自由 RP 按剩余负重拒收大宗物资，拒收后仍可消耗', () => {
+    const state = replay([depart], '[surv:res|food|+4|领粮][surv:res|wood|+100|旧棚][surv:res|food|-1|吃饭]');
+    assert.deepEqual(run(state).bagLoot, { food: 3 });
+    assert.ok(state.diagnostics.some(d => d.code === 'overweight'));
+    assert.equal(computeExpeditionCarryState(state, run(state)).usedKg, 1.5);
+});
+
+test('偏重、沉重影响移动与撤离，满载可减负但不能推进', () => {
+    for (const [weight, cost, risk] of [[69, 10, 0], [70, 13, 10], [85, 16, 22]]) {
+        const state = replay([depart]);
+        const exp = run(state);
+        const lead = state.survivors.byId.lead;
+        Object.assign(lead, { stamina: 100, maxWeight: 100 });
+        const before = computeExtractionAmbushChance(state, exp).percent;
+        exp.bagLoot.water = weight;
+        assert.equal(computeExtractionAmbushChance(state, exp).percent - before, risk);
+        assert.ok(applySpireOp(state, config, move('f1_0'), () => {}).ok);
+        assert.equal(lead.stamina, 100 - cost);
+    }
+});
+
+test('十二种本地奇遇均允许探索、保底和绕行；选择锁定，确认才离开', () => {
+    assert.equal(SPIRE_EVENTS.length, 12);
+    for (const [eventId] of SPIRE_EVENTS.entries()) {
+        for (const option of ['event:0', 'event:1', 'avoid']) {
+            const state = replay([depart]);
+            const exp = run(state);
+            exp.spireMap.floors[0] = [{ id: 'local', floor: 1, kind: 'event', eventId, prevIds: [] }];
+            const act = optionId => applySpireOp(state, config, { ...move('local'), optionId }, () => {});
+            assert.ok(act().ok);
+            assert.equal(exp.pendingRoom.eventId, eventId);
+            assert.ok(act(option).ok, `${eventId}:${option}`);
+            assert.ok(exp.pendingRoom.result);
+            assert.equal(act(option).ok, false);
+            assert.ok(act('continue').ok);
+            assert.equal(exp.pendingRoom, null);
+        }
+    }
+});
+
+test('侦察标记与暗格互斥，休整恢复后无法再打磨', () => {
+    const state = replay([depart]);
+    const exp = run(state);
+    exp.spireMap.floors = [[{ id: 's', floor: 1, kind: 'scout', prevIds: [] }],
+        [{ id: 'r', floor: 2, kind: 'rest', prevIds: ['s'] }]];
+    const act = (id, optionId) => applySpireOp(state, config, { ...move(id), optionId }, () => {});
+    assert.ok(act('s').ok && act('s', 'mark').ok);
+    assert.ok(exp.scouted && exp.scoutAdvantage);
+    assert.equal(act('s', 'cache').ok, false);
+    assert.ok(act('s', 'continue').ok && act('r').ok);
+    const lead = state.survivors.byId.lead;
+    Object.assign(lead, { hp: 40, maxHp: 100, injury: 60 });
+    assert.ok(act('r', 'rest').ok);
+    assert.equal(lead.hp, 70);
+    assert.equal(act('r', 'upgrade:0').ok, false);
+});
+
+test('游商多次选购、实物拒收原子性与单点删牌；休整不重复', () => {
+    const state = replay([depart]);
+    const exp = run(state);
+    const merchant = exp.spireMap.floors.flat().find(node => node.kind === 'merchant');
+    const rest = { kind: 'rest', id: 'rest', floor: 2, prevIds: [merchant.id] };
+    exp.spireMap.floors = [[{ ...merchant, floor: 1 }], [rest]];
+    const act = (nodeId, optionId) => applySpireOp(state, config, { ...move(nodeId), optionId }, () => {});
+    const choose = option => act(merchant.id, option);
+    assert.ok(choose().ok);
+    assert.equal(act('rest').reason, 'spire-pending');
+    assert.ok(choose('buy:0').ok);
+    assert.equal(choose('buy:0').ok, false);
+    exp.bagLoot.water = computeExpeditionCarryState(state, exp).capacityKg;
+    const snapshot = structuredClone(exp);
+    assert.equal(choose('buy:3').reason, 'overweight');
+    assert.deepEqual(exp, snapshot);
+    exp.bagLoot = {};
+    assert.ok(choose('buy:3').ok);
+    assert.ok(choose('buy:5').ok);
+    assert.equal(exp.bagItems.length, 2);
+    assert.ok(choose('purge:0').ok);
+    assert.equal(choose('purge:1').reason, 'spire-purge-used');
+    assert.ok(choose('leave').ok);
+    assert.ok(act('rest').ok);
+    const lead = state.survivors.byId.lead;
+    lead.hp = 50;
+    assert.ok(act('rest', 'upgrade:1').ok);
+    assert.equal(act('rest', 'rest').ok, false);
+    assert.equal(lead.hp, 50);
+    assert.equal(exp.spireRewards.at(-1).action, 'upgrade');
 });

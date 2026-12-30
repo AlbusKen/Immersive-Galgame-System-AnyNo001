@@ -1040,21 +1040,34 @@ export function getBuildingDefV2(buildingId, config = null, customRegistry = nul
     return V2_BUILDINGS_BY_ID[id] || null;
 }
 
+// 底层工单和日结不能反向依赖 camp-engine；由营地引擎统一导出同一组岗位规则。
+export const UNMANNED_BASE_EFFICIENCY = 0.35;
+
+export function isManufacturingBuilding(buildingId, bDef) {
+    return ['workshop', 'smelter', 'machine_shop', 'chem_lab'].includes(buildingId)
+        || bDef?.category === 'manufacturing' || bDef?.requiresOperator === true
+        || bDef?.customKind === 'custom_recipe' || bDef?.kind === 'custom_recipe';
+}
+
+export function resolveBuildingWorkerSlots(bDef, levelDef) {
+    if (!levelDef) return 0;
+    const slots = Number(levelDef.workerSlots) || 0;
+    if (slots < 1 && !isManufacturingBuilding(bDef?.id, bDef)) return 0;
+    const level = levelDef.level ?? (bDef?.levels?.indexOf(levelDef) + 1 || 1);
+    return Math.max(slots, level >= 2 ? 3 : 2);
+}
+
 export function getEffectiveBuildingLevelDef(buildingId, level = 1, branch = null, config = null, customRegistry = null) {
     const bDef = getBuildingDefV2(buildingId, config, customRegistry);
     if (!bDef) return null;
     const lv = Math.max(1, Number(level) || 1);
-    if (lv >= 3 && branch && bDef.branches?.[branch]) {
-        const br = bDef.branches[branch];
-        return {
-            ...br,
-            level: 3,
-            branch,
-            effects: br.effects || {},
-        };
-    }
-    const lvDef = bDef.levels?.[lv - 1] || bDef.levels?.[bDef.levels.length - 1] || null;
-    return lvDef ? { ...lvDef, level: lv, effects: lvDef.effects || {} } : null;
+    const br = lv >= 3 && branch && bDef.branches?.[branch];
+    const lvDef = br || bDef.levels?.[lv - 1] || bDef.levels?.at(-1);
+    if (!lvDef) return null;
+    const effective = { ...lvDef, level: lv, effects: lvDef.effects || {} };
+    if (br) effective.branch = branch;
+    effective.workerSlots = resolveBuildingWorkerSlots(bDef, effective);
+    return effective;
 }
 
 // ---------------------------------------------------------------------------
@@ -1208,28 +1221,24 @@ function hasResourcesForInputs(resources, inputs) {
     return true;
 }
 
-function findOperationalLotForRecipe(camp, recipe, preferredLotId = null) {
+function findOperationalLotForRecipe(camp, recipe, preferredLotId, config, customRegistry) {
     const lots = camp?.lots || {};
-    if (preferredLotId) {
-        const lot = lots[preferredLotId];
-        if (!lot?.building) return null;
-        if (getDurabilityStatus(lot.durability).status === 'halted') return null;
-        if (recipe.requiresPower && lot.powerEnabled === false) return null;
-        return lot;
-    }
     const allowed = Array.isArray(recipe.buildings) ? recipe.buildings : [];
-    for (const lot of Object.values(lots)) {
+    for (const lot of preferredLotId ? [lots[preferredLotId]] : Object.values(lots)) {
         if (!lot?.building) continue;
+        const id = lot.building.buildingId;
+        if (allowed.length && !allowed.includes(id)) continue;
+        if (lot.efficiencyMult <= 0) continue;
+        if (!lot.workers?.length && isManufacturingBuilding(id, getBuildingDefV2(id, config, customRegistry))) continue;
         if (getDurabilityStatus(lot.durability).status === 'halted') continue;
         if (recipe.requiresPower && lot.powerEnabled === false) continue;
-        if (allowed.length === 0 || allowed.includes(lot.building.buildingId)) {
-            return lot;
-        }
+        return lot;
     }
     return null;
 }
 
 export function processProductionBills(camp, bills = null, {
+    config = null,
     powerScale = 1,
     workerEfficiency = 1,
     maxBatchesPerBill = 3,
@@ -1270,7 +1279,7 @@ export function processProductionBills(camp, bills = null, {
             skipped.push({ id: bill.id, recipeId: bill.recipeId, reason: 'recipe-locked' });
             continue;
         }
-        const hostLot = findOperationalLotForRecipe(camp, recipe, bill.lotId || null);
+        const hostLot = findOperationalLotForRecipe(camp, recipe, bill.lotId, config, customRegistry);
         if (!hostLot) {
             skipped.push({ id: bill.id, recipeId: bill.recipeId, reason: 'no-operational-facility' });
             continue;
@@ -1282,9 +1291,7 @@ export function processProductionBills(camp, bills = null, {
 
         const durStat = getDurabilityStatus(hostLot.durability);
         const modBonus = computeLotModBonuses(hostLot, customRegistry);
-        const lotEff = Number.isFinite(Number(hostLot.efficiencyMult)) && Number(hostLot.efficiencyMult) > 0
-            ? Number(hostLot.efficiencyMult)
-            : 1;
+        const lotEff = hostLot.efficiencyMult ?? 1;
         const effectiveMult = clamp(safeEff * lotEff * durStat.mult * (recipe.requiresPower ? Math.max(0.35, safePower) : 1) * (1 + modBonus.billYieldMult), 0.35, 2.5);
         const batchCap = Math.max(1, Math.round(maxBatchesPerBill * (recipe.requiresPower ? Math.max(0.34, Math.min(1, safePower)) : 1)));
 

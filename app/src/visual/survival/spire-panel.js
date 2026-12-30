@@ -1,7 +1,8 @@
 import { TIME_SLOTS } from '../../survival/clock.js';
 import { activeSpire, resolveDestinationById } from '../../survival/expedition-planner.js';
-import { computeExpeditionCarryState, computeExtractionAmbushChance, isSpireDowned } from '../../survival/spire-map-engine.js';
-import { getSpireMapBgUrl } from './camp-panel-icons.js';
+import { spireWeight, SPIRE_LOAD_LIMIT, computeExpeditionCarryState, computeExtractionAmbushChance, isSpireDowned } from '../../survival/spire-map-engine.js';
+import { SPIRE_EVENTS } from '../../survival/spire-events.js';
+import { getSpireRoomSceneBgUrl, getSpireMapBgUrl } from './camp-panel-icons.js';
 import { describeInjuryTier, escapeHtml as esc, resolveDestinationBgSpec } from './expedition-panel.js';
 
 export const SPIRE_PANEL_STYLE_ID = 'igs-survival-spire-panel-style';
@@ -101,8 +102,19 @@ const CSS = `
 #${ROOT} .advance {font:500 28px/1.1 var(--song); letter-spacing:.18em; padding:6px 0 10px; text-align:right; min-width:min(148px,100%); background:linear-gradient(270deg,#eceae4e0,#eceae442 68%,transparent) bottom/100% 1px no-repeat}
 #${ROOT} .retreat {color:rgba(236,234,228,.64); font-size:13.5px; letter-spacing:1.8px}
 #${ROOT} .retreat:disabled {opacity:.4}
-#${ROOT} .notice {position:absolute; bottom:22px; left:50%; transform:translateX(-50%); z-index:2; color:var(--ivory); background:radial-gradient(ellipse,#080b0f 35%,transparent); text-align:center; padding:10px 32px; pointer-events:none}
+#${ROOT} .notice {position:absolute; bottom:22px; left:50%; transform:translateX(-50%); z-index:5; color:var(--ivory); background:radial-gradient(ellipse,#080b0f 35%,transparent); text-align:center; padding:10px 32px; pointer-events:none}
 #${ROOT} .veil {position:absolute; inset:0; background:radial-gradient(ellipse,#10151cef,#06090dfc 86%); backdrop-filter:blur(12px); z-index:3; display:flex; flex-direction:column; gap:22px; align-items:center; text-align:center; justify-content:center; padding:24px}
+#${ROOT} .room {background:rgba(12,13,16,.68);backdrop-filter:blur(8px);padding:4vh 4vw}
+#${ROOT} .room-art {position:absolute;inset:0;width:100%;height:100%;object-fit:cover;filter:brightness(.68);z-index:-1}
+#${ROOT} .room-body {width:min(620px,94vw);max-height:90vh;overflow:auto;display:grid;gap:12px;padding:clamp(16px,4vw,46px);background:rgba(12,13,16,.7);backdrop-filter:blur(18px);box-shadow:0 18px 80px #0006}
+#${ROOT} .room .room-body button {font-size:15px;padding:10px;background:rgba(236,234,228,.055);border:0;white-space:normal}
+#${ROOT} .room .room-body button:hover {background:rgba(236,234,228,.13)}
+#${ROOT} .room .room-body button:disabled {opacity:.4}
+#${ROOT} .room small {color:var(--mist);margin-left:12px}
+#${ROOT} .room .room-body p {margin:0 auto}
+#${ROOT} .room-list {display:grid;gap:4px;max-height:42vh;overflow:auto}
+#${ROOT} .room-list:has([data-choice^="buy:"]) {grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:8px}
+#${ROOT} .room-list [data-choice^="buy:"] small {display:block;margin:5px 0 0}
 #${ROOT} .veil .title {font-size:clamp(26px,4vw,48px); letter-spacing:.22em}
 #${ROOT} .veil p {font:16px/1.9 var(--song); color:var(--bone); max-width:32em}
 #${ROOT} .veil button {font-size:18px; padding:8px; color:#eceae4}
@@ -160,7 +172,7 @@ function memberRow(member, portrait) {
     const status = member.dead || member.status === 'dead' ? '阵亡' : down || severe || injury.pct >= 60 ? '重伤'
         : injury.pct || member.wounds?.length ? '轻伤' : stamina <= 0 || member.energy === 0 ? '力竭' : '';
     return `<div class="member ${status ? 'hurt' : ''}" title="${esc(member.name)} ${esc(status)} ${hp} / ${max}">
-      <div class="portrait">${portrait ? `<img alt="" src="${esc(portrait)}">` : esc(member.name)}</div>
+      <div class="portrait"><img data-spire-portrait="${esc(member.id)}" alt="${esc(member.name)}" ${portrait ? `src="${esc(portrait)}"` : ''}></div>
       <div class="vitals">
         <div><span class="name">${esc(member.name)}</span><span class="alert">${esc(status)}</span></div>
         <div>${member.id === 'lead' ? '队长 · ' : ''}${esc(member.roleTitle || member.occupation || '幸存者')}</div>
@@ -204,15 +216,16 @@ function skyMap(exp, available, selected) {
 
 export function createSpirePanel({
     global = globalThis.window || globalThis, replayState, onMoveNode, onExtract, onDiscardLoot,
-    onOpenEncounter, onEnterStoryNode, onBackToCamp, onLoadGame, onNewGame,
+    resolvePortrait, readDeck, onOpenEncounter, onEnterStoryNode, onBackToCamp, onLoadGame, onNewGame,
 } = {}) {
     let root, state, config, exp, selectedId, discard, noticeTimer;
     let packOpen = false, busy = false, destroyed = false, revision = 0;
-    let storyRequest = null;
+    let storyRequest = null, storyError = '', menu = '', deck, paint = 0;
+    const portraits = new Map();
 
     const isOpen = () => root?.dataset.open === '1';
     const resourceName = id => config?.resources?.find(r => r.id === id)?.name || ({ food: '口粮', water: '净水', scrap: '废铁', blueprint: '图纸', medicine: '药品', meds: '药品', ammo: '弹药', wood: '木材' })[id] || id;
-    const candidates = () => exp.pendingStory || exp.pendingEncounter || exp.pendingAmbush ? []
+    const candidates = () => exp.pendingRoom || exp.pendingStory || exp.pendingEncounter || exp.pendingAmbush ? []
         : (exp.spireMap.floors[exp.currentFloor] || []).filter(n => !exp.currentNodeId || n.prevIds.includes(exp.currentNodeId));
 
     function notice(text) {
@@ -223,7 +236,39 @@ export function createSpirePanel({
         noticeTimer = setTimeout(() => { el.textContent = ''; }, 3000);
     }
 
+    function roomOverlay(node, room, load, sceneUrl) {
+        const event = room?.kind === 'event' && SPIRE_EVENTS[room.eventId];
+        const title = event ? event[0] : node.title;
+        const art = getSpireRoomSceneBgUrl(room?.kind) || sceneUrl;
+        const option = (id, label, attrs = '') => button('room', label, `data-choice="${id}" ${attrs}`);
+        const list = rows => `<div class="room-list">${rows.join('')}</div>`;
+        let body;
+        if (!room) body = storyError ? `<p>${esc(storyError)}</p>` + button('retry', '重试生成') + option('emergency', '改走本地应急奇遇继续') : '<p>正在展开废土遭遇…</p>';
+        else if (room.result) body = `<p>${esc(room.result)}</p>` + Object.entries(room.gains || {}).map(([k,n]) => `${esc(resourceName(k))} +${n}`).join(' · ') + option('continue', '继续');
+        else if (menu) {
+            const choices = menu === 'upgrade' ? deck.upgrades : deck.removals;
+            body = list(choices.map((row, i) => option(`${menu}:${i}`, `${esc(row.name)}${row.upgraded ? '+' : ''} · ${row.cost} 费`))) + button('menu', '返回');
+        } else if (room.kind === 'rest') {
+            body = button('room', '休整恢复', 'data-choice="rest"') + button('menu', '打磨卡牌', `data-menu="upgrade" ${deck?.upgrades.length ? '' : 'disabled'}`);
+        } else if (room.kind === 'merchant') {
+            body = `<div>生存积分 ${deck?.points || 0}</div>` + list(room.stock.goods.map(({ slot, price, weight, sold }, i) =>
+                option(`buy:${i}`, `${esc(slot.name)}<small>${({card:'卡牌', gear:'装备', item:'道具'})[slot.kind]} · ${({common:'普通', uncommon:'精良', rare:'稀有'})[slot.rarity]}${weight ? ` · ${weight} kg` : ''} · ${sold ? '售罄' : price + ' 积分'}</small>`, sold ? 'disabled' : '')))
+                + button('menu', room.stock.purgeUsed ? '已删牌' : `删牌 · ${room.stock.purgePrice} 积分 · 限 1 次`, `data-menu="purge" ${!room.stock.purgeUsed && deck?.removals.length ? '' : 'disabled'}`)
+                + option('leave', '离开摊位');
+        } else if (room.kind === 'scavenge') {
+            body = `<div>生存积分 +${room.points}</div>` + list(room.finds.map(({item, key, count, taken}, i) => {
+                const weight = spireWeight(item ? [item] : { [key]: count });
+                return option(`take:${i}`, `${esc(item?.name || resourceName(key))} × ${count || 1} · ${+weight.toFixed(2)} kg <small>${taken ? '已装入' : '装入行囊'}</small>`, taken ? 'disabled' : '');
+            })) + option('take-all', '一键装入可容纳项') + option('leave', '离开');
+        } else if (event) {
+            body = `<p>${esc(event[1])}</p>` + event.slice(2).map(([label], i) => option(`event:${i}`, esc(label))).join('') + option('avoid', '绕行');
+        } else body = `<p>${esc(node.flavor)}</p>` + option('mark', '标记敌情路线') + option('cache', '摸索暗格');
+        if (room && !room.result && !menu && room.kind !== 'rest') body += button('pack', `本趟行囊 · ${load.usedKg} / ${load.capacityKg} kg`);
+        return `<div class="veil room" role="dialog" aria-modal="true"><img class="room-art" src="${esc(art)}" alt=""><section class="room-body"><div class="title">${esc(title)}</div>${body}</section></div>`;
+    }
+
     function render(focus = false) {
+        const frame = ++paint;
         const scroll = root.querySelector('.map')?.scrollTop || 0;
         const teamScroll = root.querySelector('.team')?.scrollTop || 0;
         let sceneUrl = getSpireMapBgUrl(exp?.spireMap?.biome);
@@ -240,31 +285,55 @@ export function createSpirePanel({
         const { clock = {}, awayRaidWarning: raid } = state;
         const available = candidates();
         const chosen = available.find(n => n.id === selectedId) || available[0] || exp.nodes.at(-1);
-        const { usedKg, capacityKg, ratio, overloaded } = computeExpeditionCarryState(state, exp);
+        const load = computeExpeditionCarryState(state, exp);
+        const { usedKg, capacityKg, ratio, overloaded } = load;
         const { percent } = computeExtractionAmbushChance(state, exp);
-        const members = exp.squad.map(id => state.survivors.byId[id]).filter(Boolean).map(m => memberRow(m,
-            global.__IGS_SURVIVAL_SPRITE_RESOLVE__?.(m.name || m.id, '平和', { survivor: m })?.url || m.portraitUrl)).join('');
-        const locked = available.length ? '' : 'disabled';
+        const party = exp.squad.map(id => state.survivors.byId[id]).filter(Boolean);
+        const members = party.map(m => {
+            const sync = global.__IGS_SURVIVAL_SPRITE_RESOLVE__?.(m.name || m.id, '平和', { survivor: m });
+            if (sync?.url && sync.source !== 'silhouette') portraits.set(m.id, sync.url);
+            if (!portraits.has(m.id) && resolvePortrait) {
+                void Promise.resolve(resolvePortrait(m)).then(result => {
+                    if (!isOpen() || paint !== frame || !result?.url || result.source === 'silhouette') return;
+                    portraits.set(m.id, result.url);
+                    const img = [...root.querySelectorAll('img[data-spire-portrait]')].find(el => el.dataset.spirePortrait === m.id);
+                    if (img) img.src = result.url;
+                }).catch(() => {});
+            }
+            return memberRow(m, portraits.get(m.id) || m.portraitUrl);
+        }).join('');
+        const locked = exp.pendingEncounter || exp.pendingAmbush ? 'disabled' : '';
         const loot = Object.entries(exp.bagLoot).map(([key, n]) => button('discard', `${esc(resourceName(key))} × ${n}<small>丢弃</small>`, `data-key="${esc(key)}" ${locked}`));
         for (const item of exp.bagItems) loot.push(button('discard', `${esc(item.name)}<small>丢弃</small>`, `class="gold" data-item="${esc(item.id)}" ${locked}`));
+        for (const source of ['broughtSupplies', 'tacticalBag']) {
+            for (const [key, n] of Object.entries(exp[source] || {})) if (n > 0) loot.push(button('discard',
+                `${esc(resourceName(key))} × ${n}<small>丢弃</small>`, `data-item="${source}:${esc(key)}" ${locked}`));
+        }
         const pack = `<div class="pack">${loot.join('') || '暂无收获'}</div>`;
         let overlay = '';
         if (exp.pendingAmbush) overlay = modal(exp.pendingAmbush.enemyName || '拦路者', button('fight-ambush', '正面突围') + button('decoy-drop', '丢弃部分行囊脱身'));
         else if (discard) overlay = modal(discard.name, button('confirm', '丢弃') + (discard.count > 1 ? button('all', `全部丢弃 · ${discard.count}`) : '') + button('cancel', '取消'));
         else if (packOpen) overlay = modal('本趟行囊', pack + button('cancel', '返回'));
+        else if (exp.pendingRoom || exp.pendingStory) overlay = roomOverlay(chosen, exp.pendingRoom, load, sceneUrl);
         const alert = raid ? `<span class="alert">${esc(raid.enemyName)} · ${esc(raid.etaSlots * 2)} 层后</span>（留守防线 ${esc(raid.defense)}）` : '';
         root.innerHTML = `${scene}<div class="top">
           <div><span class="location">${esc(exp.destName)}</span><span class="gold">${pad(chosen?.floor || 1)}</span> / 10</div>
           <div class="radio">营地 · DAY ${pad(clock.day || 1)} ${esc(clock.slotName || TIME_SLOTS[clock.slotIndex ?? clock.slot] || '')}${alert}</div>
           ${button('back', '返回<span class="desktop">营地</span>', 'class="back"')}
         </div><div class="team"><div class="kicker">出征小队<span>${exp.squad.length}</span></div><div class="members">${members}</div>
-          <div class="load ${overloaded ? 'over' : ''}">负重　${usedKg} / ${capacityKg} kg${bar(100 * ratio)}${button('pack', `行囊 · ${loot.length}`, 'class="mobile"')}</div>
+          <div class="load ${overloaded ? 'over' : ''}">负重　${usedKg} / ${capacityKg} kg · ${({light:"轻装",heavy:"偏重",strained:"沉重",overloaded:"满载"})[load.status]}${bar(100 * ratio)}${button('pack', `行囊 · ${loot.length}`, 'class="mobile"')}</div>
           <div class="desktop"><div class="kicker">本趟行囊</div>${pack}</div>
         </div>${skyMap(exp, available, chosen)}
         <div class="right"><div class="dossier"><small>${esc(chosen?.kindLabel)}</small><div class="title">${esc(chosen?.title)}</div><div class="flavor">${esc(chosen?.flavor)}</div></div>
-          ${button('advance', '继续推进', 'class="advance"')}
+          ${overloaded ? `<span class="alert">${SPIRE_LOAD_LIMIT}</span>` : ''}
+          ${button('advance', '继续推进', `class="advance" ${overloaded && !exp.pendingEncounter ? 'disabled' : ''}`)}
           ${button('attempt', `提前撤离 · <span class="desktop">拦路风险 </span><span class="gold">${percent}%</span>`, `class="retreat" ${exp.pendingEncounter || exp.pendingAmbush ? 'disabled' : ''}`)}
         </div><div class="notice" role="status"></div>${overlay}`;
+        const art = root.querySelector('.room-art');
+        if (art) art.onerror = () => {
+            art.onerror = null;
+            art.src = resolveDestinationBgSpec(resolveDestinationById(state, config, exp.destId) || { name: exp.destName }).url;
+        };
         const map = root.querySelector('.map');
         map.scrollTop = focus ? (root.querySelector('.chosen')?.offsetTop || 0) - map.clientHeight * .66 : scroll;
         root.querySelector('.team').scrollTop = teamScroll;
@@ -279,24 +348,28 @@ export function createSpirePanel({
         storyRequest = null;
     }
 
-    // 落点和重进共用入口：已就绪则转入阅读器，否则直接显示结算后的路线。
     async function enterStory() {
         if (storyRequest) return;
-        const request = new AbortController();
-        storyRequest = request;
+        const request = storyRequest = new AbortController();
+        storyError = '';
+        render();
         try {
             const result = await onEnterStoryNode(exp, exp.nodes.at(-1), request.signal, state);
-            if (request.signal.aborted || !result?.preview) return;
-            const updated = await refresh(result);
-            if (updated.reason === 'spire-not-active') await onBackToCamp?.();
+            if (!request.signal.aborted && result?.ok !== true) storyError = result?.message || '废土遭遇生成失败';
+        } catch (error) {
+            if (!request.signal.aborted) storyError = error.message || '废土遭遇生成失败';
         } finally {
             if (storyRequest === request) storyRequest = null;
+            if (!request.signal.aborted && isOpen() && storyError) render();
         }
     }
 
     function close() {
         cancelStory();
         revision++;
+        paint++;
+        portraits.clear();
+        storyError = menu = '';
         clearTimeout(noticeTimer);
         if (root) root.dataset.open = '0';
         return { ok: true };
@@ -315,6 +388,9 @@ export function createSpirePanel({
             close();
             return { ok: false, reason: 'spire-not-active' };
         }
+        deck = ['rest', 'merchant'].includes(exp?.pendingRoom?.kind) ? await readDeck?.() : null;
+        if (seq !== revision || !isOpen()) return { ok: false, reason: 'superseded' };
+        menu = '';
         selectedId = discard = null;
         packOpen = false;
         render(true);
@@ -333,6 +409,8 @@ export function createSpirePanel({
                 if (result?.ok !== false) close();
                 return;
             }
+            if (action === 'retry') { await enterStory(); return; }
+            if (action === 'menu') { menu = btn.dataset.menu || ''; render(); return; }
             if (action === 'back') { close(); await onBackToCamp?.(); return; }
             if (action === 'node' && nodeId !== selectedId) {
                 selectedId = nodeId;
@@ -342,13 +420,15 @@ export function createSpirePanel({
             if (action === 'pack' || action === 'cancel' || action === 'discard') {
                 packOpen = action === 'pack';
                 discard = action !== 'discard' ? null : key ? { key, name: resourceName(key), count: exp.bagLoot[key] }
-                    : { item, name: exp.bagItems.find(i => i.id === item).name };
+                    : { item, name: exp.bagItems.find(i => i.id === item)?.name || resourceName(item.split(':')[1]) };
                 render();
                 return;
             }
             const { expId } = exp;
             let result;
-            if (action === 'confirm' || action === 'all') {
+            if (action === 'room') {
+                result = await onMoveNode({ expId, nodeId: exp.currentNodeId, optionId: btn.dataset.choice });
+            } else if (action === 'confirm' || action === 'all') {
                 result = await onDiscardLoot({ expId, resources: discard.key ? { [discard.key]: action === 'all' ? discard.count : 1 } : {}, itemIds: discard.item ? [discard.item] : [] });
             } else if (['attempt', 'fight-ambush', 'decoy-drop'].includes(action)) {
                 cancelStory();
@@ -371,9 +451,6 @@ export function createSpirePanel({
             if (exp.pendingEncounter) result = await onOpenEncounter(exp, exp.pendingEncounter);
             else if (exp.pendingStory) {
                 await enterStory();
-            } else if (action === 'node' || action === 'advance') {
-                const gains = Object.entries(node.loot || {}).map(([k, n]) => `${resourceName(k)} +${n}`).join(' · ');
-                notice(gains || (node.kind === 'rest' ? '小队恢复体力' : '退路已探明'));
             }
             if (result?.ok === false) notice(result.message || '暂时失去联络，请重试');
         } catch {

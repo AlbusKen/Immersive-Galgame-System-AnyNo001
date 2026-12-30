@@ -49,6 +49,22 @@ export function collectActiveExpeditionMemberIds(expeditions) {
     return activeSquadIds({ expeditions });
 }
 
+export function getLeadStation(camp) {
+    const post = camp?.assignments?.lead;
+    const lots = camp?.lots || {};
+    if (post?.startsWith('build:')) {
+        const lotId = post.slice(6);
+        if (lotId) return { lotId, buildingId: lots[lotId]?.project?.buildingId, label: '施工' };
+    }
+    if (post && lots[post]?.building) return { lotId: post, buildingId: lots[post].building.buildingId, label: '值守' };
+    for (const lot of Object.values(lots)) {
+        if (lot.project?.status === 'building' && lot.project.workers?.includes('lead')) {
+            return { lotId: lot.id, buildingId: lot.project.buildingId, label: '施工' };
+        }
+    }
+    return null;
+}
+
 export function collectRoamingSurvivors({ camp, survivors, expeditions = null } = {}) {
     const assignments = camp?.assignments || {};
     const byId = survivors?.byId || {};
@@ -58,7 +74,7 @@ export function collectRoamingSurvivors({ camp, survivors, expeditions = null } 
         if (!surv || !surv.id) continue;
         if (surv.status !== 'member' && surv.status !== 'wild') continue;
         if (isDetained(camp, surv.id) || (surv.status === 'wild' && surv.expelledCount)) continue;
-        if (assignments[surv.id]) continue; // 已派驻岗位的显示在建筑物中央
+        if (surv.id === 'lead' ? getLeadStation(camp) : assignments[surv.id]) continue;
         if (outOnExp.has(surv.id)) continue; // 正在外出探险的小人离开营地
         out.push(surv);
     }
@@ -173,6 +189,7 @@ export function createCampRoamingController({ tickMs = 170 } = {}) {
     }
 
     function moveLeadTo(xPct, yPct, { onArrive = null, faceX = null, bubble = '', ignoreBounds = false, arriveThreshold = 6.5 } = {}) {
+        if (getLeadStation(lastCamp)) return { ok: false, reason: 'busy' };
         const lead = actors.get('lead');
         if (!lead) {
             if (typeof onArrive === 'function') onArrive();
@@ -226,7 +243,9 @@ export function createCampRoamingController({ tickMs = 170 } = {}) {
         const nextStations = new Map();
         const byId = survivors?.byId || {};
         const outOnExp = collectActiveExpeditionMemberIds(expeditions);
-        for (const [survId, post] of Object.entries(camp?.assignments || {})) {
+        const station = getLeadStation(camp);
+        const posts = { ...camp?.assignments, lead: station?.lotId };
+        for (const [survId, post] of Object.entries(posts)) {
             if (outOnExp.has(survId)) continue;
             const lotId = String(post || '').startsWith('build:') ? String(post).slice(6) : String(post || '');
             const coord = lotCoords.get(lotId);
@@ -243,12 +262,15 @@ export function createCampRoamingController({ tickMs = 170 } = {}) {
         stationAnchors = nextStations;
 
         const allRoamList = collectRoamingSurvivors({ camp, survivors, expeditions });
-        // 主角（lead）只要未外出探险，始终作为可控 RPG 棋子出现在当前分区（哪怕暂时未入表或帮工）
-        if (!outOnExp.has('lead') && !allRoamList.some((s) => s.id === 'lead')) {
+        // 只有空闲的主角才补入当前分区。派驻会取消尚未抵达的走近操作。
+        if (station) {
+            actors.delete('lead');
+            pendingLeadArriveCb = null;
+        } else if (!outOnExp.has('lead') && !allRoamList.some((s) => s.id === 'lead')) {
             const leadRec = byId.lead || { id: 'lead', name: '营长', status: 'member', roleTitle: '营长' };
             allRoamList.push(leadRec);
         }
-        // 仅保留属于当前分区的 NPC + 始终在当前分区受玩家自由控制的主角（lead）
+        // 仅保留属于当前分区的 NPC 与空闲主角
         // 核心内院保底留住前 2 位未派驻成员/访客保持人气，第 3 位起自然分流到农牧坡/外墙带/新拓疆分区
         const nonLeadRoamers = allRoamList.filter((s) => s.id !== 'lead');
         const pinnedToKilnIds = new Set(nonLeadRoamers.slice(0, 2).map((s) => s.id));
@@ -906,7 +928,7 @@ export function createCampRoamingController({ tickMs = 170 } = {}) {
     }
 
     function getLeadPosition() {
-        const a = actors.get('lead');
+        const a = actors.get('lead') || stationAnchors.get('lead');
         if (!a) return { x: 50, y: 55, zoneId: currentZoneId };
         return { x: a.x, y: a.y, zoneId: currentZoneId };
     }

@@ -40,6 +40,11 @@ const CAMP_ART_FILES = Object.freeze({
     bgRaiderAmbush: new URL('../../../assets/survival-bg/bg-raider-ambush.webp', import.meta.url).href,
     bgForestRuins: new URL('../../../assets/survival-bg/bg-forest-ruins.webp', import.meta.url).href,
     bgColdNight: new URL('../../../assets/survival-bg/bg-cold-night-shelter.webp', import.meta.url).href,
+    spireRoomScavenge: new URL('../../../assets/survival-bg/spire-room-scavenge.webp', import.meta.url).href,
+    spireRoomRest: new URL('../../../assets/survival-bg/spire-room-rest.webp', import.meta.url).href,
+    spireRoomMerchant: new URL('../../../assets/survival-bg/spire-room-merchant.webp', import.meta.url).href,
+    spireRoomScout: new URL('../../../assets/survival-bg/spire-room-scout.webp', import.meta.url).href,
+    spireRoomEvent: new URL('../../../assets/survival-bg/spire-room-event.webp', import.meta.url).href,
     spireMapUrbanRuin: new URL('../../../assets/survival-bg/spire-map-urban_ruin.webp', import.meta.url).href,
     spireMapClinicRuin: new URL('../../../assets/survival-bg/spire-map-clinic_ruin.webp', import.meta.url).href,
     spireMapIndustrial: new URL('../../../assets/survival-bg/spire-map-industrial.webp', import.meta.url).href,
@@ -456,6 +461,17 @@ export function getRegionSurveyMapUrl(terrainId) {
     // 旧档别名只匹配地形目录中的完整词，不把未知 ID 当作地貌描述猜测。
     const terrain = Object.values(CAMP_TERRAIN_CATALOG).find(t => t.keywords.includes(id) || t.name === id);
     return SURVEY_MAPS[terrain?.terrainId] || CAMP_ART_FILES.regionSurveyMap;
+}
+
+export function getSpireRoomSceneBgUrl(kind) {
+    switch (kind) {
+        case 'scavenge': return CAMP_ART_FILES.spireRoomScavenge;
+        case 'rest': return CAMP_ART_FILES.spireRoomRest;
+        case 'merchant': return CAMP_ART_FILES.spireRoomMerchant;
+        case 'scout': return CAMP_ART_FILES.spireRoomScout;
+        case 'event': return CAMP_ART_FILES.spireRoomEvent;
+        default: return null;
+    }
 }
 
 export function getSpireMapBgUrl(biome) {

@@ -121,49 +121,6 @@ const HUD_CSS = `
   background: rgba(96, 28, 22, 0.88);
   color: #d5dce5;
 }
-#${IGS_EVENT_DOCK_SLOT_ID} :where([data-sh-event-skip-cue]) .igs-sh-btn {
-  height: 32px;
-  padding: 0 14px;
-  border: 1px solid rgba(226, 206, 176, 0.22);
-  border-radius: 6px;
-  background: linear-gradient(180deg, rgba(32, 29, 25, 0.56) 0%, rgba(20, 18, 16, 0.64) 100%);
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
-  color: #efe7d8;
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.78);
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
-}
-#${IGS_EVENT_DOCK_SLOT_ID} :where([data-sh-event-skip-cue]) .igs-sh-btn:hover:not(:disabled) {
-  background: linear-gradient(180deg, rgba(48, 42, 35, 0.68) 0%, rgba(30, 26, 22, 0.74) 100%);
-  border-color: rgba(232, 188, 126, 0.46);
-  color: #fff6e4;
-}
-#${IGS_EVENT_DOCK_SLOT_ID} :where([data-sh-event-skip-cue]) .igs-sh-btn[data-primary="1"] {
-  border: 1px solid rgba(232, 180, 112, 0.54);
-  background: linear-gradient(180deg, rgba(214, 146, 70, 0.32) 0%, rgba(154, 92, 38, 0.44) 100%);
-  color: #fff3dd;
-  font-weight: 700;
-}
-#${IGS_EVENT_DOCK_SLOT_ID} :where([data-sh-event-skip-cue]) .igs-sh-btn[data-primary="1"]:hover:not(:disabled) {
-  border-color: rgba(244, 198, 130, 0.78);
-  background: linear-gradient(180deg, rgba(226, 158, 80, 0.44) 0%, rgba(172, 106, 46, 0.56) 100%);
-  color: #ffffff;
-}
-#${IGS_EVENT_DOCK_SLOT_ID} :where([data-sh-event-skip-cue]) .igs-sh-btn[data-warn="1"] {
-  border: 1px solid rgba(224, 102, 88, 0.46);
-  background: linear-gradient(180deg, rgba(164, 50, 40, 0.44) 0%, rgba(108, 28, 24, 0.56) 100%);
-  color: #ffe6e2;
-}
-#${IGS_EVENT_DOCK_SLOT_ID} :where([data-sh-event-skip-cue]) .igs-sh-btn[data-warn="1"]:hover:not(:disabled) {
-  border-color: rgba(238, 124, 110, 0.72);
-  background: linear-gradient(180deg, rgba(188, 58, 46, 0.56) 0%, rgba(128, 34, 28, 0.66) 100%);
-  color: #ffffff;
-}
 #${IGS_HUD_ROOT_ID} .igs-sh-crest { width: 22px; height: 22px; object-fit: contain; flex-shrink: 0; }
 #${IGS_HUD_ROOT_ID} .igs-sh-banner {
   pointer-events: auto;
@@ -229,21 +186,6 @@ const HUD_CSS = `
 }
 @keyframes igsShPulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.35; transform: scale(0.8); } }
 @keyframes igsShScan { 0% { transform: translateX(-110%); } 100% { transform: translateX(320%); } }
-#${IGS_EVENT_DOCK_SLOT_ID} [data-sh-event-skip-cue] {
-  pointer-events: auto;
-  position: relative;
-  width: 100%;
-  padding: 13px 16px;
-  border-radius: 7px;
-  border: 1px solid rgba(226, 206, 176, 0.18);
-  background: linear-gradient(180deg, rgba(26, 23, 20, 0.56) 0%, rgba(16, 15, 14, 0.64) 100%);
-  -webkit-backdrop-filter: blur(12px) saturate(112%);
-  backdrop-filter: blur(12px) saturate(112%);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
 /* 废土半透明磨砂居中 Galgame 选项浮层（对齐原生 IGS 半透明美学，避免全屏遮挡立绘） */
 #${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-event-dock[data-sh-galgame="1"] {
   pointer-events: none;
@@ -1378,15 +1320,6 @@ export function createSurvivalIgsHud({
                 && unlock.hasCompanion
                 && (establishModalOpen || autoShowEstablish),
             );
-            const showEventSkipCue = Boolean(
-                !readerSubModalOpen
-                && !(eventStageOverlay?.kind === 'expedition' && pendingStoryCombat)
-                && eventStageOverlay
-                && ov
-                && !isEmbeddedOverlay(ov)
-                && !readerIsLastPage
-                && eventOrdinalOk
-            );
             if (showEventDock && eventStageOverlay) {
                 dockHtml = renderEventStageDockHtml(eventStageOverlay, {
                     campResources: auth?.camp?.resources && typeof auth.camp.resources === 'object' ? auth.camp.resources : null,
@@ -1427,13 +1360,6 @@ export function createSurvivalIgsHud({
                   <div class="igs-sh-choice-desc">暂不扎营，返回对话继续探索废土</div>
                 </button>
               </div>
-            </div>
-                `;
-            } else if (showEventSkipCue && eventStageOverlay) {
-                dockHtml = `
-            <div class="igs-sh-event-dock" data-sh-event-skip-cue="1" style="padding:8px 14px;flex-direction:row;align-items:center;justify-content:space-between;gap:10px;">
-              <span class="igs-sh-event-hint" style="color:#d6dde8;font-size:12px;">「${escapeHtml(eventStageOverlay.title || '现场决断')}」含本段决断选项，阅读至末页即可展开</span>
-              <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="jump-event-choices" style="height:28px;padding:0 12px;font-size:11.5px;">跳至末页做决断 →</button>
             </div>
                 `;
             } else if (showCombatPrompt && pendingStoryCombat) {
@@ -1868,17 +1794,6 @@ export function createSurvivalIgsHud({
         }
         if (action === 'retry-prologue') {
             if (typeof onRetryPrologue === 'function') void Promise.resolve(onRetryPrologue()).catch(() => {});
-            return;
-        }
-        if (action === 'jump-event-choices') {
-            const ov = getActiveOverlay();
-            const skipBtn = ov?.querySelector?.('#igs-btn-skip-end');
-            if (skipBtn && typeof skipBtn.click === 'function') {
-                skipBtn.click();
-            } else {
-                readerIsLastPage = true;
-                render();
-            }
             return;
         }
         if (action === 'dismiss-turn-pending') {

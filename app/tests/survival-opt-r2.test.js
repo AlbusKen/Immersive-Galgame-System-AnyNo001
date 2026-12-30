@@ -163,8 +163,9 @@ test('R2-1: auto-rest records autoRestReturnPost, auto-returns after 1 full rest
 
     // 4) 原岗位已被他人占满：不超编覆盖，安全清空标记保持空闲
     const fullState = makeTestCampState(config);
-    fullState.camp.lots['lot-1a'].building = { buildingId: 'clinic', level: 1 }; // sampleConfig workerSlots = 1
+    fullState.camp.lots['lot-1a'].building = { buildingId: 'clinic', level: 1 };
     fullState.camp.assignments.lead = 'lot-1a';
+    fullState.camp.assignments.s2 = 'lot-1a';
     fullState.survivors.byId.s1.autoRestUntilDay = 3;
     fullState.survivors.byId.s1.autoRestReturnPost = 'lot-1a';
     const fullRes = settleDay(fullState, config, { sessionId: 'r2-1-full', settledDay: 3, nextDay: 4 });
