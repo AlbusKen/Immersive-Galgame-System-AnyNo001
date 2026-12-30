@@ -1,7 +1,27 @@
 // 战斗演出的合成音效：遭遇、各类出招结果与结算；音量与开关沿用演出音效设置（fxSound）。
 import { createSynthPartial as p, playSynthPartials } from './chat-sfx.js';
 
+// 全部声部共用 playSynthPartials 的音频时钟、噪声缓存、sfx 子总线与 duckSceneAudio。
+function gunShot(at, level) {
+    return [
+        p('noise', 1800, 4600, at, 0.072, 0.46 * level, { filter: 'highpass', q: 0.65, attack: 0.001 }),
+        p('noise', 1050, 240, at + 0.002, 0.22, 0.8 * level, { filter: 'bandpass', q: 0.65, attack: 0.002 }),
+        p('sine', 165, 48, at + 0.004, 0.18, 0.73 * level, { attack: 0.003, sweep: 0.45 }),
+        p('triangle', 2850, 2320, at + 0.105, 0.068, 0.09 * level, { attack: 0.001 }),
+    ];
+}
+const BLAST = Object.freeze([
+    p('noise', 3800, 780, 0, 0.15, 0.53, { filter: 'bandpass', q: 0.5, attack: 0.001 }),
+    p('sine', 136, 33, 0.008, 0.88, 0.94, { attack: 0.009, sweep: 0.28 }),
+    p('noise', 510, 86, 0.016, 1.22, 0.9, { filter: 'bandpass', q: 0.52, attack: 0.012 }),
+    p('noise', 290, 70, 0.14, 1.35, 0.58, { filter: 'bandpass', q: 0.8, attack: 0.065 }),
+]);
+
 export const BATTLE_SFX_PARTIALS = Object.freeze({
+    'battle-gun': Object.freeze(gunShot(0, 1)),
+    'battle-gun-burst': Object.freeze([0, 0.088, 0.176].flatMap(at => gunShot(at, 0.78))),
+    'battle-blast': BLAST,
+    'battle-explosion': BLAST,
     'battle-encounter': Object.freeze([
         p('square', 220, 880, 0, 0.26, 0.22, { attack: 0.004, sweep: 1 }),
         p('triangle', 440, 440, 0.28, 0.5, 0.3, { attack: 0.004 }),

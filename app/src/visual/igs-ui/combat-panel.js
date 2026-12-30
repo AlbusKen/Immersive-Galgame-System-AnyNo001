@@ -91,6 +91,16 @@ function writeFxSpeed(storage, speed) {
     try { storage?.setItem?.(FX_SPEED_KEY, String(speed)); } catch (error) { /* 存不上只影响下次打开时的默认速度 */ }
 }
 
+// 每个动作段只击发一次，避免群攻/多段落点叠加枪声；格挡、暴击等结果音仍跟随命中。
+export function combatWeaponSfx(strike, name = '') {
+    if (strike?.form === 'blast' || /手雷|榴弹|破片|炮|闪光弹|炸/.test(name)) return 'battle-blast';
+    if (/爆/.test(name) && !/斩|拳|锤|刀|剑/.test(name)) return 'battle-blast';
+    if (/连射|扫射|齐射|冲锋枪|机枪/.test(name)) return 'battle-gun-burst';
+    if (/长枪|红缨枪|枪术|枪法|反弹|弓|箭|弩|注射|魔弹|飞弹|法弹|弹琴|弹奏/.test(name)) return '';
+    if (strike?.form === 'gun' || /枪|射|狙|霰弹|开火|弹/.test(name)) return 'battle-gun';
+    return '';
+}
+
 export function createCombatPanelController(doc, options = {}) {
     let root = null;
     let stage = null;
@@ -1294,6 +1304,8 @@ export function createCombatPanelController(doc, options = {}) {
             const onWave = (event, list) => sfx(battleSfxKind({ ...event, result: list.some((m) => m.kind === 'damage' || m.kind === 'ko') ? 'hit' : 'guard' }, String(skin.worldview || '')));
             const hit = () => {
                 if (my !== token || stage !== host) return;
+                const salvo = seg.events.some(e => e.type === 'passive' && e.passiveId?.startsWith('turret_salvo_'));
+                sfx(salvo ? 'battle-blast' : combatWeaponSfx(rarity.strike, rarity.name || playedActionName(seg.events, cur.battle)));
                 try { applyBattleFxToDom(stage, shown, { ...skin, reducedMotion: reduced(), schedule: fxSchedule, clear: options.clear, onEvent: (event) => { sfx(battleSfxKind(koSfxResult(event, cur.battle), String(skin.worldview || ''))); creatureCry(event, cur.battle); } }); } catch (error) { /* 演出失败不影响结算 */ }
                 // overkill 战斗里己方出牌的击倒推迟到全部演出放完才显示（鞭尸）。
                 try { landMarks(marks, landing, my, rarity, onWave, !seg.actor && cur.battle.overkill === true, { enemyActs: cur.battle.units?.[seg.actor]?.side === 'enemy' }); } catch (error) { /* 演出失败不影响结算 */ }

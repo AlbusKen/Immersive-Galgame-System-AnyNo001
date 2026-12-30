@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { contentHash, fontSliceName, readSliceManifest, renderSliceFontFaces } from './font-slices.js';
 import { externalizeSkinAssets, verifySkinAssets } from './skin-assets.js';
 import { STICKER_SETS } from '../src/stickers/sticker-catalog.js';
+import { SURVIVAL_BGM_FILES } from '../src/survival/survival-bgm-catalog.js';
 
 const appRoot = path.resolve(import.meta.dirname, '..');
 const srcRoot = path.join(appRoot, 'src');
@@ -12,7 +13,7 @@ const entryFile = path.join(srcRoot, 'index-survival.js');
 const stampFile = path.join(appRoot, '.cache', 'build-stamps.json');
 const packageJson = JSON.parse(fs.readFileSync(path.join(appRoot, 'package.json'), 'utf8'));
 const survivalVersion = `${packageJson.version}-survival`;
-const SURVIVAL_BUNDLE_ASSET_RE = /\/((?:survival-camp|survival-bg|survival-cards)\/[\w.-]+\.webp)/g;
+const SURVIVAL_BUNDLE_ASSET_RE = /\/((?:survival-camp|survival-bg|survival-cards)\/[\w.-]+\.webp|survival-bgm\/[\w.-]+\.mp3)/g;
 const RELEASE_STICKER_SETS = [STICKER_SETS.daimao, STICKER_SETS.nga];
 
 export function verifySurvivalBundleAssets(bundleText, targetDistRoot = distRoot, release = false) {
@@ -20,6 +21,11 @@ export function verifySurvivalBundleAssets(bundleText, targetDistRoot = distRoot
     const referenced = new Set();
     for (const match of source.matchAll(SURVIVAL_BUNDLE_ASSET_RE)) {
         referenced.add(match[1]);
+    }
+    if (source.includes('survival-bgm-catalog.js')) {
+        for (const file of SURVIVAL_BGM_FILES) {
+            if (!referenced.has(`survival-bgm/${file}`)) throw new Error(`Survival BGM URL missing: ${file}`);
+        }
     }
     // bundle 只写入表情目录基址，stickerImageUrl 在运行时拼接清单中的文件名。
     if (release) {
@@ -171,6 +177,13 @@ const withSurvivalBg = withSurvivalSpriteV3.replace(SURVIVAL_BG_ASSET_RE, (_matc
 
 const SURVIVAL_CARDS_ASSET_RE = /(?:\.\.?\/)+assets\/survival-cards\/([\w.-]+\.webp)/g;
 const withSurvivalCards = withSurvivalBg.replace(SURVIVAL_CARDS_ASSET_RE, (_match, file) => `${assetBase}survival-cards/${file}`);
+const withSurvivalBgm = withSurvivalCards.replace(/(?:\.\.?\/)+assets\/bgm\/([\w.-]+\.mp3)/g,
+    (_match, file) => `${assetBase}survival-bgm/${file}`);
+const bgmDir = path.join(assetRoot, 'survival-bgm');
+fs.mkdirSync(bgmDir, { recursive: true });
+for (const file of SURVIVAL_BGM_FILES) {
+    fs.copyFileSync(path.join(appRoot, 'assets', 'bgm', file), path.join(bgmDir, file));
+}
 
 for (const folder of ['survival-camp', 'survival-sprite', 'survival-bg', 'survival-cards']) {
     const srcDir = path.join(appRoot, 'assets', folder);
@@ -230,7 +243,7 @@ if (release) {
     }
 }
 
-const skinAssets = await externalizeSkinAssets(withSurvivalCards, { srcRoot, distRoot: assetRoot, assetBase, cache: stamps });
+const skinAssets = await externalizeSkinAssets(withSurvivalBgm, { srcRoot, distRoot: assetRoot, assetBase, cache: stamps });
 const bundle = inlineTypewriterAudio(skinAssets.bundle);
 
 // 生存版 CSS：复用字体声明和舞台基础布局规则。

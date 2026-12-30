@@ -72,6 +72,7 @@ import { createProtagonistCreatorPanel } from '../visual/survival/protagonist-cr
 import { createSurvivalWelcomePanel } from '../visual/survival/welcome-panel.js';
 import { createSurvivalIgsHud, deriveActiveSystemQuest } from '../visual/survival/survival-igs-hud.js';
 import { createSurvivalCombatHost } from '../visual/survival/survival-combat-host.js';
+import { createSurvivalAudioController } from '../visual/survival/survival-audio-controller.js';
 import { resolveSpriteAsset } from '../scene/asset-match.js';
 import { createTurnInputBar } from '../visual/survival/turn-input-bar.js';
 import { createZeroLayerSlotGuard } from '../visual/survival/zero-layer-slot-guard.js';
@@ -1573,8 +1574,10 @@ export function bootstrapIGS(options = {}) {
         draftsStore,
     });
     void combatOutbox.hydrate?.().catch(() => {});
+    let survivalAudioController;
     const survivalCombatHost = options.survivalCombatHost || options.localCombatModal || createSurvivalCombatHost({
         global: globalObject,
+        playSfx: kind => survivalAudioController?.playSfx(kind),
         draftsStore,
         combatOutbox,
         combatLedger: {
@@ -4395,6 +4398,7 @@ export function bootstrapIGS(options = {}) {
             return { handled: false };
         },
         onReaderPageChanged: ({ isLastPage, messageId } = {}) => {
+            survivalAudioController?.refresh();
             survivalIgsHud?.setReaderLastPage?.(Boolean(isLastPage), { messageId });
         },
         enrichStatusHud: enrichSurvivalStatusHud,
@@ -4518,6 +4522,7 @@ export function bootstrapIGS(options = {}) {
             return list;
         },
         onReaderClosed: ({ mode }) => {
+            survivalAudioController?.refresh();
             if (state.destroyed || pendingProtagonist) return;
             if (!mode || mode === 'embedded') return;
             const cached = logicalSource.getCached();
@@ -4538,7 +4543,18 @@ export function bootstrapIGS(options = {}) {
         },
     });
 
+    survivalAudioController = createSurvivalAudioController({
+        global: globalObject,
+        getCampState: () => campPanel.getState?.(),
+        getPreview: () => cachedHudPreview,
+        getStory: () => {
+            const content = app.igsUi?.getState?.()?.activeReader?.snapshot?.content;
+            return { weather: content?.sceneWeather, time: content?.sceneTime, location: content?.sceneLocation,
+                mood: content?.fx?.bgmMood || content?.statusEmotion };
+        },
+    });
     publicApi = createPublicApi(app);
+    publicApi.audioController = survivalAudioController;
     publicApi.runtimeMode = 'survival';
     publicApi.secondaryLlm = secondaryLlm;
     publicApi.llmCallLog = llmCallLog;
@@ -5508,6 +5524,10 @@ export function bootstrapIGS(options = {}) {
             : {};
         const resolvedReaderSettings = {
             ...baseReaderSettings,
+            // 生存版只有一个场景声源，不叠播同源普通版的旧曲库与环境音。
+            bgm: { ...baseReaderSettings.bgm, enabled: false },
+            ambientSound: { ...baseReaderSettings.ambientSound, enabled: false },
+            audioMaster: { volume: 1, background: false },
             // 生存版默认对话皮肤设为 wasteland-rust（废土锈铁），隔离同源普通版 IGS 在 localStorage 遗留的 dialogSkin（如 wuxia-ink）；
             // 仅当用户在生存版显式切换并保存后才尊重已存值。
             dialogSkin: (survivalDialogSkinExplicit && typeof baseReaderSettings.dialogSkin === 'string' && baseReaderSettings.dialogSkin.trim())
@@ -5584,6 +5604,11 @@ export function bootstrapIGS(options = {}) {
         }
         if (payload.readerSettings && typeof payload.readerSettings === 'object') {
             readerSettingsByMode.default = cloneData(payload.readerSettings);
+            // 上面的运行时覆盖不能随设置页回写普通版音频配置。
+            for (const key of ['bgm', 'ambientSound', 'audioMaster']) {
+                if (key in prevReaderSettings) readerSettingsByMode.default[key] = prevReaderSettings[key];
+                else delete readerSettingsByMode.default[key];
+            }
             if (payload.readerSettings.statusHud && typeof payload.readerSettings.statusHud === 'object') {
                 const nextHiddenEntries = Array.isArray(payload.readerSettings.statusHud.hiddenEntries)
                     ? payload.readerSettings.statusHud.hiddenEntries
@@ -6019,6 +6044,7 @@ export function bootstrapIGS(options = {}) {
         close(offLogicalSource);
         close(detachZeroLayerInputTransform);
         close(() => pendingNativePackedBatches.clear());
+        close(() => survivalAudioController.destroy());
         close(() => survivalCombatHost.destroy?.());
         close(() => survivalIgsHud.destroy?.());
         close(() => protagonistCreator.destroy?.());
