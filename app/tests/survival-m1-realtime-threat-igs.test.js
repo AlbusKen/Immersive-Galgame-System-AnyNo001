@@ -195,12 +195,9 @@ test('M1-3 threat-intel-engine: dynamic 1-9 clue scale, strict 0/N fog-of-war ma
     ]);
     const state0 = replayJournal([t1], config, { sessionId: 'm1_fog' });
     const hud0 = getThreatHudView(state0);
-    assert.equal(hud0.intelLevel, 0);
-    assert.equal(hud0.maxIntel, 7);
-    assert.equal(hud0.displayTitle, '未知威胁迫近');
-    assert.equal(hud0.revealedTitle, null);
-    assert.equal(hud0.recommendedPreps.length, 0);
-    assert.ok(buildNpcThreatCluePromptBlock(state0, { name: '老陶' }).includes('[clue:unlock]'));
+    assert.equal(hud0, null);
+    assert.equal(state0.threat.active.maxIntel, 7);
+    assert.equal(buildNpcThreatCluePromptBlock(state0, { name: '老陶' }), '');
 
     // 发起 60s 侦查 + 60s 火油桶布防 + 静默控噪，随后手动推进 1 时段（完全等价 150s 现实经过！）
     const t2 = makeTurn('t2', 't1', 2, [
@@ -216,6 +213,7 @@ test('M1-3 threat-intel-engine: dynamic 1-9 clue scale, strict 0/N fog-of-war ma
     assert.equal(state1.threat.active.countdownSlots, 9);
     const hud1 = getThreatHudView(state1);
     assert.equal(hud1.intelStage, 1);
+    assert.equal(hud1.revealedTitle, null);
     assert.ok(hud1.recommendedPreps.length >= 2);
 });
 
@@ -424,7 +422,8 @@ test('M1-6 Oil vs Desk strict functional separation & parallax removal: Desk hid
     assert.equal(oilHtml.includes('微视差'), false, '微视差文案必须彻底移除');
     assert.ok(oilHtml.includes('data-camp-roamer-id="m1"'), '油画实景应展示漫步小人');
     assert.ok(oilHtml.includes('药箱争执'), '油画实景应展示事件标');
-    assert.ok(oilHtml.includes('未知威胁迫近'), '左上角应显示未知威胁迷雾倒计时');
+    assert.equal(threatHud, null);
+    assert.ok(!oilHtml.includes('未知威胁迫近'), '未察觉前不显示预警');
 
     const deskHtml = renderRingMapHtml({
         camp: st.camp,
@@ -440,6 +439,14 @@ test('M1-6 Oil vs Desk strict functional separation & parallax removal: Desk hid
     assert.equal(deskHtml.includes('data-camp-roamer-id'), false, '布防图纸严禁显示漫步小人');
     assert.ok(deskHtml.includes('data-camp-events-layer data-view-mode="desk"'), '布防图纸应以 desk 视图模式展示事件气泡层（3b45b5a1 双视角冷光脉冲气泡）');
     assert.ok(deskHtml.includes('药箱争执'), '布防图纸应展示事件气泡入口');
-    assert.ok(deskHtml.includes('igs-desk-threat-stamp'), '布防图纸应显示红铅笔威胁批注印章');
+    assert.ok(!deskHtml.includes('igs-desk-threat-stamp'), '未察觉前图纸不盖印章');
+    const t2 = makeTurn('t2', 't1', 2, [
+        { v: 1, op: 'threat-plan', threatId: 'detected', archetype: 'acid_rain', title: '酸雨', maxIntel: 3 },
+        { v: 1, op: 'threat-clue', channel: 'field-trace' },
+    ]);
+    const spotted = replayJournal([t1, t2], config, { sessionId: 'm1_sep' });
+    const map = { camp: spotted.camp, config, survivors: spotted.survivors, clock: spotted.clock, threatHud: getThreatHudView(spotted) };
+    assert.ok(renderRingMapHtml({ ...map, viewMode: 'desk' }).includes('igs-desk-threat-stamp'));
+    assert.ok(renderRingMapHtml({ ...map, viewMode: 'oil' }).includes(map.threatHud.displayTitle));
 });
 

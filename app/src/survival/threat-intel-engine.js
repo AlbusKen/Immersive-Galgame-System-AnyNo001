@@ -1,6 +1,6 @@
 // 未知威胁迷雾（动态 1~9 条线索：0/N → N/N）+ 深度见招拆招反制布置 + 实时作业队列 + 设施耐久纯函数引擎（M1 核心）
 // 设计原则：
-// 1. 左上角默认仅显示「未知威胁迫近」与模糊征兆；真实类型、靶心、弱点全部被迷雾遮蔽；
+// 1. 察觉前不生成任何预警或可见痕迹；抵达时才揭示无预兆危机。
 // 2. 线索总量 maxIntel 按事件/威胁体量由 AI 或规模动态定为 1~9（小型急患 1~2 条、中型 3~5 条、大型尸潮/总攻 6~9 条）；
 // 3. 玩家必须通过和专长幸存者闲聊、IGS 剧情追问、外勤物证、或主动侦查（60s 作业）逐步撕开迷雾；
 // 4. 10 项针对性反制布置全部走真实作业队列（30s~60s，与现游同步时钟联动，且点「休整/结束今日」完全等价）；
@@ -8,6 +8,9 @@
 
 import { createSeededRng, hashSeed32 } from './seeded-rng.js';
 import { resolveCampResourceId } from './camp-resources.js';
+import { activeSquadIds } from './camp-presence.js';
+import { resolveProtagonistStatScore, runCampSkillCheck } from './camp-skill-check.js';
+import { resolveSurvivorSpecialties } from './specialty-bonuses.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
 import { formatSlotsAndRealTime } from './realtime-clock-engine.js';
 import { DEFAULT_REALTIME_DAY_MS } from './world-clock-sync.js';
@@ -70,6 +73,91 @@ export const THREAT_ARCHETYPES = Object.freeze({
 });
 
 export const SUPPORTED_THREAT_ARCHETYPES = Object.freeze(Object.keys(THREAT_ARCHETYPES));
+
+function zone(key, label, xPct, yPct, maxPreps, allowedPreps, skills) {
+    return Object.freeze({ key, label, xPct, yPct, maxPreps, allowedPreps: Object.freeze(allowedPreps), skills });
+}
+
+function commandMode(actionLabel, modeTitle, zones, stances) {
+    return Object.freeze({ actionLabel, modeTitle, zones: Object.freeze(zones),
+        stances: Object.freeze(Object.entries(stances).map(([key, label]) => Object.freeze({ key, label }))) });
+}
+
+export const THREAT_COMMAND_MODES = Object.freeze({
+    combat: commandMode('布防', '战备布防', [
+        zone('frontline', '正面防线', 52, 32, 2, ['flame_barrels', 'spotlight_torches', 'gasmask_serum', 'silent_lockdown'], ['scout', 'fighter', 'engineer']),
+        zone('outer_ambush', '外环伏击', 42, 54, 2, ['beast_traps_bait', 'flame_barrels', 'spotlight_torches', 'cellar_stash'], ['scout', 'fighter', 'engineer']),
+        zone('inner_keep', '内院退守', 62, 59, 1, ['cellar_stash', 'gasmask_serum', 'silent_lockdown'], ['medic', 'engineer']),
+    ], { hold_line: '死守阵地', lure_ambush: '诱敌伏击', silent_evade: '静默避锋' }),
+    disaster: commandMode('防灾', '防灾备荒', [
+        zone('water_farm', '农田水源', 42, 42, 2, ['acid_tarps', 'charcoal_filter', 'thermal_curtains'], ['farmer', 'engineer']),
+        zone('shelter_core', '居所火塘', 60, 36, 2, ['hearth_bellows', 'thermal_curtains', 'gasmask_serum', 'acid_tarps'], ['medic', 'engineer']),
+        zone('workshop_yard', '工棚库房', 54, 61, 1, ['acid_tarps', 'thermal_curtains', 'charcoal_filter'], ['engineer', 'farmer']),
+    ], { protect_yield: '死保农牧水源', shelter_people: '封棚保人', early_harvest: '提前抢收止损' }),
+    hazard: commandMode('抢险', '应急排查', [
+        zone('quarantine_ward', '隔离医护', 61, 43, 2, ['gasmask_serum', 'charcoal_filter'], ['medic']),
+        zone('power_hearth', '线路火源', 44, 35, 2, ['acid_tarps', 'charcoal_filter', 'hearth_bellows'], ['engineer']),
+        zone('storage_yard', '仓储备料', 48, 60, 1, ['charcoal_filter', 'cellar_stash', 'acid_tarps'], ['engineer', 'farmer']),
+    ], { strict_quarantine: '严格隔离控损', repair_in_place: '边修边产', public_reassure: '公开安抚稳士气' }),
+    unknown: commandMode('应对', '异常应对', [], {}),
+});
+
+const allZones = Object.values(THREAT_COMMAND_MODES).flatMap(mode => mode.zones);
+
+function archetypeMode(archetype) {
+    if (THREAT_ARCHETYPES[archetype]?.isCombatThreat) return 'combat';
+    if (archetype === 'acid_rain' || archetype === 'deep_freeze') return 'disaster';
+    return archetype === 'camp_hazard' ? 'hazard' : 'unknown';
+}
+
+export function resolveThreatResponseMode(threat) {
+    const intel = Number(threat?.intelLevel) || 0;
+    if (!threat || threat.status === 'resolved' || (intel <= 0 && threat.status !== 'arrived')) return 'hidden';
+    if (threat.status === 'approaching' && intel === 1 && threat.maxIntel >= 5) return 'unknown';
+    return archetypeMode(threat.archetype);
+}
+
+const skillPatterns = {
+    medic: /医|药师|急救|护理|卫生员|medic|triage|heal/i,
+    farmer: /农|种植|园艺|菜圃|耕作|畜牧|farm|garden|agricultur/i,
+    engineer: /工程|工兵|木工|木匠|机修|维修|电工|检修|机械|焊工|engineer|carpent|repair|construction/i,
+    scout: /侦察|侦查|斥候|哨|猎人|老兵|向导|scout|recon|veteran/i,
+    fighter: /老兵|安保|警卫|守卫|军人|战士|主力|退役|护卫|veteran|security|guard|combat|soldier/i,
+};
+
+const perimeter = { skills: ['scout', 'fighter'], facilities: ['watchtower', 'wall'] };
+export const THREAT_EXPERT_SPECIALTIES = Object.freeze({
+    acid_rain: { skills: ['medic', 'farmer'], facilities: ['well', 'garden', 'farm', 'water_tower'] },
+    deep_freeze: { skills: ['engineer'], facilities: ['hearth', 'core-fire', 'salvage_shed', 'workshop'] },
+    zombie_horde: perimeter, mutant_beasts: perimeter, raider_ambush: perimeter,
+    camp_hazard: { skills: ['engineer', 'medic'], facilities: ['salvage_shed', 'workshop', 'medical', 'clinic'] },
+});
+
+function threatSkills(npc) {
+    if (!npc) return [];
+    const specs = resolveSurvivorSpecialties(npc);
+    const text = [npc.roleTitle, npc.occupation, npc.role, npc.specialty, npc.tags,
+        ...specs.flatMap(s => [s.id, s.name, s.category, ...s.tags])].join(' ');
+    return Object.keys(skillPatterns).filter(key => skillPatterns[key].test(text));
+}
+
+function eligibleMember(state, id, away = activeSquadIds(state)) {
+    const npc = state?.survivors?.byId?.[id];
+    return npc?.status === 'member' && !npc.dead && !npc.away && !npc.detained && !away.has(id)
+        && !state.camp?.intrigue?.detainedIds?.includes(id) ? npc : null;
+}
+
+function postFacility(camp, post) {
+    const lot = camp?.lots?.[post];
+    return lot && (lot.durability ?? 100) > 0 ? lot.building?.buildingId : null;
+}
+
+export function isNpcThreatExpert(npc, archetype, state) {
+    const rule = THREAT_EXPERT_SPECIALTIES[archetype];
+    if (!npc || !rule) return false;
+    const post = state?.camp?.assignments?.[npc.id];
+    return rule.facilities.includes(postFacility(state?.camp, post)) || threatSkills(npc).some(k => rule.skills.includes(k));
+}
 
 // 10 项深度针对性反制布置（按 8 分钟 = 24 小时统一尺子换算：1 时段 = 6 小时 = 120 秒，1 小时 = 20 秒）
 export const COUNTER_PREP_CATALOG = Object.freeze([
@@ -192,8 +280,9 @@ export function createInitialThreatState() {
 }
 
 export function ensureLotsDurability(camp) {
-    if (!camp || typeof camp !== 'object' || !camp.lots) return;
-    for (const lot of Object.values(camp.lots)) {
+    if (!camp || typeof camp !== 'object') return;
+    camp.defensePlan ??= { stance: null, zones: {} };
+    for (const lot of Object.values(camp.lots || {})) {
         if (!lot) continue;
         if (!Number.isFinite(Number(lot.durability))) {
             lot.durability = 100;
@@ -201,6 +290,93 @@ export function ensureLotsDurability(camp) {
     }
     if (!Array.isArray(camp.deployedPreps)) camp.deployedPreps = [];
     if (!Array.isArray(camp.workQueue)) camp.workQueue = [];
+}
+
+function zoneState(camp, key) {
+    return camp.defensePlan.zones[key] ??= { survivorId: null, preps: [] };
+}
+
+// 旧战斗入口仅有 camp，保留指派时匹配的专长；结算和新入口按实时在营名单复核。
+export function getThreatCommandState(threat, camp, state) {
+    const responseMode = resolveThreatResponseMode(threat);
+    const mode = THREAT_COMMAND_MODES[responseMode];
+    const plan = camp?.defensePlan;
+    const activeStance = mode?.stances.find(s => s.key === plan?.stance)?.key ?? null;
+    const zones = (mode?.zones || []).map(def => {
+        const entry = plan?.zones?.[def.key];
+        let survivorId = entry?.survivorId ?? null;
+        let matchedSkills = entry?.matchedSkills || [];
+        if (state && survivorId) {
+            const member = eligibleMember(state, survivorId);
+            if (!member) survivorId = null;
+            matchedSkills = threatSkills(member).filter(k => def.skills.includes(k));
+        }
+        const preps = (entry?.preps || []).filter(id => def.allowedPreps.includes(id) && camp.deployedPreps?.includes(id));
+        return { ...def, survivorId, matchedSkills, preps };
+    });
+    return { responseMode, activeStance, zones };
+}
+
+export function applyCampDefensePlanOp(state, op) {
+    const camp = state?.camp;
+    const active = state?.threat?.active;
+    if (!camp || active?.status !== 'approaching') return { ok: false, reason: 'no-approaching-threat' };
+    const mode = THREAT_COMMAND_MODES[resolveThreatResponseMode(active)];
+    if (!mode?.zones.length) return { ok: false, reason: 'threat-unidentified' };
+    ensureLotsDurability(camp);
+    const plan = camp.defensePlan;
+    if (op.action === 'set-stance') {
+        if (!mode.stances.some(s => s.key === op.stance)) return { ok: false, reason: 'invalid-stance' };
+        plan.stance = op.stance;
+        // 只登记一次，统一在该威胁结算时按资源上限入账。
+        if (op.stance === 'early_harvest') active.earlyHarvest = true;
+        return { ok: true, stance: plan.stance };
+    }
+    const zone = mode.zones.find(z => z.key === op.zoneKey);
+    if (!zone) return { ok: false, reason: 'invalid-zone' };
+    const assign = op.action === 'assign-zone';
+    if (!assign && op.action !== 'unassign-zone') return { ok: false, reason: 'invalid-action' };
+    const npc = assign && eligibleMember(state, op.survivorId);
+    if (assign && !npc) return { ok: false, reason: 'survivor-unavailable' };
+    if (assign) {
+        for (const entry of Object.values(plan.zones)) {
+            if (entry.survivorId === op.survivorId) {
+                entry.survivorId = null;
+                delete entry.matchedSkills;
+            }
+        }
+    }
+    const entry = zoneState(camp, zone.key);
+    entry.survivorId = assign ? op.survivorId : null;
+    if (assign) entry.matchedSkills = threatSkills(npc).filter(k => zone.skills.includes(k));
+    else delete entry.matchedSkills;
+    return { ok: true, zoneKey: zone.key, survivorId: entry.survivorId };
+}
+
+function selectPrepZone(state, targetId, zoneKey) {
+    const { camp } = state;
+    const active = state.threat?.active;
+    const mode = THREAT_COMMAND_MODES[resolveThreatResponseMode(active)];
+    // 无防区的旧指令可以预置其他大类工事，不因当前危机隐藏或缺席而失效。
+    const candidates = zoneKey !== undefined ? (active?.status === 'approaching' ? mode?.zones || [] : [])
+        : THREAT_COMMAND_MODES[archetypeMode(active?.archetype)].zones;
+    let compatible = candidates.filter(z => (zoneKey === undefined || z.key === zoneKey) && z.allowedPreps.includes(targetId));
+    if (!compatible.length && zoneKey === undefined) compatible = allZones.filter(z => z.allowedPreps.includes(targetId));
+    if (!compatible.length) return { ok: false, reason: 'incompatible-zone' };
+    for (const z of compatible) {
+        const used = camp.defensePlan.zones[z.key]?.preps?.length || 0;
+        const queued = camp.workQueue.filter(j => j?.status === 'running' && j.kind === 'prep' && j.zoneKey === z.key).length;
+        if (used + queued < z.maxPreps) return { ok: true, zoneKey: z.key };
+    }
+    return { ok: false, reason: 'zone-full', message: '该区工事槽位已满' };
+}
+
+function deployPrep(camp, id, zoneKey) {
+    if (!camp.deployedPreps.includes(id)) camp.deployedPreps.push(id);
+    if (zoneKey) {
+        const entry = zoneState(camp, zoneKey);
+        if (!entry.preps.includes(id)) entry.preps.push(id);
+    }
 }
 
 function resolvePrepCost(costObj, camp, config) {
@@ -363,11 +539,11 @@ export function getThreatActionLabels(threatHud = null) {
     if (!threatHud.arrived) {
         return {
             stripLabel: null,
-            primaryLabel: '筹备布防',
+            primaryLabel: threatHud.modeTitle || '筹备布防',
             secondaryLabel: '',
             showSecondary: false,
             canDirectCombat: false,
-            isUnknown: (Number(threatHud.intelStage) || 0) === 0,
+            isUnknown: threatHud.responseMode === 'unknown' || (Number(threatHud.intelStage) || 0) === 0,
         };
     }
     const stage = Number(threatHud.intelStage) || 0;
@@ -566,9 +742,9 @@ const THREAT_GROUND_TRACES = Object.freeze({
     ]),
 });
 
-export function listZoneThreatTraces(state, zoneId = 'kiln_yard') {
+export function listZoneThreatTraces(state, zoneId = 'kiln_yard', { includeHidden = false } = {}) {
     const active = state?.threat?.active;
-    if (!active || active.status === 'resolved') return [];
+    if (!active || active.status === 'resolved' || (!includeHidden && !(Number(active.intelLevel) >= 1))) return [];
     const maxIntel = clampMaxIntel(active.maxIntel, active.severity);
     if ((Number(active.intelLevel) || 0) >= maxIntel) return [];
     const templates = THREAT_GROUND_TRACES[active.archetype] || THREAT_GROUND_TRACES.mutant_beasts;
@@ -577,7 +753,7 @@ export function listZoneThreatTraces(state, zoneId = 'kiln_yard') {
     const out = [];
     for (let i = 0; i < templates.length; i += 1) {
         const tpl = templates[i];
-        const clueKey = `trace:${active.id}:${tpl.key}`;
+        const clueKey = `trace:${active.id}:${tpl.key}`.slice(-64);
         if (foundKeys.has(clueKey)) continue;
         // 优先落在预设分区；若该分区尚未解锁则自动回落到已解锁的 kiln_yard（第一条）或 wasteland_gate（第二条）
         let targetZone = tpl.preferredZone;
@@ -601,6 +777,80 @@ export function listZoneThreatTraces(state, zoneId = 'kiln_yard') {
         });
     }
     return out;
+}
+
+// 失败既不入账也不消耗随机流。线索键只在当前危机内去重，种子另含会话及危机 ID。
+export function evaluateSilentThreatPerception(state, options = {}) {
+    const { mode, zoneId, xPct, yPct, npc, abilityScore, sessionId = state?.startConfig?.seed ?? 'default' } = options;
+    const active = state?.threat?.active;
+    const camp = state?.camp;
+    const day = state?.clock?.day || 1;
+    const slot = state?.clock?.slot ?? state?.clock?.slotIndex ?? 0;
+    let dedupeKey = '';
+    const miss = reason => ({ detected: false, reason, dedupeKey });
+    if (!camp || active?.status !== 'approaching') return miss('no-approaching-threat');
+    const intel = Number(active.intelLevel) || 0;
+    const maxIntel = clampMaxIntel(active.maxIntel, active.severity);
+    if (intel >= maxIntel) return miss('intel-full');
+    const rule = THREAT_EXPERT_SPECIALTIES[active.archetype];
+    const clues = active.cluesFound || [];
+    const getScore = typeof abilityScore === 'function' ? abilityScore : () => abilityScore;
+    const leadScore = stat => resolveProtagonistStatScore(state, stat, getScore);
+    const attempt = (key, channel, sourceName, score, bonus, trace) => {
+        const watch = mode === 'watch';
+        const stamp = `${key}|${day}${watch ? '' : `|${slot}`}`;
+        dedupeKey = `${active.id}|${stamp}`;
+        const clueKey = trace?.clueKey || (stamp.length <= 64 ? stamp : `${mode}:${hashSeed32(stamp)}`);
+        if (clues.some(c => c.clueKey === clueKey || (channel === 'npc-chat' && maxIntel <= 3
+            && c.channel === channel && c.sourceName === sourceName))) return miss('duplicate');
+        const dc = watch ? 13 : intel ? 12 : 11;
+        if (!runCampSkillCheck({ seed: `${sessionId}|${dedupeKey}`, stat: 'wis', score, bonus, dc }).passed) return miss('miss');
+        const clueOp = { v: 1, op: 'threat-clue', threatId: active.id, channel, sourceName, clueKey };
+        if (trace) clueOp.text = trace.clueText;
+        return { detected: true, reason: 'detected', clueOp, dedupeKey,
+            ...(trace ? { whisper: `等等……这处${trace.label}，昨天还没见过。` } : {}) };
+    };
+    if (mode === 'patrol') {
+        if (!Number.isFinite(xPct) || !Number.isFinite(yPct)) return miss('out-of-range');
+        const trace = listZoneThreatTraces(state, zoneId, { includeHidden: true })
+            .find(t => Math.hypot(xPct - t.xPct, yPct - t.yPct) <= 14);
+        if (!trace) return miss('out-of-range');
+        const lead = state.survivors?.byId?.lead;
+        const skilled = [lead, state.startConfig?.protagonist].some(person => threatSkills(person)
+            .some(k => k === 'scout' || rule?.skills.includes(k)));
+        let tower = 0;
+        for (const lot of Object.values(camp.lots || {})) {
+            if (lot?.building?.buildingId === 'watchtower' && (lot.durability ?? 100) > 0) tower = Math.max(tower, Number(lot.building.level) || 1);
+        }
+        return attempt(trace.traceId, 'field-trace', trace.sourceName, leadScore('wis'), tower + (skilled ? 2 : 0), trace);
+    }
+    if (mode === 'npc-chat') {
+        if (!isNpcThreatExpert(npc, active.archetype, state)) return miss('not-expert');
+        const favor = Number(npc.dims?.好感 ?? npc.favor ?? 0);
+        const trust = Number(npc.dims?.信任 ?? npc.trust ?? 50);
+        const duty = rule.facilities.includes(postFacility(camp, camp.assignments?.[npc.id]));
+        const bonus = 2 + Number(duty) + (favor >= 25 ? 2 : favor >= 10 ? 1 : favor < 0 ? -1 : 0)
+            + (trust >= 60 ? 1 : trust <= 20 ? -1 : 0);
+        return attempt(`chat:${npc.id || npc.name}`, 'npc-chat', String(npc.name || npc.id).slice(0, 40),
+            Math.max(leadScore('wis'), leadScore('cha')), bonus);
+    }
+    if (mode !== 'watch') return miss('invalid-mode');
+    let away;
+    let result;
+    const seen = new Set();
+    for (const [id, post] of Object.entries(camp.assignments || {})) {
+        if (id === 'lead' || seen.has(post)) continue;
+        const facility = postFacility(camp, post);
+        if (!perimeter.facilities.includes(facility) && !rule?.facilities.includes(facility)) continue;
+        const guard = eligibleMember(state, id, away ??= activeSquadIds(state));
+        if (!guard || guard.sleeping || guard.asleep || (guard.energy ?? 100) <= 0 || (guard.stamina ?? 100) <= 0) continue;
+        seen.add(post);
+        const score = Number(guard.abilities?.wis ?? guard.attributes?.wis ?? guard.stats?.wis) || 11;
+        const trained = threatSkills(guard).some(k => k === 'scout' || rule?.skills.includes(k));
+        result = attempt(`watch:${post}`, 'recon', String(guard.name || id).slice(0, 40), score, trained ? 2 : 0);
+        if (result.detected) return result;
+    }
+    return result || miss('no-watch');
 }
 
 export function applyThreatPlanOp(state, op) {
@@ -778,10 +1028,13 @@ export function applyCampWorkStartOp(state, config, op) {
             if (def.instant) {
                 // 即时指令（如静默控噪）支持再次点击关闭
                 camp.deployedPreps = camp.deployedPreps.filter((id) => id !== def.id);
+                for (const entry of Object.values(camp.defensePlan.zones)) entry.preps = entry.preps.filter(id => id !== def.id);
                 return { ok: true, toggledOff: true, prepId: def.id };
             }
             return { ok: false, reason: 'prep-already-deployed', message: `「${def.name}」已布置就绪` };
         }
+        const placement = selectPrepZone(state, targetId, op.zoneKey);
+        if (!placement.ok) return placement;
         const cost = resolvePrepCost(def.cost, camp, config);
         for (const [resId, need] of Object.entries(cost)) {
             if ((Number(camp.resources?.[resId]) || 0) + 1e-9 < need) {
@@ -792,14 +1045,15 @@ export function applyCampWorkStartOp(state, config, op) {
             camp.resources[resId] = Math.max(0, Math.round(((Number(camp.resources[resId]) || 0) - need) * 100) / 100);
         }
         if (def.instant || def.durationSlots <= 0) {
-            camp.deployedPreps.push(def.id);
-            return { ok: true, instant: true, prepId: def.id, def };
+            deployPrep(camp, def.id, placement.zoneKey);
+            return { ok: true, instant: true, prepId: def.id, zoneKey: placement.zoneKey, def };
         }
         const job = {
             id: jobId,
             kind: 'prep',
             targetId: def.id,
-            label: `布防·${def.name}`,
+            zoneKey: placement.zoneKey,
+            label: `筹备·${def.name}`,
             durationSlots: def.durationSlots,
             progressSlots: 0,
             status: 'running',
@@ -915,15 +1169,13 @@ function finalizeWorkJob(state, job, hooks = {}) {
     job.progressSlots = job.durationSlots;
 
     if (job.kind === 'prep') {
-        if (!camp.deployedPreps.includes(job.targetId)) {
-            camp.deployedPreps.push(job.targetId);
-        }
+        deployPrep(camp, job.targetId, job.zoneKey);
         const def = getCounterPrepDef(job.targetId);
         appendChronicleEntry(state, {
             id: `chr_prep_${job.id}`,
             kind: 'note',
             day: Number(state.clock?.day) || 1,
-            title: `布防就绪：「${def?.name || job.targetId}」`,
+            title: `筹备就绪：「${def?.name || job.targetId}」`,
             overview: `已在据点完成针对性布置「${def?.name || job.targetId}」（${def?.shortTag || ''}）。`,
             details: def?.description || '',
             impact: def?.combatBonus || '反制布置已生效',
@@ -1008,19 +1260,12 @@ export function advanceWorkQueueBySlots(state, deltaSlots = 1, hooks = {}) {
 }
 
 // 迷雾裁剪后的左上角威胁视图（严格保证 0/N 时绝不剧透威胁真名与弱点！按 1~9 动态线索总量比例揭盲）
-export function getThreatHudView(state, { dayMs = DEFAULT_REALTIME_DAY_MS, subSlotRatio = 0, sessionId = 'default' } = {}) {
-    let active = state?.threat?.active;
-    if (!active || active.status === 'resolved') {
-        if (!state?.camp || state.camp.established === false) return null;
-        const previewPlan = generateFallbackThreatPlan(state, { sessionId });
-        active = {
-            ...previewPlan,
-            intelLevel: 0,
-            cluesFound: [],
-            status: 'approaching',
-            _ephemeralPreview: true,
-        };
-    }
+export function getThreatHudView(state, { dayMs = DEFAULT_REALTIME_DAY_MS, subSlotRatio = 0 } = {}) {
+    const active = state?.threat?.active;
+    if (!active || active.status === 'resolved' || (active.status !== 'arrived' && !(Number(active.intelLevel) >= 1))) return null;
+    const command = getThreatCommandState(active, state.camp, state);
+    const mode = THREAT_COMMAND_MODES[command.responseMode];
+    const unknown = command.responseMode === 'unknown';
 
     const arch = THREAT_ARCHETYPES[active.archetype] || THREAT_ARCHETYPES.mutant_beasts;
     const { stage, intelLevel, maxIntel, ratio: intelRatio } = computeIntelStage(active.intelLevel, active.maxIntel || 3);
@@ -1030,7 +1275,7 @@ export function getThreatHudView(state, { dayMs = DEFAULT_REALTIME_DAY_MS, subSl
     const timing = formatSlotsAndRealTime(exactRemainingSlots, dayMs);
 
     const deployed = Array.isArray(state?.camp?.deployedPreps) ? state.camp.deployedPreps : [];
-    const recommendedIds = Array.isArray(active.counterIds) ? active.counterIds : [];
+    const recommendedIds = !unknown && Array.isArray(active.counterIds) ? active.counterIds : [];
     const matchedIds = recommendedIds.filter((id) => deployed.includes(id));
 
     let displayTitle = '未知威胁迫近';
@@ -1040,7 +1285,13 @@ export function getThreatHudView(state, { dayMs = DEFAULT_REALTIME_DAY_MS, subSl
     else if (exactRemainingSlots <= 2) urgencyTier = 'critical';
     else if (exactRemainingSlots <= 4) urgencyTier = 'warn';
 
-    if (stage === 1) {
+    if (unknown) {
+        displayTitle = '异常动静';
+        displaySubtitle = '营地周边有些不对劲，还需要更多线索确认。';
+    } else if (stage === 0) {
+        displayTitle = `突发：${arch.shortCategory}`;
+        displaySubtitle = '事发突然，来不及提前准备。';
+    } else if (stage === 1) {
         displayTitle = `疑似：${arch.shortCategory}`;
         displaySubtitle = active.cluesFound?.[active.cluesFound.length - 1]?.text || active.omen;
     } else if (stage === 2) {
@@ -1057,6 +1308,11 @@ export function getThreatHudView(state, { dayMs = DEFAULT_REALTIME_DAY_MS, subSl
         ? active.eliminatedArchetypes.map((id) => THREAT_ARCHETYPES[id]?.shortCategory).filter(Boolean)
         : [];
     const hudView = {
+        ...command,
+        unprepared: intelLevel === 0,
+        actionLabel: mode.actionLabel,
+        modeTitle: mode.modeTitle,
+        stances: mode.stances,
         id: active.id,
         status: active.status,
         arrived: active.status === 'arrived',
@@ -1066,11 +1322,11 @@ export function getThreatHudView(state, { dayMs = DEFAULT_REALTIME_DAY_MS, subSl
         intelRatio,
         displayTitle,
         displaySubtitle,
-        omen: active.omen,
+        omen: unknown ? displaySubtitle : active.omen,
         urgencyTier,
         timing,
         // 仅在对应情报比例解锁后才向 UI 暴露对应字段
-        revealedCategory: stage >= 1 ? arch.categoryLabel : null,
+        revealedCategory: !unknown && stage >= 1 ? arch.categoryLabel : null,
         revealedTitle: stage >= 2 ? active.title : null,
         revealedTarget: stage >= 2 ? active.targetLabel : null,
         revealedTargetLots: stage >= 2 ? (active.targetLots || []) : [],
@@ -1088,32 +1344,26 @@ export function getThreatHudView(state, { dayMs = DEFAULT_REALTIME_DAY_MS, subSl
         matchedCount: matchedIds.length,
         recommendedCount: recommendedIds.length,
         deployedPreps: [...deployed],
-        cluesFound: [...(active.cluesFound || [])],
+        cluesFound: unknown ? [] : [...(active.cluesFound || [])],
         eliminatedLabels,
         reconUsed,
         reconCap,
         reconRemaining: Math.max(0, reconCap - reconUsed),
-        isCombatThreat: Boolean(active.isCombatThreat),
-        deskMarkerLabel: stage === 0 ? '?' : (stage === 1 ? `${arch.deskIcon}?` : arch.deskIcon),
-        archetype: active.archetype,
+        isCombatThreat: !unknown && Boolean(active.isCombatThreat ?? arch.isCombatThreat),
+        deskMarkerLabel: unknown ? '?' : (stage === 1 ? `${arch.deskIcon}?` : arch.deskIcon),
+        archetype: unknown ? null : active.archetype,
     };
     hudView.actionLabels = getThreatActionLabels(hudView);
     return hudView;
 }
 
 // 为 NPC「聊一聊」构造暗藏线索提示词：只有当聊到异常/防务/外界动静时自然吐露并输出 [clue:unlock]
-export function buildNpcThreatCluePromptBlock(state, survivor) {
+export function buildNpcThreatCluePromptBlock(state, survivor, options = {}) {
+    const perception = evaluateSilentThreatPerception(state, { ...options, mode: 'npc-chat', npc: survivor });
+    if (!perception.detected) return '';
     const active = state?.threat?.active;
-    if (!active || active.status === 'resolved') return '';
-    const maxIntel = clampMaxIntel(active.maxIntel, active.severity);
-    if (active.intelLevel >= maxIntel) return '';
-    const bank = Array.isArray(active.clueBank) ? active.clueBank : [];
-    const nextClue = bank[active.intelLevel] || bank[active.intelLevel % Math.max(1, bank.length)] || null;
-    const clueHint = nextClue?.text || `关于「${active.title}」瞄准「${active.targetLabel}」的新迹象`;
-    const npcName = survivor?.name || '同伴';
+    const clueHint = active.clueBank?.[active.intelLevel]?.text || active.omen;
     return [
-        `【幕后暗线·未知威胁线索（当前进度 ${active.intelLevel}/${maxIntel}；切勿生硬念稿，仅在对话自然涉及外界动静/异常天气/安全防务/近期担忧时由${npcName}按口吻透露）】`,
-        `当前未完全查明的逼近危机异象：${active.omen}`,
         `你隐约察觉到的关键线索内容：${clueHint}`,
         `规则：若你在本轮回复中自然向营长透露了上述关键征兆/线索，请在回复最末尾附加隐藏标记 [clue:unlock]（玩家不可见，系统将自动记入威胁情报板）；若只是普通闲聊未谈及安全/异常则不要输出该标记。`,
     ].join('\n');

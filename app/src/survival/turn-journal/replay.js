@@ -126,6 +126,8 @@ import {
     applyCampWorkCompleteOp,
     applyCampWorkStartOp,
     applyThreatClueOp,
+    applyCampDefensePlanOp,
+    evaluateSilentThreatPerception,
     applyThreatPlanOp,
     createInitialThreatState,
     ensureActiveThreat,
@@ -1001,6 +1003,14 @@ function settleReturningSquads(state, config, getAbilityScore) {
     }
 }
 
+function advanceThreatClock(state, slots, sessionId) {
+    ensureActiveThreat(state, { sessionId });
+    const { threat } = tickThreatCountdown(state, slots);
+    if (slots <= 0 || threat?.status !== 'approaching') return;
+    const watch = evaluateSilentThreatPerception(state, { mode: 'watch', sessionId });
+    if (watch.detected) applyThreatClueOp(state, watch.clueOp);
+}
+
 function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, getAbilityScore, onOp, customRegistryHandlers = null }) {
     const { turnId, ordinal, batchId, opIndex } = ctx;
     if (state.gameOver?.gameOver) return { ok: false, reason: 'game-over' };
@@ -1513,6 +1523,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             }
             return res;
         }
+        if (op.op === 'camp-defense-plan') return applyCampDefensePlanOp(state, op);
         if (op.op === 'camp-work-start') {
             const res = op.kind === 'building-use'
                 ? applyBuildingUseWorkStart(state, config, op)
@@ -1641,8 +1652,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             });
             advanceHomesteadBySlots(state, step.advanced);
             if (getCampUnlockStatus(state).unlocked) {
-                ensureActiveThreat(state, { sessionId });
-                tickThreatCountdown(state, step.advanced);
+                advanceThreatClock(state, step.advanced, sessionId);
                 // 按经过时段同步休息恢复与值守消耗（仅对非跨日时段做平滑调整；跨日由 day-settle 主结算）
                 if (step.advanced > 0 && step.crossedDays.length === 0) {
                     const hasBed = (Number(state.camp?.memberCount) || 1) <= (Number(state.camp?.beds) || 0);
@@ -2234,8 +2244,7 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                     });
                     advanceHomesteadBySlots(state, timeOutcome.advanced);
                     if (getCampUnlockStatus(state).unlocked) {
-                        ensureActiveThreat(state, { sessionId });
-                        tickThreatCountdown(state, timeOutcome.advanced);
+                        advanceThreatClock(state, timeOutcome.advanced, sessionId);
                     }
                     for (const exp of activeLedList) {
                         exp.elapsedSlots = (Number(exp.elapsedSlots) || 0) + timeOutcome.advanced;

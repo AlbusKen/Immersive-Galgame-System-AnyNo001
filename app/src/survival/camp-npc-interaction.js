@@ -7,6 +7,7 @@
 import { dialogueTagToOp, parseBodySurvivalTags } from './turn-journal/replay.js';
 import { buildNpcPerspectivePacket, privateCasePrompt } from './npc-perspective.js';
 import { resolveDialogueSkillCheck, revealsPrivateRole } from './camp-intrigue-engine.js';
+import { evaluateSilentThreatPerception } from './threat-intel-engine.js';
 import { stripCotBlocks } from './logical-message-view.js';
 import { parseFavorDelta } from './survivor-engine.js';
 
@@ -215,7 +216,7 @@ export function createCampNpcInteraction({
             p.secretSelf && '绝不无故自爆，不演眼神慌乱。冷静圆谎、转移话题或反问试探；只有营长精准戳中实质矛盾并步步紧逼时才露出言辞破绽或情绪裂隙。',
             '仅在实际发生时于末尾静默附相应标记，每类最多一条，只能填自己的姓名，不解释规则，也不点明任何幕后身份。',
             '情绪变化 [surv:favor|姓名|微涨/上升/大涨/微降/下降/大降|原因]；是否信得过对方发生变化 [surv:trust|姓名|微涨/上升/大涨/微降/下降/骤降|原因]。',
-            '只有谈及外围安全且透露了下面的具体征兆才附 [clue:unlock]；没有征兆就不附。', threatCluePrompt,
+            threatCluePrompt && '只有自然谈及并透露了下面的具体征兆才附 [clue:unlock]。', threatCluePrompt,
             '只有当场戳穿实质矛盾才附 [surv:intrigue-clue|strong/proof|姓名|破绽摘要]，只记可核实细节，确有实证才能用 proof。',
             '只有彻底撕破脸或被逼入绝境并实际爆发危机才附 [surv:incident|rebellion/assassination/sabotage|主谋名|简述]。',
             privateCasePrompt(p.privateCases),
@@ -233,7 +234,7 @@ export function createCampNpcInteraction({
         config = null,
         locationLabel = '',
         acuTableData = null,
-        threatCluePrompt = '',
+
         onTrustChanged = null,
         onDialogueCheckTriggered = null,
         abilityScore = null,
@@ -270,18 +271,17 @@ export function createCampNpcInteraction({
         thread.lastError = null;
         notify(id);
 
+        const perception = evaluateSilentThreatPerception(state, { mode: 'npc-chat', npc: profile, abilityScore, sessionId: seed });
         const active = state?.threat?.active;
-        const clue = active && active.status !== 'resolved' && active.intelLevel < (active.maxIntel ?? 3)
-            ? active.clueBank?.[active.intelLevel]?.text : '';
-        // 旧入口仅提取结构化的观察内容，不透传幕后进度或全局提示。
-        const hint = state ? clue : String(threatCluePrompt || '').match(/你隐约察觉到的关键线索内容：([^\n]+)/)?.[1];
+        const clue = perception.detected && (active.clueBank?.[active.intelLevel]?.text || active.omen);
+        const hint = clue && !revealsPrivateRole(clue) ? clue : '';
         const scope = resolveScopeKey();
         const presetName = typeof getPresetName === 'function' ? String(getPresetName() || '').trim() : '';
 
         let res, prompt;
         try {
             prompt = buildPrompt(thread, { playerText: text, state: view, config, locationLabel, acuTableData,
-                threatCluePrompt: hint && !revealsPrivateRole(hint) ? `你留意到：${hint}` : '' });
+                threatCluePrompt: hint ? `你留意到：${hint}` : '' });
             res = await secondaryLlm.request({ messages: prompt.messages }, {
                 presetName,
                 leaseKey: `camp-npc:${id}`,
@@ -318,7 +318,7 @@ export function createCampNpcInteraction({
             : tags.find(t => t.kind === 'intrigue-clue' && dialogueTagToOp(t, id, name));
         const incident = tags.find(t => t.kind === 'incident' && ['rebellion', 'assassination', 'sabotage'].includes(t.parts[0])
             && [id, name].includes(t.parts[1]) && t.parts[2] && !revealsPrivateRole(t.raw));
-        const clueTagMatched = /[\[【]clue:unlock[\]】]/i.test(replyText);
+        const clueTagMatched = Boolean(hint) && /[\[【]clue:unlock[\]】]/i.test(replyText);
         const cleanReply = replyText
             .replace(/[\[【](?:clue:unlock|surv:)[^\]】]*(?:[\]】]|$)/gi, '')
             .replace(/<\/?content\b[^>]*>/gi, '')
@@ -363,7 +363,7 @@ export function createCampNpcInteraction({
         const clueOp = contradiction && dialogueTagToOp(contradiction, id, name);
         const callbacks = [
             [check && onDialogueCheckTriggered, check],
-            [clueTagMatched && onThreatClueUnlocked, {}],
+            [clueTagMatched && onThreatClueUnlocked, { op: perception.clueOp }],
             [trust && onTrustChanged, { op: trustOp, trustDelta: trustOp?.trustDelta, reason: trust?.parts[2] }],
             [contradiction && onIntrigueClueUpgraded, { op: clueOp, severity: clueOp?.severity, summary: clueOp?.summary }],
             [incident && onIncidentTriggered, { kind: incident?.parts[0], actorName: name, summary: incident?.parts[2] }],

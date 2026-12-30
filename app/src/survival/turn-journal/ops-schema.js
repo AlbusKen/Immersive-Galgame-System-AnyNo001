@@ -665,9 +665,10 @@ const BASE_OP_SPECS = Object.freeze({
         },
     },
     'camp-work-start': {
-        allowed: ['v', 'op', 'kind', 'targetId', 'jobId', 'actorName', 'targetSurvivorId'],
+        allowed: ['v', 'op', 'kind', 'targetId', 'jobId', 'actorName', 'targetSurvivorId', 'zoneKey'],
         validate(raw) {
             if (!['prep', 'repair', 'recon', 'building-use'].includes(raw.kind)) return 'kind';
+            if (raw.zoneKey !== undefined && (raw.kind !== 'prep' || !isNonEmptyString(raw.zoneKey, 32))) return 'zoneKey';
             if (!isNonEmptyString(raw.targetId, 96)) return 'targetId';
             if (raw.jobId !== undefined && !isNonEmptyString(raw.jobId, 80)) return 'jobId';
             if (!isOptionalString(raw.actorName, 40)) return 'actorName';
@@ -1073,6 +1074,16 @@ const OP_SPECS = Object.freeze({
         },
     },
     'armory-dismantle': gearInstanceSpec,
+    'camp-defense-plan': {
+        allowed: ['v', 'op', 'action', 'stance', 'zoneKey', 'survivorId'],
+        validate(raw) {
+            if (!['set-stance', 'assign-zone', 'unassign-zone'].includes(raw.action)) return 'action';
+            if (raw.action === 'set-stance' ? !isNonEmptyString(raw.stance, 32) : raw.stance !== undefined) return 'stance';
+            if (raw.action !== 'set-stance' ? !isNonEmptyString(raw.zoneKey, 32) : raw.zoneKey !== undefined) return 'zoneKey';
+            if (raw.action === 'assign-zone' ? !isNonEmptyString(raw.survivorId, 64) : raw.survivorId !== undefined) return 'survivorId';
+            return null;
+        },
+    },
     'camp-deputy': {
         allowed: ['v', 'op', 'survivorId'],
         validate: raw => raw.survivorId === null || isNonEmptyString(raw.survivorId, 64) ? null : 'survivorId',

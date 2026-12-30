@@ -6808,4 +6808,70 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   #${CAMP_PANEL_ROOT_ID} .igs-core-stock { align-self: flex-start; margin-left: 12px; max-width: calc(100% - 164px); }
   #${CAMP_PANEL_ROOT_ID} .igs-core-stats { align-self: flex-start; margin-left: 12px; max-width: calc(100% - 92px); overflow-x: auto; scrollbar-width: none; padding-bottom: 4px; }
 }
+
+/* 营长桌：点位与底图在同一坐标系；指挥卡和方针留在可视区。 */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell:has(.igs-command-policy) :is(.igs-camp-orders,.igs-command-desk) { display: none; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-camp-objectives .igs-threat-action-btn {
+  color: #eceae4; letter-spacing: .14em; padding: 3px 0; font-size: 14px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] :is(.igs-command-title,.igs-command-card,.igs-command-policy,.igs-command-pin) {
+  position: absolute; z-index: 5; color: #eceae4; font: 14px/1.5 var(--song); text-align: left;
+  box-sizing: border-box; letter-spacing: .06em; pointer-events: auto;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] :is(.igs-command-title,.igs-command-card,.igs-command-policy,.igs-command-unknown) button,
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] button.igs-command-pin {
+  appearance: none; border: none; box-shadow: none; outline: none; margin: 0; min-height: 0; height: auto;
+  padding: 0; background: transparent; color: #eceae4; font: inherit; letter-spacing: inherit; cursor: pointer;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] :is(.igs-command-title,.igs-command-card,.igs-command-policy,.igs-command-unknown) button:focus-visible,
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] button.igs-command-pin:focus-visible { box-shadow: 0 0 12px #eceae47a; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-camp-ring-stage .igs-command-pin {
+  display: grid; width: clamp(100px,10.8vw,158px); gap: 2px; transform: translate(-50%,-50%);
+  background: rgba(12,13,16,.72); backdrop-filter: blur(12px); padding: 9px 13px; border-radius: 3px;
+  box-shadow: 0 6px 22px #0002; font: 14px/1.45 var(--song); letter-spacing: .07em;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-command-pin strong { font-weight: 500; display: flex; align-items: baseline; justify-content: space-between; }
+#${CAMP_PANEL_ROOT_ID} .igs-command-pin strong span { font: 12px Bahnschrift,sans-serif; color: #eceae4c9; }
+#${CAMP_PANEL_ROOT_ID} .igs-command-pin small { color: #eceae4c9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-camp-ring-stage .igs-command-pin:has(small:nth-of-type(3)) { gap: 0; padding-block: 6px; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-camp-ring-stage button.igs-command-pin:is(:hover,[aria-expanded="true"]) {
+  background: rgba(12,14,18,.9); box-shadow: 0 8px 30px #0004; text-shadow: none;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-command-title {
+  bottom: 18%; left: var(--margin); max-width: 26%; text-shadow: 0 1px 8px #000,0 1px 24px #000; line-height: 1.8;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-command-title h2 { font: 500 clamp(22px,2.3vw,36px)/1.5 var(--song); letter-spacing: .25em; margin: 4px 0 14px; color: inherit; }
+#${CAMP_PANEL_ROOT_ID} .igs-command-title small { letter-spacing: .2em; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-command-title button { margin-top: 20px; padding: 5px 0; text-shadow: inherit; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-command-policy {
+  bottom: 4%; left: 50%; transform: translateX(-50%); display: flex; align-items: baseline; gap: clamp(14px,2.6vw,42px);
+  max-width: 96%; font-size: 16px; letter-spacing: .12em; white-space: nowrap; text-shadow: 0 2px 12px #000;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-command-policy span { font-size: 13px; color: #eceae4ad; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-command-policy button { padding: 9px 0; text-shadow: inherit; color: #eceae4bd; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-command-policy button[aria-pressed="true"] { color: #eceae4; box-shadow: inset 0 -1px #eceae4c9; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-command-card {
+  top: 49%; transform: translateY(-50%); right: var(--margin); width: min(322px,26%); max-height: 68%; overflow: auto;
+  padding: 20px 24px 22px; background: rgba(12,13,16,.72); backdrop-filter: blur(18px); border-radius: 4px;
+  box-shadow: 0 14px 44px #0003; scrollbar-width: thin; scrollbar-color: #eceae440 transparent;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-command-card header,
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-command-card button { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+#${CAMP_PANEL_ROOT_ID} .igs-command-card header { margin-bottom: 10px; font-size: 21px; letter-spacing: .14em; }
+#${CAMP_PANEL_ROOT_ID} .igs-command-card header strong { font-weight: 500; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-command-card > button {
+  padding: 10px 0; width: 100%; text-align: left; box-shadow: inset 0 1px #ffffff10;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-command-card > button span:last-child { font-size: 12px; white-space: nowrap; }
+#${CAMP_PANEL_ROOT_ID} .igs-command-card h4 { font: 13px var(--song); letter-spacing: .16em; color: #eceae4ba; margin: 22px 0 10px; }
+#${CAMP_PANEL_ROOT_ID} .igs-command-card small { display: block; font-size: 11px; color: #eceae4b0; margin-top: 4px; }
+#${CAMP_PANEL_ROOT_ID} .igs-command-card em { font: 11px var(--song); color: #eceae4ba; margin-left: 10px; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] :is(.igs-command-card,.igs-command-title,.igs-command-unknown) button:disabled { opacity: .62; cursor: default; }
+@media (max-width: 880px) {
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-command-policy { gap: 12px; font-size: 13px; flex-wrap: wrap; width: 94%; justify-content: center; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-command-card { width: min(310px,92%); padding: 16px; z-index: 7; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-command-title { top: 13%; bottom: auto; font-size: 11px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-command-title h2 { font-size: 16px; margin: 0; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-camp-ring-stage .igs-command-pin { font-size: 12px; padding: 6px; }
+}
 `.trim();

@@ -73,6 +73,14 @@ test('生存普通、精英、首领：正式模板、固有被动、词缀、�
     }
 });
 
+test('静默戒严与避锋叠加削减两名来敌，至少保留一名', () => {
+    const remaining = (n, enemyCountDelta) => buildSurvivalCombatSetup({
+        kind: 'raid', enemyList: Array.from({ length: n }, () => ({ name: '尸群', tier: 'normal', threat: 24 })),
+        tacticalPackage: { mode: 'advantage', enemyCountDelta },
+    }).setup.units.filter(u => u.side === 'enemy').length;
+    assert.deepEqual([remaining(3, 0), remaining(3, -1), remaining(3, -2), remaining(2, -2)], [3, 2, 1, 1]);
+});
+
 test('同场同名模板去重、同种子复现、难度映射与轻松档精英词缀保底', () => {
     const squad = (seedKey, tier, difficulty) => buildSurvivalCombatSetup({
         seedKey, difficulty, enemyList: Array.from({ length: 3 }, () => ({ name: '腐狼群', tier, threat: 24 })),

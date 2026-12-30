@@ -718,9 +718,8 @@ export function buildSurvivalCombatSetup({
                     effects: pStatusEffects,
                 });
             }
-            if (Number(tacticalPackage.enemyCountDelta) < 0 && foeUnits.length > 1) {
-                foeUnits.pop();
-            }
+            const reduction = Math.trunc(-Number(tacticalPackage.enemyCountDelta));
+            if (reduction > 0 && foeUnits.length > 1) foeUnits.length = Math.max(1, foeUnits.length - reduction);
             const hpPctLoss = Math.max(0, Math.min(0.35, Number(tacticalPackage.enemyStartHpPctLoss) || 0));
             if (hpPctLoss > 0) {
                 for (const foe of foeUnits) {

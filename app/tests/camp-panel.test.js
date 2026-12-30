@@ -7,7 +7,9 @@ import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
 import { replayJournal } from '../src/survival/turn-journal/replay.js';
 import { bootstrapSurvivalIGS } from '../src/core/bootstrap-survival.js';
 import { createDraftsStore } from '../src/survival/turn-journal/drafts-store.js';
-import { createCampPanel } from '../src/visual/survival/camp-panel.js';
+import { createCampNpcInteraction } from '../src/survival/camp-npc-interaction.js';
+import { applyThreatPlanOp } from '../src/survival/threat-intel-engine.js';
+import { createCampPanel, shouldTriggerThreatArrivalModal } from '../src/visual/survival/camp-panel.js';
 import { CAMP_LAUNCHER_ID, CAMP_PANEL_CSS, CAMP_PANEL_ROOT_ID } from '../src/visual/survival/camp-panel-style.js';
 import { getRegionSurveyMapUrl } from '../src/visual/survival/camp-panel-icons.js';
 import { createExpeditionPanel, EXPEDITION_PANEL_ROOT_ID, EXPEDITION_PLAN_CSS } from '../src/visual/survival/expedition-panel.js';
@@ -210,7 +212,8 @@ test('camp panorama keeps five supplies, folds the depot, and limits the roster 
         assert.match(roster().textContent, /施工 · 帆布帐篷/);
         assert.doesNotMatch(roster().textContent, /老陶|苏野|区外|其他区域/);
 
-        assert.match(get('.igs-camp-objectives').textContent, /剩余 3 日/);
+        assert.doesNotMatch(get('.igs-camp-objectives').textContent, /剩余 3 日|酸雨前兆/);
+        assert.match(get('.igs-camp-objectives').textContent, /建造帆布帐篷/);
         for (const goal of root.querySelectorAll('.igs-camp-objectives, .igs-camp-objectives > *')) {
             assert.equal(parseFloat(dom.window.getComputedStyle(goal).borderLeftWidth) || 0, 0);
         }
@@ -284,6 +287,95 @@ test('camp panorama keeps five supplies, folds the depot, and limits the roster 
         panel.destroy();
         dom.window.close();
     }
+});
+
+test('未察觉时实景和图纸都不留预告；对口闲谈无标记也只入账一次', async t => {
+    const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost/' });
+    const config = getSampleConfig();
+    const { turns } = makeFakeZeroLayerEnv();
+    const scope = { sessionId: 's3', branchId: 'main', headTurnId: 't-1' };
+    const preview = replayJournal(turns, config, scope);
+    preview.startConfig.seed = 's3';
+    preview.camp.established = true;
+    preview.survivors.byId.guard = { id: 'guard', name: '柯林', status: 'member', roleTitle: '医护', stamina: 90, energy: 90, dims: { 信任: 60, 好感: 25 } };
+    applyThreatPlanOp(preview, { threatId: 'fog', archetype: 'acid_rain', maxIntel: 6 });
+    const ops = [];
+    const chat = createCampNpcInteraction({ secondaryLlm: { request: async () => '井边的水洼发酸了。' } });
+    const panel = createCampPanel({ global: dom.window, survivorNpcChat: chat,
+        draftsStore: { enqueueOp: async (_, op) => { ops.push(op); return { ok: true }; } },
+        replayCampWithDrafts: async () => ({ ok: true, scope, config, preview, authoritative: preview,
+            pendingOps: ops, pendingItems: [], snapshot: { status: 'published', turns } }),
+    });
+    t.after(() => { panel.destroy(); dom.window.close(); });
+    assert.ok((await panel.open()).ok);
+    const q = selector => dom.window.document.querySelector(selector);
+    const click = async selector => { assert.ok(q(selector), selector); q(selector).click(); await new Promise(resolve => setImmediate(resolve)); };
+    const hidden = '.igs-threat-strip,.igs-threat-trace-pin,.igs-desk-threat-stamp,.igs-next-crisis,[data-camp-action="open-desk-threat"]';
+    assert.equal(q(hidden), null);
+    await click('.igs-camp-orders [data-camp-tab-mode="desk"]');
+    assert.equal(q(hidden), null);
+    await click('.igs-camp-orders [data-tab="survivors"]');
+    await click('.igs-camp-surv-select-hit[data-survivor-id="guard"]');
+    for (const text of ['水还好吗？', '你确定？']) {
+        const input = q('[data-camp-interact-topic]');
+        input.value = text;
+        input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+        await click('[data-camp-action="send-npc-chat"]');
+    }
+    const clues = ops.filter(op => op.op === 'threat-clue');
+    assert.equal(clues.length, 1);
+    assert.equal(clues[0].channel, 'npc-chat');
+    assert.equal(clues[0].clueKey, 'chat:guard|1|0');
+});
+
+test('无情报不弹预警，木桌三轨指挥经真实草稿回放方针、派驻与排队，退出恢复实景', async t => {
+    const active = { id: 'r14', title: '总攻', status: 'approaching', intelLevel: 0, countdownSlots: 1 };
+    const preview = { clock: { day: 14 }, threat: { active } };
+    assert.equal(shouldTriggerThreatArrivalModal(preview, null), null);
+    active.status = 'arrived';
+    assert.ok(shouldTriggerThreatArrivalModal(preview, { arrived: true }));
+    const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost/' });
+    const { api, turns } = makeFakeZeroLayerEnv();
+    dom.window.AutoCardUpdaterAPI = api;
+    const cfg = getSampleConfig();
+    cfg.starterMembers = [{ id: 'guard', name: '柯林' }];
+    turns[0].input = formatTurnBlock({ batchId: 'b-defense', ops: [
+        { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'panel-seed' },
+        { v: 1, op: 'camp-establish', campName: '旧砖窑' },
+        { v: 1, op: 'threat-plan', threatId: 'acid', title: '强酸暴雨', archetype: 'acid_rain', maxIntel: 3 },
+        { v: 1, op: 'threat-clue', channel: 'igs-event' },
+    ] }).block;
+    const app = bootstrapSurvivalIGS({ global: dom.window, indexedDB: null, startupDelayMs: 0,
+        autoAttachMagicWand: false, autoAttachExplorationPill: false, survivalConfig: cfg });
+    t.after(async () => { await app.shutdown(); dom.window.close(); });
+    await app.logicalSource.read({ force: true });
+    assert.ok((await app.openCampPanel()).ok);
+    const root = dom.window.document.getElementById(CAMP_PANEL_ROOT_ID);
+    const q = selector => root.querySelector(selector);
+    const click = async selector => {
+        assert.ok(q(selector), selector);
+        q(selector).click();
+        await new Promise(resolve => setTimeout(resolve, 25));
+    };
+    assert.equal(q('.igs-threat-action-btn').textContent, '防灾');
+    assert.match(q('.igs-camp-objectives').textContent, /剩余 3 日/);
+    await click('.igs-threat-action-btn');
+    assert.equal(root.querySelectorAll('.igs-command-pin').length, 3);
+    assert.equal(q('.igs-camp-lot-node,[data-camp-roamer-id]'), null);
+    await click('[data-stance="protect_yield"]');
+    await click('.igs-command-pin[data-zone-key="water_farm"]');
+    assert.equal(root.querySelectorAll('[data-command-card] [data-work-kind="prep"]').length, 3);
+    assert.equal(q('[data-command-card] [data-target-id="flame_barrels"]'), null);
+    await click('[data-camp-action="command-guard"][data-survivor-id="guard"]');
+    await click('[data-command-card] [data-target-id="acid_tarps"]');
+    const { preview: after, pendingRejected } = await app.replayCampWithDrafts();
+    assert.deepEqual(pendingRejected, []);
+    assert.equal(after.camp.defensePlan.stance, 'protect_yield');
+    assert.equal(after.camp.defensePlan.zones.water_farm.survivorId, 'guard');
+    assert.equal(after.camp.workQueue.find(j => j.targetId === 'acid_tarps').zoneKey, 'water_farm');
+    assert.match(q('.igs-command-pin[data-zone-key="water_farm"]').textContent, /施工/);
+    await click('[data-camp-action="exit-command"]');
+    assert.ok(q('.igs-camp-shell[data-view-mode="oil"]'));
 });
 
 test('camp-panel: ring lots, build/assign/clock drafts apply instantly and match replayJournal roundtrip', async () => {

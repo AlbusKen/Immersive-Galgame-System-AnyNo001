@@ -270,15 +270,15 @@ test('五类静默标记剥离，回调、返回与真实零层草稿；只允�
     assert.equal(res.reply, '我说的是换岗前。');
     assert.doesNotMatch(JSON.stringify(res.thread.messages), /surv:|clue:|想法/);
     for (const key of ['favorTags','trustTags','intrigueClueTags','incidentTags']) assert.equal(res[key].length, 1);
-    assert.equal(res.threatClueUnlocked, true);
+    assert.equal(res.threatClueUnlocked, false, '非对口同伴伪造的标记不可解锁威胁');
     assert.equal(incident.kind, 'sabotage');
-    assert.equal(ops.length, 3);
+    assert.equal(ops.length, 2);
     const { preview, authoritative, pendingRejected } = replayWithPendingDrafts([first], ops, cfg);
     assert.deepEqual(pendingRejected, []);
     const persisted = replayJournal([first, turn(2, ops)], cfg);
     for (const view of [preview, persisted]) {
         assert.equal(view.camp.intrigue.clues[0].severity, 'strong');
-        assert.equal(view.threat.active.intelLevel, authoritative.threat.active.intelLevel + 1);
+        assert.equal(view.threat.active.intelLevel, authoritative.threat.active.intelLevel);
         assert.equal(view.survivors.byId.f.dims.信任, authoritative.survivors.byId.f.dims.信任 - 2);
         assert.equal(view.chronicles.filter(c => c.source === 'chat-clue').length, 1);
         assert.doesNotMatch(JSON.stringify(buildNpcPerspectivePacket(view, 'f')), /两次说的换岗时间不同/);
@@ -482,7 +482,7 @@ test('人物窗：轮换首句、私聊合并关系变化、核对口供、衔�
     await send();
     const { preview: state, authoritative, pendingRejected } = preview();
     assert.deepEqual(pendingRejected, []);
-    assert.equal(state.threat.active.intelLevel, authoritative.threat.active.intelLevel + 1);
+    assert.equal(state.threat.active.intelLevel, authoritative.threat.active.intelLevel);
     assert.equal(state.camp.intrigue.clues[0].severity, 'proof');
     assert.equal(q('[data-camp-toast]').textContent, '掌握确证');
     assert.deepEqual(ops.filter(op => op.action === 'chat-favor').map(op => [op.survivorId, op.delta, op.trustDelta]), [['f', 3, -2], ['f', 0, 2]]);

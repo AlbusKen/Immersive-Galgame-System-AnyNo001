@@ -6,7 +6,7 @@
 import { getBuildingDefsMap } from '../../survival/camp-engine.js';
 import { getLotsForZone } from '../../survival/zone-map-engine.js';
 import { getCropDef, getLivestockDef } from '../../survival/homestead-engine.js';
-import { getThreatActionLabels } from '../../survival/threat-intel-engine.js';
+import { getThreatActionLabels, getCounterPrepDef } from '../../survival/threat-intel-engine.js';
 import {
     getConstructionIsoUrl,
     getDeskMapBgUrl,
@@ -408,6 +408,41 @@ export function renderImmersiveEventStatusBarHtml(rec) {
     return '';
 }
 
+function renderCommandMap(hud, command, survivors, terrainUrl) {
+    const recon = `<button type="button" data-camp-action="start-camp-work" data-work-kind="recon" data-target-id="${escapeHtml(hud.id)}"
+        ${command.reconBusy || !hud.reconRemaining ? 'disabled' : ''}>${command.reconBusy ? '核查中' : hud.reconRemaining ? '外围核查 · 粮1 水1' : '外围已查'}</button>`;
+    const unknown = hud.responseMode === 'unknown';
+    const markers = unknown ? `<div class="igs-command-pin igs-command-unknown" style="left:52%;top:47%"><strong>外围异动</strong>${recon}</div>`
+        : command.zones.map(zone => {
+            const guard = survivors?.byId?.[zone.survivorId];
+            const labels = zone.preps.concat(zone.pending).map(id => {
+                const name = getCounterPrepDef(id)?.name || id;
+                return `<small>${escapeHtml(name.split('与')[0])}${zone.pending.includes(id) ? ' · 施工' : ''}</small>`;
+            }).join('');
+            return `<button type="button" class="igs-command-pin" data-camp-action="command-zone" data-zone-key="${zone.key}"
+                aria-expanded="${zone.key === command.selected}" style="left:${zone.xPct}%;top:${zone.yPct}%">
+                <strong>${zone.label}<span>${zone.preps.length + zone.pending.length}/${zone.maxPreps}</span></strong>
+                ${labels}<small>${escapeHtml(guard?.name || '未派人')}</small></button>`;
+        }).join('');
+    return `<div class="igs-camp-map-scroller" data-camp-map-scroller="1">
+        <div class="igs-camp-ring-stage igs-camp-iso-stage igs-camp-painterly-stage" data-camp-ring-stage data-view-mode="desk" data-cam-3d="0" data-camp-walk-surface="0">
+          <img class="igs-camp-terrain-bg" src="${escapeHtml(terrainUrl)}" alt="" decoding="sync" draggable="false">
+          ${markers}
+        </div>
+      </div>
+      <section class="igs-command-title">
+        <small>情报 ${hud.intelLevel} / ${hud.maxIntel}</small><h2>${hud.modeTitle}</h2>
+        <div>${escapeHtml(hud.displayTitle)}</div><div data-live-threat-countdown="1">${escapeHtml(hud.timing.gameText)} · ${escapeHtml(hud.timing.realRemainText || hud.timing.realText)}</div>
+        ${!unknown && hud.intelLevel < hud.maxIntel ? recon : ''}
+      </section>
+      ${command.card}
+      <nav class="igs-command-policy" aria-label="危机方针">
+        ${hud.stances.map(s => `<button type="button" data-camp-action="command-stance" data-stance="${s.key}" aria-pressed="${s.key === hud.activeStance}">${s.label}</button>`).join('')}
+        <span>${escapeHtml(command.readiness)}</span>
+        <button type="button" data-camp-action="exit-command">退出指挥</button>
+      </nav>`;
+}
+
 export function renderRingMapHtml({
     camp,
     config,
@@ -428,6 +463,7 @@ export function renderRingMapHtml({
     objectivesHtml = '',
     viewMode = 'oil',
     threatHud = null,
+    command = null,
     realtimeInfo = null,
     immersiveEvent = null,
     engagedImmersiveEvent = null,
@@ -451,11 +487,8 @@ export function renderRingMapHtml({
     const mode = viewMode === 'desk' ? 'desk' : 'oil';
     const isDesk = mode === 'desk';
     const activeHeatmap = ['power', 'thermal', 'adjacency'].includes(heatmapLayer) ? heatmapLayer : 'none';
-    const bDefs = getBuildingDefsMap(config, customRegistry);
     const zoneId = activeZone?.id || 'kiln_yard';
     const zoneBiome = activeZone?.biome || 'yard';
-    const zoneLots = getLotsForZone(camp, zoneId);
-    const layout = computeIsoLayout(zoneLots, mode);
     const unlockedRing = Number.isInteger(camp?.unlockedRing) ? camp.unlockedRing : 1;
     const slotIdx = Number.isInteger(clock?.slot) ? clock.slot : (Number(clock?.slotIndex) || 0);
     const timePhase = slotIdx === 0 ? 'morning' : (slotIdx === 1 ? 'noon' : (slotIdx === 2 ? 'dusk' : 'night'));
@@ -467,6 +500,10 @@ export function renderRingMapHtml({
             ? getZoneTerrainUrl(activeZone, mode, timePhase)
             : (isDesk ? getDeskMapBgUrl() : getIsoTerrainUrl(timePhase)));
 
+    if (command && isDesk && threatHud) return renderCommandMap(threatHud, command, survivors, terrainUrl);
+    const bDefs = getBuildingDefsMap(config, customRegistry);
+    const zoneLots = getLotsForZone(camp, zoneId);
+    const layout = computeIsoLayout(zoneLots, mode);
     const outerLockedOverlay = '';
 
     const outOnExpIds = new Set();
@@ -1061,8 +1098,7 @@ export function renderRingMapHtml({
           <button
             type="button"
             class="igs-desk-threat-stamp"
-            data-camp-action="open-drawer"
-            data-drawer="threat"
+            data-camp-action="open-desk-threat"
             data-intel-stage="${threatHud.intelStage || 0}"
             data-urgency="${escapeHtml(threatHud.urgencyTier || 'normal')}"
             title="${escapeHtml(threatHud.displayTitle)}"
@@ -1070,7 +1106,7 @@ export function renderRingMapHtml({
             <span class="igs-desk-stamp-mark">${escapeHtml(threatHud.deskMarkerLabel || '?')}</span>
             <span class="igs-desk-stamp-copy">
               <strong>${escapeHtml(threatHud.displayTitle)}</strong>
-              <em>情报 ${threatHud.intelLevel}/${threatHud.maxIntel}${deployedCount > 0 ? ` · 已布防 ${deployedCount}` : ''}</em>
+              <em>情报 ${threatHud.intelLevel}/${threatHud.maxIntel}${deployedCount > 0 ? ` · 已部署 ${deployedCount}` : ''}</em>
             </span>
           </button>
         `;
@@ -1181,7 +1217,7 @@ export function renderRingMapHtml({
               </button>
             `)
             .join('');
-    const threatTracePinsHtml = isDesk
+    const threatTracePinsHtml = isDesk || !threatHud
         ? ''
         : (Array.isArray(threatTraces) ? threatTraces : [])
             .map((tr, idx) => `
@@ -1345,14 +1381,14 @@ export function renderRingMapHtml({
     const threatActionLabels = threatHud ? (threatHud.actionLabels || getThreatActionLabels(threatHud)) : null;
     const threatStripBtnLabel = threatHud?.arrived
         ? (threatActionLabels?.stripLabel || '遭遇')
-        : (isDesk ? '布防' : '布防图');
+        : (threatHud?.actionLabel || '应对');
     const threatStripHtml = threatHud
         ? `
           <div class="igs-threat-strip" data-camp-threat-strip="1" data-urgency="${escapeHtml(threatHud.urgencyTier || 'normal')}" data-intel-stage="${threatHud.intelStage || 0}">
             <div class="igs-threat-strip-main">
               <span class="igs-threat-badge">${threatHud.arrived ? '压境' : '预警'}</span>
               <span class="igs-threat-title">${escapeHtml(threatHud.displayTitle)}</span>
-              <span class="igs-threat-countdown" data-live-threat-countdown="1" title="尾部为现实剩余时间，有作业进行时随现实流逝倒计时">${threatHud.arrived ? '已抵近防线' : `${escapeHtml(threatHud.timing.gameText)} · ${escapeHtml(threatHud.timing.realRemainText || `现实剩余 ${threatHud.timing.realText}`)}`}</span>
+              <span class="igs-threat-countdown" data-live-threat-countdown="1">${threatHud.arrived ? '已抵达' : `${escapeHtml(threatHud.timing.gameText)} · ${escapeHtml(threatHud.timing.realRemainText || threatHud.timing.realText)}`}</span>
               <span class="igs-threat-intel-pill">${threatHud.intelLevel}/${threatHud.maxIntel}</span>
             </div>
             <div class="igs-threat-strip-sub">

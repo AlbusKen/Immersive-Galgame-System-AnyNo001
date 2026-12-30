@@ -13,7 +13,7 @@ import { applyWoundToMember } from './edict-raid-engine.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
 import { readMorale } from './morale.js';
 import { resolveCampResourceId } from './survivor-engine.js';
-import { computeIntelStage, ensureLotsDurability, getCounterPrepDef } from './threat-intel-engine.js';
+import { computeIntelStage, ensureLotsDurability, getCounterPrepDef, getThreatCommandState } from './threat-intel-engine.js';
 import { applyHomesteadDisasterImpact } from './homestead-engine.js';
 
 function clamp(v, lo, hi) {
@@ -108,7 +108,9 @@ export const AMBUSH_HAZARD_CARDS = Object.freeze({
 });
 
 // 1. 综合评估当前对活跃威胁的备战态势（按动态 1~9 线索完成占比 × 反制布置）
-export function evaluateThreatReadiness(threat, camp) {
+const trapIds = ['flame_barrels', 'beast_traps_bait', 'cellar_stash'];
+
+export function evaluateThreatReadiness(threat, camp, state) {
     if (!threat) {
         return {
             intelLevel: 0,
@@ -129,23 +131,32 @@ export function evaluateThreatReadiness(threat, camp) {
     const recommended = Array.isArray(threat.counterIds) ? threat.counterIds : [];
     const matchedPreps = recommended.filter((id) => deployed.includes(id));
     const missingPreps = recommended.filter((id) => !deployed.includes(id));
+    const { responseMode, activeStance, zones } = getThreatCommandState(threat, camp, state);
+    const zoneMatches = zones.flatMap(z => z.preps.filter(id => matchedPreps.includes(id)));
+    const specialists = zones.filter(z => z.matchedSkills.length);
+    const skills = [...new Set(specialists.flatMap(z => z.matchedSkills))];
+    const traps = activeStance === 'lure_ambush' ? trapIds.filter(id => deployed.includes(id)) : [];
+    const exposed = activeStance === 'lure_ambush' && !traps.length;
+    const unprepared = intelLevel === 0;
+    const commandBonus = zoneMatches.length + specialists.length * 2 + (activeStance ? 2 : 0);
     const readinessRatio = recommended.length > 0 ? matchedPreps.length / recommended.length : 0;
 
     let advantageMode = 'normal';
-    let prepBonus = Math.round(intelRatio * 6) + matchedPreps.length * 3;
+    let prepBonus = Math.round(intelRatio * 6) + matchedPreps.length * 3 + commandBonus;
     let label = '正面迎战';
     let summary = `情报 ${intelLevel}/${maxIntel} · 已布防 ${matchedPreps.length}/${recommended.length}`;
 
-    if ((intelStage >= 2 && matchedPreps.length >= 2) || (intelStage >= 3 && matchedPreps.length >= 1)) {
+    if (unprepared || exposed) {
+        advantageMode = 'disadvantage';
+        prepBonus = unprepared ? -4 : -2;
+        label = unprepared ? '毫无防备' : '伏击暴露';
+        summary = unprepared ? '事发突然，仓促应对。' : '未设陷阱便出营诱敌，反被抢占先机。';
+    } else if ((intelStage >= 2 && matchedPreps.length >= 2) || (intelStage >= 3 && matchedPreps.length >= 1)
+        || (responseMode === 'combat' && (activeStance || specialists.length)) || commandBonus >= 5) {
         advantageMode = 'advantage';
         prepBonus += (maxIntel >= 5 && intelStage >= 3 ? 3 : 2);
         label = '占尽先机';
-        summary = `已识破「${threat.title}」并完成 ${matchedPreps.length} 项克制工事，迎击占优。`;
-    } else if (intelLevel === 0 && matchedPreps.length === 0) {
-        advantageMode = 'disadvantage';
-        prepBonus = -4;
-        label = '毫无防备';
-        summary = `敌情不明且缺乏针对工事，迎击将陷入劣势。`;
+        summary = `反制措施 ${matchedPreps.length} 项 · 对口值守 ${specialists.length} 人，应对占优。`;
     }
 
     return {
@@ -153,6 +164,7 @@ export function evaluateThreatReadiness(threat, camp) {
         maxIntel,
         intelStage,
         intelRatio,
+        unprepared, responseMode, activeStance, zoneMatches, skills, traps, exposed,
         matchedPreps,
         missingPreps,
         readinessRatio: Number(readinessRatio.toFixed(2)),
@@ -227,7 +239,7 @@ export function rollTacticalCheck({
 // 2b. 同源威胁战备参数计算：预览预测（previewThreatAutoDefense）与正式结算（resolveThreatArrivalOp）共用同一公式
 export function computeThreatCheckParams(state, threat) {
     const camp = state?.camp || {};
-    const readiness = evaluateThreatReadiness(threat, camp);
+    const readiness = evaluateThreatReadiness(threat, camp, state);
     const members = Object.values(state?.survivors?.byId || {}).filter((s) => s && s.status === 'member');
     const defense = Math.max(0, Number(camp.defense) || 0);
     const defenseBonus = Math.min(6, Math.floor(defense / 8));
@@ -381,10 +393,21 @@ export function previewThreatAutoDefense(state, config, threat = null) {
 }
 
 // 3. 为真实 IGS 卡牌战斗引擎构建战前筹码包（接入 survival-combat-session.js）
+function counterLoot(threat, readiness) {
+    const loot = threat.archetype === 'acid_rain' ? { water: 8, scrap: 3 }
+        : threat.archetype === 'mutant_beasts' ? { food: 10, scrap: 4 } : { scrap: 6, wood: 4, medicine: 1 };
+    if (readiness.traps.length) {
+        loot.scrap += 3;
+        loot.food = (loot.food || 0) + 4;
+    }
+    return loot;
+}
+
 export function buildCombatTacticalPackage(threat, camp, options = {}) {
     if (!threat) return null;
-    const readiness = evaluateThreatReadiness(threat, camp);
-    const matched = new Set(readiness.matchedPreps);
+    const readiness = evaluateThreatReadiness(threat, camp, options.state);
+    const { activeStance, skills, traps } = readiness;
+    const matched = new Set([...readiness.matchedPreps, ...traps]);
     const bonusTrumpCards = [];
     const hazardCurseCards = [];
     const playerStartPassives = [];
@@ -402,9 +425,18 @@ export function buildCombatTacticalPackage(threat, camp, options = {}) {
     const difficulty = String(
         options?.difficulty ?? camp?.difficulty ?? camp?.startConfig?.difficulty ?? threat?.difficulty ?? '',
     ).trim().toLowerCase();
-    const isEarlyTutorialAmbush = effectiveDay !== null && effectiveDay <= 6 && difficulty !== 'hardcore';
+    const isEarlyTutorialAmbush = readiness.unprepared && effectiveDay !== null && effectiveDay <= 6 && difficulty !== 'hardcore';
 
     if (readiness.advantageMode === 'advantage') {
+        if (activeStance === 'hold_line' || skills.includes('engineer')) {
+            playerStartPassives.push({ id: 'tact_fortify', name: '加固防线', trigger: 'battle-start',
+                effects: [{ op: 'block', target: 'all-allies', amount: (activeStance === 'hold_line' ? 12 : 0) + (skills.includes('engineer') ? 6 : 0) }] });
+        }
+        if (skills.includes('scout')) {
+            extraDraw++;
+            playerStartPassives.push({ id: 'tact_scout', name: '哨兵抢先', trigger: 'battle-start', effects: [{ op: 'draw', amount: 1 }] });
+        }
+        if (skills.includes('fighter')) playerStartStatuses.strength = 2;
         if (matched.has('flame_barrels')) {
             enemyStartHpPctLoss += 0.18;
             enemyStartStatuses.vulnerable = (enemyStartStatuses.vulnerable || 0) + 2;
@@ -426,6 +458,18 @@ export function buildCombatTacticalPackage(threat, camp, options = {}) {
         }
         if (matched.has('silent_lockdown') && threat.archetype === 'zombie_horde') {
             enemyCountDelta = -1;
+        }
+        if (activeStance === 'silent_evade') enemyCountDelta--;
+        if (traps.length) {
+            enemyStartHpPctLoss += 0.1;
+            for (const card of bonusTrumpCards) {
+                card.effects = card.effects.map(effect => {
+                    if (effect.op !== 'damage') return effect;
+                    const amount = effect.amount + 8;
+                    card.description = card.description.replace(String(effect.amount), String(amount));
+                    return { ...effect, amount };
+                });
+            }
         }
         if (matched.has('gasmask_serum')) {
             playerStartPassives.push({
@@ -482,6 +526,7 @@ export function buildCombatTacticalPackage(threat, camp, options = {}) {
         archetype: threat.archetype,
         readiness,
         mode: readiness.advantageMode,
+        unprepared: readiness.unprepared,
         tutorialGrace: readiness.advantageMode === 'disadvantage' && isEarlyTutorialAmbush,
         bannerTitle: readiness.advantageMode === 'advantage'
             ? `【天罗地网·优势开局】${threat.title}`
@@ -492,7 +537,7 @@ export function buildCombatTacticalPackage(threat, camp, options = {}) {
                 : `【正面迎敌】${threat.title}`),
         bannerDetail: readiness.summary,
         enemyCountDelta,
-        enemyStartHpPctLoss: Math.min(0.32, enemyStartHpPctLoss),
+        enemyStartHpPctLoss: Math.min(traps.length ? 0.35 : 0.32, enemyStartHpPctLoss),
         enemyStartStatuses,
         playerStartStatuses,
         playerStartPassives,
@@ -500,9 +545,7 @@ export function buildCombatTacticalPackage(threat, camp, options = {}) {
         hazardCurseCards,
         startEnergyDelta,
         extraDraw,
-        victoryBonusLoot: readiness.advantageMode === 'advantage'
-            ? (threat.archetype === 'mutant_beasts' ? { food: 10, scrap: 4 } : { scrap: 6, medicine: 1 })
-            : null,
+        victoryBonusLoot: readiness.advantageMode === 'advantage' ? counterLoot(threat, readiness) : null,
     };
 }
 
@@ -553,6 +596,32 @@ export function resolveThreatArrivalOp(state, config, op = {}, { sessionId = 'de
     const resourceDeltas = {};
     const wounds = [];
     let moraleDelta = 0;
+    const { activeStance: stance, skills, unprepared } = readiness;
+    const quarantine = stance === 'strict_quarantine';
+    const engineer = skills.includes('engineer');
+    const medic = skills.includes('medic');
+    const repair = stance === 'repair_in_place';
+    const protectYield = stance === 'protect_yield';
+    const shelter = stance === 'shelter_people';
+    const harvest = stance === 'early_harvest';
+    const addResource = (key, amount) => {
+        if (!Object.hasOwn(camp.resources || {}, key)) return;
+        const { delta } = applyResourceChange(camp, config, key, amount);
+        resourceDeltas[key] = (resourceDeltas[key] || 0) + delta;
+    };
+    const loseResources = losses => {
+        const factor = stance === 'silent_evade' ? 0.25 : harvest ? 0.5 : 1;
+        for (const [key, value] of Object.entries(losses)) {
+            if (protectYield && (key === 'food' || key === 'water')) continue;
+            addResource(key, -Math.round(Math.abs(value) * factor));
+        }
+    };
+    const wound = (victim, severity) => {
+        if (!victim || (quarantine && wounds.length)) return;
+        const factor = (shelter ? 0.25 : 1) * (medic ? (repair ? 0.35 : 0.6) : 1);
+        const w = applyWoundToMember(state, victim.id, Math.round(severity * factor), active.title);
+        if (w) wounds.push(w);
+    };
 
     const builtOuterLots = Object.values(camp.lots || {}).filter((l) => l && l.building && l.ring > 0);
     const targetLots = (active.targetLots?.length
@@ -565,27 +634,33 @@ export function resolveThreatArrivalOp(state, config, op = {}, { sessionId = 'de
     const difficulty = String(op?.difficulty || state?.startConfig?.difficulty || camp?.difficulty || 'standard').trim().toLowerCase();
     const useEra1DurabilityGrace = isEra1 && difficulty !== 'hardcore';
     const applyLotDurabilityLoss = (lot, loss, floor) => {
+        if (quarantine && damagedLots.length) return;
+        const foodLine = ['farm', 'garden', 'well', 'water_tower', 'greenhouse'].includes(lot.building.buildingId);
+        if (foodLine && protectYield) return;
+        if (foodLine && skills.includes('farmer')) loss *= 0.5;
+        if (shelter && lot.ring > 0) loss *= 1.25;
+        if (stance === 'hold_line' || harvest) loss *= 0.65;
+        if (engineer) loss *= 0.7;
+        if (repair) {
+            loss *= engineer ? 0.35 : 0.75;
+            // 保住基本产能，不把已磨损设施免费修复。
+            floor = Math.max(floor, 40);
+        }
+        loss = Math.round(loss);
         const curDur = Number.isFinite(Number(lot.durability)) ? Number(lot.durability) : 100;
         const nextDur = curDur <= floor ? curDur : Math.max(floor, curDur - loss);
         lot.durability = nextDur;
-        damagedLots.push({ lotId: lot.id, label: lot.label, loss, durability: nextDur });
+        if (curDur > nextDur) damagedLots.push({ lotId: lot.id, label: lot.label, loss: curDur - nextDur, durability: nextDur });
     };
 
     if (checkResult.tier === 'perfect_counter') {
         moraleDelta = 6;
-        const bonus = active.archetype === 'acid_rain'
-            ? { water: 8, scrap: 3 }
-            : (active.archetype === 'mutant_beasts'
-                ? { food: 10, scrap: 4 }
-                : { scrap: 6, wood: 4, medicine: 1 });
+        const bonus = counterLoot(active, readiness);
         for (const [k, v] of Object.entries(bonus)) {
             const resKey = k === 'medicine'
                 ? resolveCampResourceId(camp, config, ['medicine', 'meds'], '药品')
                 : k;
-            if (resKey && Object.prototype.hasOwnProperty.call(camp.resources || {}, resKey)) {
-                applyResourceChange(camp, config, resKey, v);
-                resourceDeltas[resKey] = v;
-            }
+            if (resKey) addResource(resKey, v);
         }
     } else if (checkResult.tier === 'clean_hold') {
         moraleDelta = 2;
@@ -601,8 +676,7 @@ export function resolveThreatArrivalOp(state, config, op = {}, { sessionId = 'de
         for (const lot of targetLots.slice(0, 2)) {
             applyLotDurabilityLoss(lot, loss, floor);
         }
-        applyResourceChange(camp, config, 'wood', -4);
-        resourceDeltas.wood = -4;
+        loseResources({ wood: -4 });
     } else if (checkResult.tier === 'breached') {
         moraleDelta = -8;
         const loss = useEra1DurabilityGrace ? 24 : 38;
@@ -611,17 +685,8 @@ export function resolveThreatArrivalOp(state, config, op = {}, { sessionId = 'de
             applyLotDurabilityLoss(lot, loss, floor);
         }
         const lossMap = active.archetype === 'acid_rain' ? { food: -5, water: -5 } : { food: -4, wood: -5, scrap: -4 };
-        for (const [k, v] of Object.entries(lossMap)) {
-            if (Object.prototype.hasOwnProperty.call(camp.resources || {}, k)) {
-                applyResourceChange(camp, config, k, v);
-                resourceDeltas[k] = v;
-            }
-        }
-        const victim = members.find((m) => m.id !== 'lead') || members[0];
-        if (victim) {
-            const w = applyWoundToMember(state, victim.id, 22, active.title);
-            if (w) wounds.push(w);
-        }
+        loseResources(lossMap);
+        wound(members.find(m => m.id !== 'lead') || members[0], 22);
     } else {
         // catastrophic_collapse：大失败惨烈代价（建筑重损、物资大失、多人重伤）
         moraleDelta = -14;
@@ -631,34 +696,44 @@ export function resolveThreatArrivalOp(state, config, op = {}, { sessionId = 'de
         for (const lot of builtOuterLots.slice(0, maxDamagedLots)) {
             applyLotDurabilityLoss(lot, loss, floor);
         }
-        const lossMap = { food: -7, water: -6, wood: -6, scrap: -5 };
-        for (const [k, v] of Object.entries(lossMap)) {
-            if (Object.prototype.hasOwnProperty.call(camp.resources || {}, k)) {
-                applyResourceChange(camp, config, k, v);
-                resourceDeltas[k] = v;
-            }
-        }
-        for (const victim of members.slice(0, 2)) {
-            const w = applyWoundToMember(state, victim.id, 34, active.title);
-            if (w) wounds.push(w);
-        }
+        loseResources({ food: -7, water: -6, wood: -6, scrap: -5 });
+        for (const victim of members.slice(0, 2)) wound(victim, 34);
     }
 
+    if (active.earlyHarvest) {
+        addResource('food', 3);
+        addResource('water', 2);
+    }
+    if (unprepared) moraleDelta -= 3;
+    if (moraleDelta < 0 && (shelter || stance === 'public_reassure')) moraleDelta = Math.round(moraleDelta * 0.2);
+    let orderDelta = 0;
+    if (active.archetype === 'camp_hazard' && moraleDelta < 0 && stance !== 'public_reassure') {
+        const order = readMorale(camp.order, 78);
+        camp.order = clamp(order + Math.round(moraleDelta / 2), 0, 100);
+        orderDelta = camp.order - order;
+    }
     camp.morale = clamp(readMorale(camp.morale) + moraleDelta, 0, 100);
     // 末世农牧天灾毁损联动：酸雨/寒潮/夜袭在未能完美拦截时真实损毁未防护庄稼与畜棚！
     const disasterSev = checkResult.tier === 'perfect_counter'
         ? 0
         : (checkResult.tier === 'clean_hold' ? 0.5 : (checkResult.tier === 'costly_hold' ? 0.9 : (checkResult.tier === 'breached' ? 1.3 : 1.7)));
-    const homesteadImpact = disasterSev > 0
+    const homesteadImpact = disasterSev > 0 && !protectYield && !quarantine
         ? applyHomesteadDisasterImpact(state, {
             disasterKind: active.archetype === 'mutant_beasts' ? 'mutant_beast' : active.archetype,
-            severity: disasterSev,
+            severity: disasterSev * (harvest || skills.includes('farmer') ? 0.5 : 1),
             preps: camp.deployedPreps || [],
         })
         : { notes: [] };
-    // 消耗本轮针对性一次性反制布置（保留静默控噪以外的消耗品布置）
-    const consumedPreps = readiness.matchedPreps.filter((id) => !getCounterPrepDef(id)?.instant);
+    // 仅消耗本轮生效的措施。未消耗及持续性工事仍占原槽，值守与方针不跨危机。
+    const used = new Set([...readiness.matchedPreps, ...readiness.traps]);
+    const consumedPreps = [...used].filter(id => !getCounterPrepDef(id)?.instant);
     camp.deployedPreps = (camp.deployedPreps || []).filter((id) => !consumedPreps.includes(id));
+    camp.defensePlan.stance = null;
+    for (const [key, zone] of Object.entries(camp.defensePlan.zones)) {
+        const preps = zone.preps.filter(id => camp.deployedPreps.includes(id));
+        if (preps.length) camp.defensePlan.zones[key] = { survivorId: null, preps };
+        else delete camp.defensePlan.zones[key];
+    }
 
     active.status = 'resolved';
     const record = {
@@ -667,6 +742,7 @@ export function resolveThreatArrivalOp(state, config, op = {}, { sessionId = 'de
         title: active.title,
         mode,
         resolvedDay: day,
+        stance, unprepared, orderDelta,
         intelLevel: readiness.intelLevel,
         advantageMode: readiness.advantageMode,
         checkResult,
@@ -713,3 +789,7 @@ export function resolveThreatArrivalOp(state, config, op = {}, { sessionId = 'de
 
     return { ok: true, record };
 }
+
+// 保留既有调用名；沙盘与结算不另起实现。
+export { evaluateThreatReadiness as evaluateTacticalReadiness, buildCombatTacticalPackage as buildThreatCombatTactics,
+    resolveThreatArrivalOp as resolveThreatOutcome };
