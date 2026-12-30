@@ -267,7 +267,7 @@ test('制作抽屉仅显示实际库存与加成，开局建造目录优先保�
     assert.doesNotMatch(root.textContent, /永久军械锻造|下场战斗注入预览|暂无军械属性加成|将自动注入战斗牌库|下场生效|战术包 0/);
     assert.equal(stock(), null);
     assert.equal(arsenal().querySelector('[data-camp-combat-bridge], #igs-armory-slots'), null);
-    assert.equal(arsenal().querySelector('[data-camp-armory-forge] .igs-camp-section-head .igs-camp-tag').textContent, '0/3');
+    assert.equal(arsenal().querySelector('[data-camp-action="open-depot-gear"]').textContent, '仓库装备 0');
     const club = arsenal().querySelector('[data-armory-gear-id="wooden_club"]');
     assert.match(club.textContent, /削尖木棒/);
     assert.equal(club.textContent.match(/攻击\+1/g)?.length, 1);
@@ -290,8 +290,8 @@ test('制作抽屉仅显示实际库存与加成，开局建造目录优先保�
     await panel.refresh();
     assert.equal(stock().textContent, '热餐 · 1');
     assert.match(arsenal().querySelector('[data-recipe-id="hot_meal"]').textContent, /已备好/);
-    assert.match(arsenal().querySelector('[data-forged="1"]').textContent, /已装备/);
-    assert.equal(arsenal().querySelector('[data-gear-id="wooden_club"]').textContent, '已打造');
+    assert.equal(arsenal().querySelector('[data-armory-gear-id="wooden_club"] .igs-forge-count').textContent, '×1');
+    assert.equal(arsenal().querySelector('[data-gear-id="wooden_club"]').textContent, '打造');
     const bonus = arsenal().querySelector('[data-camp-combat-bridge="1"]');
     assert.match(bonus.textContent, /作战加成[\s\S]*攻击\s*\+1[\s\S]*木棒敲击/);
     assert.doesNotMatch(arsenal().textContent, /永久|注入/);

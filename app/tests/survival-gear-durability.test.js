@@ -308,7 +308,7 @@ test('零层严格校验，战报、维修、拆解和重铸经序列化重放�
     assert.notEqual(result.forgedGear[0].instanceId, gear.instanceId);
 });
 
-test('制作抽屉只留配方与概率；仓库维修原地更新、完工后拆解', async t => {
+test('打造恒显数量和单一动作，仓库弹窗支持双分页、三种关闭方式和原地维修拆解', async t => {
     const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost/' });
     const ops = [forge];
     const preview = () => replayWithPendingDrafts(turns([]), ops, workConfig, scope);
@@ -337,7 +337,25 @@ test('制作抽屉只留配方与概率；仓库维修原地更新、完工后�
     }
     assert.equal(query('[data-camp-armory-forge] [data-forged-instance]'), null);
     assert.equal(query('.igs-armory-items'), null);
+    const club = '[data-armory-gear-id="wooden_club"]';
+    const assertForge = count => {
+        assert.equal(query(`${club} .igs-forge-count`).textContent, `×${count}`);
+        assert.equal(query('[data-armory-gear-id="spiked_mace"] .igs-forge-count'), null);
+        assert.doesNotMatch(query('[data-camp-armory-forge]').innerHTML, /已装备|已打造|再打造|再次打造/);
+        for (const btn of dom.window.document.querySelectorAll('[data-camp-action="armory-forge"]')) {
+            assert.equal(btn.textContent, '打造');
+        }
+    };
+    assertForge(1);
     await click('[data-camp-action="open-depot-gear"]');
+    assert.ok(query('.igs-depot [role="dialog"][aria-modal="true"]'));
+    assert.equal(query('[data-depot-tab="gear"]').getAttribute('aria-selected'), 'true');
+    assert.equal(query('#igs-depot-stock').hidden, true);
+    await click('[data-depot-tab="stock"]');
+    assert.equal(query('#igs-depot-gear').hidden, true);
+    assert.ok(query('#igs-depot-stock:not([hidden]) [data-camp-res="power"]'));
+    assert.equal(dom.window.document.querySelectorAll('.igs-depot-metrics [data-camp-metric]').length, 4);
+    await click('[data-depot-tab="gear"]');
     assert.match(query('.igs-depot:not([hidden]) [data-forged-instance]').textContent, /损毁/);
     assert.match(query('.igs-gear-actions').textContent, /上限-/);
     await click('[data-camp-action="armory-repair"]');
@@ -347,9 +365,22 @@ test('制作抽屉只留配方与概率；仓库维修原地更新、完工后�
     assert.match(query('.igs-depot:not([hidden])').textContent, /维修中 · 废土工坊 · 剩1段/);
     assert.match(query('.igs-depot-head').textContent, /维修点 1\/1/);
     assert.match(query('[data-drawer-pane="industry"] .igs-work-row').textContent, /维修 · /);
+    dom.window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape' }));
+    assert.equal(query('.igs-depot').hidden, true);
+    assert.equal(dom.window.document.activeElement.dataset.campAction, 'toggle-t2-resources');
+    await click('[data-camp-action="toggle-t2-resources"]');
+    await click('.igs-depot-window');
+    assert.equal(query('.igs-depot').hidden, false);
+    await click('.igs-depot');
+    assert.equal(query('.igs-depot').hidden, true);
+    await click('[data-camp-action="toggle-t2-resources"]');
+    await click('[data-camp-action="close-depot"]');
+    assert.equal(query('.igs-depot').hidden, true);
     ops.push(tick);
+    await click('[data-camp-action="toggle-drawer"][data-drawer="arsenal"]');
     await click('[data-camp-action="armory-forge"][data-gear-id="wooden_club"]');
     assert.equal(ops.at(-1).allowDuplicate, true);
+    assertForge(2);
     await click('[data-camp-action="toggle-t2-resources"]');
     assert.match(query('.igs-depot-head').textContent, /维修点 0\/1/);
     assert.match(query('[data-forged-instance]').textContent, /原\d+/);
@@ -357,6 +388,11 @@ test('制作抽屉只留配方与概率；仓库维修原地更新、完工后�
     assert.equal(query('.igs-depot').hidden, false);
     assert.equal(ops.at(-1).instanceId, gear.instanceId);
     assert.equal(query(`[data-forged-instance="${gear.instanceId}"]`), null);
+    assertForge(1);
+    await click('[data-depot-tab="stock"]');
+    await click('.igs-depot [data-camp-metric="power-grid"]');
+    assert.equal(query('.igs-depot').hidden, true);
+    assert.ok(query('[data-drawer-pane="industry"][data-active="1"]'));
     assert.ok(dom.window.document.getElementById(CAMP_PANEL_STYLE_ID));
     panel.destroy();
     assert.equal(dom.window.document.getElementById(CAMP_PANEL_STYLE_ID), null);

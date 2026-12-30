@@ -69,21 +69,23 @@ function setup(t, options = {}) {
     return { window, doc, root, ctrl, audio, panel, preview };
 }
 
-test('浮控和弹泡使用无框冷灰磨砂，音量进度同步更新', async t => {
+test('浮控透明无底，弹泡中性磨砂，音量进度同步更新', async t => {
     const { window, doc, root, panel } = setup(t);
     panel('igs-survival-welcome');
     await wait(0);
     const css = doc.getElementById(`${root.id}-style`).textContent;
-    assert.doesNotMatch(css, /amber|#e09b4a|#b4a58e|#d4a259|rgba\(27,25,23|border:\s*(?!none)[1-9]/i);
-    assert.match(css, /#7aaee0/);
-    assert.match(css, /#a8cef2/);
-    root.querySelector('.pulse').click();
-    for (const el of root.querySelectorAll('.pulse,section')) {
-        const style = window.getComputedStyle(el);
-        assert.equal(style.backgroundColor, 'rgba(9, 13, 20, 0.9)');
-        assert.equal(style.borderRadius, '4px');
-        assert.ok(!parseFloat(style.borderTopWidth));
-    }
+    assert.doesNotMatch(css, /amber|#e09b4a|#b4a58e|#d4a259|#7aaee0|#a8cef2|#5ba4e5|accent-color|border:\s*[1-9]/i);
+    assert.match(css, /100% 2px no-repeat/);
+    assert.match(css, /::-webkit-slider-thumb\{[^}]*width:8px;height:8px;[^}]*border-radius:50%/);
+    const pulse = root.querySelector('.pulse');
+    pulse.click();
+    const icon = window.getComputedStyle(pulse);
+    assert.equal(icon.backgroundColor, 'rgba(0, 0, 0, 0)');
+    assert.equal(icon.boxShadow, 'none');
+    const pop = window.getComputedStyle(root.querySelector('section'));
+    assert.equal(pop.backgroundColor, 'rgba(12, 13, 16, 0.62)');
+    assert.equal(pop.borderRadius, '3px');
+    assert.ok(!parseFloat(icon.borderTopWidth) && !parseFloat(pop.borderTopWidth));
     const slider = root.querySelector('input[type=range]');
     slider.value = '37';
     slider.dispatchEvent(new window.Event('input', { bubbles: true }));

@@ -56,7 +56,7 @@
 4. `功能总集表.md`
 5. 目标模块 `app/src/<模块>/CONTRACT.md`
 6. 涉及跨模块数据时读取 `docs/ARCHITECTURE.md` 与 `docs/SCHEMA_AND_FIXTURES.md`
-7. **涉及任何生存版 UI、弹窗、遮罩、样式或文案修改时，必须先读取并严格遵守 `docs/UI_STYLE.md`（冷灰无描边明度分层、严禁黄褐/屎黄描边、严禁彩色整框、严禁注释性 UI、装备与维修收口至仓库）**
+7. **涉及任何生存版 UI、弹窗、遮罩、样式或文案修改时，必须先读取并严格遵守 `docs/UI_STYLE.md`（极简无彩度黑白灰、严禁黄褐/屎黄与星空蓝控件、严禁给悬浮图标硬套背景填充、严禁描边与彩色整框、严禁注释性 UI、装备与维修收口至背包同款居中弹窗仓库）**
 8. 涉及打包、发布、上传、loader、远程 bundle、GitHub Release 或酒馆助手脚本 JSON 时读取 `docs/PACKAGING_WORKFLOW.md` 与 `docs/RELEASE.md`
 
 shujuku 数据层读取 `app/src/data/shujuku/CONTRACT.md`。模型提示词 schema 读取 `app/src/prompts/schemas/CONTRACT.md`。跨模块通用 schema 读取 `app/src/schemas/CONTRACT.md`。
