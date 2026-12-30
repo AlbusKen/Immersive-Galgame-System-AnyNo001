@@ -5426,6 +5426,24 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
 #${CAMP_PANEL_ROOT_ID} .igs-surv-mastery-row,
 #${CAMP_PANEL_ROOT_ID} .igs-master-recipes-strip,
 #${CAMP_PANEL_ROOT_ID} .igs-council-factions,
+#${CAMP_PANEL_ROOT_ID} .igs-armory-odds {
+  display: flex; flex-wrap: wrap; gap: 4px 8px; justify-content: space-between;
+  font-size: 12px; font-variant-numeric: tabular-nums;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-armory-odds span { white-space: nowrap; border-bottom: 2px solid currentColor; padding-bottom: 3px; }
+#${CAMP_PANEL_ROOT_ID} .igs-armory-items { display: grid; gap: 8px; }
+#${CAMP_PANEL_ROOT_ID} .igs-armory-item {
+  display: grid; gap: 6px; padding: 9px; border: 1px solid var(--gear); background: ${ASH_1};
+}
+#${CAMP_PANEL_ROOT_ID} .igs-armory-item :is(strong,b) { color: var(--gear); }
+#${CAMP_PANEL_ROOT_ID} .igs-armory-item b { background: ${ASH_3}; font-size: 11px; padding: 2px 5px; }
+#${CAMP_PANEL_ROOT_ID} .igs-armory-item small { color: ${BONE_SUB}; font-size: 11px; }
+#${CAMP_PANEL_ROOT_ID} .igs-armory-condition {
+  display: flex; align-items: center; gap: 8px; font-size: 12px; font-variant-numeric: tabular-nums;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-armory-track { flex: 1; height: 6px; background: ${ASH_0}; }
+#${CAMP_PANEL_ROOT_ID} .igs-armory-track i { display: block; height: 100%; background: #455367; }
+#${CAMP_PANEL_ROOT_ID} .igs-armory-track i i { background: var(--gear); }
 #${CAMP_PANEL_ROOT_ID} .igs-armory-bridge-cards {
   display: flex;
   flex-wrap: wrap;

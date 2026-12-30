@@ -31,6 +31,11 @@ import {
     buildCombatBridgePayload,
     canCraftRecipe,
     canForgeArmoryGear,
+    canRepairArmoryGear,
+    computeArmorySalvage,
+    computeForgeQualityOdds,
+    FORGED_GEAR_QUALITIES,
+    listForgedGear,
     collectUnlockedBlueprintIds,
     getArmoryForgeRecipe,
     listUnlockedArmoryRecipes,
@@ -1455,6 +1460,8 @@ export function formatPendingOpLabel(op, config) {
             return op.enabled === false ? '退出无尽沙盒' : '开启无尽沙盒';
         case 'armory-forge':
             return `打造 · ${getArmoryForgeRecipe(op.gearId || op.recipeId)?.name || '装备'}`;
+        case 'armory-repair': return '维修装备';
+        case 'armory-dismantle': return '拆解装备';
         default:
             return `${op.op}`;
     }
@@ -3698,7 +3705,13 @@ export function createCampPanel({
             if (!gearId) return;
             const rec = listUnlockedArmoryRecipes(lastView?.preview).find((r) => r.id === gearId);
             if (!rec) return;
-            await enqueueCampOp({ v: 1, op: 'armory-forge', gearId }, `已打造「${rec.name}」`);
+            await enqueueCampOp({ v: 1, op: 'armory-forge', gearId, allowDuplicate: true }, `已打造「${rec.name}」`);
+            return;
+        }
+        if (action === 'armory-repair' || action === 'armory-dismantle') {
+            const instanceId = target.getAttribute('data-instance-id');
+            if (!instanceId || target.disabled) return;
+            await enqueueCampOp({ v: 1, op: action, instanceId }, action === 'armory-repair' ? '已维修' : '已拆解');
             return;
         }
 
@@ -6968,14 +6981,51 @@ export function createCampPanel({
             hp: '生命',
             crit: '暴击',
         };
-        const forgedGear = Array.isArray(camp.forgedGear) ? camp.forgedGear : [];
-        const forgedIds = new Set(forgedGear.map((g) => g?.gearId || g?.id).filter(Boolean));
+        const forgedGear = listForgedGear(camp);
+        const forgedIds = new Set(forgedGear.map(g => g.gearId));
+        const { odds, factors } = computeForgeQualityOdds(preview);
+        const oddsHtml = Object.entries(odds).map(([id, pct]) => {
+            const quality = FORGED_GEAR_QUALITIES[id];
+            return `<span style="color:${quality.color}" data-quality="${id}">${quality.label} ${pct}%</span>`;
+        }).join('');
+        const factorHtml = factors.map(({ label, delta }) =>
+            `<span class="igs-camp-tag">${escapeHtml(label)}${delta > 0 ? '+' : ''}${delta}</span>`).join('');
+        const materials = cost => Object.entries(cost).map(([k, v]) => `${resolveCampResourceLabel(k, resDefs)}×${v}`).join(' ');
+        const gearRows = forgedGear.map(gear => {
+            const { instanceId, qualityColor, durability, maxDurability, baseMaxDurability, broken } = gear;
+            const plan = canRepairArmoryGear(camp, config, gear);
+            const refund = computeArmorySalvage(getArmoryForgeRecipe(gear.gearId));
+            const repair = plan.cost ? `${materials(plan.cost)} · 上限 -${plan.loss}` : '';
+            const fatigued = plan.reason === 'armory-gear-fatigued';
+            const worn = durability <= maxDurability / 4;
+            const stats = Object.entries(gear.statBonus).map(([k, v]) => `${ARMORY_STAT_LABELS[k] || k}+${v}`).join(' · ');
+            const actionAttrs = `type="button" class="igs-camp-btn" data-size="sm" data-instance-id="${escapeHtml(instanceId)}"`;
+            return `
+              <div class="igs-armory-item" style="--gear:${qualityColor}" data-forged-instance="${escapeHtml(instanceId)}">
+                <div class="igs-camp-kv-row">
+                  <b>${gear.qualityLabel}</b><strong>${escapeHtml(gear.name)}</strong>
+                  ${worn ? `<span class="igs-camp-tag" data-tone="bad">${broken ? '已损毁 · 失效' : '磨损'}</span>` : ''}
+                  ${fatigued ? '<span class="igs-camp-tag">金属疲劳</span>' : ''}
+                </div>
+                ${broken ? '' : `<div class="igs-camp-craft-tag">${escapeHtml([stats, gear.card?.description].filter(Boolean).join(' · '))}</div>`}
+                <div class="igs-armory-condition">
+                  <span>耐久 ${durability}/${maxDurability}${maxDurability < baseMaxDurability ? `（原 ${baseMaxDurability}）` : ''}</span>
+                  <div class="igs-armory-track" aria-hidden="true"><i style="width:${100 * maxDurability / baseMaxDurability}%"><i style="width:${100 * durability / (maxDurability || 1)}%"></i></i></div>
+                </div>
+                <div class="igs-camp-kv-row">
+                  <button ${actionAttrs} data-camp-action="armory-repair" title="${escapeHtml(repair)}" ${plan.ok ? '' : 'disabled'}>维修</button>
+                  <button ${actionAttrs} data-camp-action="armory-dismantle" title="${refund ? `回收 ${escapeHtml(materials(refund))}` : ''}" ${refund ? '' : 'disabled'}>拆解</button>
+                  ${repair ? `<small>${escapeHtml(repair)}</small>` : ''}
+                </div>
+              </div>`;
+        }).join('');
         const armoryRecipes = listUnlockedArmoryRecipes(preview);
         const armoryRows = armoryRecipes.map((recipe) => {
             const forged = forgedIds.has(recipe.id);
-            const check = canForgeArmoryGear(camp, config, recipe.id, { state: preview });
+            const equipped = forgedGear.some(g => g.gearId === recipe.id && !g.broken);
+            const check = canForgeArmoryGear(camp, config, recipe.id, { state: preview, allowDuplicate: true });
             const cost = resolveRecipeCost(recipe, camp, config);
-            const missingLabel = (!check.ok && !forged) ? formatMissingCraftMaterials(cost, camp.resources, resDefs) : '';
+            const missingLabel = !check.ok ? formatMissingCraftMaterials(cost, camp.resources, resDefs) : '';
             const slotLabel = ARMORY_SLOT_LABELS[recipe.slot] || recipe.slot || '装备';
             const statParts = Object.entries(recipe.statBonus || {})
                 .map(([k, v]) => `${ARMORY_STAT_LABELS[k] || k}+${v}`);
@@ -6984,11 +7034,11 @@ export function createCampPanel({
                 <div class="igs-camp-craft-info">
                   <div class="igs-camp-craft-head">
                     <strong>${escapeHtml(recipe.name)}</strong>
-                    <span class="igs-camp-tag" data-tone="${forged ? 'good' : 'accent'}">${forged ? '已装备' : escapeHtml(slotLabel)}</span>
+                    <span class="igs-camp-tag" data-tone="${equipped ? 'good' : 'accent'}">${equipped ? '已装备' : escapeHtml(slotLabel)}</span>
                     ${missingLabel ? `<span class="igs-camp-tag" data-tone="bad">${escapeHtml(missingLabel)}</span>` : ''}
                   </div>
                   <div class="igs-camp-craft-tag">${escapeHtml([recipe.shortTag, ...statParts].filter(Boolean).join(' · '))}</div>
-                  ${forged ? '' : `<div class="igs-camp-kv-row">${renderCostPills(cost, camp.resources, resDefs)}</div>`}
+                  <div class="igs-camp-kv-row">${renderCostPills(cost, camp.resources, resDefs)}</div>
                 </div>
                 <button
                   type="button"
@@ -6996,10 +7046,11 @@ export function createCampPanel({
                   data-variant="${check.ok ? 'primary' : ''}"
                   data-size="sm"
                   data-camp-action="armory-forge"
+                  ${forged ? 'aria-label="再次打造" title="再次打造"' : ''}
                   data-gear-id="${escapeHtml(recipe.id)}"
                   data-gear-name="${escapeHtml(recipe.name)}"
                   ${check.ok ? '' : 'disabled'}
-                >${forged ? '已打造' : '打造'}</button>
+                >${equipped ? '已打造' : forged ? '再打造' : '打造'}</button>
               </div>
             `;
         }).join('');
@@ -7041,7 +7092,10 @@ export function createCampPanel({
               </div>
               <span class="igs-camp-tag" data-tone="${forgedGear.length > 0 ? 'good' : 'accent'}">${armoryRecipes.filter((r) => forgedIds.has(r.id)).length}/${armoryRecipes.length}</span>
             </div>
+            <div class="igs-armory-odds" aria-label="品质概率">${oddsHtml}</div>
+            ${factorHtml ? `<div class="igs-camp-kv-row">${factorHtml}</div>` : ''}
             <div class="igs-camp-craft-list">${armoryRows}</div>
+            ${gearRows ? `<div class="igs-armory-items">${gearRows}</div>` : ''}
           </div>
           ${bonusTags.length || bonusCards ? `<div class="igs-camp-section" data-camp-combat-bridge="1">
             <div class="igs-camp-section-head">

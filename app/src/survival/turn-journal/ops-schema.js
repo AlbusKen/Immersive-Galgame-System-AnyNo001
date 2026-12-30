@@ -193,7 +193,7 @@ function isDynamicRegionShape(value) {
     return true;
 }
 
-const OP_SPECS = Object.freeze({
+const BASE_OP_SPECS = Object.freeze({
     start: {
         allowed: ['v', 'op', 'scenario', 'difficulty', 'seed', 'protagonist', 'prologue'],
         validate(raw) {
@@ -513,7 +513,7 @@ const OP_SPECS = Object.freeze({
         },
     },
     'combat-report': {
-        allowed: ['v', 'op', 'combatId', 'reportId', 'outcome', 'used', 'wounds', 'growth', 'spoils'],
+        allowed: ['v', 'op', 'combatId', 'reportId', 'outcome', 'used', 'wounds', 'growth', 'spoils', 'gearWear'],
         validate(raw) {
             if (!isNonEmptyString(raw.combatId, 128)) return 'combatId';
             if (!isNonEmptyString(raw.reportId, 128)) return 'reportId';
@@ -522,6 +522,16 @@ const OP_SPECS = Object.freeze({
             if (raw.wounds !== undefined && !Array.isArray(raw.wounds) && !isPlainObject(raw.wounds)) return 'wounds';
             if (raw.growth !== undefined && !Array.isArray(raw.growth) && !isPlainObject(raw.growth)) return 'growth';
             if (raw.spoils !== undefined && !isResourceMap(raw.spoils)) return 'spoils';
+            if (raw.gearWear !== undefined) {
+                if (!Array.isArray(raw.gearWear)) return 'gearWear';
+                const seen = new Set();
+                for (const row of raw.gearWear) {
+                    if (!isPlainObject(row) || Object.keys(row).some(k => !['instanceId', 'gearId', 'loss'].includes(k))
+                        || !isNonEmptyString(row.instanceId, 128) || !isNonEmptyString(row.gearId, 64)
+                        || !Number.isSafeInteger(row.loss) || row.loss < 1 || seen.has(row.instanceId)) return 'gearWear';
+                    seen.add(row.instanceId);
+                }
+            }
             return null;
         },
     },
@@ -995,10 +1005,11 @@ const OP_SPECS = Object.freeze({
         },
     },
     'armory-forge': {
-        allowed: ['v', 'op', 'gearId', 'recipeId', 'allowDuplicate'],
+        allowed: ['v', 'op', 'gearId', 'recipeId', 'allowDuplicate', 'rollSeed'],
         validate(raw) {
             if (!isNonEmptyString(raw.gearId || raw.recipeId, 64)) return 'gearId';
             if (raw.allowDuplicate !== undefined && typeof raw.allowDuplicate !== 'boolean') return 'allowDuplicate';
+            if (raw.rollSeed !== undefined && !isNonEmptyString(raw.rollSeed, 128) && !Number.isSafeInteger(raw.rollSeed)) return 'rollSeed';
             return null;
         },
     },
@@ -1029,7 +1040,18 @@ const OP_SPECS = Object.freeze({
     },
 });
 
-export const SUPPORTED_OPS = Object.freeze(Object.keys(OP_SPECS));
+// 保留原 v1 枚举契约；扩展操作和基础操作共用下方的校验、批处理和重放入口。
+export const SUPPORTED_OPS = Object.freeze(Object.keys(BASE_OP_SPECS));
+const gearInstanceSpec = {
+    allowed: ['v', 'op', 'instanceId'],
+    validate: raw => isNonEmptyString(raw.instanceId, 128) ? null : 'instanceId',
+};
+const OP_SPECS = Object.freeze({
+    ...BASE_OP_SPECS,
+    'armory-repair': gearInstanceSpec,
+    'armory-dismantle': gearInstanceSpec,
+});
+export const ALL_SUPPORTED_OPS = Object.freeze(Object.keys(OP_SPECS));
 
 export function validateOp(raw) {
     if (!isPlainObject(raw)) {

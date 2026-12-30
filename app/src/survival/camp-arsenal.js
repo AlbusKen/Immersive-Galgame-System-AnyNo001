@@ -6,6 +6,8 @@
 
 import { resolveCampResourceId } from './survivor-engine.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
+import { getBuildingSpecialtyBonus, resolveSurvivorSpecialties } from './specialty-bonuses.js';
+import { hash32 } from '../combat/random.js';
 
 function tacticalRecipe({ id, name, description, effects, ...spec }) {
     const itemId = `craft_${id}`;
@@ -404,7 +406,7 @@ function round2(v) {
 
 export const ARMORY_FORGE_RECIPES = Object.freeze([
     {
-        id: 'wooden_club', name: '削尖木棒', slot: 'weapon',
+        id: 'wooden_club', name: '削尖木棒', slot: 'weapon', baseMaxDurability: 15,
         shortTag: '木棒敲击', description: '削尖硬木，制成随手可用的近战武器。',
         cost: { wood: 4 }, statBonus: { atk: 1 },
         card: {
@@ -413,7 +415,7 @@ export const ARMORY_FORGE_RECIPES = Object.freeze([
         },
     },
     {
-        id: 'spiked_mace', name: '铁钉狼牙棒', slot: 'weapon',
+        id: 'spiked_mace', name: '铁钉狼牙棒', slot: 'weapon', baseMaxDurability: 16,
         shortTag: '钉棒重击', description: '用废铁制钉，钉入木棒加强打击力。',
         cost: { wood: 5, scrap: 4 }, statBonus: { atk: 2 },
         card: {
@@ -422,7 +424,7 @@ export const ARMORY_FORGE_RECIPES = Object.freeze([
         },
     },
     {
-        id: 'makeshift_vest', name: '简易护具', slot: 'armor',
+        id: 'makeshift_vest', name: '简易护具', slot: 'armor', baseMaxDurability: 16,
         shortTag: '简易护身', description: '木板内衬废铁片，护住胸腹。',
         cost: { wood: 3, scrap: 4 }, statBonus: { def: 2, shield: 2 },
         card: {
@@ -431,7 +433,7 @@ export const ARMORY_FORGE_RECIPES = Object.freeze([
         },
     },
     {
-        id: 'scrap_firearm', name: '土制栓动步枪', slot: 'weapon',
+        id: 'scrap_firearm', name: '土制栓动步枪', slot: 'weapon', baseMaxDurability: 16,
         requiredTechId: 'mil_blackpowder_incendiary', requiredBlueprintId: 'bp_scrap_firearm',
         shortTag: '抵近射击', description: '旧枪管配手工枪栓，适合近距离精准射击。',
         cost: { alloy: 4, scrap: 6, component: 1 }, statBonus: { atk: 3, crit: 1 },
@@ -446,6 +448,7 @@ export const ARMORY_FORGE_RECIPES = Object.freeze([
         requiredBlueprintId: 'bp_serrated_machete',
         name: '锯齿砍刀',
         slot: 'weapon',
+        baseMaxDurability: 15,
         shortTag: '锯齿劈斩',
         description: '精钢淬火开刃，锯齿刀锋增强劈砍力道。',
         cost: { alloy: 4, scrap: 6 },
@@ -470,6 +473,7 @@ export const ARMORY_FORGE_RECIPES = Object.freeze([
         requiredBlueprintId: 'bp_reinforced_plate',
         name: '加固防弹板',
         slot: 'armor',
+        baseMaxDurability: 18,
         shortTag: '防弹架势',
         description: '双层钢板用铆钉固定，开战时提供护盾。',
         cost: { alloy: 5, component: 2 },
@@ -494,6 +498,7 @@ export const ARMORY_FORGE_RECIPES = Object.freeze([
         requiredBlueprintId: 'bp_incendiary_shells',
         name: '燃烧霰弹',
         slot: 'ammo',
+        baseMaxDurability: 12,
         shortTag: '铝热齐射',
         description: '填装铝热剂与燃油的霰弹弹鼓，齐射可灼烧全体敌人。',
         cost: { alloy: 3, chemical: 3, fuel: 2 },
@@ -518,6 +523,7 @@ export const ARMORY_FORGE_RECIPES = Object.freeze([
         requiredBlueprintId: 'bp_emp_grenade',
         name: '电磁脉冲雷',
         slot: 'gadget',
+        baseMaxDurability: 12,
         shortTag: '电磁脉冲',
         description: '用精密电容制成的脉冲干扰雷，可削弱全体敌人。',
         cost: { component: 4, chemical: 2 },
@@ -542,6 +548,7 @@ export const ARMORY_FORGE_RECIPES = Object.freeze([
         requiredBlueprintId: 'bp_tactical_scope',
         name: '高倍瞄具',
         slot: 'optic',
+        baseMaxDurability: 16,
         shortTag: '弱点锁定',
         description: '用旧世光学棱镜校准的瞄具，便于锁定敌人弱点。',
         cost: { component: 4, alloy: 2 },
@@ -566,6 +573,7 @@ export const ARMORY_FORGE_RECIPES = Object.freeze([
         requiredBlueprintId: 'bp_field_med_kit',
         name: '野战急救组',
         slot: 'support',
+        baseMaxDurability: 14,
         shortTag: '战地止血',
         description: '配有自动止血注射器的急救包，提升生命上限。',
         cost: { medicine: 3, chemical: 2, component: 1 },
@@ -593,12 +601,128 @@ export function getArmoryForgeRecipe(gearId) {
     return ARMORY_FORGE_RECIPES.find((r) => r.id === key) || null;
 }
 
+export const FORGED_GEAR_QUALITIES = Object.freeze({
+    common:    { label: '粗制', color: '#b8c2cc', multiplier: 1,    durabilityMultiplier: 1 },
+    uncommon:  { label: '精良', color: '#6ec496', multiplier: 1.15, durabilityMultiplier: 1.15 },
+    rare:      { label: '稀有', color: '#5ba4e5', multiplier: 1.32, durabilityMultiplier: 1.28 },
+    epic:      { label: '史诗', color: '#b482e8', multiplier: 1.52, durabilityMultiplier: 1.42 },
+    legendary: { label: '传世', color: '#e8a84a', multiplier: 1.75, durabilityMultiplier: 1.60 },
+});
+const QUALITY_IDS = Object.keys(FORGED_GEAR_QUALITIES);
+
+function forgeCount(camp) {
+    return Math.max(camp.forgedGear?.length || 0, Number.isSafeInteger(camp.forgeCount) ? camp.forgeCount : 0);
+}
+
+function artisanScore(member) {
+    const skills = [...resolveSurvivorSpecialties(member), member.specialty, ...(member.skills || [])];
+    const proficient = getBuildingSpecialtyBonus(member, { id: 'workshop' }).mult > 1
+        || skills.some(s => /机械|锻造|维修|工程|枪械|工艺|工业|工坊|mechanic|forg|repair|engineer|gunsmith|craft|industr|workshop/i
+            .test(typeof s === 'string' ? s : [s?.id, s?.name, s?.category, s?.tags, s?.bonusLabel].join(' ')));
+    const mod = key => Math.floor(((Number(member.abilities?.[key]) || 10) - 10) / 2);
+    return (proficient ? 12 : 0) + Math.max(-4, Math.min(16, mod('int') * 2 + mod('str') + mod('dex')));
+}
+
+// 只读账本快照，避免 UI 外部属性回调在历史回放时改变结果。
+export function computeForgeQualityOdds(state, { leadForging = false } = {}) {
+    const camp = state?.camp || {};
+    const roster = state?.survivors?.byId || {};
+    const away = new Set(Object.values(state?.expeditions?.byId || {})
+        .filter(exp => exp?.status === 'active').flatMap(exp => exp.squad || []));
+    const workers = new Set(['lead']);
+    let level = 0;
+    for (const lot of Object.values(camp.lots || {})) {
+        if (lot?.building?.buildingId !== 'workshop' || lot.durability < 15) continue;
+        level = Math.max(level, Math.min(2, Number(lot.building.level) || 1));
+        for (const id of lot.workers || []) workers.add(id);
+    }
+    let skill = 0;
+    for (const id of workers) {
+        if (away.has(id) && !(id === 'lead' && leadForging)) continue;
+        const member = roster[id] || (id === 'lead' && (state?.protagonist || state?.startConfig?.protagonist));
+        if (!member || (member.status && member.status !== 'member')) continue;
+        skill += artisanScore(member);
+    }
+    const power = camp.power ?? camp.resources?.power ?? camp.grid?.capacityKw ?? camp.grid?.netKw;
+    const factors = [
+        { label: '工匠', delta: Math.min(44, skill) },
+        { label: `工坊Lv${level}`, delta: level * 8 },
+        { label: '供电', delta: power > 0 && !camp.grid?.overloaded ? 5 : 0 },
+        { label: '士气', delta: camp.morale >= 75 ? 5 : camp.morale < 35 ? -6 : 0 },
+        { label: '熟练', delta: Math.min(10, forgeCount(camp)) },
+    ].filter(f => f.delta !== 0);
+    // 整数百分点，粗制吸收舍入余差；基准 61/25/10/3/1，满配 14/28/31/18/9。
+    const score = Math.max(-8, Math.min(80, factors.reduce((sum, f) => sum + f.delta, 0)));
+    const uncommon = 25 + Math.round(score * 0.04);
+    const rare = 10 + Math.round(score * 0.26);
+    const epic = 3 + Math.round(score * 0.19);
+    const legendary = 1 + Math.round(score * 0.10);
+    const common = 100 - uncommon - rare - epic - legendary;
+    return { odds: { common, uncommon, rare, epic, legendary }, score, factors };
+}
+
+function rollForgeQuality(state, day, count, recipeId, rollSeed) {
+    const { odds } = computeForgeQualityOdds(state);
+    const seed = state.startConfig?.seed ?? state.seed ?? '';
+    let roll = hash32([seed, day, count, recipeId, rollSeed].join('|')) % 100;
+    for (const id of QUALITY_IDS) {
+        if (roll < odds[id]) return id;
+        roll -= odds[id];
+    }
+}
+
+function scaleForgeRecipe(recipe, quality) {
+    const tier = QUALITY_IDS.indexOf(quality);
+    const { multiplier } = FORGED_GEAR_QUALITIES[quality];
+    const scale = n => n > 0 ? Math.max(n + tier, Math.round(n * multiplier)) : n;
+    const statBonus = Object.fromEntries(Object.entries(recipe.statBonus).map(([k, v]) => [k, scale(v)]));
+    const card = {
+        ...recipe.card,
+        effects: recipe.card.effects.map(effect => {
+            const key = effect.op === 'status' ? 'stacks' : 'amount';
+            return { ...effect, [key]: scale(effect[key]) };
+        }),
+        description: recipe.card.description.replace(/\d+/g, n => String(scale(Number(n)))),
+    };
+    return { statBonus, card };
+}
+
+// 读模型与写操作共用；已有属性、卡效不再乘倍率，老档字符串和对象均按原顺序生成 ID。
+export function normalizeForgedGear(raw, index = 0) {
+    const gear = typeof raw === 'string' ? { gearId: raw } : raw;
+    const gearId = gear?.gearId || gear?.id;
+    if (!gearId) return null;
+    const recipe = getArmoryForgeRecipe(gearId);
+    const quality = QUALITY_IDS.includes(gear.quality) ? gear.quality : 'common';
+    const { label: qualityLabel, color: qualityColor, durabilityMultiplier } = FORGED_GEAR_QUALITIES[quality];
+    const instanceId = gear.instanceId || `legacy_${gearId}_${index}`;
+    const slot = gear.slot || recipe?.slot || 'gear';
+    const initial = Math.round((recipe?.baseMaxDurability ?? (slot === 'armor' ? 16 : 15)) * durabilityMultiplier);
+    const baseMaxDurability = Math.max(1, Math.floor(Number(gear.baseMaxDurability) || initial));
+    const maxDurability = Math.max(0, Math.min(baseMaxDurability, Math.floor(gear.maxDurability ?? baseMaxDurability)));
+    const durability = Math.max(0, Math.min(maxDurability, Math.floor(gear.durability ?? maxDurability)));
+    const card = gear.card === undefined ? recipe?.card : gear.card;
+    return {
+        ...gear, instanceId, gearId, slot, name: gear.name || recipe?.name || gearId,
+        quality, qualityLabel, qualityColor, baseMaxDurability, maxDurability, durability,
+        broken: durability <= 0, repairCount: gear.repairCount ?? 0,
+        statBonus: { ...(gear.statBonus || recipe?.statBonus) },
+        card: card ? {
+            ...card, gearId, sourceGearInstanceId: instanceId, source: 'armory_forge',
+            rarity: quality, quality, qualityLabel, qualityColor,
+        } : null,
+    };
+}
+
+export function listForgedGear(camp) {
+    return Array.isArray(camp?.forgedGear) ? camp.forgedGear.map(normalizeForgedGear).filter(Boolean) : [];
+}
+
 export function canForgeArmoryGear(camp, config, gearId, { allowDuplicate = false, state = null } = {}) {
     const recipe = getArmoryForgeRecipe(gearId);
     if (!recipe || !camp) return { ok: false, reason: 'armory-forge-unknown' };
     if (state != null && !isRecipeUnlocked(recipe, state)) return { ok: false, reason: 'recipe-locked' };
-    const existing = Array.isArray(camp.forgedGear) ? camp.forgedGear : [];
-    if (!allowDuplicate && existing.some((g) => g?.gearId === recipe.id || g?.id === recipe.id)) {
+    if (!allowDuplicate && listForgedGear(camp).some(g => g.gearId === recipe.id && g.durability === g.maxDurability && !g.broken)) {
         return { ok: false, reason: 'armory-gear-already-forged', message: `「${recipe.name}」已打造` };
     }
     const cost = resolveRecipeCost(recipe, camp, config);
@@ -618,27 +742,26 @@ export function applyArmoryForgeOp(state, config, op = {}, ctx = {}) {
     if (!check.ok) return check;
 
     const { recipe, cost } = check;
+    const day = Number(state.clock?.day) || 1;
+    const count = forgeCount(camp);
+    const quality = rollForgeQuality(state, day, count, recipe.id, op.rollSeed);
+    const gearEntry = normalizeForgedGear({
+        instanceId: `forge_${recipe.id}_${count + 1}`,
+        gearId: recipe.id, forgedDay: day, quality,
+        ...scaleForgeRecipe(recipe, quality),
+    });
     for (const [resId, need] of Object.entries(cost)) {
         camp.resources[resId] = Math.max(0, round2((Number(camp.resources[resId]) || 0) - need));
     }
-    if (!Array.isArray(camp.forgedGear)) camp.forgedGear = [];
-    const day = Number(state.clock?.day) || 1;
-    const gearEntry = {
-        gearId: recipe.id,
-        name: recipe.name,
-        slot: recipe.slot,
-        forgedDay: day,
-        statBonus: { ...(recipe.statBonus || {}) },
-        card: JSON.parse(JSON.stringify(recipe.card)),
-    };
-    camp.forgedGear.push(gearEntry);
+    camp.forgeCount = count + 1;
+    camp.forgedGear = [...listForgedGear(camp), gearEntry];
 
     appendChronicleEntry(state, {
-        id: `chr_forge_${recipe.id}_d${day}_${ctx.ordinal || camp.forgedGear.length}`,
+        id: `chr_forge_${recipe.id}_d${day}_${camp.forgeCount}`,
         kind: 'note',
         day,
         title: `第${day}天·打造「${recipe.name}」`,
-        overview: `在据点制成装备「${recipe.name}」。`,
+        overview: `在据点制成装备「${gearEntry.qualityLabel}·${recipe.name}」。`,
         details: recipe.description,
         impact: `已装备「${recipe.name}」，获得「${recipe.card.name}」`,
         participants: [],
@@ -648,6 +771,74 @@ export function applyArmoryForgeOp(state, config, op = {}, ctx = {}) {
     });
 
     return { ok: true, gear: gearEntry, recipe, cost };
+}
+
+export function applyArmoryWear(camp, gearWear) {
+    if (!camp || !Array.isArray(gearWear) || !gearWear.length) return;
+    const losses = new Map(gearWear.map(row => [row.instanceId, row]));
+    camp.forgedGear = listForgedGear(camp).map(gear => {
+        const row = losses.get(gear.instanceId);
+        if (row?.gearId !== gear.gearId || !Number.isSafeInteger(row.loss) || row.loss <= 0) return gear;
+        const durability = Math.max(0, gear.durability - row.loss);
+        return { ...gear, durability, broken: durability === 0 };
+    });
+}
+
+export function computeArmoryRepairPlan(gear, recipe = getArmoryForgeRecipe(gear?.gearId)) {
+    if (!gear || !recipe) return { ok: false, reason: 'armory-gear-unknown' };
+    const loss = Math.max(3, Math.round(gear.baseMaxDurability * 0.25));
+    const nextMax = Math.max(0, gear.maxDurability - loss);
+    if (gear.maxDurability <= 4 || !nextMax) return { ok: false, reason: 'armory-gear-fatigued' };
+    if (gear.durability >= gear.maxDurability) return { ok: false, reason: 'armory-gear-intact' };
+    const cost = Object.fromEntries(Object.entries(recipe.cost).map(([key, n]) => [key, Math.max(1, Math.ceil(n * 0.45))]));
+    return { ok: true, nextMax, loss, cost };
+}
+
+export function canRepairArmoryGear(camp, config, gear) {
+    const plan = computeArmoryRepairPlan(gear);
+    if (!plan.ok) return plan;
+    const cost = resolveRecipeCost(plan, camp, config);
+    const missing = Object.keys(cost).find(id => (Number(camp.resources?.[id]) || 0) < cost[id]);
+    if (missing) return { ...plan, cost, ok: false, reason: 'insufficient-resources', missing };
+    return { ...plan, cost };
+}
+
+export function applyArmoryRepairOp(state, config, op) {
+    const camp = state?.camp;
+    const items = listForgedGear(camp);
+    const gear = items.find(g => g.instanceId === op.instanceId);
+    const plan = canRepairArmoryGear(camp, config, gear);
+    if (!plan.ok) return plan;
+    for (const [id, amount] of Object.entries(plan.cost)) camp.resources[id] = round2(camp.resources[id] - amount);
+    gear.durability = gear.maxDurability = plan.nextMax;
+    gear.repairCount += 1;
+    gear.broken = false;
+    camp.forgedGear = items;
+    return { ok: true, gear, cost: plan.cost };
+}
+
+export function computeArmorySalvage(recipe) {
+    if (!recipe) return null;
+    const refund = { scrap: 1 };
+    for (const [id, amount] of Object.entries(recipe.cost)) {
+        const recovered = Math.floor(amount * 0.28);
+        if (recovered > 0) refund[id] = recovered;
+    }
+    return refund;
+}
+
+export function applyArmoryDismantleOp(state, config, op) {
+    const camp = state?.camp;
+    const items = listForgedGear(camp);
+    const gear = items.find(g => g.instanceId === op.instanceId);
+    const refund = computeArmorySalvage(getArmoryForgeRecipe(gear?.gearId));
+    if (!refund) return { ok: false, reason: 'armory-gear-unknown' };
+    // 删除前固定旧档实例 ID 和历史件数，避免数组前移导致后续战报扣错装备。
+    camp.forgeCount = forgeCount(camp);
+    camp.forgedGear = items.filter(item => item !== gear);
+    camp.resources ??= {};
+    for (const [id, amount] of Object.entries(refund)) camp.resources[id] = round2((Number(camp.resources[id]) || 0) + amount);
+    return { ok: true, refund };
 }
 
 function lookupCustomBlueprint(customRegistry, id, groupKey = 'buildings') {
@@ -745,28 +936,13 @@ export function buildCombatBridgePayload(
     };
 
     // 1. 据点装备与对应卡牌
-    const forgedGear = [];
+    const forgedGear = listForgedGear(safeCamp).filter(gear => !gear.broken);
     const forgedCards = [];
-    for (const rawGear of Array.isArray(safeCamp.forgedGear) ? safeCamp.forgedGear : []) {
-        const gearId = typeof rawGear === 'string' ? rawGear : (rawGear?.gearId || rawGear?.id);
-        const recipe = getArmoryForgeRecipe(gearId);
-        const gearObj = typeof rawGear === 'object' && rawGear !== null ? rawGear : null;
-        const name = gearObj?.name || recipe?.name || gearId;
-        const sb = gearObj?.statBonus || recipe?.statBonus || {};
-        const card = gearObj?.card || recipe?.card || null;
-        if (!gearId) continue;
-
+    for (const { statBonus: sb, card } of forgedGear) {
         for (const k of ['atk', 'def', 'shield', 'crit', 'maxHp', 'startEnergy']) {
             if (Number.isFinite(Number(sb[k]))) statBonuses[k] += Number(sb[k]);
         }
-        forgedGear.push({ gearId, name, slot: gearObj?.slot || recipe?.slot || 'gear' });
-        if (card) {
-            forgedCards.push({
-                ...JSON.parse(JSON.stringify(card)),
-                gearId,
-                source: 'armory_forge',
-            });
-        }
+        if (card) forgedCards.push(JSON.parse(JSON.stringify(card)));
     }
 
     // 2. 防线自动炮台 / 高压通电铁幕 / 探照灯 / 自创建筑炮台齐射 & 战备原子

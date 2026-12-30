@@ -56,6 +56,9 @@ import {
 } from '../survivor-engine.js';
 import {
     applyArmoryForgeOp,
+    applyArmoryRepairOp,
+    applyArmoryDismantleOp,
+    applyArmoryWear,
     applyCampCraft,
     consumeCampCombatPrep,
     normalizeTacticalItemId,
@@ -1181,8 +1184,10 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             if (!res.ok) return res;
             return { ok: true };
         }
-        if (op.op === 'armory-forge') {
-            const res = applyArmoryForgeOp(state, config, op, ctx);
+        if (op.op === 'armory-forge' || op.op === 'armory-repair' || op.op === 'armory-dismantle') {
+            const apply = op.op === 'armory-forge' ? applyArmoryForgeOp
+                : op.op === 'armory-repair' ? applyArmoryRepairOp : applyArmoryDismantleOp;
+            const res = apply(state, config, op, ctx);
             if (!res.ok) return res;
             state.camp.ops.push({ ...op, turnId, ordinal });
             recomputeCampDerived(state.camp, config, campCtx);
@@ -1524,6 +1529,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             state.combatLedger.reports.push({ ...op, turnId, ordinal, batchId });
             // 战后统一消耗战前热餐 Buff、战术包消耗品与战斗中用掉的急救药品
             consumeCampCombatPrep(state.camp, op.used);
+            applyArmoryWear(state.camp, op.gearWear);
             for (const item of Array.isArray(op.used) ? op.used : []) {
                 if (isSpireCombat && spire.broughtSupplies && item?.amount > 0) {
                     const raw = item.resource || item.itemId;
