@@ -513,7 +513,9 @@ test('生存版种子主角、酒馆陈默、回放林野：档案及舞台只�
         global: win, indexedDB: null, autoEnterSurvivalUi: false, autoAttachMagicWand: false,
         survivalConfig: buildSampleSurvivalConfig(),
         spriteCache: { get: async key => ({ url: key.includes('goggles') && key.includes('#231f20')
-            ? 'https://example.org/lead.png' : 'https://example.org/other.png', source: 'composed-cache' }) },
+            ? 'https://example.org/legacy.png'
+            : key.includes('wasteland-v3') && key.includes('masc_young') && key.includes('#231f20')
+                ? 'https://example.org/lead.png' : 'https://example.org/other.png', source: 'composed-cache' }) },
     });
     t.after(async () => {
         if (prevAuto === undefined) delete globalThis.IGS_AUTO_BOOTSTRAP;
@@ -522,8 +524,15 @@ test('生存版种子主角、酒馆陈默、回放林野：档案及舞台只�
         win.close();
     });
     const { lead } = (await igs.replayCampWithDrafts({ force: true })).authoritative.survivors.byId;
+    const legacy = await igs.spriteProvider.resolveAsync(lead.name, '平和', { survivor: lead, kitId: recipe.kitId });
+    assert.deepEqual(legacy.recipe, { ...recipe, gender: 'masc' });
+    assert.equal(legacy.url, 'https://example.org/legacy.png');
     const sprite = await igs.spriteProvider.resolveAsync(lead.name, '平和', { survivor: lead });
-    assert.deepEqual(sprite.recipe, { ...recipe, gender: 'masc' });
+    assert.deepEqual(lead.recipe, legacy.recipe);
+    assert.deepEqual(sprite.recipe, {
+        kitId: 'wasteland-v3', kitVersion: igs.spriteProvider.getKit('wasteland-v3').kitVersion,
+        gender: 'masc', palette: recipe.palette, picks: { base: 'masc_young', outfit: 'engineer', hair: 'short' },
+    });
     assert.equal(sprite.url, 'https://example.org/lead.png');
     assert.equal((await igs.hostAdapter.getCurrentMessage()).text, '我说：[igs-char:林野||出发。]');
     for (const [id, expected] of [[1, '林野'], [2, '陶青山'], [3, '林野']]) {

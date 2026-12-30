@@ -61,7 +61,7 @@ import { listUnlockedQuestDestinations } from '../survival/quest-chain-engine.js
 import { inferGenderFromText, normalizeSpriteGender } from '../survival/sprite/recipe.js';
 import { createSpriteCache } from '../survival/sprite/cache.js';
 import { createSurvivalSpriteProvider } from '../survival/sprite/provider.js';
-import { createSpriteKitRegistry } from '../survival/sprite/kit-loader.js';
+import { createSpriteKitRegistry, isLegacyWastelandKit } from '../survival/sprite/kit-loader.js';
 import { buildTuku1TransitionKit, buildWastelandV1Kit, buildWastelandV2Kit, buildWastelandV3Kit } from '../survival/sprite/kits.js';
 import { createSpriteEditorPanel } from '../visual/survival/sprite-editor-panel.js';
 import { createExpeditionPanel, expeditionSupplies } from '../visual/survival/expedition-panel.js';
@@ -1178,7 +1178,8 @@ export function bootstrapIGS(options = {}) {
         ['tuku1-transition', buildTuku1TransitionKit()],
     ]);
     const configuredKitId = resolveActiveSurvivalConfig()?.config?.spriteKit?.id || '';
-    const initialDefaultKitId = configuredKitId && builtinKits.has(configuredKitId) ? configuredKitId : 'wasteland-v3';
+    const upgradeKit = isLegacyWastelandKit(configuredKitId) && builtinKits.has('wasteland-v3');
+    const initialDefaultKitId = !upgradeKit && builtinKits.has(configuredKitId) ? configuredKitId : 'wasteland-v3';
     let pendingProtagonist = null;
     let lastPrologueRetry = null;
     let cachedHudPreview = null;
@@ -1275,7 +1276,11 @@ export function bootstrapIGS(options = {}) {
     }
 
     function survivorSpriteContext(survivor) {
-        if (survivor.id === 'lead') return { survivor, gender: survivor.gender, recipe: survivor.recipe };
+        if (survivor.id === 'lead') {
+            // 只有未发布的捏人预览是显式配方；已发布的主角存档交给 provider 迁移。
+            const draft = survivor === pendingProtagonist?.protagonist;
+            return { survivor, gender: survivor.gender, ...(draft ? { recipe: survivor.recipe } : {}) };
+        }
         return { survivor, ...inferNpcAppearanceClues(survivor.name, { survivor }) };
     }
 

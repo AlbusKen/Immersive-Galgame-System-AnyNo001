@@ -2,7 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, statSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
-import { buildWastelandV3Kit } from '../src/survival/sprite/kits.js';
+import { bootstrapIGS } from '../src/core/bootstrap-survival.js';
+import { buildSampleSurvivalConfig } from '../src/survival/config/schema.js';
+import { buildWastelandV2Kit, buildWastelandV3Kit } from '../src/survival/sprite/kits.js';
+import { ACTIVE_KIT_STORAGE_KEY, createSpriteKitRegistry } from '../src/survival/sprite/kit-loader.js';
+import { createSurvivalSpriteProvider } from '../src/survival/sprite/provider.js';
 import { WASTELAND_V3_MANIFEST } from '../src/survival/sprite/wasteland-v3-manifest.js';
 import { deriveCompanionRecipeFromText } from '../src/survival/survivor-engine.js';
 import { buildWastelandRaiderRecipe } from '../src/visual/survival/survival-combat-host.js';
@@ -16,6 +20,67 @@ import {
 } from '../src/survival/sprite/recipe.js';
 import { createProtagonistCreatorPanel } from '../src/visual/survival/protagonist-creator.js';
 import { createSpriteEditorPanel } from '../src/visual/survival/sprite-editor-panel.js';
+
+test('旧卡与本地选择只迁移内置 v1/v2，保留外部套件', async t => {
+    const { window } = new JSDOM('<!doctype html><body></body>', { url: 'https://test.invalid' });
+    t.after(() => window.close());
+    const storage = window.localStorage;
+    const config = buildSampleSurvivalConfig();
+    config.spriteKit.id = 'wasteland-v2';
+    storage.setItem(ACTIVE_KIT_STORAGE_KEY, JSON.stringify('wasteland-v2'));
+    const api = bootstrapIGS({ global: window, survivalConfig: config, autoEnterSurvivalUi: false, autoAttachMagicWand: false });
+    t.after(() => api.shutdown());
+    assert.equal(api.loadSurvivalConfig().config.spriteKit.id, 'wasteland-v2');
+    assert.equal(api.spriteProvider.getDefaultKitId(), 'wasteland-v3');
+    assert.equal(JSON.parse(storage.getItem(ACTIVE_KIT_STORAGE_KEY)), 'wasteland-v3');
+
+    const provider = api.spriteProvider;
+    const registry = createSpriteKitRegistry({ spriteProvider: provider, storage });
+    provider.registerKit({ ...buildWastelandV2Kit(), kitId: 'external' });
+    for (const id of ['wasteland-v2', 'wasteland-v1', 'external']) {
+        storage.setItem(ACTIVE_KIT_STORAGE_KEY, id === 'wasteland-v1' ? id : JSON.stringify(id));
+        const expected = id === 'external' ? id : 'wasteland-v3';
+        assert.equal((await registry.hydratePersisted()).activeKitId, expected);
+        assert.equal(JSON.parse(storage.getItem(ACTIVE_KIT_STORAGE_KEY)), expected);
+    }
+    storage.setItem(ACTIVE_KIT_STORAGE_KEY, JSON.stringify('wasteland-v2'));
+    assert.equal((await registry.hydratePersisted()).activeKitId, 'wasteland-v2');
+});
+
+test('旧档中老年女自动换同骨架服装和头发，移除眼镜；显式 v2 与同步缓存独立', async () => {
+    const v3 = buildWastelandV3Kit(), v2 = buildWastelandV2Kit();
+    const provider = createSurvivalSpriteProvider({
+        kits: new Map([[v3.kitId, v3], [v2.kitId, v2]]), defaultKitId: v3.kitId,
+        composer: async (kit, recipe) => ({ url: JSON.stringify([kit.kitId, recipe]) }),
+    });
+    const picks = { base: 'fem_older', outfit: 'medic', hair: 'bob', gear: 'glasses' };
+    const survivor = { recipe: { kitId: v2.kitId, gender: 'fem', picks: { ...picks } } };
+    async function resolve(ctx, expected) {
+        const result = await provider.resolveAsync('林医生', '平和', ctx);
+        assert.equal(result.recipe.kitId, expected);
+        const sync = provider.resolveSync('林医生', '平和', ctx);
+        assert.equal(sync.source, 'composed-cache');
+        assert.deepEqual(JSON.parse(sync.url), [expected, result.recipe]);
+        return result.recipe;
+    }
+    for (const ctx of [{ survivor, kitId: v2.kitId }, { recipe: survivor.recipe }]) {
+        const explicit = await resolve(ctx, v2.kitId);
+        assert.equal(explicit.picks.gear, 'glasses');
+    }
+    for (const kitId of [v2.kitId, 'wasteland-v1']) {
+        const saved = { ...survivor.recipe, kitId };
+        const healed = await resolve({ survivor: { recipe: saved } }, v3.kitId);
+        assert.equal(healed.picks.base, 'fem_older');
+        assert.ok(!Object.hasOwn(healed.picks, 'gear'));
+        for (const layer of ['hair', 'outfit']) {
+            const part = v3.layers.find(l => l.id === layer).parts.find(p => p.id === healed.picks[layer]);
+            assert.equal(part.meta.rig, 'fem_older');
+        }
+        assert.deepEqual(saved, { kitId, gender: 'fem', picks });
+    }
+    provider.setDefaultKitId(v2.kitId);
+    await resolve({ survivor }, v2.kitId);
+});
 
 test('wasteland-v3：7 骨架、78 脸、63 发型、68 衣装及全部磁盘资源，逐骨架 10 个种子', () => {
     const dir = new URL('../assets/survival-sprite-v3/', import.meta.url);

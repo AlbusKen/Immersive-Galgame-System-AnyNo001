@@ -111,7 +111,7 @@ const { listUnlockedQuestDestinations } = require("src/survival/quest-chain-engi
 const { inferGenderFromText, normalizeSpriteGender } = require("src/survival/sprite/recipe.js");
 const { createSpriteCache } = require("src/survival/sprite/cache.js");
 const { createSurvivalSpriteProvider } = require("src/survival/sprite/provider.js");
-const { createSpriteKitRegistry } = require("src/survival/sprite/kit-loader.js");
+const { createSpriteKitRegistry, isLegacyWastelandKit } = require("src/survival/sprite/kit-loader.js");
 const { buildTuku1TransitionKit, buildWastelandV1Kit, buildWastelandV2Kit, buildWastelandV3Kit } = require("src/survival/sprite/kits.js");
 const { createSpriteEditorPanel } = require("src/visual/survival/sprite-editor-panel.js");
 const { createExpeditionPanel, expeditionSupplies } = require("src/visual/survival/expedition-panel.js");
@@ -1206,7 +1206,8 @@ function bootstrapIGS(options = {}) {
         ['tuku1-transition', buildTuku1TransitionKit()],
     ]);
     const configuredKitId = resolveActiveSurvivalConfig()?.config?.spriteKit?.id || '';
-    const initialDefaultKitId = configuredKitId && builtinKits.has(configuredKitId) ? configuredKitId : 'wasteland-v3';
+    const upgradeKit = isLegacyWastelandKit(configuredKitId) && builtinKits.has('wasteland-v3');
+    const initialDefaultKitId = !upgradeKit && builtinKits.has(configuredKitId) ? configuredKitId : 'wasteland-v3';
     let pendingProtagonist = null;
     let lastPrologueRetry = null;
     let cachedHudPreview = null;
@@ -1303,7 +1304,11 @@ function bootstrapIGS(options = {}) {
     }
 
     function survivorSpriteContext(survivor) {
-        if (survivor.id === 'lead') return { survivor, gender: survivor.gender, recipe: survivor.recipe };
+        if (survivor.id === 'lead') {
+            // 只有未发布的捏人预览是显式配方；已发布的主角存档交给 provider 迁移。
+            const draft = survivor === pendingProtagonist?.protagonist;
+            return { survivor, gender: survivor.gender, ...(draft ? { recipe: survivor.recipe } : {}) };
+        }
         return { survivor, ...inferNpcAppearanceClues(survivor.name, { survivor }) };
     }
 
@@ -146222,6 +146227,7 @@ __igsRegister("src/survival/sprite/provider.js", function(module, exports, requi
 // 介入 resolveSpriteAsset 之前，严格优先级：手动立绘 > 拼装立绘（命中缓存或实时合成） > 剪影。
 const { composeSprite } = require("src/survival/sprite/composer.js");
 const { buildSpriteCacheKey } = require("src/survival/sprite/cache.js");
+const { isLegacyWastelandKit } = require("src/survival/sprite/kit-loader.js");
 const { normalizeSpriteGender, rollRecipe, sanitizeRecipeGender } = require("src/survival/sprite/recipe.js");
 function createSurvivalSpriteProvider({
     kits = new Map(),
@@ -146285,11 +146291,24 @@ function createSurvivalSpriteProvider({
         return null;
     }
 
+    function resolveSpriteInput(character, ctx) {
+        const surv = resolveSurvivorRecord(character, ctx);
+        const explicitRecipe = ctx?.recipe?.picks ? ctx.recipe : null;
+        const explicitId = explicitRecipe?.kitId || ctx?.kitId;
+        const savedId = surv?.recipe?.kitId;
+        const upgrade = !explicitId && activeDefaultKitId === 'wasteland-v3'
+            && kitMap.has('wasteland-v3') && isLegacyWastelandKit(savedId);
+        const kit = getKit(upgrade ? activeDefaultKitId : explicitId || savedId);
+        const input = explicitRecipe || surv?.recipe;
+        // 返回的配方可能再次作为显式预览输入；不要改写原始存档。
+        const saved = upgrade && input?.picks ? { ...input, kitId: kit.kitId, kitVersion: kit.kitVersion } : input;
+        return { kit, surv, saved };
+    }
+
     // 同步预热、异步合成和缓存查询必须使用完全相同的已修复配方。
-    function resolveRecipe(kit, character, ctx, surv, explicitRecipe) {
+    function resolveRecipe(kit, character, ctx, surv, saved) {
         const gender = normalizeSpriteGender(ctx?.gender) || normalizeSpriteGender(surv?.gender)
             || normalizeSpriteGender(surv?.recipe?.gender);
-        const saved = explicitRecipe || surv?.recipe;
         if (saved?.picks) {
             const diagnostics = [];
             return { recipe: sanitizeRecipeGender(kit, saved, gender, { diagnostics }), diagnostics };
@@ -146318,9 +146337,7 @@ function createSurvivalSpriteProvider({
         }
 
         // 2. 次优先级：拼装立绘（显式 ctx.recipe 优先于存档 surv.recipe，确保捏脸/立绘编辑器对同名角色实时生效）
-        const surv = resolveSurvivorRecord(character, ctx);
-        const explicitRecipe = ctx?.recipe && ctx.recipe.picks ? ctx.recipe : null;
-        const kit = getKit(explicitRecipe?.kitId || ctx?.kitId || surv?.recipe?.kitId || activeDefaultKitId);
+        const { kit, surv, saved } = resolveSpriteInput(character, ctx);
         const fallbackSilhouette = kit?.silhouetteUrl || silhouetteUrl || '';
 
         if (!kit) {
@@ -146334,7 +146351,7 @@ function createSurvivalSpriteProvider({
             };
         }
 
-        const { recipe, diagnostics } = resolveRecipe(kit, character, ctx, surv, explicitRecipe);
+        const { recipe, diagnostics } = resolveRecipe(kit, character, ctx, surv, saved);
 
         const wounds = Array.isArray(ctx?.wounds) ? ctx.wounds : (Array.isArray(surv?.wounds) ? surv.wounds : []);
         const cacheKey = buildSpriteCacheKey({
@@ -146401,15 +146418,13 @@ function createSurvivalSpriteProvider({
         const manual = resolveManual(character, mood, ctx, outfit);
         if (manual) return manual;
 
-        const surv = resolveSurvivorRecord(character, ctx);
-        const explicitRecipe = ctx?.recipe && ctx.recipe.picks ? ctx.recipe : null;
-        const kit = getKit(explicitRecipe?.kitId || ctx?.kitId || surv?.recipe?.kitId || activeDefaultKitId);
+        const { kit, surv, saved } = resolveSpriteInput(character, ctx);
         const fallbackSilhouette = kit?.silhouetteUrl || silhouetteUrl || '';
         if (!kit) {
             return { url: fallbackSilhouette, character, mood, source: 'silhouette', reason: '' };
         }
 
-        const { recipe } = resolveRecipe(kit, character, ctx, surv, explicitRecipe);
+        const { recipe } = resolveRecipe(kit, character, ctx, surv, saved);
         const wounds = Array.isArray(ctx?.wounds) ? ctx.wounds : (Array.isArray(surv?.wounds) ? surv.wounds : []);
         const cacheKey = buildSpriteCacheKey({ kitId: kit.kitId, kitVersion: kit.kitVersion, recipe, mood, wounds });
         const recipeKey = buildSpriteCacheKey({ kitId: kit.kitId, kitVersion: kit.kitVersion, recipe, mood: '', wounds });
@@ -148166,6 +148181,11 @@ const { validateSpriteKit } = require("src/survival/sprite/kit-schema.js");
 const CUSTOM_KITS_STORAGE_KEY = 'igs:survival:custom-sprite-kits:v1';
 const ACTIVE_KIT_STORAGE_KEY = 'igs:survival:active-sprite-kit:v1';
 
+// 只迁移旧内置套件的隐式引用，外部套件和编辑器显式选择不参与。
+function isLegacyWastelandKit(id) {
+    return id === 'wasteland-v1' || id === 'wasteland-v2';
+}
+
 function isAbsoluteAssetUrl(url) {
     const s = String(url || '').trim();
     if (!s) return true;
@@ -148365,6 +148385,8 @@ function createSpriteKitRegistry({
         if (!storage || typeof storage.getItem !== 'function') return fallback;
         try {
             const raw = storage.getItem(key);
+            // 兼容早期直接存储的未加 JSON 引号的内置 ID。
+            if (key === ACTIVE_KIT_STORAGE_KEY && isLegacyWastelandKit(raw)) return raw;
             return raw ? JSON.parse(raw) : fallback;
         } catch {
             return fallback;
@@ -148532,7 +148554,10 @@ function createSpriteKitRegistry({
                 }
             }
         }
-        if (savedActive && spriteProvider?.getKit?.(savedActive)?.kitId === savedActive) {
+        if (isLegacyWastelandKit(savedActive) && getActiveKitId() === 'wasteland-v3'
+            && spriteProvider?.getKit?.('wasteland-v3')?.kitId === 'wasteland-v3') {
+            setActiveKit('wasteland-v3');
+        } else if (savedActive && spriteProvider?.getKit?.(savedActive)?.kitId === savedActive) {
             setActiveKit(savedActive, { persist: false });
         }
         return { ok: true, loadedCount: customMeta.size, activeKitId: getActiveKitId(), diagnostics: [...diagnostics] };
@@ -148552,6 +148577,7 @@ function createSpriteKitRegistry({
     };
 }
 
+__igsDefine(exports, "isLegacyWastelandKit", () => isLegacyWastelandKit);
 __igsDefine(exports, "resolveAssetUrl", () => resolveAssetUrl);
 __igsDefine(exports, "resolveKitAssetUrls", () => resolveKitAssetUrls);
 __igsDefine(exports, "buildSpriteKitManifestTemplate", () => buildSpriteKitManifestTemplate);

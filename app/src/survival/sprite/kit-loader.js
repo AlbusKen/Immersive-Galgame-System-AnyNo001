@@ -9,6 +9,11 @@ import { validateSpriteKit } from './kit-schema.js';
 export const CUSTOM_KITS_STORAGE_KEY = 'igs:survival:custom-sprite-kits:v1';
 export const ACTIVE_KIT_STORAGE_KEY = 'igs:survival:active-sprite-kit:v1';
 
+// 只迁移旧内置套件的隐式引用，外部套件和编辑器显式选择不参与。
+export function isLegacyWastelandKit(id) {
+    return id === 'wasteland-v1' || id === 'wasteland-v2';
+}
+
 function isAbsoluteAssetUrl(url) {
     const s = String(url || '').trim();
     if (!s) return true;
@@ -211,6 +216,8 @@ export function createSpriteKitRegistry({
         if (!storage || typeof storage.getItem !== 'function') return fallback;
         try {
             const raw = storage.getItem(key);
+            // 兼容早期直接存储的未加 JSON 引号的内置 ID。
+            if (key === ACTIVE_KIT_STORAGE_KEY && isLegacyWastelandKit(raw)) return raw;
             return raw ? JSON.parse(raw) : fallback;
         } catch {
             return fallback;
@@ -378,7 +385,10 @@ export function createSpriteKitRegistry({
                 }
             }
         }
-        if (savedActive && spriteProvider?.getKit?.(savedActive)?.kitId === savedActive) {
+        if (isLegacyWastelandKit(savedActive) && getActiveKitId() === 'wasteland-v3'
+            && spriteProvider?.getKit?.('wasteland-v3')?.kitId === 'wasteland-v3') {
+            setActiveKit('wasteland-v3');
+        } else if (savedActive && spriteProvider?.getKit?.(savedActive)?.kitId === savedActive) {
             setActiveKit(savedActive, { persist: false });
         }
         return { ok: true, loadedCount: customMeta.size, activeKitId: getActiveKitId(), diagnostics: [...diagnostics] };
