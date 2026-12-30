@@ -17,7 +17,7 @@ import { appendChronicleEntry, formatDelegatedExpeditionChronicle, formatLedExpe
 import { TIME_SLOTS } from './clock.js';
 import { rollRecipe } from './sprite/recipe.js';
 import { listUnlockedQuestDestinations, tryResolveQuestByExpedition } from './quest-chain-engine.js';
-import { getRegionTraitDefs } from './region-compiler.js';
+import { computeRegionMapCoord, getRegionTraitDefs, RING_BUDGET_CONFIG } from './region-compiler.js';
 import {
     getExpeditionPartySpecialtyBonuses,
     specialtyInjuryAmount,
@@ -298,7 +298,8 @@ export function getAvailableDestinations(state, config, options = {}) {
     const pushDest = (raw, extra = {}) => {
         if (!raw || !raw.id || seen.has(raw.id)) return;
         seen.add(raw.id);
-        out.push(attachRegionProgressMetadata(raw, state, extra));
+        // 按预设、旧记录、发现顺序补坐标；筛选在分配之后进行，不写回存档或配置。
+        out.push(attachRegionProgressMetadata(raw, state, { ...extra, ...computeRegionMapCoord(raw, out) }));
     };
 
     for (const d of starterList) {
@@ -334,30 +335,50 @@ export function resolveDestinationById(state, config, destId) {
     return null;
 }
 
+// 限时任务点独立于常驻区域，不占用信号槽。调用方可复用本次已解析的预设与存档列表。
+export function getRegionDiscoveryQuota(state, config, ring, {
+    free = false, destinations = getAvailableDestinations(state, config), existingRegions = [],
+} = {}) {
+    const target = Number(ring);
+    const unlocked = getUnlockedRegionRings(state).includes(target);
+    const maxRegions = RING_BUDGET_CONFIG[target]?.maxRegions ?? 0;
+    const clues = Number(state?.regions?.pendingClues);
+    const pendingClues = Number.isFinite(clues) ? Math.max(0, Math.floor(clues)) : 0;
+    const ids = new Set([...destinations, ...existingRegions]
+        .filter(d => d?.id && !d.isQuest && (Number(d.ring) || 1) === target).map(d => d.id));
+    const discoveredCount = ids.size;
+    const remainingSlots = Math.max(0, maxRegions - discoveredCount);
+    const reason = !unlocked ? 'region-ring-locked' : !remainingSlots ? 'region-ring-cap-reached'
+        : !pendingClues && !free ? 'region-clue-required' : null;
+    return { pendingClues, discoveredCount, maxRegions, remainingSlots, unlocked, canDiscover: !reason, reason };
+}
+
 export function applyRegionDiscoverOp(state, op, ctx = {}) {
-    void ctx;
-    const regions = ensureRegionsState(state);
     const rawRegion = op?.region;
     if (!rawRegion || typeof rawRegion !== 'object' || !rawRegion.id) {
         return { ok: false, reason: 'invalid-region', message: '区域数据缺失或缺少 id' };
     }
-    const existing = regions.discovered.find((r) => r && (r.id === rawRegion.id || r.name === rawRegion.name));
+    const destinations = getAvailableDestinations(state, ctx.config);
+    const existing = destinations.find(r => r.id === rawRegion.id || (rawRegion.name && r.name === rawRegion.name));
     if (existing) {
-        regions.unlockedRings = getUnlockedRegionRings(state);
+        const regions = ensureRegionsState(state);
         return {
             ok: true,
             duplicate: true,
-            region: existing,
+            region: regions.discovered.find(r => r?.id === existing.id) || existing,
             discoveredCount: regions.discovered.length,
             pendingClues: regions.pendingClues,
         };
     }
 
+    const free = op.source === 'quest' || op.free === true;
+    const quota = getRegionDiscoveryQuota(state, ctx.config, rawRegion.ring ?? 1, { free, destinations });
+    if (!quota.canDiscover) return { ok: false, reason: quota.reason };
+    const regions = ensureRegionsState(state);
     const cloned = structuredClone(rawRegion);
+    Object.assign(cloned, computeRegionMapCoord(cloned, destinations));
     regions.discovered.push(cloned);
-    if (regions.pendingClues > 0) {
-        regions.pendingClues = Math.max(0, regions.pendingClues - 1);
-    }
+    if (!free) regions.pendingClues = quota.pendingClues - 1;
     regions.unlockedRings = getUnlockedRegionRings(state);
     if (!Array.isArray(state.pendingBriefLines)) state.pendingBriefLines = [];
     state.pendingBriefLines.push(`勘探线索落地：发现新区域「${cloned.name}」（第 ${cloned.ring || 1} 环）。`);
@@ -1147,6 +1168,15 @@ function spireEncounter(state, exp, node, combat = null) {
         nodeId: node.id, threat: node.threat || danger * 10 };
 }
 
+// 旧存档可能只有伤势百分比。战报、旧伤和休整都从同一份生命值反推伤势。
+function updateSpireHealth(member, deltaRatio, vitals) {
+    const maxHp = vitals?.maxHp ?? (member.maxHp > 0 ? member.maxHp : 100);
+    const before = member.hp ?? maxHp * (1 - (Number(member.injury) || 0) / 100);
+    member.maxHp = maxHp;
+    member.hp = clamp(vitals?.hp ?? Math.round(before + maxHp * deltaRatio), 0, maxHp);
+    member.injury = clamp(Math.round((1 - member.hp / maxHp) * 100), 0, 100);
+}
+
 function moveSpire(state, config, exp, op, advanceSlot) {
     // 从下一行取候选，而非按外部传入的层数跳转。nodes 仅保存实际走过的路线。
     const candidate = exp.spireMap.floors[exp.currentFloor]?.find(n => n.id === op.nodeId);
@@ -1160,6 +1190,15 @@ function moveSpire(state, config, exp, op, advanceSlot) {
     exp.currentFloor = node.floor;
     if (node.floor % 2 === 0) advanceSlot();
     if (checkSpireLoss(state, exp)) return { ok: true };
+    const resting = node.kind === 'rest';
+    for (const member of expeditionParty(state, exp.squad)) {
+        if (isSpireDowned(member)) continue;
+        adjustSurvivorVitals(member, {
+            staminaDelta: resting ? 18 : node.threat ? -10 : -7,
+            energyDelta: resting ? 12 : node.threat ? -6 : -4,
+        });
+        if (resting) updateSpireHealth(member, 0.25);
+    }
     if (node.threat) {
         exp.pendingEncounter = spireEncounter(state, exp, node);
     } else if (node.kind === 'story' || node.kind === 'story-finale') {
@@ -1172,10 +1211,6 @@ function moveSpire(state, config, exp, op, advanceSlot) {
             node.loot = rollLootBundle(dest, createPrng(`spire-loot|${exp.seed}|${node.id}`), node.floor > 5 ? 1.3 : 1);
             if (!Object.keys(node.loot).length) node.loot.scrap = 2;
             packLoot(exp, node.loot);
-        } else if (node.kind === 'rest') {
-            for (const member of expeditionParty(state, exp.squad)) {
-                if (!isSpireDowned(member)) adjustSurvivorVitals(member, { staminaDelta: 12, energyDelta: 10 });
-            }
         } else if (node.kind === 'scout') exp.scouted = true;
         resolveSpireRoom(state, exp, node);
     }
@@ -1204,6 +1239,7 @@ function settleSpireStory(state, config, exp, op, advanceSlot) {
 function extractSpire(state, config, exp, mode) {
     const attempt = mode === 'attempt';
     if (attempt === Boolean(exp.pendingAmbush)) return { ok: false, reason: 'spire-ambush-mismatch' };
+    exp.pendingStory = null;
     const risk = exp.pendingAmbush || computeExtractionAmbushChance(state, exp);
     if (attempt) {
         const cover = risk.factors.find(f => f.itemId)?.itemId;
@@ -1245,7 +1281,7 @@ function discardSpire(exp, { resources = {}, itemIds = [] }) {
 export function applySpireOp(state, config, op, advanceSlot) {
     const exp = state.expeditions.byId[op.expId];
     if (!exp?.spire || exp.status !== 'active') return { ok: false, reason: 'spire-not-active' };
-    if (exp.pendingEncounter || (exp.pendingStory && op.op !== 'spire-story-settle')
+    if (exp.pendingEncounter || (exp.pendingStory && op.op !== 'spire-story-settle' && op.op !== 'spire-extract')
         || (exp.pendingAmbush && op.op !== 'spire-extract')) return { ok: false, reason: 'spire-pending' };
     switch (op.op) {
         case 'spire-move': return moveSpire(state, config, exp, op, advanceSlot);
@@ -1738,7 +1774,22 @@ export function applySpireCombatReport(state, config, exp, op) {
     if (op.outcome === 'cancelled' || op.outcome === 'draw') return { ok: true };
     const encounter = exp.pendingEncounter;
     exp.pendingEncounter = null;
+    const party = expeditionParty(state, exp.squad).filter(member => !isSpireDowned(member));
+    const previousWounds = new Map(party.map(member => [member, member.wounds?.length || 0]));
     applyReportWounds(state, op.wounds, exp);
+    for (const member of party) {
+        const vitals = Array.isArray(op.partyVitals) && op.partyVitals.find(v => v?.survivorId === member.id
+            && Number.isFinite(v.hp) && Number.isFinite(v.maxHp) && v.maxHp > 0);
+        if (vitals) {
+            updateSpireHealth(member, 0, vitals);
+        } else {
+            // 只计算本战经急救处理后实际新增的伤口，不重复扣旧伤或战报已计入的伤害。
+            const wounds = member.wounds?.slice(previousWounds.get(member)) || [];
+            const heavy = wounds.some(w => w.severity === 'heavy' || /重伤|重创|重度/.test(w.label));
+            if (wounds.length || isSpireDowned(member)) updateSpireHealth(member, isSpireDowned(member) ? -1 : heavy ? -0.45 : -0.22);
+        }
+        if (!isSpireDowned(member)) adjustSurvivorVitals(member, { staminaDelta: -6, energyDelta: -4 });
+    }
     if (checkSpireLoss(state, exp)) return { ok: true, gameOver: state.gameOver };
     if (op.outcome !== 'victory') {
         return finishSpire(state, config, exp, op.outcome === 'flee' ? 'retreated' : 'failed', '战斗失利');

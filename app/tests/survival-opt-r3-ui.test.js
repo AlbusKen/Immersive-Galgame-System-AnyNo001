@@ -662,8 +662,8 @@ test('R3-UI-3: 探索页默认显示 2 近郊起点、三环胶囊、特质/探�
     assert.match(root.innerHTML, /data-first-explore-bonus="1">首探富矿 ×1\.4/);
     assert.match(root.innerHTML, /class="igs-exp-progress-bar"/);
     assert.match(root.innerHTML, /class="igs-exp-fog-card"/);
-    assert.match(root.innerHTML, /线索 1/);
-    assert.match(root.innerHTML, /破译新区域/);
+    assert.match(root.innerHTML, /破译新信号（余 1 条线索）/);
+    assert.match(root.innerHTML, /class="igs-exp-map"/);
     assert.ok(!root.innerHTML.includes('已截获 1 条废土坐标线索'), 'fog card must omit verbose instruction paragraph');
 
     // 3. 点击「破译勘探新区域」生成合法 region-discover op 并弹出磨砂靛蓝盖章简报
@@ -682,6 +682,9 @@ test('R3-UI-3: 探索页默认显示 2 近郊起点、三环胶囊、特质/探�
     const cardsAfterDiscover = root.innerHTML.match(/data-dest-card="[^"]+"/g) || [];
     assert.equal(cardsAfterDiscover.length, 3, 'discovered region should appear as 3rd destination card');
     assert.match(root.innerHTML, /class="igs-exp-trait-chip"/);
+    assert.match(root.innerHTML, /data-camp-action="discover-new-region"[^>]*disabled>待获取探索线索/);
+    await root.dispatchClick(makeActionBtn(globalObj.document, 'discover-new-region', { 'data-ring': '1' }));
+    assert.equal(enqueuedOps.filter(o => o.op === 'region-discover').length, 1);
 
     // 同步验证独立 expedition-panel.js 也走 getAvailableDestinations
     const expPanel = createExpeditionPanel({
@@ -752,7 +755,7 @@ test('R3-UI-4: 7 套双态地形底图精确映射，成员页展示主角擅长
     assert.match(deskMapHtml, /igs-camp-map-legend/, 'desk blueprint view renders engineering legend');
     assert.match(deskMapHtml, /igs-camp-heatmap-switch/, 'desk blueprint view renders heatmap switcher');
 
-    // 3. 验证默认实景(oil) + 顶栏「建设」按钮一键切入布防图纸(desk)与再点/点「据点」回到实景，以及成员页精简注释
+    // 3. 验证默认实景(oil) + 底栏「建造」与「营地」平级切换，以及成员页精简注释
     const globalObj = createMiniGlobal();
     // 即使旧缓存残留 desk，打开营地也默认进入据点实景 (oil)
     globalObj.localStorage.setItem('igs_surv_camp_view_mode_v1', 'desk');
@@ -769,23 +772,19 @@ test('R3-UI-4: 7 套双态地形底图精确映射，成员页展示主角擅长
     const root = globalObj.document.getElementById(CAMP_PANEL_ROOT_ID);
     assert.equal(panel.getState().mapViewMode, 'oil', 'camp panel must default to oil real-scene view');
     assert.match(root.innerHTML, /data-view-mode="oil"/);
-    assert.match(root.innerHTML, /data-camp-tab-mode="oil"[^>]*data-active="1"[\s\S]*?<span>据点<\/span>/);
-    assert.match(root.innerHTML, /data-camp-tab-mode="desk"[^>]*data-active="0"[^>]*><span>布防图纸<\/span>/);
+    assert.match(root.innerHTML, /data-camp-tab-mode="oil"[^>]*data-active="1"[^>]*>营地<\/button>/);
+    assert.match(root.innerHTML, /data-camp-action="build-on-map"[^>]*data-camp-tab-mode="desk"[^>]*data-active="0"[^>]*>建造<\/button>/);
     assert.ok(!root.innerHTML.includes('igs-camp-mode-switch'), 'rendered camp view must not include legacy mode switch');
     assert.ok(!root.innerHTML.includes('igs-zone-biome-strip'), 'rendered camp view must not include duplicate biome strip');
 
-    // 点击顶栏「建设」切入布防图纸 (desk)
-    await root.dispatchClick(makeActionBtn(globalObj.document, 'switch-tab', { 'data-tab': 'build', 'data-camp-tab-mode': 'desk' }));
-    assert.equal(panel.getState().mapViewMode, 'desk', 'clicking top-bar 建设 must switch to desk blueprint mode');
+    // 点击底栏「建造」切入布防图纸 (desk)
+    await root.dispatchClick(makeActionBtn(globalObj.document, 'build-on-map'));
+    assert.equal(panel.getState().mapViewMode, 'desk');
     assert.match(root.innerHTML, /data-view-mode="desk"/);
     assert.match(root.innerHTML, /data-camp-tab-mode="desk"[^>]*data-active="1"/);
 
-    // 再次点击「建设」丝滑切回实景 (oil)
-    await root.dispatchClick(makeActionBtn(globalObj.document, 'switch-tab', { 'data-tab': 'build', 'data-camp-tab-mode': 'desk' }));
-    assert.equal(panel.getState().mapViewMode, 'oil', 'clicking 建设 again must toggle back to oil view');
-
-    // 再切到建设后点「据点」回到实景 (oil)
-    await root.dispatchClick(makeActionBtn(globalObj.document, 'switch-tab', { 'data-tab': 'build', 'data-camp-tab-mode': 'desk' }));
+    // 再点「建造」不切回行走，只有点「营地」才返回实景。
+    await root.dispatchClick(makeActionBtn(globalObj.document, 'build-on-map'));
     assert.equal(panel.getState().mapViewMode, 'desk');
     await root.dispatchClick(makeActionBtn(globalObj.document, 'switch-tab', { 'data-tab': 'build', 'data-camp-tab-mode': 'oil' }));
     assert.equal(panel.getState().mapViewMode, 'oil', 'clicking 据点 must return to oil view');

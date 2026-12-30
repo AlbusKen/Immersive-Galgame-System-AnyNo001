@@ -2,7 +2,7 @@
 // - 严禁导入 visual / host / core；
 // - 防作弊铁律：完全忽略 AI/用户输入中任意伪造的 lootTable 数值与越环稀有资源，严格按 ring 核价钳位；
 // - 7 种真实影响玩法的区域特质词典（REGION_TRAITS）；
-// - 21 个离线废土区域高质感种子（三环各 7 个），确定性去重抽取与无缝变体扩展；
+// - 21 个离线废土区域种子（三环各 7 个），在各环容量内确定性去重抽取；
 // - 初始营地 7 大 2.5D 双态地形（Oil + Desk）语义匹配编译器，直连 camp-panel-icons.js 现有 WebP 资产键。
 
 export const REGION_TRAITS = Object.freeze({
@@ -110,6 +110,7 @@ export const RING_BUDGET_CONFIG = Object.freeze({
     1: Object.freeze({
         ring: 1,
         label: '近郊环',
+        maxRegions: 6,
         travelSlotsMin: 1,
         travelSlotsMax: 2,
         allowedDangers: Object.freeze(['low', 'medium']),
@@ -130,6 +131,7 @@ export const RING_BUDGET_CONFIG = Object.freeze({
     2: Object.freeze({
         ring: 2,
         label: '中环工业',
+        maxRegions: 6,
         travelSlotsMin: 2,
         travelSlotsMax: 3,
         allowedDangers: Object.freeze(['medium', 'high']),
@@ -152,6 +154,7 @@ export const RING_BUDGET_CONFIG = Object.freeze({
     3: Object.freeze({
         ring: 3,
         label: '禁区环',
+        maxRegions: 5,
         travelSlotsMin: 3,
         travelSlotsMax: 4,
         allowedDangers: Object.freeze(['high', 'extreme']),
@@ -512,9 +515,6 @@ export const PROCEDURAL_REGION_SEEDS = Object.freeze([
     }),
 ]);
 
-const VARIANT_SECTOR_SUFFIXES = Object.freeze([
-    '东翼', '西区', '北段', '南口', '深层', '外围', '旧段', '二号坑', '支线', '副楼',
-]);
 
 // 初始营地 7 大 2.5D 双态地形字典（直连 camp-panel-icons.js 真实彩绘 Oil + 牛皮纸 Desk 资产键）
 export const CAMP_TERRAIN_CATALOG = Object.freeze({
@@ -861,23 +861,6 @@ function buildDeterministicLootTable({ rawProposal, ring, biome, traitIds, seedH
     return lootTable;
 }
 
-function makeUniqueName(baseName, existingNamesSet, seedHash) {
-    const clean = cleanText(baseName, 40) || '未名废土遗迹';
-    if (!existingNamesSet.has(clean)) return clean;
-
-    for (let i = 0; i < VARIANT_SECTOR_SUFFIXES.length; i += 1) {
-        const suffix = VARIANT_SECTOR_SUFFIXES[(seedHash + i) % VARIANT_SECTOR_SUFFIXES.length];
-        const candidate = cleanText(`${clean}·${suffix}`, 44);
-        if (!existingNamesSet.has(candidate)) return candidate;
-    }
-    let n = 2;
-    while (n < 999) {
-        const candidate = cleanText(`${clean}#${n}`, 44);
-        if (!existingNamesSet.has(candidate)) return candidate;
-        n += 1;
-    }
-    return cleanText(`${clean}_${seedHash.toString(36).slice(0, 4)}`, 44);
-}
 
 function makeUniqueId(rawId, ring, name, existingIdsSet, seedHash) {
     const sanitized = String(rawId || '')
@@ -964,7 +947,7 @@ export function compileDynamicRegion(rawProposal = {}, options = {}) {
     const rawSurvivorChance = cfg.baseSurvivorChance + biomeSurvivorDelta + beaconDelta;
     const survivorChance = round2(clamp(rawSurvivorChance, 0.15, 0.72));
 
-    const name = makeUniqueName(proposal.name || `${cfg.label}未知残迹`, existingNames, seedHash);
+    const name = cleanText(proposal.name || `${cfg.label}未知残迹`, 40) || '未名废土遗迹';
     const id = makeUniqueId(proposal.id, ring, name, existingIds, seedHash);
     const description = cleanText(
         proposal.description || `${cfg.label}一处尚未完全清查的废土区域，残垣断壁间仍留有可用物资与旧世痕迹。`,
@@ -1011,38 +994,42 @@ export function compileDynamicRegion(rawProposal = {}, options = {}) {
     };
 }
 
-/**
- * 18+ 离线废土区域种子确定性去重抽取器
- * @param {object} options { ring, seed, existingIds, existingNames }
- */
-export function pickProceduralRegionSeed({ ring = 1, seed = '', existingIds = [], existingNames = [] } = {}) {
+// 相邻环错开半个扇区，优先占用哈希指定方位。旧存档超额时逐级细分，不移动先前标点。
+export function computeRegionMapCoord(dest, existingCoords = []) {
+    const inRange = (v) => Number.isFinite(v) && v >= 8 && v <= 92;
+    if (inRange(dest.mapX) && inRange(dest.mapY)) return { mapX: dest.mapX, mapY: dest.mapY };
+    const ring = normalizeRing(dest.ring);
+    const radius = [0, 20, 33, 44][ring];
+    const hash = fnv1aHash(`map|${dest.id}`);
+    const axis = (offset) => Math.min(92, Math.max(8, Math.round((50 + offset) * 100) / 100));
+    for (let slots = 6; ; slots *= 2) {
+        const spacing = Math.min(16, 5.5 * radius / slots);
+        for (let i = 0; i < slots; i++) {
+            const angle = ((hash + i) % slots) * 2 * Math.PI / slots + (ring === 2 ? Math.PI / 6 : 0);
+            const mapX = axis(radius * Math.cos(angle));
+            const mapY = axis(radius * Math.sin(angle));
+            if (!existingCoords.some(p => Math.hypot(p.mapX - mapX, p.mapY - mapY) < spacing)) {
+                return { mapX, mapY };
+            }
+        }
+    }
+}
+
+// 跨环调用方传入包含预设在内的本环 discoveredCount；旧调用按种子 id / 名称去重。
+export function pickProceduralRegionSeed({ ring = 1, seed = '', existingIds = [], existingNames = [], discoveredCount } = {}) {
     const targetRing = normalizeRing(ring, 1);
     const idSet = toSet(existingIds);
     const nameSet = toSet(existingNames);
 
     const ringSeeds = PROCEDURAL_REGION_SEEDS.filter((s) => s.ring === targetRing);
     const unused = ringSeeds.filter((s) => !idSet.has(s.id) && !nameSet.has(s.name));
+    const count = discoveredCount ?? [...idSet].filter(id => !/^reg_r[123]_/.test(id) || id.startsWith(`reg_r${targetRing}_`)).length;
+    if (!unused.length || Math.max(count, ringSeeds.length - unused.length) >= RING_BUDGET_CONFIG[targetRing].maxRegions) return null;
 
     const h = fnv1aHash(`pick|${seed}|r${targetRing}|ids:${idSet.size}|names:${nameSet.size}`);
-    if (unused.length > 0) {
-        const picked = unused[h % unused.length];
-        return {
-            ...picked,
-            landmarks: [...picked.landmarks],
-            traitIds: [...picked.traitIds],
-            focusResources: [...picked.focusResources],
-            source: 'procedural',
-        };
-    }
-
-    // 若当前环全部基础种子均已探索，基于种子库确定性派生新扇区变体，保证离线无限扩展且不重名
-    const base = ringSeeds[h % ringSeeds.length];
-    const variantName = makeUniqueName(base.name, nameSet, h);
-    const variantId = makeUniqueId('', targetRing, variantName, idSet, h);
+    const base = unused[h % unused.length];
     return {
         ...base,
-        id: variantId,
-        name: variantName,
         landmarks: [...base.landmarks],
         traitIds: [...base.traitIds],
         focusResources: [...base.focusResources],

@@ -49,6 +49,7 @@ import { getCornerstoneDefs, hasCornerstone, listActiveOrders } from '../../surv
 import { deriveNpcBehaviorProfile, getEventBehaviorSpec } from '../../survival/camp-npc-autonomy.js';
 import {
     getAvailableDestinations,
+    getRegionDiscoveryQuota,
     getUnlockedRegionRings,
     resolveDestinationById,
 } from '../../survival/expedition-planner.js';
@@ -206,7 +207,7 @@ import {
     tileArtImg,
     uiArtImg,
 } from './camp-panel-icons.js';
-import { bindPassiveChips, renderPassiveChips, describeInjuryTier, resolveDestinationBgSpec, renderExpeditionPlan, validExpeditionDeputy, EXPEDITION_PLAN_CSS } from './expedition-panel.js';
+import { bindPassiveChips, renderPassiveChips, describeInjuryTier, resolveDestinationBgSpec, renderExpeditionPlan, renderRegionFilters, validExpeditionDeputy, EXPEDITION_PLAN_CSS } from './expedition-panel.js';
 export { describeInjuryTier, resolveDestinationBgSpec };
 import { computeIsoLayout, renderRingMapHtml } from './camp-panel-map.js';
 import { collectActiveExpeditionMemberIds, createCampRoamingController } from './camp-roaming.js';
@@ -1775,14 +1776,8 @@ export function createCampPanel({
     let threatPlanRequestedKey = '';
     let offSegmentRunner = null;
     let offEventRunner = null;
-    const CAMP_VIEW_MODE_KEY = 'igs_surv_camp_view_mode_v1';
-    function readCampViewMode() {
-        return 'oil';
-    }
-    function writeCampViewMode(next) {
-        try { global?.localStorage?.setItem?.(CAMP_VIEW_MODE_KEY, next === 'desk' ? 'desk' : 'oil'); } catch { /* ignore */ }
-    }
-    let mapViewMode = readCampViewMode(); // 默认据点实景 ('oil' | 'desk')
+    // 视图属于本次营地会话，不继承旧缓存中的建设模式。
+    let mapViewMode = 'oil';
     let mapHeatmapLayer = 'none'; // 'none' | 'power' | 'thermal' | 'adjacency'
     let depotTab = null;
     let depotSelection = { gear: null, stock: null };
@@ -4010,10 +4005,6 @@ export function createCampPanel({
         }
         if (action === 'close-drawer') {
             activeDrawer = null;
-            if (mapViewMode === 'desk') {
-                mapViewMode = 'oil';
-                writeCampViewMode(mapViewMode);
-            }
             renderCurrentView();
             return;
         }
@@ -4027,7 +4018,6 @@ export function createCampPanel({
                 const hasUrgentThreatDrawerItems = listPendingRaids(lastView?.preview).some((r) => r && (r.status === 'pending' || r.status === 'in-combat' || r.status === 'active'))
                     || (Array.isArray(lastView?.preview?.camp?.incidents) && lastView.preview.camp.incidents.some((i) => i && i.status === 'active'));
                 if (mapViewMode === 'oil' && activeDrawer === 'threat' && !hasUrgentThreatDrawerItems) activeDrawer = null;
-                writeCampViewMode(mapViewMode);
                 renderCurrentView();
             }
             return;
@@ -4257,7 +4247,6 @@ export function createCampPanel({
         }
         if (action === 'open-desk-threat') {
             mapViewMode = 'desk';
-            writeCampViewMode('desk');
             activeDrawer = 'threat';
             renderCurrentView();
             return;
@@ -4300,7 +4289,6 @@ export function createCampPanel({
             highlightedBuildId = buildingHint || null;
             supplyRemedyResId = null;
             mapViewMode = 'desk';
-            writeCampViewMode('desk');
             activeDrawer = 'lot';
             renderCurrentView();
             return;
@@ -4429,7 +4417,6 @@ export function createCampPanel({
             if (!kind || !targetId) return;
             if (mapViewMode !== 'desk' && !directRepair) {
                 mapViewMode = 'desk';
-                writeCampViewMode('desk');
                 activeDrawer = kind === 'repair' ? 'lot' : 'threat';
                 showToast('设施修缮与反制布防需在「布防图纸」界面安排，已为你切至图纸台', 'info');
                 renderCurrentView();
@@ -4465,7 +4452,6 @@ export function createCampPanel({
             if (action === 'defer-threat-arrival-modal') {
                 activeTab = 'build';
                 mapViewMode = 'desk';
-                writeCampViewMode('desk');
                 activeDrawer = 'threat';
             }
             renderCurrentView();
@@ -5121,13 +5107,10 @@ export function createCampPanel({
             return;
         }
         if (action === 'build-on-map') {
-            const lots = Object.values(getLotsForZone(lastView.preview.camp, activeZoneId));
-            const plot = lots.find((lot) => lot.unlocked && !lot.needsClear && !lot.project && !lot.building);
-            selectedLotId = (plot || lots.find((lot) => lot.project || lot.building) || lots[0])?.id || null;
-            activeDrawer = selectedLotId ? 'lot' : 'zones';
+            activeDrawer = null;
             highlightedBuildId = null;
             activeTab = 'build';
-            mapViewMode = 'oil';
+            mapViewMode = 'desk';
             renderCurrentView();
             return;
         }
@@ -5141,9 +5124,7 @@ export function createCampPanel({
                     : tabMode;
                 activeTab = 'build';
                 mapViewMode = nextMode;
-                if (mapViewMode === 'oil') activeDrawer = null;
-                else if (!activeDrawer) activeDrawer = 'lot';
-                writeCampViewMode(mapViewMode);
+                activeDrawer = null;
             } else {
                 activeTab = tab;
             }
@@ -5296,6 +5277,7 @@ export function createCampPanel({
         if (action === 'exp-select-site') {
             selectedDestinationId = target.getAttribute('data-dest-card');
             renderCurrentView();
+            root?.querySelector?.('.igs-exp-site[aria-pressed="true"]')?.focus?.({ preventScroll: true });
             return;
         }
         if (action === 'exp-toggle-member') {
@@ -5679,6 +5661,7 @@ export function createCampPanel({
             const rawRing = target.getAttribute('data-ring') || 'all';
             activeExpRingFilter = rawRing === 'all' ? 'all' : Math.max(1, Math.min(3, Number(rawRing) || 1));
             renderCurrentView();
+            root?.querySelector?.('.igs-exp-ring-tab[aria-pressed="true"]')?.focus?.({ preventScroll: true });
             return;
         }
         if (action === 'discover-new-region') {
@@ -5686,8 +5669,12 @@ export function createCampPanel({
             const preview = lastView.preview;
             const config = lastView.config;
             const unlockedRings = getUnlockedRegionRings(preview);
-            const requestedRing = Number(target.getAttribute('data-ring')) || (activeExpRingFilter !== 'all' ? Number(activeExpRingFilter) : (unlockedRings[unlockedRings.length - 1] || 1));
-            const targetRing = unlockedRings.includes(requestedRing) ? requestedRing : (unlockedRings[unlockedRings.length - 1] || 1);
+            const targetRing = Number(target.getAttribute('data-ring')) || (activeExpRingFilter !== 'all' ? Number(activeExpRingFilter) : (unlockedRings.at(-1) || 1));
+            const quota = getRegionDiscoveryQuota(preview, config, targetRing);
+            if (!quota.canDiscover) {
+                showToast(!quota.unlocked ? '本环未解锁' : !quota.remainingSlots ? '本环已探明' : '需要探索线索', 'info');
+                return;
+            }
             const hasRegionsState = Boolean(preview && typeof preview === 'object' && preview.regions && typeof preview.regions === 'object');
             const existingRegions = getAvailableDestinations(preview, config, { includeAllStatic: !hasRegionsState });
             const latestClue = Array.isArray(preview?.regions?.clueLogs) && preview.regions.clueLogs.length
@@ -5699,6 +5686,7 @@ export function createCampPanel({
                 const director = getRegionDirectorInstance();
                 const res = await director.generateRegionCandidate({
                     state: preview,
+                    config,
                     ring: targetRing,
                     clueText: latestClue,
                     existingRegions,
@@ -5712,6 +5700,7 @@ export function createCampPanel({
                 }
                 const enq = await enqueueCampOp(res.op, '');
                 if (enq.ok) {
+                    selectedDestinationId = res.region.id;
                     activeRegionDiscoveryModal = {
                         region: res.region,
                         source: res.source || 'procedural',
@@ -7414,46 +7403,16 @@ export function createCampPanel({
             }).join('')
             : (quickCompletedBannerHtml ? '' : '<div class="igs-camp-kv-row"><span class="igs-camp-tag">无进行中探险</span></div>');
 
-        const ringLabelMap = { 1: '近郊环', 2: '中环工业', 3: '禁区环' };
-        const ringUnlockHintMap = {
-            2: '需完成 3 次探索、跨入纪元 II 或修好载具解锁',
-            3: '需跨入纪元 III 或安装载具改装件解锁',
-        };
-        const ringTabsHtml = `
-          <div class="igs-exp-ring-tabs" data-exp-ring-tabs="1" role="tablist" aria-label="探索区域环级筛选">
-            <button type="button" class="igs-exp-ring-tab" data-camp-action="exp-filter-ring" data-ring="all" data-active="${activeExpRingFilter === 'all' ? '1' : '0'}">全部 (${allDestinations.length})</button>
-            ${[1, 2, 3].map((rNum) => {
-                const isUnlocked = unlockedRings.includes(rNum);
-                const count = allDestinations.filter((d) => (Number(d.ring) || 1) === rNum).length;
-                const lockTitle = isUnlocked ? `${ringLabelMap[rNum]} (Ring ${rNum})` : `未解锁：${ringUnlockHintMap[rNum]}`;
-                return `<button type="button" class="igs-exp-ring-tab" data-camp-action="exp-filter-ring" data-ring="${rNum}" data-active="${activeExpRingFilter === rNum ? '1' : '0'}" data-locked="${isUnlocked ? '0' : '1'}" title="${escapeHtml(lockTitle)}" ${isUnlocked ? '' : 'disabled'}>${escapeHtml(ringLabelMap[rNum])} (Ring ${rNum})${isUnlocked ? ` · ${count}` : ''}</button>`;
-            }).join('')}
-          </div>
-        `;
+        const ringTabsHtml = renderRegionFilters(unlockedRings, activeExpRingFilter, 'data-camp-action="exp-filter-ring"');
         const expDayMs = clockSync.getDayMs();
-        const pendingClues = Math.max(0, Number(preview?.regions?.pendingClues) || 0);
-        const fogTargetRing = (activeExpRingFilter !== 'all' && unlockedRings.includes(Number(activeExpRingFilter)))
-            ? Number(activeExpRingFilter)
-            : (unlockedRings[unlockedRings.length - 1] || 1);
-        const fogTargetLabel = ringLabelMap[fogTargetRing] || '近郊环';
+        const fogTargetRing = activeExpRingFilter === 'all' ? unlockedRings.at(-1) : activeExpRingFilter;
+        const { pendingClues, remainingSlots, maxRegions, canDiscover } = getRegionDiscoveryQuota(preview, config, fogTargetRing, { destinations: allDestinations });
         const fogDiscoverCardHtml = `
           <div class="igs-exp-fog-card" data-exp-fog-card="1" data-target-ring="${fogTargetRing}" data-pending-clues="${pendingClues}">
-            <div class="igs-exp-fog-title-wrap">
-              <strong class="igs-exp-fog-title">未探明信号区</strong>
-              <span class="igs-exp-fog-badge" data-tone="${pendingClues > 0 ? 'good' : 'accent'}" title="${escapeHtml(`${fogTargetLabel} (Ring ${fogTargetRing})`)}">${pendingClues > 0 ? `线索 ${pendingClues}` : `待勘探 · ${escapeHtml(fogTargetLabel)}`}</span>
-            </div>
-            <div class="igs-exp-fog-actions">
-              <button
-                type="button"
-                class="igs-exp-fog-cta"
-                data-variant="primary"
-                data-size="sm"
-                data-camp-action="discover-new-region"
-                data-ring="${fogTargetRing}"
-                title="${escapeHtml(pendingClues > 0 ? `消耗 1 条线索锁定「${fogTargetLabel}」新区域` : `测绘「${fogTargetLabel}」外围未知信号源`)}"
-                ${discoverRegionBusy ? 'disabled' : ''}
-              >${discoverRegionBusy ? '破译中…' : (pendingClues > 0 ? '破译新区域' : '勘探新区域')}</button>
-            </div>
+            <span class="igs-exp-fog-badge">${RING_BUDGET_CONFIG[fogTargetRing].label}</span>
+            ${!remainingSlots ? `本环已探明（${maxRegions}/${maxRegions}）` : `
+              <button type="button" class="igs-exp-fog-cta" data-camp-action="discover-new-region" data-ring="${fogTargetRing}"
+                ${discoverRegionBusy || !canDiscover ? 'disabled' : ''}>${discoverRegionBusy ? '破译中…' : canDiscover ? `破译新信号（余 ${pendingClues} 条线索）` : '待获取探索线索'}</button>`}
           </div>
         `;
 
@@ -7549,7 +7508,7 @@ export function createCampPanel({
             siteAction: 'data-camp-action="exp-select-site"', memberAction: 'data-camp-action="exp-toggle-member"',
             backAction: 'data-camp-action="switch-tab" data-tab="build" data-camp-tab-mode="oil"',
             status: escapeHtml(leadLock ? '主角忙碌中' : selectedModeLabel), links,
-            filters: `${ringTabsHtml}${fogDiscoverCardHtml}`,
+            filters: ringTabsHtml, discovery: fogDiscoverCardHtml,
             travelTime: (d) => {
                 const time = formatSlotsAndRealTime(Math.max(1, Number(d.travelSlots) || 1), expDayMs);
                 return `${time.gameText} · 现实 ${time.realText}`;
@@ -11300,8 +11259,7 @@ export function createCampPanel({
                   <span class="igs-camp-era-pill" data-camp-era="${eraReport.currentEra}" title="${escapeHtml(`${eraReport.eraDef?.name || '残火求生'}（${eraReport.progressPct}%）`)}">纪元 ${['', 'I', 'II', 'III', 'IV'][eraReport.currentEra] || eraReport.currentEra} · ${escapeHtml(eraReport.eraDef?.name || '残火求生')}${zeitgeistMod.routeId ? ` · ${escapeHtml(zeitgeistMod.routeName)}` : ''}</span>
                   ${headerTerrainBadgeHtml}
                   <span class="igs-camp-explore-tag" data-busy="${isExploreBusy ? '1' : '0'}">${isRecovery ? '局势待定' : (isExploreBusy ? '探索中' : '营地运转')}</span>
-                  <button type="button" class="igs-camp-tab" data-camp-action="switch-tab" data-tab="build" data-camp-tab-mode="oil" data-active="${activeTab === 'build' && mapViewMode !== 'desk' ? '1' : '0'}"${allPendingSpecialEvents.length > 0 ? ` title="有 ${allPendingSpecialEvents.length} 个未过期营地事件待处理（${escapeHtml(pendingEventDeadlineText)}）"` : ''}><span>据点</span>${allPendingSpecialEvents.length > 0 ? `<span class="igs-tab-event-dot" data-pending-events="${allPendingSpecialEvents.length}" aria-label="有待处理营地事件"></span><em class="igs-tab-count igs-tab-event-badge">${escapeHtml(pendingEventDeadlineText)}</em>` : ''}</button>
-                  <button type="button" class="igs-camp-tab" data-camp-action="switch-tab" data-tab="build" data-camp-tab-mode="desk" data-active="${activeTab === 'build' && mapViewMode === 'desk' ? '1' : '0'}" title="切入布防图纸规划建设（再次点击返回据点实景）"><span>布防图纸</span></button>
+                  ${allPendingSpecialEvents.length ? `<span class="igs-tab-event-dot" data-pending-events="${allPendingSpecialEvents.length}" aria-label="有待处理营地事件"></span><span class="igs-tab-count igs-tab-event-badge">${escapeHtml(pendingEventDeadlineText)}</span>` : ''}
                   ${typeof onOpenHeroBag === 'function' ? '<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-hero-bag" title="打开主角随身背包与统一战备袋">背包</button>' : ''}
                   ${typeof onOpenHeroDeck === 'function' ? '<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-hero-deck" title="打开主角人物状态与卡组构筑">构筑</button>' : ''}
                   ${typeof onOpenReader === 'function' ? '<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-story-archive" title="浏览过往剧情目录">剧情</button>' : ''}
@@ -11375,7 +11333,8 @@ export function createCampPanel({
                 title="${dockArrivedWarn ? '压境威胁已抵近防线，需二次点击确认' : '推进 6 小时'}">${advanceArmed ? '确认推进' : '推进时段'}${leadAway ? '<small>探险中</small>' : ''}</button>
           </div>
           <nav class="igs-camp-orders" aria-label="营地指令">
-            <button type="button" data-camp-action="build-on-map" data-active="${drawerTab === 'lot' ? '1' : '0'}">建造</button>
+            <button type="button" data-camp-action="switch-tab" data-tab="build" data-camp-tab-mode="oil" data-active="${mapViewMode === 'oil' ? '1' : '0'}" aria-pressed="${mapViewMode === 'oil'}">营地</button>
+            <button type="button" data-camp-action="build-on-map" data-camp-tab-mode="desk" data-active="${mapViewMode === 'desk' ? '1' : '0'}" aria-pressed="${mapViewMode === 'desk'}">建造</button>
             <button type="button" class="igs-camp-tab" data-camp-action="switch-tab" data-tab="expedition" data-active="0">探索</button>
             <button type="button" data-camp-action="toggle-drawer" data-drawer="arsenal" data-active="${['arsenal', 'strategy', 'threat'].includes(activeDrawer) ? '1' : '0'}">制作·商路</button>
             <button type="button" data-camp-action="toggle-drawer" data-drawer="tech" data-active="${activeDrawer === 'tech' ? '1' : '0'}">发展</button>
@@ -11648,7 +11607,7 @@ export function createCampPanel({
         depotTab = null;
         if (openOptions.viewMode === 'desk' || openOptions.viewMode === 'oil') {
             mapViewMode = openOptions.viewMode;
-        } else {
+        } else if (!isOpen) {
             mapViewMode = 'oil';
         }
         if (openOptions.primaryMode !== undefined) primaryMode = Boolean(openOptions.primaryMode);

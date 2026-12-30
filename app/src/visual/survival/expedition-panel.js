@@ -1,15 +1,15 @@
 // 亲征从规划页直接进入地图；保留代行和旧存档的多段探险。
 
-import { getDestinationBgSpec } from './camp-panel-icons.js';
+import { getDeskMapBgUrl, getDestinationBgSpec } from './camp-panel-icons.js';
 import { activeSquadIds, evaluateAwayRisk, isDetained, isProtagonistAway } from '../../survival/camp-intrigue-engine.js';
 import { getSurvivorVitalTier } from '../../survival/survivor-vitals.js';
 import { resolveSurvivorSpecialties } from '../../survival/specialty-bonuses.js';
 import { previewCampSkillCheck, resolveProtagonistStatScore } from '../../survival/camp-skill-check.js';
 import { deriveDefaultAbilities } from '../../survival/survivor-engine.js';
 import { getCraftRecipe } from '../../survival/camp-arsenal.js';
-import { getRegionTraitDefs } from '../../survival/region-compiler.js';
+import { computeRegionMapCoord, getRegionTraitDefs, RING_BUDGET_CONFIG } from '../../survival/region-compiler.js';
 import { TIME_SLOTS } from '../../survival/clock.js';
-import { activeSpire, getAvailableDestinations, resolveDestinationById } from '../../survival/expedition-planner.js';
+import { activeSpire, getAvailableDestinations, getUnlockedRegionRings, resolveDestinationById } from '../../survival/expedition-planner.js';
 import { computeExpeditionCarryState } from '../../survival/spire-map-engine.js';
 import { IGS_UI_FONT_SANS, IGS_UI_FONT_SERIF } from '../../styles/ui-material.js';
 
@@ -22,7 +22,7 @@ export const EXPEDITION_PLAN_CSS = `
   --paper: #eceae4; --cold: rgba(236,234,228,.86); --rust: #d96b6b; --gutter: clamp(18px,4vw,58px);
   --song: "Noto Serif SC","Songti SC","SimSun",${IGS_UI_FONT_SERIF};
   position: relative; display: grid; grid-template-rows: 56% 44%; width: 100%; height: 100%;
-  min-height: 580px; overflow: hidden; background: #090c10; color: var(--paper);
+  min-height: 680px; overflow: hidden; background: #111317; color: var(--paper);
   font: 13px/1.45 ${IGS_UI_FONT_SANS}; font-variant-numeric: tabular-nums;
 }
 .igs-exp-plan ::-webkit-scrollbar { width: 4px; height: 4px; }
@@ -48,21 +48,45 @@ export const EXPEDITION_PLAN_CSS = `
   content: ''; background: linear-gradient(180deg,#070a0e9e,#090c1024 30%,#090c1085 72%,#090c10),
     linear-gradient(90deg,#080b0fd6,#080b0f6b 38%,#080b0f29 64%,#080b0fdb);
 }
-.igs-exp-story, .igs-exp-sites { position: absolute; z-index: 1; top: 11.5%; bottom: 8%; overflow-y: auto; }
-.igs-exp-story { left: var(--gutter); width: min(54%,720px); color: rgba(236,234,228,.64); }
+.igs-exp-story { position: absolute; z-index: 1; top: 11.5%; bottom: 8%; overflow-y: auto; left: var(--gutter); width: 42%; color: rgba(236,234,228,.78); }
 .igs-exp-kicker { color: rgba(236,234,228,.64); font-size: 11.5px; letter-spacing: .32em; }
 .igs-exp-story .igs-exp-headline { color: var(--paper); font: 500 clamp(30px,min(4vw,6.7vh),54px)/1.1 var(--song); letter-spacing: .09em; margin: 14px 0 16px; text-shadow: 0 4px 26px #000; }
 .igs-exp-story .igs-exp-facts { font-size: 14.5px; letter-spacing: .13em; color: rgba(236,234,228,.64); }
 .igs-exp-story .igs-exp-blurb { margin: 20px 0; max-width: 500px; font-size: 14px; line-height: 1.85; text-shadow: 0 2px 12px #000; }
 .igs-exp-story strong { color: #eceae4; font-weight: 500; letter-spacing: .08em; }
 .igs-exp-story .igs-exp-features { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 12px; font-size: 12px; }
-.igs-exp-sites { right: var(--gutter); width: 32%; text-align: right; }
-.igs-exp-sites .igs-exp-site { display: block; margin: clamp(7px,1.4vh,14px) 0 0 auto; position: relative; padding-right: 16px; text-align: right; font-size: 16px; line-height: 1.28; color: rgba(236,234,228,.64); }
-.igs-exp-site small { display: block; font-size: 11.5px; font-weight: 400; letter-spacing: 1px; color: rgba(236,234,228,.64); }
-.igs-exp-sites .igs-exp-site[aria-pressed="true"] { color: var(--paper); font-size: 20px; font-weight: 600; }
-.igs-exp-site[aria-pressed="true"] small { color: rgba(236,234,228,.64); }
+.igs-exp-sites {
+  position: absolute; z-index: 1; inset: 0 0 0 48%; display: flex; flex-direction: column; align-items: center;
+  padding: 6px 14px 12px; isolation: isolate; background: linear-gradient(90deg, transparent, #111317d9 28%);
+}
+.igs-exp-sites::before {
+  content: ''; position: absolute; inset: 0; z-index: -1; background: url("${getDeskMapBgUrl()}") center / cover;
+  filter: grayscale(1) contrast(.78) brightness(.38); mask-image: radial-gradient(ellipse closest-side, #000 60%, transparent 120%);
+}
+.igs-exp-atlas { position: relative; flex: 1; width: 100%; container-type: size; }
+.igs-exp-map { position: absolute; inset: 0; margin: auto; width: min(100cqw,100cqh); height: min(100cqw,100cqh); container-type: inline-size; }
+.igs-exp-plan .igs-exp-ring-tabs { display: flex; justify-content: center; gap: clamp(8px,2vw,24px); }
+.igs-exp-plan .igs-exp-ring-tab { min-height: 36px; white-space: nowrap; font-size: 12px; letter-spacing: .04em; color: #eceae4ac; }
+.igs-exp-plan .igs-exp-ring-tab[data-active="1"] { color: var(--paper); font-weight: 600; text-decoration: underline #eceae480; text-underline-offset: 4px; }
+.igs-exp-map .igs-exp-orbit { position: absolute; inset: var(--inset); border-radius: 50%; box-shadow: inset 0 0 0 1px #eceae426; pointer-events: none; }
+.igs-exp-base, .igs-exp-map .igs-exp-site {
+  position: absolute; left: var(--x,50%); top: var(--y,50%); transform: translate(-50%,-50%);
+  display: grid; align-content: center; justify-items: center; gap: 7px; width: max(44px,18%); height: 44px;
+  font: 500 clamp(11px,3.4cqw,14px)/1.2 var(--song); letter-spacing: 0; text-shadow: 0 2px 6px #000; color: #eceae4dc;
+}
+.igs-exp-base::before, .igs-exp-site i { content: ''; display: block; width: 7px; height: 7px; background: currentColor; transform: rotate(45deg); }
+.igs-exp-site i { position: relative; border-radius: 50%; transform: none; box-shadow: 0 0 6px #0008; }
+.igs-exp-site[data-risk="high"] i { background: #d96b6b; }
+.igs-exp-site span { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.igs-exp-map .igs-exp-site[aria-pressed="true"] { color: var(--paper); font-weight: 700; z-index: 1; }
+.igs-exp-site:is([aria-pressed="true"],:focus-visible,:hover) i::after, .igs-exp-site[aria-pressed="true"] i::before {
+  content: ''; position: absolute; inset: -5px; border-radius: 50%; box-shadow: 0 0 0 1px #eceae4cc, 0 0 10px #eceae455;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .igs-exp-site[aria-pressed="true"] i::before { animation: igs-exp-beacon 2.4s ease-out infinite; }
+}
+@keyframes igs-exp-beacon { from { opacity: .8; } to { opacity: 0; transform: scale(1.9); } }
 .igs-exp-plan :is(.igs-exp-story,[aria-pressed="true"]) .igs-exp-risk, .igs-exp-plan [data-danger="1"], .igs-exp-injury { color: var(--rust); }
-.igs-exp-site[aria-pressed="true"]::after { content: ''; position: absolute; right: 0; top: 4px; bottom: 4px; width: 2px; background: #eceae4aa; }
 .igs-exp-lower { display: grid; grid-template-columns: minmax(0,1fr) clamp(322px,27vw,388px); gap: 3vw; padding: 0 var(--gutter) 22px; }
 .igs-exp-formation { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .igs-exp-formation .igs-exp-kicker { margin-bottom: 4px; }
@@ -135,10 +159,12 @@ export const EXPEDITION_PLAN_CSS = `
 .igs-exp-plan .igs-exp-btn { color: #eceae4; }
 .igs-exp-plan .igs-exp-alert, .igs-exp-plan .igs-exp-notice, .igs-exp-plan .igs-exp-confirm { color: var(--paper); margin-bottom: 12px; }
 @media (max-width: 720px) {
-  .igs-exp-plan { grid-template-rows: 46% 54%; min-height: 750px; }
-  .igs-exp-story, .igs-exp-sites { top: 6%; }
+  .igs-exp-plan { grid-template-rows: 60% 40%; min-height: 1120px; }
+  .igs-exp-plan .igs-exp-scene { display: flex; flex-direction: column; }
+  .igs-exp-story { position: relative; inset: auto; width: auto; margin: 10px var(--gutter) 16px; }
+  .igs-exp-sites { position: relative; inset: auto; order: -1; flex: 0 0 min(100vw,340px); padding: 0 12px; background: #111317c9; }
+  .igs-exp-sites:has(.igs-exp-ring-tabs) { flex-basis: min(calc(100vw + 72px),412px); }
   .igs-exp-story .igs-exp-headline { font-size: 25px; }
-  .igs-exp-sites .igs-exp-site, .igs-exp-sites .igs-exp-site[aria-pressed="true"] { font-size: 14px; padding-right: 7px; }
   .igs-exp-story .igs-exp-blurb { margin: 10px 0; font-size: 12px; }
   .igs-exp-lower { display: flex; flex-direction: column; padding-bottom: 8px; gap: 10px; }
   .igs-exp-formation { flex: 1; }
@@ -386,9 +412,38 @@ function renderAwayRisk(state, config, squad, selectedDeputyId) {
     </div>`;
 }
 
+export function renderRegionFilters(unlockedRings, activeRing, action) {
+    return `<div class="igs-exp-ring-tabs" data-exp-ring-tabs="1" role="group" aria-label="探索区域环级筛选">
+        ${['all', 1, 2, 3].map(ring => {
+            const unlocked = ring === 'all' || unlockedRings.includes(ring);
+            const active = activeRing === ring;
+            return `<button type="button" class="igs-exp-ring-tab" ${action} data-ring="${ring}"
+                data-active="${active ? '1' : '0'}" aria-pressed="${active}" data-locked="${unlocked ? '0' : '1'}" ${unlocked ? '' : 'disabled'}>${ring === 'all' ? '全部' : RING_BUDGET_CONFIG[ring].label}</button>`;
+        }).join('')}
+    </div>`;
+}
+
+function renderRegionMap(destinations, selected, siteAction) {
+    const coords = [];
+    const pins = destinations.map(d => {
+        const coord = computeRegionMapCoord(d, coords);
+        coords.push(coord);
+        const level = dangerLevel(d.danger);
+        const label = `${d.name} · ${DANGER_NAMES[level - 1]} · ${Number(d.travelSlots) || 1}时段`;
+        return `<button type="button" class="igs-exp-site" ${siteAction} data-dest-card="${escapeHtml(d.id)}" data-ring="${Number(d.ring) || 1}"
+            style="--x:${coord.mapX}%;--y:${coord.mapY}%" data-danger="${escapeHtml(d.danger)}" data-risk="${level >= 3 ? 'high' : 'normal'}"
+            data-quest-rescue="${d.isQuestRescue ? '1' : '0'}" aria-pressed="${d === selected}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}">
+            <i aria-hidden="true"></i><span>${escapeHtml(d.name)}</span></button>`;
+    }).join('');
+    return `<div class="igs-exp-atlas"><div class="igs-exp-map" role="group" aria-label="废土探索地图">
+        ${[20, 33, 44].map((radius, index) => `<span class="igs-exp-orbit" style="--inset:${50 - radius}%" aria-hidden="true" title="${RING_BUDGET_CONFIG[index + 1].label}"></span>`).join('')}
+        <span class="igs-exp-base">据点</span>${pins}
+    </div></div>`;
+}
+
 export function renderExpeditionPlan({
     view, destinations, destinationId, selectedIds, selectedDeputyId = null, getPortrait, getAbilityScore, bgImgSrcAttrs,
-    memberAction, siteAction, backAction, renderDispatch, status, links, filters = '', notice = '', travelTime,
+    memberAction, siteAction, backAction, renderDispatch, status, links, filters = '', discovery = '', notice = '', travelTime,
     spirePlanning = view?.spirePlanning,
 }) {
     const preview = view?.preview || {};
@@ -411,11 +466,7 @@ export function renderExpeditionPlan({
     const carry = spirePlanning && squad.includes('lead') ? computeExpeditionCarryState(preview, {
         squad, broughtSupplies: expeditionSupplies(preview.camp, squad),
     }) : null;
-    const sites = destinations.map((d) => `
-      <button type="button" class="igs-exp-site" ${siteAction} data-dest-card="${escapeHtml(d.id)}" data-ring="${Number(d.ring) || 1}"
-        data-danger="${escapeHtml(d.danger)}" data-quest-rescue="${d.isQuestRescue ? '1' : '0'}" aria-pressed="${d === dest}">
-        ${escapeHtml(d.name)}<small>${renderSiteFacts(d)}</small>
-      </button>`).join('');
+
     const landscape = destinations.map((d) => {
         const bg = resolveDestinationBgSpec(d);
         return `<img class="igs-camp-dest-img" ${bgImgSrcAttrs(bg.url)} ${d === dest ? '' : 'hidden'} alt="" style="object-position:${escapeHtml(bg.focalPos)}" decoding="async" draggable="false">`;
@@ -424,11 +475,11 @@ export function renderExpeditionPlan({
     return `<section class="igs-exp-plan" aria-label="外出探索">
       <div class="igs-exp-scene">
         <div class="igs-exp-landscape" style="background-color: #1a1d22; background-image: linear-gradient(135deg, #22262e 0%, #15181e 100%)">${landscape}</div>
-        <div class="igs-exp-story">
+        <div class="igs-exp-story" aria-live="polite">
           <div class="igs-exp-kicker">${escapeHtml(phase)}探索规划 · DAY ${String(Number(clock.day) || 1).padStart(2, '0')}</div>
           ${renderSiteStory(dest, view?.config)}
         </div>
-        <div class="igs-exp-sites"><div class="igs-exp-kicker">探索目标</div>${sites}${filters}</div>
+        <div class="igs-exp-sites">${filters}${renderRegionMap(destinations, dest, siteAction)}${discovery}</div>
       </div>
       <div class="igs-exp-lower">
         <div class="igs-exp-formation">
@@ -473,6 +524,7 @@ export function createExpeditionPanel({
     let lastView = null;
     let dispatchSeq = 0;
     let destinationId = null;
+    let activeRing = 'all';
     let selectedIds = ['lead'];
     let selectedDeputyId = null;
     let offPill = null;
@@ -712,9 +764,16 @@ export function createExpeditionPanel({
             }
             return;
         }
+        if (action === 'filter-ring') {
+            activeRing = Number(btn.getAttribute('data-ring')) || 'all';
+            render();
+            root?.querySelector?.('.igs-exp-ring-tab[aria-pressed="true"]')?.focus?.({ preventScroll: true });
+            return;
+        }
         if (action === 'select-site') {
             destinationId = btn.getAttribute('data-dest-card');
             render();
+            root?.querySelector?.('.igs-exp-site[aria-pressed="true"]')?.focus?.({ preventScroll: true });
             return;
         }
         if (action === 'toggle-member') {
@@ -768,9 +827,12 @@ export function createExpeditionPanel({
             : (phase === 'ready-unread' ? '探险归来 · 查看战报' : '待命');
 
         const hasRegionsState = Boolean(lastView?.preview && typeof lastView.preview === 'object' && lastView.preview.regions && typeof lastView.preview.regions === 'object');
-        const destinations = lastView?.ok
+        const allDestinations = lastView?.ok
             ? getAvailableDestinations(lastView.preview, lastView.config, { includeAllStatic: !hasRegionsState })
             : [];
+        const unlocked = getUnlockedRegionRings(lastView?.preview);
+        if (!unlocked.includes(activeRing)) activeRing = 'all';
+        const destinations = allDestinations.filter(d => activeRing === 'all' || d.ring === activeRing);
         const activeExps = Object.values(lastView?.preview?.expeditions?.byId || {}).filter((e) => e.status === 'active');
 
         const activeCards = activeExps.map((exp) => {
@@ -835,6 +897,7 @@ export function createExpeditionPanel({
         selectedDeputyId = validExpeditionDeputy(lastView.preview, selectedIds, selectedDeputyId);
         el.innerHTML = renderExpeditionPlan({
             view: lastView, destinations, destinationId, selectedIds, selectedDeputyId, links,
+            filters: renderRegionFilters(unlocked, activeRing, 'data-exp-action="filter-ring"'),
             spirePlanning: Boolean(onEnterSpire),
             getPortrait: (m) => global.__IGS_SURVIVAL_SPRITE_RESOLVE__?.(m.name || m.id, '平和', { survivor: m })?.url || m.portraitUrl,
             bgImgSrcAttrs: (url) => `src="${escapeHtml(url)}"`,

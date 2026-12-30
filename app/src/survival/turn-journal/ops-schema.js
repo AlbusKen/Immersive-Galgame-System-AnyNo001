@@ -515,13 +515,23 @@ const BASE_OP_SPECS = Object.freeze({
         },
     },
     'combat-report': {
-        allowed: ['v', 'op', 'combatId', 'reportId', 'outcome', 'used', 'wounds', 'growth', 'spoils', 'gearWear'],
+        allowed: ['v', 'op', 'combatId', 'reportId', 'outcome', 'used', 'wounds', 'partyVitals', 'growth', 'spoils', 'gearWear'],
         validate(raw) {
             if (!isNonEmptyString(raw.combatId, 128)) return 'combatId';
             if (!isNonEmptyString(raw.reportId, 128)) return 'reportId';
             if (!['victory', 'defeat', 'flee', 'draw', 'cancelled'].includes(raw.outcome)) return 'outcome';
             if (raw.used !== undefined && !Array.isArray(raw.used)) return 'used';
             if (raw.wounds !== undefined && !Array.isArray(raw.wounds) && !isPlainObject(raw.wounds)) return 'wounds';
+            if (raw.partyVitals !== undefined) {
+                if (!Array.isArray(raw.partyVitals)) return 'partyVitals';
+                const seen = new Set();
+                for (const row of raw.partyVitals) {
+                    if (!isPlainObject(row) || Object.keys(row).some(k => !['survivorId', 'hp', 'maxHp'].includes(k))
+                        || !isNonEmptyString(row.survivorId, 64) || seen.has(row.survivorId)
+                        || !isPosInt(row.maxHp) || !isPosInt(row.hp, 0, row.maxHp)) return 'partyVitals';
+                    seen.add(row.survivorId);
+                }
+            }
             if (raw.growth !== undefined && !Array.isArray(raw.growth) && !isPlainObject(raw.growth)) return 'growth';
             if (raw.spoils !== undefined && !isResourceMap(raw.spoils)) return 'spoils';
             if (raw.gearWear !== undefined) {
@@ -1019,9 +1029,11 @@ const BASE_OP_SPECS = Object.freeze({
     },
     // R3：AI 模块化三环探索区域发现、探索进度推进与新手单次启程行囊
     'region-discover': {
-        allowed: ['v', 'op', 'region'],
+        allowed: ['v', 'op', 'region', 'free', 'source'],
         validate(raw) {
             if (!isDynamicRegionShape(raw.region)) return 'region';
+            if (raw.free !== undefined && typeof raw.free !== 'boolean') return 'free';
+            if (raw.source !== undefined && !isNonEmptyString(raw.source, 32)) return 'source';
             return null;
         },
     },

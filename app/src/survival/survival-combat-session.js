@@ -4,9 +4,12 @@
 
 import { applyAction, createBattle, legalActions, seedFor } from '../combat/engine.js';
 import { enemyArtKeyFor } from '../combat/enemy-art.js';
+import { ENEMIES, materializeEnemy } from '../combat/enemies/index.js';
+import { enemyAffixes } from '../combat/enemy-loadout.js';
+import { KIN_FIELDS } from '../combat/kin.js';
 import { chooseAllyPlay, pickCards } from '../combat/policy.js';
 import { injuryLevel, reportIdFor } from '../combat/report.js';
-import { COMBAT_RULES } from '../combat/rules.js';
+import { COMBAT_RULES, difficultyRule } from '../combat/rules.js';
 import { createAttributePolicy, OFFENSE_ABILITY } from '../combat/attribute-policy.js';
 import { fixedPoolsFor } from '../combat/fixed-cards/index.js';
 import { defaultHeroSkill } from '../combat/card-templates.js';
@@ -281,14 +284,22 @@ function buildProtagonistKit(protagonist, spec) {
     };
 }
 
+function startingHp(survivor, maxHp, kind) {
+    // 已回写的剩余生命含战损，不再按伤势标签重复扣血。旧档仍走原伤势估算。
+    if (kind === 'expedition' && Number.isFinite(survivor?.hp) && survivor.hp > 0) {
+        return clamp(Math.round(survivor.hp), 1, maxHp);
+    }
+    const woundPenalty = Math.min(Math.round(maxHp * 0.35), (survivor?.wounds?.length || 0) * 8);
+    return Math.max(Math.round(maxHp * 0.45), maxHp - woundPenalty);
+}
+
 function buildAllySkillUnit(survivor, index, defenseBonus = 0, kind = 'expedition', maxHpBonus = 0) {
     const built = buildSurvivorSkillCharacter({ ...survivor, status: 'member' });
     const profile = built.ok ? built.profile : null;
     const id = safeUnitId(profile?.id || `ally_${index + 1}`, `ally_${index + 1}`);
     const baseMaxHp = clamp(Number(profile?.base?.hp) || 58, 36, 130);
     const maxHp = clamp(baseMaxHp + Math.max(0, Math.round(Number(maxHpBonus) || 0)), 36, 180);
-    const woundPenalty = Math.min(Math.round(maxHp * 0.35), (survivor?.wounds?.length || 0) * 8);
-    const hp = Math.max(Math.round(maxHp * 0.45), maxHp - woundPenalty);
+    const hp = startingHp(survivor, maxHp, kind);
     const passives = Array.isArray(profile?.passives) ? profile.passives.map((p) => ({ ...p })) : [];
     const specialty = buildAllySpecialtyCombatPassive(survivor, built.tacticalPassives);
     if (specialty) passives.push(specialty);
@@ -319,76 +330,44 @@ function buildAllySkillUnit(survivor, index, defenseBonus = 0, kind = 'expeditio
     };
 }
 
-function buildSingleEnemyUnit({ id, name, hp, baseDmg, speed, tier, isBeast, isBoss }) {
-    const atk1 = clamp(Math.round(baseDmg), 4, 32);
-    const heavy = clamp(Math.round(baseDmg * 1.45), 6, 44);
-    const blk = clamp(Math.round(baseDmg * 0.9), 4, 24);
-    const multi = clamp(Math.round(baseDmg * 0.55), 3, 18);
+// 生存小队只从能独立行动、有固有被动和多招脚本的正式档案中选取。
+const enemyPools = { normal: [], elite: [], boss: [] };
+for (const entry of ENEMIES) {
+    if (entry.status !== 'release' || entry.excluded || entry.encounterOnly) continue;
+    const model = entry.original;
+    if (model.script && model.passives?.length && model.skills.length > 1) enemyPools[entry.tier].push(entry);
+}
 
-    const skills = isBeast
-        ? [
-            { id: `${id}_bite`, name: '凶猛撕咬', intent: 'attack', weight: 3, effects: [{ op: 'damage', amount: atk1, target: 'enemy' }] },
-            {
-                id: `${id}_pounce`,
-                name: '疯扑连袭',
-                intent: 'attack',
-                weight: 2,
-                cooldown: 2,
-                effects: [
-                    { op: 'damage', amount: multi, hits: 2, target: 'enemy' },
-                    { op: 'status', status: 'vulnerable', stacks: 1, target: 'enemy' },
-                ],
-            },
-            {
-                id: `${id}_venom`,
-                name: '腐毒喷吐',
-                intent: 'debuff',
-                weight: 1,
-                cooldown: 2,
-                effects: [
-                    { op: 'damage', amount: Math.max(3, Math.round(atk1 * 0.6)), target: 'enemy' },
-                    { op: 'status', status: 'poison', stacks: 3, target: 'enemy' },
-                ],
-            },
-        ]
-        : [
-            { id: `${id}_shot`, name: '荒原袭射', intent: 'attack', weight: 3, effects: [{ op: 'damage', amount: atk1, target: 'enemy' }] },
-            {
-                id: `${id}_heavy`,
-                name: isBoss ? '狂暴扫射' : '凶狠重击',
-                intent: 'attack',
-                weight: 2,
-                cooldown: 2,
-                effects: isBoss
-                    ? [{ op: 'damage', amount: Math.max(5, Math.round(atk1 * 0.85)), target: 'all-enemies' }, { op: 'status', status: 'weak', stacks: 1, target: 'all-enemies' }]
-                    : [{ op: 'damage', amount: heavy, target: 'enemy' }],
-            },
-            {
-                id: `${id}_cover`,
-                name: '依托掩体',
-                intent: 'defend',
-                weight: 1,
-                cooldown: 1,
-                effects: [
-                    { op: 'block', amount: blk, target: 'self' },
-                    { op: 'status', status: 'strength', stacks: 1, target: 'self' },
-                ],
-            },
-        ];
-
+function buildSingleEnemyUnit({ id, name, hp, baseDmg, speed, tier }, { seed, difficulty, used }) {
+    const pool = enemyPools[tier];
+    const remaining = pool.filter(entry => !used.has(entry.id));
+    const choices = remaining.length ? remaining : pool;
+    const key = [seed, name, tier, id].join('|');
+    const entry = choices[hash32(key) % choices.length];
+    used.add(entry.id);
+    const profile = materializeEnemy(entry, 'original');
+    const { template, script, skills, passives, phases } = profile;
+    // 敌方槽位 id 跨场复用，词缀则按遭遇和模板洗牌。轻松档精英保底一条。
+    const affixes = enemyAffixes({ id: key + '|' + entry.id, tier },
+        tier === 'elite' && difficulty === 'easy' ? 'normal' : difficulty);
+    // 原库精英没有阶段。无原生阶段的强敌在半血时公示一次本模板攻击，仍由引擎执行。
+    if (tier !== 'normal' && !phases.length) {
+        const attack = skills.find(s => !s.maxUses && s.effects.some(e => e.op === 'damage'));
+        if (attack) phases.push({ hpBelowPct: difficultyRule(difficulty).enrageAt, intent: attack.id });
+    }
+    // 生存侧给定血量和攻击预算；格挡、复生也计入耐久，避免开场护甲和第二条命重复放大。
+    const guard = passives.flatMap(p => p.effects).reduce((n, e) => n + (e.op === 'block' ? e.amount : 0), 0);
+    const lives = 1 + phases.reduce((n, p) => n + (p.onDefeat ? (p.maxHpPct || 0) / 100 : 0), 0);
+    const rule = difficultyRule(difficulty);
+    const damageScale = baseDmg * rule.damage / COMBAT_RULES.tiers[tier].damageCap;
     return {
-        id,
-        name: String(name || '废土暴徒').slice(0, 24),
-        side: 'enemy',
-        kind: 'skill',
-        maxHp: clamp(Math.round(hp), 24, 999),
+        id, name: String(name || '废土暴徒').slice(0, 24), side: 'enemy', kind: 'skill', tier,
+        maxHp: clamp(Math.round((hp * rule.hp - guard) / lives), 24, 999),
+        damageScale: clamp(Math.round(damageScale * 100) / 100, 0.25, 1.5),
         speed: clamp(Math.round(speed), 50, 150),
-        skills,
-        passives: isBoss
-            ? [{ id: `${id}_boss_guard`, name: '顽固悍匪', trigger: 'battle-start', effects: [{ op: 'block', amount: Math.round(blk * 0.8), target: 'self' }] }]
-            : [],
+        template, script, skills, phases, passives: [...passives, ...affixes],
+        ...Object.fromEntries(KIN_FIELDS.filter(k => profile[k] !== undefined).map(k => [k, profile[k]])),
         art: enemyArtKeyFor({ name, tier }),
-        ...(tier === 'elite' || tier === 'boss' ? { tier } : {}),
     };
 }
 
@@ -430,98 +409,46 @@ export function normalizeEnemyDisplayName(rawName, threatKind = '') {
     return cleaned || '废土暴徒';
 }
 
-function buildEnemySquad({ enemyName, enemyThreat, kind, allyCount, enemyList }) {
+function buildEnemySquad({ enemyName, enemyThreat, kind, allyCount, enemyList, seed, difficulty, tacticalPackage }) {
     const threat = clamp(Number(enemyThreat) || 18, 10, 80);
     const partyScale = 1 + Math.min(2, allyCount) * 0.24;
     const rawName = String(enemyName || '废土暴徒').trim() || '废土暴徒';
     const cleanName = normalizeEnemyDisplayName(rawName, kind);
-    const isBeast = /犬|狼|鼠|虫|蛛|蛇|兽|尸|怪|变异|丧尸/.test(cleanName) || /犬|狼|鼠|虫|蛛|蛇|兽|尸|怪|变异|丧尸/.test(rawName);
-    const tier = threat >= 36 ? 'boss' : (threat >= 24 ? 'elite' : 'normal');
-
+    const tierFor = t => t >= 36 ? 'boss' : (t >= 24 ? 'elite' : 'normal');
+    const context = { seed: [seed, kind, rawName].join('|'), difficulty, used: new Set() };
+    const foes = [];
+    function add(name, tier, hp, baseDmg, speed) {
+        const id = 'foe_' + (foes.length + 1);
+        foes.push(buildSingleEnemyUnit({ id, name, tier, hp: hp * partyScale, baseDmg, speed }, context));
+    }
     if (Array.isArray(enemyList) && enemyList.length > 0) {
-        return enemyList.slice(0, 3).map((item, idx) => {
+        enemyList.slice(0, 3).forEach((item, idx) => {
             const t = clamp(Number(item?.threat) || threat, 10, 80);
-            const itemName = normalizeEnemyDisplayName(item?.name || rawName, kind);
-            const itemTier = item?.tier || (t >= 36 ? 'boss' : (t >= 24 ? 'elite' : 'normal'));
-            return buildSingleEnemyUnit({
-                id: `foe_${idx + 1}`,
-                name: itemName,
-                hp: Math.round((28 + t * 1.15) * partyScale),
-                baseDmg: 5 + t * 0.26,
-                speed: 82 + (idx % 2) * 12,
-                tier: itemTier,
-                isBeast: /犬|狼|鼠|虫|蛛|蛇|兽|尸|怪|变异|丧尸/.test(itemName),
-                isBoss: itemTier === 'boss',
-            });
+            const tier = Object.hasOwn(enemyPools, item?.tier) ? item.tier : tierFor(t);
+            add(normalizeEnemyDisplayName(item?.name || rawName, kind), tier, 28 + t * 1.15, 5 + t * 0.26, 82 + (idx % 2) * 12);
         });
+    } else if (threat >= 25 || /队|群|伙|贼|匪|劫掠/.test(rawName)) {
+        const isBeast = /犬|狼|鼠|虫|蛛|蛇|兽|尸|怪|变异/.test(rawName + cleanName);
+        const flankName = isBeast ? (/尸/.test(cleanName) ? '游荡腐尸' : '畸变潜伏犬')
+            : (kind === 'raid' ? '铁锈帮哨兵' : '废土掠夺打手');
+        const flankHp = 22 + threat * 0.78;
+        add(cleanName, tierFor(threat), 30 + threat * 1.05, 6 + threat * 0.25, 90);
+        add(flankName, 'normal', flankHp, 5 + threat * 0.2, 102);
+        if (kind === 'raid' && threat >= 32) add('废土纵火手', 'normal', flankHp * 0.85, 5 + threat * 0.18, 96);
+    } else {
+        add(cleanName, tierFor(threat), 34 + threat * 1.45, 6 + threat * 0.28, 88);
     }
-
-    const looksLikeGroup = /队|群|伙|贼|匪|掠夺队|劫掠|武装队/.test(rawName);
-    const multiEnemy = (kind === 'raid' && threat >= 25) || looksLikeGroup || threat >= 25;
-
-    if (!multiEnemy) {
-        return [
-            buildSingleEnemyUnit({
-                id: 'foe_1',
-                name: cleanName,
-                hp: Math.round((34 + threat * 1.45) * partyScale),
-                baseDmg: 6 + threat * 0.28,
-                speed: 88,
-                tier,
-                isBeast,
-                isBoss: tier === 'boss',
-            }),
-        ];
+    if (tacticalPackage?.mode === 'disadvantage' && tacticalPackage.enemyCountDelta > 0 && foes.length < 4) {
+        add('闻声扑来的游荡腐尸', 'normal', 22 + threat * 0.7, 5 + threat * 0.18, 92);
     }
-
-    const flankName = isBeast
-        ? (/尸|丧尸/.test(cleanName) ? '游荡腐尸' : '畸变潜伏犬')
-        : (kind === 'raid' ? '铁锈帮哨兵' : '废土掠夺打手');
-    const leaderHp = Math.round((30 + threat * 1.05) * partyScale);
-    const flankHp = Math.round((22 + threat * 0.78) * partyScale);
-
-    const foes = [
-        buildSingleEnemyUnit({
-            id: 'foe_1',
-            name: cleanName,
-            hp: leaderHp,
-            baseDmg: 6 + threat * 0.25,
-            speed: 90,
-            tier: tier === 'normal' ? 'elite' : tier,
-            isBeast,
-            isBoss: tier === 'boss',
-        }),
-        buildSingleEnemyUnit({
-            id: 'foe_2',
-            name: flankName,
-            hp: flankHp,
-            baseDmg: 5 + threat * 0.2,
-            speed: 102,
-            tier: 'normal',
-            isBeast,
-            isBoss: false,
-        }),
-    ];
-
-    if (kind === 'raid' && threat >= 32) {
-        foes.push(buildSingleEnemyUnit({
-            id: 'foe_3',
-            name: '废土纵火手',
-            hp: Math.round(flankHp * 0.85),
-            baseDmg: 5 + threat * 0.18,
-            speed: 96,
-            tier: 'normal',
-            isBeast: false,
-            isBoss: false,
-        }));
-    }
-
     return foes;
 }
 
 export function buildSurvivalCombatSetup({
     kind = 'expedition',
     combatId = `cbt_${Date.now()}`,
+    seedKey = combatId,
+    difficulty = 'standard',
     encounterTitle = '',
     enemyName = '废土暴徒',
     enemyThreat = 18,
@@ -568,8 +495,7 @@ export function buildSurvivalCombatSetup({
         ? clamp(Math.round(Number(ledgerStats?.hp) || 80), 40, 240)
         : clamp(Math.round(62 + con * 2.4), 60, 120);
     const maxHp = clamp(baseHeroMaxHp + totalHeroHpBonus, 40, 280);
-    const woundPenalty = Math.min(Math.round(maxHp * 0.35), (protagonist?.wounds?.length || 0) * 8);
-    const hp = Math.max(Math.round(maxHp * 0.45), maxHp - woundPenalty);
+    const hp = startingHp(protagonist, maxHp, kind);
     const speed = useLedgerHero
         ? clamp(Math.round(Number(ledgerStats?.speed) || 100), 50, 200)
         : clamp(Math.round(88 + dex * 2.2), 80, 150);
@@ -756,6 +682,9 @@ export function buildSurvivalCombatSetup({
     }
 
     const foeUnits = buildEnemySquad({
+        seed: seedKey,
+        difficulty: difficulty === 'relaxed' ? 'easy' : difficulty === 'standard' ? 'normal' : difficulty,
+        tacticalPackage,
         enemyName,
         enemyThreat,
         kind,
@@ -838,18 +767,6 @@ export function buildSurvivalCombatSetup({
                     }];
                 }
             }
-            if (Number(tacticalPackage.enemyCountDelta) > 0 && foeUnits.length < 4) {
-                foeUnits.push(buildSingleEnemyUnit({
-                    id: `foe_${foeUnits.length + 1}`,
-                    name: '闻声扑来的游荡腐尸',
-                    hp: Math.round(22 + (Number(enemyThreat) || 18) * 0.7),
-                    baseDmg: 5 + (Number(enemyThreat) || 18) * 0.18,
-                    speed: 92,
-                    tier: 'normal',
-                    isBeast: true,
-                    isBoss: false,
-                }));
-            }
         }
     }
 
@@ -930,7 +847,7 @@ export function buildSurvivalCombatSetup({
         const prev = startEnemies.find((e) => e.name === f.name);
         if (prev) prev.count += 1;
         else startEnemies.push({ name: f.name, count: 1 });
-        lobbyEnemiesMap.set(f.name, { tier: f.tier || 'normal', art: f.art || null });
+        lobbyEnemiesMap.set(f.name, { tier: f.tier, art: f.art || null, template: f.template });
     }
 
     const vitals = {};
@@ -952,7 +869,7 @@ export function buildSurvivalCombatSetup({
         ],
         controllable: ['hero'],
         enemies: lobbyEnemiesMap,
-        templated: [],
+        templated: [...lobbyEnemiesMap.keys()],
         absent: [],
         downed: [],
         vitals,
@@ -1171,9 +1088,12 @@ export function createSurvivalCombatSession(config = {}) {
 
         const gearWear = collectArmoryWear(events, battleState.catalog?.hero, config.combatBridge?.forgedGear);
         const wounds = [];
+        const partyVitals = [];
         for (const [unitId, survId] of Object.entries(built.survivorIdByUnitId)) {
             const unit = battleState?.units?.[unitId];
             if (!unit) continue;
+            const maxHp = Math.max(1, Math.round(unit.maxHp));
+            partyVitals.push({ survivorId: survId, hp: clamp(Math.round(unit.hp), 0, maxHp), maxHp });
             const lostRatio = unit.maxHp > 0 ? (unit.maxHp - Math.max(0, unit.hp)) / unit.maxHp : 0;
             if (!unit.alive || lostRatio >= 0.25) {
                 wounds.push({
@@ -1202,6 +1122,7 @@ export function createSurvivalCombatSession(config = {}) {
             ...(gearWear.length ? { gearWear } : {}),
             ...(Object.keys(battleState.consumedSupplies || {}).length ? { consumedSupplies: { ...battleState.consumedSupplies } } : {}),
             wounds,
+            partyVitals,
             growth,
             ...(spoils && Object.keys(spoils).length ? { spoils } : {}),
         };

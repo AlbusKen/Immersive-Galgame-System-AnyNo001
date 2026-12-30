@@ -70,6 +70,42 @@ function makeFakeZeroLayerEnv(initialStatus = 'published') {
     return { api, turns };
 }
 
+test('expedition map filters stable pins and removes the discovery action when a ring is full', async () => {
+    const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost/' });
+    const config = getSampleConfig();
+    const { turns } = makeFakeZeroLayerEnv();
+    const preview = replayJournal(turns, config);
+    preview.era = 2;
+    preview.flags.onboardingGiftClaimed = true; // 首次营地引导会强制跳转至建设页。
+    preview.regions.pendingClues = 2;
+    preview.regions.discovered = [1, 1, 1, 1, 2].map((ring, i) => ({ id: `site${i}`, name: `旧址${i}`, ring }));
+    const panel = createCampPanel({ global: dom.window, replayCampWithDrafts: async () => ({
+        ok: true, preview, config, pendingItems: [], pendingOps: [], snapshot: { turns },
+    }) });
+    try {
+        await panel.open({ tab: 'expedition' });
+        assert.equal(panel.getState().activeTab, 'expedition');
+        const root = dom.window.document.getElementById(CAMP_PANEL_ROOT_ID);
+        const get = selector => root.querySelector(selector);
+        const signal = '[data-camp-action="discover-new-region"]';
+        const pin = '.igs-exp-map [data-dest-card="site4"]';
+        const coords = get(pin).getAttribute('style');
+        assert.match(get(signal).textContent, /破译新信号（余 2 条线索）/);
+        get('.igs-exp-ring-tab[data-ring="1"]').click();
+        assert.equal(root.querySelectorAll('.igs-exp-map .igs-exp-site').length, 6);
+        assert.equal(get(pin), null);
+        assert.equal(get(signal), null);
+        assert.match(get('.igs-exp-fog-card').textContent, /本环已探明（6\/6）/);
+        get('.igs-exp-ring-tab[data-ring="2"]').click();
+        assert.equal(get(pin).getAttribute('style'), coords);
+        assert.equal(get(pin).getAttribute('aria-pressed'), 'true');
+        assert.equal(get('[data-camp-action="exp-depart-squad"]').dataset.destId, 'site4');
+    } finally {
+        panel.destroy();
+        dom.window.close();
+    }
+});
+
 test('camp panorama keeps five supplies, folds the depot, and limits the roster to the current zone', async () => {
     const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost/' });
     const config = getSampleConfig();
@@ -148,21 +184,36 @@ test('camp panorama keeps five supplies, folds the depot, and limits the roster 
         assert.match(CAMP_PANEL_CSS, /button\.igs-advance\s*\{[^}]*18\.5px/);
         assert.equal(get('.igs-advance img, .igs-camp-orders img'), null);
         get('[data-camp-action="switch-zone"][data-zone-id="kiln_yard"]').click();
+        assert.equal(panel.getState().mapViewMode, 'oil');
+        assert.ok(get('[data-camp-walk-surface="1"] [data-camp-roaming-layer]'));
+        assert.equal(style('.igs-camp-plot').display, 'none');
         get('.igs-camp-orders [data-camp-action="build-on-map"]').click();
+        assert.equal(panel.getState().mapViewMode, 'desk');
+        assert.equal(get('.igs-camp-side-pane').dataset.open, '0');
+        assert.ok(get('[data-camp-walk-surface="0"] .igs-desk-empty-mark'));
+        assert.equal(get('[data-camp-roaming-layer]'), null);
+        get('.igs-camp-lot-node[data-camp-select-lot="lot-1c"]').click();
         assert.equal(get('.igs-camp-body').dataset.building, '1');
         assert.equal(style('.igs-camp-map-pane').right, '0px');
         assert.equal(style('.igs-camp-side-pane').bottom, '0px');
         assert.equal(style('.igs-command-desk').display, 'none');
-        assert.equal(style('.igs-zone-portal-sign').fontSize, '11.5px');
-        get('.igs-camp-plot[data-camp-select-lot="lot-1c"]').click();
         assert.ok(get('[data-camp-action="build-start"][data-lot-id="lot-1c"]'));
         get('[data-camp-action="close-drawer"]').click();
+        assert.equal(panel.getState().mapViewMode, 'desk');
+        assert.ok(get('.igs-camp-orders [data-camp-tab-mode="desk"][data-active="1"]'));
+        get('.igs-camp-orders [data-camp-tab-mode="oil"]').click();
+        assert.equal(panel.getState().mapViewMode, 'oil');
+        assert.equal(style('.igs-zone-portal-sign').fontSize, '11.5px');
+        assert.ok(get('[data-camp-walk-surface="1"] [data-camp-roaming-layer]'));
         assert.equal(get('.igs-camp-side-pane').dataset.open, '0');
         assert.equal(get('.igs-camp-body').dataset.building, '0');
         assert.equal(style('.igs-command-desk').display, 'flex');
 
         get('.igs-camp-orders [data-tab="expedition"]').click();
         assert.ok(get('.igs-exp-plan .igs-exp-landscape img:not([hidden])'));
+        assert.equal(get('[data-camp-action="discover-new-region"]').disabled, true);
+        assert.match(get('.igs-exp-fog-card').textContent, /待获取探索线索/);
+        assert.equal(root.querySelectorAll('.igs-exp-map [data-camp-action="exp-select-site"]').length, 2);
         assert.equal(root.querySelectorAll('.igs-exp-people .igs-exp-member').length, 4);
         for (const filter of ['.igs-exp-ring-tabs', '.igs-exp-ring-tab[data-active="1"]', '.igs-exp-fog-badge']) {
             assert.equal(style(filter).backgroundImage, 'none');
@@ -185,6 +236,9 @@ test('camp panorama keeps five supplies, folds the depot, and limits the roster 
         await expedition.open();
         const planner = dom.window.document.getElementById(EXPEDITION_PANEL_ROOT_ID);
         assert.ok(planner.querySelector('.igs-exp-plan .igs-exp-headline'));
+        const pin = planner.querySelector('.igs-exp-map [data-exp-action="select-site"][aria-pressed="false"]');
+        pin.click();
+        assert.equal(planner.querySelector('.igs-exp-map [aria-pressed="true"]').dataset.destCard, pin.dataset.destCard);
         assert.equal(planner.querySelector('[data-exp-action="depart-led"]').textContent, '率队出发');
         planner.querySelector('[data-exp-action="toggle-member"][data-member-id="local"]').click();
         assert.equal(planner.querySelector('[data-member-id="local"]').dataset.selected, '1');

@@ -98,8 +98,8 @@ test('R3-B1-2: 离线模式连续生成 12 个区域不重名、三环原画与�
     const existingNames = [];
     const generated = [];
 
-    // 跨三环连续生成 12 个区域（各环 4 个），再在 Ring 1 追加 8 个以覆盖超过 7 基础种子的扇区变体派生
-    const ringSchedule = [1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 1, 1, 1, 1, 1, 1, 1, 1];
+    // 跨三环连续生成 12 个区域（各环 4 个）；达到环上限后不再派生扇区。
+    const ringSchedule = [1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3];
     for (let i = 0; i < ringSchedule.length; i += 1) {
         const ring = ringSchedule[i];
         const seedProposal = pickProceduralRegionSeed({
@@ -108,6 +108,7 @@ test('R3-B1-2: 离线模式连续生成 12 个区域不重名、三环原画与�
             existingIds,
             existingNames,
         });
+        assert.ok(seedProposal);
         const region = compileDynamicRegion(seedProposal, {
             ring,
             era: ring,
@@ -195,12 +196,14 @@ test('R3-B1-3: 7 种地貌关键词精准匹配全部 7 套双态 2.5D 地形图
 test('R3-B1-4: region-director.js 在无副 API / 合法 JSON / 乱码 / 抛错与超时模式下均稳定返回合法结果', async () => {
     const sampleState = {
         clock: { day: 4 },
+        era: 3,
         camp: {
             name: '灰烬驿站',
             era: 1,
             resources: { food: 4, water: 3, wood: 14, scrap: 12, medicine: 1, fuel: 2 },
         },
         regions: {
+            pendingClues: 1,
             byId: {
                 reg_r1_metro_transfer: { id: 'reg_r1_metro_transfer', name: '锈蚀地铁二号换乘站' },
             },
@@ -377,6 +380,8 @@ test('R3-B1-5: ops-schema.js 对 region-discover / region-progress / onboarding-
     // 正用例：全部通过
     const okBatch = validateOps([
         { v: 1, op: 'region-discover', region: validRegion },
+        { v: 1, op: 'region-discover', region: validRegion, source: 'quest' },
+        { v: 1, op: 'region-discover', region: validRegion, free: true },
         { v: 1, op: 'region-progress', destId: validRegion.id, delta: 25, exploreCountDelta: 1, clueText: '在车厢里发现新地图残片' },
         { v: 1, op: 'region-progress', destId: validRegion.id },
         { v: 1, op: 'onboarding-gift', resources: { food: 5, water: 5, medicine: 2, scrap: 3 } },
@@ -386,12 +391,15 @@ test('R3-B1-5: ops-schema.js 对 region-discover / region-progress / onboarding-
         { v: 1, op: 'camp-establish', campName: '新版关口据点', terrainId: 'highway_gate', terrain: validTerrain },
     ]);
     assert.equal(okBatch.ok, true, `全部合法 op 应通过校验: ${JSON.stringify(okBatch.rejected)}`);
-    assert.equal(okBatch.valid.length, 6);
+    assert.equal(okBatch.valid.length, 8);
 
     // 反用例：fail-closed 拒收未知字段、超限数值、高版本与不一致字段
     const badOps = [
         // 1. region-discover 带未知顶层字段
         { v: 1, op: 'region-discover', region: validRegion, hack: true },
+        { v: 1, op: 'region-discover', region: validRegion, free: 'true' },
+        { v: 1, op: 'region-discover', region: validRegion, source: 1 },
+        { v: 1, op: 'region-discover', region: validRegion, source: 'x'.repeat(33) },
         // 2. region-discover.region 带未声明字段
         { v: 1, op: 'region-discover', region: { ...validRegion, debugSeed: 'abc' } },
         // 3. region-progress delta 越界 / 未知字段

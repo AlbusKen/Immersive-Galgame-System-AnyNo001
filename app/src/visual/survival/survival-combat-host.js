@@ -548,6 +548,7 @@ export function createSurvivalCombatHost({
 
     async function open({
         kind = 'expedition',
+        difficulty = 'standard',
         combatId = `cbt_${Date.now()}`,
         encounterTitle = '',
         enemyName = '废土暴徒',
@@ -608,6 +609,7 @@ export function createSurvivalCombatHost({
 
         const session = createSurvivalCombatSession({
             kind,
+            difficulty,
             combatId,
             encounterTitle,
             enemyName,

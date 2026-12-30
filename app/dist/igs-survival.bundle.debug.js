@@ -1563,6 +1563,8 @@ function bootstrapIGS(options = {}) {
             }
             let pending = null;
             let commitScope = null;
+            const spire = id.startsWith('spire_') ? segmentRunner.getState(id)?.meta?.spire : null;
+            const originScope = resolveSyncScopeKey();
             if (kind === 'expedition') {
                 const snap = await logicalSource.read({ force: true });
                 if (!snap.ok) return { ok: false, reason: 'expedition-snapshot-unavailable' };
@@ -1573,24 +1575,38 @@ function bootstrapIGS(options = {}) {
                 if (!composed.ok) return composed;
                 input = composed.input;
             }
-            let committed = null;
+            const prepared = {
+                input: input || `[营地沉浸事件·第${segmentIndex}段｜${id}]`,
+                body,
+                markerId: markerId || `commit_${id}_s${segmentIndex}`,
+            };
+            const scopeChanged = () => ({ ok: false, code: 'scope-changed', message: '剧情存档已变化，可重试或略过继续' });
+            if (spire && (state.destroyed || originScope !== resolveSyncScopeKey() || !segmentRunner.getState(id))) return scopeChanged();
+            let committed;
             try {
                 committed = await api.commitZeroLayerPreparedTurn({
-                    input: input || `[营地沉浸事件·第${segmentIndex}段｜${id}]`,
-                    body,
-                    markerId: markerId || `commit_${id}_s${segmentIndex}`,
+                    ...prepared,
                     expectedSessionId: expectedSessionId || undefined,
                     expectedBranchId: expectedBranchId || undefined,
                 });
             } catch (err) {
-                if (err?.code === 'scope-changed' && !id.startsWith('spire_')) {
+                if (err?.code !== 'scope-changed') throw err;
+                committed = scopeChanged();
+            }
+            if (committed?.ok === false && (committed.code || committed.reason) === 'scope-changed') {
+                if (id.startsWith('spire_')) {
+                    // 只允许预取的旧期望值失效；真正切档、换节点或草稿所在楼层变更不能重投。
+                    const view = await publicApi.replayCampWithDrafts({ force: true });
+                    const exp = view.ok && activeSpire(view.preview);
+                    if (!spire || state.destroyed || !exp || view.preview.gameOver?.gameOver
+                        || exp.expId !== spire.expId || exp.pendingStory?.nodeId !== spire.nodeId
+                        || originScope !== resolveSyncScopeKey() || !segmentRunner.getState(id)
+                        || view.scope.headTurnId !== commitScope.headTurnId) return scopeChanged();
                     committed = await api.commitZeroLayerPreparedTurn({
-                        input: input || `[营地沉浸事件·第${segmentIndex}段｜${id}]`,
-                        body,
-                        markerId: markerId || `commit_${id}_s${segmentIndex}`,
+                        ...prepared, expectedSessionId: view.scope.sessionId, expectedBranchId: view.scope.branchId,
                     });
                 } else {
-                    throw err;
+                    committed = await api.commitZeroLayerPreparedTurn(prepared);
                 }
             }
             if (!committed || committed.ok === false || !committed.turnId) {
@@ -1947,6 +1963,7 @@ function bootstrapIGS(options = {}) {
 
         return survivalCombatHost.open({
             kind: effectiveKind,
+            difficulty: preview?.startConfig?.difficulty || state?.startConfig?.difficulty || 'standard',
             combatId: encounter?.combatId || `cbt_${Date.now()}`,
             encounterTitle: encounter?.encounterTitle || encounter?.title || '',
             enemyName: encounter?.enemyName || encounter?.title || '废土敌对目标',
@@ -2075,26 +2092,52 @@ function bootstrapIGS(options = {}) {
         }
     }
 
-    async function enterSpireStory(exp, node) {
+    function clearSpireStory(key) {
+        spireFlights.delete(`${resolveSyncScopeKey()}::${key}`);
+        const cleared = segmentRunner.clearRecord(key);
+        return cleared.reason === 'record-not-found' ? { ok: true } : cleared;
+    }
+
+    async function enterSpireStory(exp, node, signal) {
         const key = storyKey(exp, node.id);
         const scope = resolveSyncScopeKey();
-        const rec = segmentRunner.getState(key);
-        const { stale, fingerprint } = exp.pendingStory;
-        const meta = rec?.meta?.spire;
-        const committed = rec?.segments?.some(s => s.committed);
-        const invalid = rec && !committed && ((stale && !meta?.live) || meta?.fingerprint !== fingerprint);
-        if (invalid) {
-            const cleared = segmentRunner.clearRecord(key);
-            if (!cleared.ok) return cleared;
+        const current = () => !signal?.aborted && !state.destroyed && spirePanel.isOpen() && scope === resolveSyncScopeKey();
+        const failure = result => ({
+            ok: false, reason: result?.error?.code || result?.code || result?.reason || 'spire-story-unavailable',
+            message: result?.error?.message || result?.message || '剧情连接受阻，可重试或略过继续',
+        });
+        let result;
+        // 旧预取（含失败、孤儿）算第一次尝试；只允许一次现场重建。
+        for (let attempt = 0; attempt < 2 && current(); attempt++) {
+            const view = await publicApi.replayCampWithDrafts();
+            const live = view.ok && activeSpire(view.preview);
+            if (!current() || !live || live.expId !== exp.expId || live.pendingStory?.nodeId !== node.id
+                || live.pendingAmbush || view.preview.gameOver?.gameOver) return failure({ reason: 'spire-story-mismatch' });
+            const fingerprint = computeSpireTeamFingerprint(view.preview, live);
+            const rec = segmentRunner.getState(key);
+            const run = spireFlights.get(`${scope}::${key}`);
+            const stale = rec && !rec.segments.some(s => s.committed) && (rec.meta?.spire?.fingerprint !== fingerprint
+                || (live.pendingStory.stale && !rec.meta?.spire?.live));
+            if (stale || rec?.phase === SEGMENT_PHASES.FAILED || (rec?.phase === SEGMENT_PHASES.GENERATING && !run)) {
+                result = failure(rec?.lastError || { reason: 'spire-story-stale' });
+            } else {
+                try {
+                    result = await (rec ? run : startSpireStory(live, node, fingerprint, true));
+                    if (!current()) return failure({ reason: 'scope-changed' });
+                    if (result?.ok !== false) result = await openImmersiveCampEvent('opening', key, signal);
+                    if (result?.ok !== false) return result;
+                } catch (err) {
+                    result = failure(err);
+                }
+            }
+            if (!current()) break;
+            // 已发布而仅阅读器打开失败时，重开同一楼，不能再次提交正文。
+            const latest = segmentRunner.getState(key);
+            if (latest?.segments.at(-1)?.committed && latest.phase === SEGMENT_PHASES.VIEWING) continue;
+            const cleared = clearSpireStory(key);
+            if (!cleared.ok) return failure(cleared);
         }
-        let run;
-        if (!rec || invalid) run = startSpireStory(exp, node, fingerprint, true);
-        else if (rec.phase === SEGMENT_PHASES.FAILED) run = segmentRunner.retry(key);
-        else run = spireFlights.get(`${scope}::${key}`);
-        const generated = await run;
-        if (generated?.ok === false) return generated;
-        if (scope !== resolveSyncScopeKey() || state.destroyed || !spirePanel.isOpen()) return { ok: false, reason: 'scope-changed' };
-        return openImmersiveCampEvent('opening', key);
+        return failure(result);
     }
 
     async function enqueueSpire(op, data, view = null) {
@@ -3182,7 +3225,7 @@ function bootstrapIGS(options = {}) {
         return buildEventStageOverlayForRecord(rec, { liveView: preview ? { preview } : null });
     }
 
-    async function openImmersiveCampEvent(mode = 'opening', linkedEventId = null) {
+    async function openImmersiveCampEvent(mode = 'opening', linkedEventId = null, signal = null) {
         if (mode === 'retry') {
             return retryImmersiveCampEvent(linkedEventId);
         }
@@ -3201,11 +3244,13 @@ function bootstrapIGS(options = {}) {
 
         const cur = segmentRunner.getState(targetId);
         if (!cur) return { ok: false, reason: 'record-not-found', message: '事件尚未准备就绪' };
+        const originScope = resolveSyncScopeKey();
+        const invalidated = () => cur.meta?.spire && (state.destroyed || signal?.aborted || originScope !== resolveSyncScopeKey());
         if (cur.meta?.spire) {
             const { expId, nodeId, fingerprint } = cur.meta.spire;
             const view = await publicApi.replayCampWithDrafts();
             const exp = view.preview?.expeditions?.byId?.[expId];
-            if (exp?.pendingStory?.nodeId !== nodeId || exp.status !== 'active' || view.preview.gameOver?.gameOver) {
+            if (invalidated() || exp?.pendingStory?.nodeId !== nodeId || exp.status !== 'active' || view.preview.gameOver?.gameOver) {
                 return { ok: false, reason: 'spire-story-mismatch' };
             }
             if (!cur.segments.some(s => s.committed) && computeSpireTeamFingerprint(view.preview, exp) !== fingerprint) {
@@ -3221,7 +3266,7 @@ function bootstrapIGS(options = {}) {
             if (!openRes || openRes.ok === false) {
                 return {
                     ok: false,
-                    reason: openRes?.reason || 'commit-prepared-turn-failed',
+                    reason: openRes?.error?.code || openRes?.reason || 'commit-prepared-turn-failed',
                     message: openRes?.error?.message || openRes?.message || '现场展开受阻，请稍后重试',
                 };
             }
@@ -3237,6 +3282,7 @@ function bootstrapIGS(options = {}) {
         }
 
         const liveView = await publicApi?.replayCampWithDrafts?.().catch(() => null);
+        if (invalidated()) return { ok: false, reason: 'scope-changed' };
         const overlayPayload = buildEventStageOverlayForRecord(openRec, { openOrdinal, liveView });
         if (overlayPayload) {
             survivalIgsHud?.setEventStageOverlay?.(overlayPayload);
@@ -3247,7 +3293,11 @@ function bootstrapIGS(options = {}) {
             ? await publicApi.openViewerFromMessage(openOrdinal, 'web', { skipTitle: true, ...(openAtEnd ? { startAtEnd: true } : {}) })
             : (await publicApi?.openLatestAvailable?.('web', { skipTitle: true, ...(openAtEnd ? { startAtEnd: true } : {}) }) || { ok: false });
         campPanel.close();
-        if (cur.meta?.spire && openReaderRes?.ok !== false) spirePanel.close();
+        if (invalidated()) return { ok: false, reason: 'scope-changed' };
+        if (cur.meta?.spire) {
+            if (openReaderRes?.ok !== false) spirePanel.close();
+            else survivalIgsHud?.setEventStageOverlay?.(null);
+        }
         if (openAtEnd) {
             try {
                 survivalIgsHud?.setReaderLastPage?.(true, {
@@ -3364,6 +3414,13 @@ function bootstrapIGS(options = {}) {
         onExtract: data => enqueueSpire('spire-extract', data),
         onOpenEncounter: openSpireEncounter,
         onEnterStoryNode: enterSpireStory,
+        onSkipStoryNode: async (exp, node) => {
+            const cleared = clearSpireStory(storyKey(exp, node.id));
+            if (!cleared.ok) return cleared;
+            return enqueueSpire('spire-story-settle', {
+                expId: exp.expId, nodeId: node.id, outcomeText: '小队绕过此处，继续前行。', resources: {}, items: [],
+            });
+        },
         onBackToCamp: () => campPanel.open({ primaryMode: true, tab: 'build' }),
         onLoadGame: options.onLoadGame || (() => {
             // 真正的存档跟随酒馆聊天；阅读器的快速读档只改变页码。
@@ -108208,13 +108265,23 @@ const BASE_OP_SPECS = Object.freeze({
         },
     },
     'combat-report': {
-        allowed: ['v', 'op', 'combatId', 'reportId', 'outcome', 'used', 'wounds', 'growth', 'spoils', 'gearWear'],
+        allowed: ['v', 'op', 'combatId', 'reportId', 'outcome', 'used', 'wounds', 'partyVitals', 'growth', 'spoils', 'gearWear'],
         validate(raw) {
             if (!isNonEmptyString(raw.combatId, 128)) return 'combatId';
             if (!isNonEmptyString(raw.reportId, 128)) return 'reportId';
             if (!['victory', 'defeat', 'flee', 'draw', 'cancelled'].includes(raw.outcome)) return 'outcome';
             if (raw.used !== undefined && !Array.isArray(raw.used)) return 'used';
             if (raw.wounds !== undefined && !Array.isArray(raw.wounds) && !isPlainObject(raw.wounds)) return 'wounds';
+            if (raw.partyVitals !== undefined) {
+                if (!Array.isArray(raw.partyVitals)) return 'partyVitals';
+                const seen = new Set();
+                for (const row of raw.partyVitals) {
+                    if (!isPlainObject(row) || Object.keys(row).some(k => !['survivorId', 'hp', 'maxHp'].includes(k))
+                        || !isNonEmptyString(row.survivorId, 64) || seen.has(row.survivorId)
+                        || !isPosInt(row.maxHp) || !isPosInt(row.hp, 0, row.maxHp)) return 'partyVitals';
+                    seen.add(row.survivorId);
+                }
+            }
             if (raw.growth !== undefined && !Array.isArray(raw.growth) && !isPlainObject(raw.growth)) return 'growth';
             if (raw.spoils !== undefined && !isResourceMap(raw.spoils)) return 'spoils';
             if (raw.gearWear !== undefined) {
@@ -108712,9 +108779,11 @@ const BASE_OP_SPECS = Object.freeze({
     },
     // R3：AI 模块化三环探索区域发现、探索进度推进与新手单次启程行囊
     'region-discover': {
-        allowed: ['v', 'op', 'region'],
+        allowed: ['v', 'op', 'region', 'free', 'source'],
         validate(raw) {
             if (!isDynamicRegionShape(raw.region)) return 'region';
+            if (raw.free !== undefined && typeof raw.free !== 'boolean') return 'free';
+            if (raw.source !== undefined && !isNonEmptyString(raw.source, 32)) return 'source';
             return null;
         },
     },
@@ -110107,7 +110176,7 @@ __igsRegister("src/survival/region-compiler.js", function(module, exports, requi
 // - 严禁导入 visual / host / core；
 // - 防作弊铁律：完全忽略 AI/用户输入中任意伪造的 lootTable 数值与越环稀有资源，严格按 ring 核价钳位；
 // - 7 种真实影响玩法的区域特质词典（REGION_TRAITS）；
-// - 21 个离线废土区域高质感种子（三环各 7 个），确定性去重抽取与无缝变体扩展；
+// - 21 个离线废土区域种子（三环各 7 个），在各环容量内确定性去重抽取；
 // - 初始营地 7 大 2.5D 双态地形（Oil + Desk）语义匹配编译器，直连 camp-panel-icons.js 现有 WebP 资产键。
 const REGION_TRAITS = Object.freeze({
     survivor_beacon: Object.freeze({
@@ -110212,6 +110281,7 @@ const RING_BUDGET_CONFIG = Object.freeze({
     1: Object.freeze({
         ring: 1,
         label: '近郊环',
+        maxRegions: 6,
         travelSlotsMin: 1,
         travelSlotsMax: 2,
         allowedDangers: Object.freeze(['low', 'medium']),
@@ -110232,6 +110302,7 @@ const RING_BUDGET_CONFIG = Object.freeze({
     2: Object.freeze({
         ring: 2,
         label: '中环工业',
+        maxRegions: 6,
         travelSlotsMin: 2,
         travelSlotsMax: 3,
         allowedDangers: Object.freeze(['medium', 'high']),
@@ -110254,6 +110325,7 @@ const RING_BUDGET_CONFIG = Object.freeze({
     3: Object.freeze({
         ring: 3,
         label: '禁区环',
+        maxRegions: 5,
         travelSlotsMin: 3,
         travelSlotsMax: 4,
         allowedDangers: Object.freeze(['high', 'extreme']),
@@ -110614,9 +110686,6 @@ const PROCEDURAL_REGION_SEEDS = Object.freeze([
     }),
 ]);
 
-const VARIANT_SECTOR_SUFFIXES = Object.freeze([
-    '东翼', '西区', '北段', '南口', '深层', '外围', '旧段', '二号坑', '支线', '副楼',
-]);
 
 // 初始营地 7 大 2.5D 双态地形字典（直连 camp-panel-icons.js 真实彩绘 Oil + 牛皮纸 Desk 资产键）
 const CAMP_TERRAIN_CATALOG = Object.freeze({
@@ -110962,23 +111031,6 @@ function buildDeterministicLootTable({ rawProposal, ring, biome, traitIds, seedH
     return lootTable;
 }
 
-function makeUniqueName(baseName, existingNamesSet, seedHash) {
-    const clean = cleanText(baseName, 40) || '未名废土遗迹';
-    if (!existingNamesSet.has(clean)) return clean;
-
-    for (let i = 0; i < VARIANT_SECTOR_SUFFIXES.length; i += 1) {
-        const suffix = VARIANT_SECTOR_SUFFIXES[(seedHash + i) % VARIANT_SECTOR_SUFFIXES.length];
-        const candidate = cleanText(`${clean}·${suffix}`, 44);
-        if (!existingNamesSet.has(candidate)) return candidate;
-    }
-    let n = 2;
-    while (n < 999) {
-        const candidate = cleanText(`${clean}#${n}`, 44);
-        if (!existingNamesSet.has(candidate)) return candidate;
-        n += 1;
-    }
-    return cleanText(`${clean}_${seedHash.toString(36).slice(0, 4)}`, 44);
-}
 
 function makeUniqueId(rawId, ring, name, existingIdsSet, seedHash) {
     const sanitized = String(rawId || '')
@@ -111065,7 +111117,7 @@ function compileDynamicRegion(rawProposal = {}, options = {}) {
     const rawSurvivorChance = cfg.baseSurvivorChance + biomeSurvivorDelta + beaconDelta;
     const survivorChance = round2(clamp(rawSurvivorChance, 0.15, 0.72));
 
-    const name = makeUniqueName(proposal.name || `${cfg.label}未知残迹`, existingNames, seedHash);
+    const name = cleanText(proposal.name || `${cfg.label}未知残迹`, 40) || '未名废土遗迹';
     const id = makeUniqueId(proposal.id, ring, name, existingIds, seedHash);
     const description = cleanText(
         proposal.description || `${cfg.label}一处尚未完全清查的废土区域，残垣断壁间仍留有可用物资与旧世痕迹。`,
@@ -111112,38 +111164,42 @@ function compileDynamicRegion(rawProposal = {}, options = {}) {
     };
 }
 
-/**
- * 18+ 离线废土区域种子确定性去重抽取器
- * @param {object} options { ring, seed, existingIds, existingNames }
- */
-function pickProceduralRegionSeed({ ring = 1, seed = '', existingIds = [], existingNames = [] } = {}) {
+// 相邻环错开半个扇区，优先占用哈希指定方位。旧存档超额时逐级细分，不移动先前标点。
+function computeRegionMapCoord(dest, existingCoords = []) {
+    const inRange = (v) => Number.isFinite(v) && v >= 8 && v <= 92;
+    if (inRange(dest.mapX) && inRange(dest.mapY)) return { mapX: dest.mapX, mapY: dest.mapY };
+    const ring = normalizeRing(dest.ring);
+    const radius = [0, 20, 33, 44][ring];
+    const hash = fnv1aHash(`map|${dest.id}`);
+    const axis = (offset) => Math.min(92, Math.max(8, Math.round((50 + offset) * 100) / 100));
+    for (let slots = 6; ; slots *= 2) {
+        const spacing = Math.min(16, 5.5 * radius / slots);
+        for (let i = 0; i < slots; i++) {
+            const angle = ((hash + i) % slots) * 2 * Math.PI / slots + (ring === 2 ? Math.PI / 6 : 0);
+            const mapX = axis(radius * Math.cos(angle));
+            const mapY = axis(radius * Math.sin(angle));
+            if (!existingCoords.some(p => Math.hypot(p.mapX - mapX, p.mapY - mapY) < spacing)) {
+                return { mapX, mapY };
+            }
+        }
+    }
+}
+
+// 跨环调用方传入包含预设在内的本环 discoveredCount；旧调用按种子 id / 名称去重。
+function pickProceduralRegionSeed({ ring = 1, seed = '', existingIds = [], existingNames = [], discoveredCount } = {}) {
     const targetRing = normalizeRing(ring, 1);
     const idSet = toSet(existingIds);
     const nameSet = toSet(existingNames);
 
     const ringSeeds = PROCEDURAL_REGION_SEEDS.filter((s) => s.ring === targetRing);
     const unused = ringSeeds.filter((s) => !idSet.has(s.id) && !nameSet.has(s.name));
+    const count = discoveredCount ?? [...idSet].filter(id => !/^reg_r[123]_/.test(id) || id.startsWith(`reg_r${targetRing}_`)).length;
+    if (!unused.length || Math.max(count, ringSeeds.length - unused.length) >= RING_BUDGET_CONFIG[targetRing].maxRegions) return null;
 
     const h = fnv1aHash(`pick|${seed}|r${targetRing}|ids:${idSet.size}|names:${nameSet.size}`);
-    if (unused.length > 0) {
-        const picked = unused[h % unused.length];
-        return {
-            ...picked,
-            landmarks: [...picked.landmarks],
-            traitIds: [...picked.traitIds],
-            focusResources: [...picked.focusResources],
-            source: 'procedural',
-        };
-    }
-
-    // 若当前环全部基础种子均已探索，基于种子库确定性派生新扇区变体，保证离线无限扩展且不重名
-    const base = ringSeeds[h % ringSeeds.length];
-    const variantName = makeUniqueName(base.name, nameSet, h);
-    const variantId = makeUniqueId('', targetRing, variantName, idSet, h);
+    const base = unused[h % unused.length];
     return {
         ...base,
-        id: variantId,
-        name: variantName,
         landmarks: [...base.landmarks],
         traitIds: [...base.traitIds],
         focusResources: [...base.focusResources],
@@ -111240,6 +111296,7 @@ function compileInitialCampTerrain(rawInput = '', { seed = '' } = {}) {
 
 __igsDefine(exports, "getRegionTraitDefs", () => getRegionTraitDefs);
 __igsDefine(exports, "compileDynamicRegion", () => compileDynamicRegion);
+__igsDefine(exports, "computeRegionMapCoord", () => computeRegionMapCoord);
 __igsDefine(exports, "pickProceduralRegionSeed", () => pickProceduralRegionSeed);
 __igsDefine(exports, "compileInitialCampTerrain", () => compileInitialCampTerrain);
 __igsDefine(exports, "REGION_TRAITS", () => REGION_TRAITS);
@@ -123698,7 +123755,7 @@ const { appendChronicleEntry, formatDelegatedExpeditionChronicle, formatLedExped
 const { TIME_SLOTS } = require("src/survival/clock.js");
 const { rollRecipe } = require("src/survival/sprite/recipe.js");
 const { listUnlockedQuestDestinations, tryResolveQuestByExpedition } = require("src/survival/quest-chain-engine.js");
-const { getRegionTraitDefs } = require("src/survival/region-compiler.js");
+const { computeRegionMapCoord, getRegionTraitDefs, RING_BUDGET_CONFIG } = require("src/survival/region-compiler.js");
 const { getExpeditionPartySpecialtyBonuses, specialtyInjuryAmount, specialtyScavengeAmount, specialtySurvivorChance, triageExpeditionWound } = require("src/survival/specialty-bonuses.js");
 function expeditionParty(state, squad) {
     return (Array.isArray(squad) ? squad : [])
@@ -123967,7 +124024,8 @@ function getAvailableDestinations(state, config, options = {}) {
     const pushDest = (raw, extra = {}) => {
         if (!raw || !raw.id || seen.has(raw.id)) return;
         seen.add(raw.id);
-        out.push(attachRegionProgressMetadata(raw, state, extra));
+        // 按预设、旧记录、发现顺序补坐标；筛选在分配之后进行，不写回存档或配置。
+        out.push(attachRegionProgressMetadata(raw, state, { ...extra, ...computeRegionMapCoord(raw, out) }));
     };
 
     for (const d of starterList) {
@@ -124001,30 +124059,50 @@ function resolveDestinationById(state, config, destId) {
     }
     return null;
 }
+
+// 限时任务点独立于常驻区域，不占用信号槽。调用方可复用本次已解析的预设与存档列表。
+function getRegionDiscoveryQuota(state, config, ring, {
+    free = false, destinations = getAvailableDestinations(state, config), existingRegions = [],
+} = {}) {
+    const target = Number(ring);
+    const unlocked = getUnlockedRegionRings(state).includes(target);
+    const maxRegions = RING_BUDGET_CONFIG[target]?.maxRegions ?? 0;
+    const clues = Number(state?.regions?.pendingClues);
+    const pendingClues = Number.isFinite(clues) ? Math.max(0, Math.floor(clues)) : 0;
+    const ids = new Set([...destinations, ...existingRegions]
+        .filter(d => d?.id && !d.isQuest && (Number(d.ring) || 1) === target).map(d => d.id));
+    const discoveredCount = ids.size;
+    const remainingSlots = Math.max(0, maxRegions - discoveredCount);
+    const reason = !unlocked ? 'region-ring-locked' : !remainingSlots ? 'region-ring-cap-reached'
+        : !pendingClues && !free ? 'region-clue-required' : null;
+    return { pendingClues, discoveredCount, maxRegions, remainingSlots, unlocked, canDiscover: !reason, reason };
+}
 function applyRegionDiscoverOp(state, op, ctx = {}) {
-    void ctx;
-    const regions = ensureRegionsState(state);
     const rawRegion = op?.region;
     if (!rawRegion || typeof rawRegion !== 'object' || !rawRegion.id) {
         return { ok: false, reason: 'invalid-region', message: '区域数据缺失或缺少 id' };
     }
-    const existing = regions.discovered.find((r) => r && (r.id === rawRegion.id || r.name === rawRegion.name));
+    const destinations = getAvailableDestinations(state, ctx.config);
+    const existing = destinations.find(r => r.id === rawRegion.id || (rawRegion.name && r.name === rawRegion.name));
     if (existing) {
-        regions.unlockedRings = getUnlockedRegionRings(state);
+        const regions = ensureRegionsState(state);
         return {
             ok: true,
             duplicate: true,
-            region: existing,
+            region: regions.discovered.find(r => r?.id === existing.id) || existing,
             discoveredCount: regions.discovered.length,
             pendingClues: regions.pendingClues,
         };
     }
 
+    const free = op.source === 'quest' || op.free === true;
+    const quota = getRegionDiscoveryQuota(state, ctx.config, rawRegion.ring ?? 1, { free, destinations });
+    if (!quota.canDiscover) return { ok: false, reason: quota.reason };
+    const regions = ensureRegionsState(state);
     const cloned = structuredClone(rawRegion);
+    Object.assign(cloned, computeRegionMapCoord(cloned, destinations));
     regions.discovered.push(cloned);
-    if (regions.pendingClues > 0) {
-        regions.pendingClues = Math.max(0, regions.pendingClues - 1);
-    }
+    if (!free) regions.pendingClues = quota.pendingClues - 1;
     regions.unlockedRings = getUnlockedRegionRings(state);
     if (!Array.isArray(state.pendingBriefLines)) state.pendingBriefLines = [];
     state.pendingBriefLines.push(`勘探线索落地：发现新区域「${cloned.name}」（第 ${cloned.ring || 1} 环）。`);
@@ -124810,6 +124888,15 @@ function spireEncounter(state, exp, node, combat = null) {
         nodeId: node.id, threat: node.threat || danger * 10 };
 }
 
+// 旧存档可能只有伤势百分比。战报、旧伤和休整都从同一份生命值反推伤势。
+function updateSpireHealth(member, deltaRatio, vitals) {
+    const maxHp = vitals?.maxHp ?? (member.maxHp > 0 ? member.maxHp : 100);
+    const before = member.hp ?? maxHp * (1 - (Number(member.injury) || 0) / 100);
+    member.maxHp = maxHp;
+    member.hp = clamp(vitals?.hp ?? Math.round(before + maxHp * deltaRatio), 0, maxHp);
+    member.injury = clamp(Math.round((1 - member.hp / maxHp) * 100), 0, 100);
+}
+
 function moveSpire(state, config, exp, op, advanceSlot) {
     // 从下一行取候选，而非按外部传入的层数跳转。nodes 仅保存实际走过的路线。
     const candidate = exp.spireMap.floors[exp.currentFloor]?.find(n => n.id === op.nodeId);
@@ -124823,6 +124910,15 @@ function moveSpire(state, config, exp, op, advanceSlot) {
     exp.currentFloor = node.floor;
     if (node.floor % 2 === 0) advanceSlot();
     if (checkSpireLoss(state, exp)) return { ok: true };
+    const resting = node.kind === 'rest';
+    for (const member of expeditionParty(state, exp.squad)) {
+        if (isSpireDowned(member)) continue;
+        adjustSurvivorVitals(member, {
+            staminaDelta: resting ? 18 : node.threat ? -10 : -7,
+            energyDelta: resting ? 12 : node.threat ? -6 : -4,
+        });
+        if (resting) updateSpireHealth(member, 0.25);
+    }
     if (node.threat) {
         exp.pendingEncounter = spireEncounter(state, exp, node);
     } else if (node.kind === 'story' || node.kind === 'story-finale') {
@@ -124835,10 +124931,6 @@ function moveSpire(state, config, exp, op, advanceSlot) {
             node.loot = rollLootBundle(dest, createPrng(`spire-loot|${exp.seed}|${node.id}`), node.floor > 5 ? 1.3 : 1);
             if (!Object.keys(node.loot).length) node.loot.scrap = 2;
             packLoot(exp, node.loot);
-        } else if (node.kind === 'rest') {
-            for (const member of expeditionParty(state, exp.squad)) {
-                if (!isSpireDowned(member)) adjustSurvivorVitals(member, { staminaDelta: 12, energyDelta: 10 });
-            }
         } else if (node.kind === 'scout') exp.scouted = true;
         resolveSpireRoom(state, exp, node);
     }
@@ -124867,6 +124959,7 @@ function settleSpireStory(state, config, exp, op, advanceSlot) {
 function extractSpire(state, config, exp, mode) {
     const attempt = mode === 'attempt';
     if (attempt === Boolean(exp.pendingAmbush)) return { ok: false, reason: 'spire-ambush-mismatch' };
+    exp.pendingStory = null;
     const risk = exp.pendingAmbush || computeExtractionAmbushChance(state, exp);
     if (attempt) {
         const cover = risk.factors.find(f => f.itemId)?.itemId;
@@ -124907,7 +125000,7 @@ function discardSpire(exp, { resources = {}, itemIds = [] }) {
 function applySpireOp(state, config, op, advanceSlot) {
     const exp = state.expeditions.byId[op.expId];
     if (!exp?.spire || exp.status !== 'active') return { ok: false, reason: 'spire-not-active' };
-    if (exp.pendingEncounter || (exp.pendingStory && op.op !== 'spire-story-settle')
+    if (exp.pendingEncounter || (exp.pendingStory && op.op !== 'spire-story-settle' && op.op !== 'spire-extract')
         || (exp.pendingAmbush && op.op !== 'spire-extract')) return { ok: false, reason: 'spire-pending' };
     switch (op.op) {
         case 'spire-move': return moveSpire(state, config, exp, op, advanceSlot);
@@ -125399,7 +125492,22 @@ function applySpireCombatReport(state, config, exp, op) {
     if (op.outcome === 'cancelled' || op.outcome === 'draw') return { ok: true };
     const encounter = exp.pendingEncounter;
     exp.pendingEncounter = null;
+    const party = expeditionParty(state, exp.squad).filter(member => !isSpireDowned(member));
+    const previousWounds = new Map(party.map(member => [member, member.wounds?.length || 0]));
     applyReportWounds(state, op.wounds, exp);
+    for (const member of party) {
+        const vitals = Array.isArray(op.partyVitals) && op.partyVitals.find(v => v?.survivorId === member.id
+            && Number.isFinite(v.hp) && Number.isFinite(v.maxHp) && v.maxHp > 0);
+        if (vitals) {
+            updateSpireHealth(member, 0, vitals);
+        } else {
+            // 只计算本战经急救处理后实际新增的伤口，不重复扣旧伤或战报已计入的伤害。
+            const wounds = member.wounds?.slice(previousWounds.get(member)) || [];
+            const heavy = wounds.some(w => w.severity === 'heavy' || /重伤|重创|重度/.test(w.label));
+            if (wounds.length || isSpireDowned(member)) updateSpireHealth(member, isSpireDowned(member) ? -1 : heavy ? -0.45 : -0.22);
+        }
+        if (!isSpireDowned(member)) adjustSurvivorVitals(member, { staminaDelta: -6, energyDelta: -4 });
+    }
     if (checkSpireLoss(state, exp)) return { ok: true, gameOver: state.gameOver };
     if (op.outcome !== 'victory') {
         return finishSpire(state, config, exp, op.outcome === 'flee' ? 'retreated' : 'failed', '战斗失利');
@@ -126089,6 +126197,7 @@ __igsDefine(exports, "getUnlockedRegionRings", () => getUnlockedRegionRings);
 __igsDefine(exports, "computeRegionTraitModifiers", () => computeRegionTraitModifiers);
 __igsDefine(exports, "getAvailableDestinations", () => getAvailableDestinations);
 __igsDefine(exports, "resolveDestinationById", () => resolveDestinationById);
+__igsDefine(exports, "getRegionDiscoveryQuota", () => getRegionDiscoveryQuota);
 __igsDefine(exports, "applyRegionDiscoverOp", () => applyRegionDiscoverOp);
 __igsDefine(exports, "applyRegionProgressUpdate", () => applyRegionProgressUpdate);
 __igsDefine(exports, "spawnWastelandVisitor", () => spawnWastelandVisitor);
@@ -137208,6 +137317,7 @@ __igsRegister("src/survival/region-director.js", function(module, exports, requi
 // - 严禁导入 visual / host / core。
 const { extractDirectorJson } = require("src/survival/camp-event-director.js");
 const { CAMP_TERRAIN_CATALOG, REGION_TRAITS, RING_BUDGET_CONFIG, VALID_CAMP_TERRAIN_IDS, VALID_REGION_BIOMES, VALID_REGION_TRAIT_IDS, compileDynamicRegion, compileInitialCampTerrain, pickProceduralRegionSeed } = require("src/survival/region-compiler.js");
+const { getAvailableDestinations, getRegionDiscoveryQuota } = require("src/survival/expedition-planner.js");
 const REGION_DIRECTOR_STORAGE_KEY = 'igs_surv_region_director_meta_v1';
 const DEFAULT_TIMEOUT_MS = 15000;
 
@@ -137470,6 +137580,9 @@ function createRegionDirector({
      */
     async function generateRegionCandidate({
         state = null,
+        config = null,
+        free = false,
+        source = '',
         ring = 1,
         clueText = '',
         existingRegions = [],
@@ -137478,9 +137591,18 @@ function createRegionDirector({
         discoveredDay = null,
     } = {}) {
         const targetRing = clampInt(ring, 1, 3, 1);
+        const destinations = getAvailableDestinations(state, config);
+        const known = Array.isArray(existingRegions) ? existingRegions : Object.values(existingRegions?.byId || existingRegions || {});
+        const quota = getRegionDiscoveryQuota(state, config, targetRing, {
+            destinations, existingRegions: known, free: free === true || source === 'quest',
+        });
+        if (!quota.canDiscover) return { ok: false, reason: quota.reason };
+        const discoveryOp = region => ({ v: 1, op: 'region-discover', region,
+            ...(source === 'quest' ? { source } : free === true ? { free } : {}),
+        });
         const day = clampInt(discoveredDay ?? state?.clock?.day, 1, 9999, 1);
         const resolvedEra = clampInt(era ?? state?.camp?.era, 1, 4, Math.min(4, targetRing));
-        const { existingIds, existingNames } = collectExistingRegions(state, existingRegions);
+        const { existingIds, existingNames } = collectExistingRegions(state, [...destinations, ...known]);
         const effectiveSeed = String(seed || `${state?.meta?.seed || state?.seed || 'offline'}|d${day}|r${targetRing}|${cleanText(clueText, 64)}|n${existingIds.length}`);
         const shortageResources = analyzeResourceShortages(state, targetRing);
 
@@ -137508,8 +137630,8 @@ function createRegionDirector({
                     const candidate = (parsed && typeof parsed === 'object' && parsed.region && typeof parsed.region === 'object')
                         ? parsed.region
                         : parsed;
-                    const cleanName = cleanText(candidate?.name || '', 44);
-                    if (candidate && typeof candidate === 'object' && cleanName.length >= 2) {
+                    const cleanName = cleanText(candidate?.name || '', 40);
+                    if (candidate && typeof candidate === 'object' && cleanName.length >= 2 && !existingNames.includes(cleanName)) {
                         const region = compileDynamicRegion(candidate, {
                             ring: targetRing,
                             era: resolvedEra,
@@ -137527,7 +137649,7 @@ function createRegionDirector({
                             region,
                             source: 'ai',
                             fallback: false,
-                            op: { v: 1, op: 'region-discover', region },
+                            op: discoveryOp(region),
                         };
                     }
                     fallbackReason = 'invalid-region-json';
@@ -137542,10 +137664,12 @@ function createRegionDirector({
         // 离线或副 API 失败：无缝静默降级至 21 种子确定性生成器 + 三环防作弊核价编译器
         const seedProposal = pickProceduralRegionSeed({
             ring: targetRing,
+            discoveredCount: quota.discoveredCount,
             seed: effectiveSeed,
             existingIds,
             existingNames,
         });
+        if (!seedProposal) return { ok: false, reason: 'region-seeds-exhausted' };
         const region = compileDynamicRegion(seedProposal, {
             ring: targetRing,
             era: resolvedEra,
@@ -137566,7 +137690,7 @@ function createRegionDirector({
             source: 'procedural',
             fallback: true,
             fallbackReason,
-            op: { v: 1, op: 'region-discover', region },
+            op: discoveryOp(region),
         };
     }
 
@@ -150900,16 +151024,16 @@ __igsDefine(exports, "SPRITE_EDITOR_ROOT_ID", () => SPRITE_EDITOR_ROOT_ID);
 });
 __igsRegister("src/visual/survival/expedition-panel.js", function(module, exports, require) {
 // 亲征从规划页直接进入地图；保留代行和旧存档的多段探险。
-const { getDestinationBgSpec } = require("src/visual/survival/camp-panel-icons.js");
+const { getDeskMapBgUrl, getDestinationBgSpec } = require("src/visual/survival/camp-panel-icons.js");
 const { activeSquadIds, evaluateAwayRisk, isDetained, isProtagonistAway } = require("src/survival/camp-intrigue-engine.js");
 const { getSurvivorVitalTier } = require("src/survival/survivor-vitals.js");
 const { resolveSurvivorSpecialties } = require("src/survival/specialty-bonuses.js");
 const { previewCampSkillCheck, resolveProtagonistStatScore } = require("src/survival/camp-skill-check.js");
 const { deriveDefaultAbilities } = require("src/survival/survivor-engine.js");
 const { getCraftRecipe } = require("src/survival/camp-arsenal.js");
-const { getRegionTraitDefs } = require("src/survival/region-compiler.js");
+const { computeRegionMapCoord, getRegionTraitDefs, RING_BUDGET_CONFIG } = require("src/survival/region-compiler.js");
 const { TIME_SLOTS } = require("src/survival/clock.js");
-const { activeSpire, getAvailableDestinations, resolveDestinationById } = require("src/survival/expedition-planner.js");
+const { activeSpire, getAvailableDestinations, getUnlockedRegionRings, resolveDestinationById } = require("src/survival/expedition-planner.js");
 const { computeExpeditionCarryState } = require("src/survival/spire-map-engine.js");
 const { IGS_UI_FONT_SANS, IGS_UI_FONT_SERIF } = require("src/styles/ui-material.js");
 const EXPEDITION_PANEL_STYLE_ID = 'igs-survival-expedition-panel-style';
@@ -150921,7 +151045,7 @@ const EXPEDITION_PLAN_CSS = `
   --paper: #eceae4; --cold: rgba(236,234,228,.86); --rust: #d96b6b; --gutter: clamp(18px,4vw,58px);
   --song: "Noto Serif SC","Songti SC","SimSun",${IGS_UI_FONT_SERIF};
   position: relative; display: grid; grid-template-rows: 56% 44%; width: 100%; height: 100%;
-  min-height: 580px; overflow: hidden; background: #090c10; color: var(--paper);
+  min-height: 680px; overflow: hidden; background: #111317; color: var(--paper);
   font: 13px/1.45 ${IGS_UI_FONT_SANS}; font-variant-numeric: tabular-nums;
 }
 .igs-exp-plan ::-webkit-scrollbar { width: 4px; height: 4px; }
@@ -150947,21 +151071,45 @@ const EXPEDITION_PLAN_CSS = `
   content: ''; background: linear-gradient(180deg,#070a0e9e,#090c1024 30%,#090c1085 72%,#090c10),
     linear-gradient(90deg,#080b0fd6,#080b0f6b 38%,#080b0f29 64%,#080b0fdb);
 }
-.igs-exp-story, .igs-exp-sites { position: absolute; z-index: 1; top: 11.5%; bottom: 8%; overflow-y: auto; }
-.igs-exp-story { left: var(--gutter); width: min(54%,720px); color: rgba(236,234,228,.64); }
+.igs-exp-story { position: absolute; z-index: 1; top: 11.5%; bottom: 8%; overflow-y: auto; left: var(--gutter); width: 42%; color: rgba(236,234,228,.78); }
 .igs-exp-kicker { color: rgba(236,234,228,.64); font-size: 11.5px; letter-spacing: .32em; }
 .igs-exp-story .igs-exp-headline { color: var(--paper); font: 500 clamp(30px,min(4vw,6.7vh),54px)/1.1 var(--song); letter-spacing: .09em; margin: 14px 0 16px; text-shadow: 0 4px 26px #000; }
 .igs-exp-story .igs-exp-facts { font-size: 14.5px; letter-spacing: .13em; color: rgba(236,234,228,.64); }
 .igs-exp-story .igs-exp-blurb { margin: 20px 0; max-width: 500px; font-size: 14px; line-height: 1.85; text-shadow: 0 2px 12px #000; }
 .igs-exp-story strong { color: #eceae4; font-weight: 500; letter-spacing: .08em; }
 .igs-exp-story .igs-exp-features { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 12px; font-size: 12px; }
-.igs-exp-sites { right: var(--gutter); width: 32%; text-align: right; }
-.igs-exp-sites .igs-exp-site { display: block; margin: clamp(7px,1.4vh,14px) 0 0 auto; position: relative; padding-right: 16px; text-align: right; font-size: 16px; line-height: 1.28; color: rgba(236,234,228,.64); }
-.igs-exp-site small { display: block; font-size: 11.5px; font-weight: 400; letter-spacing: 1px; color: rgba(236,234,228,.64); }
-.igs-exp-sites .igs-exp-site[aria-pressed="true"] { color: var(--paper); font-size: 20px; font-weight: 600; }
-.igs-exp-site[aria-pressed="true"] small { color: rgba(236,234,228,.64); }
+.igs-exp-sites {
+  position: absolute; z-index: 1; inset: 0 0 0 48%; display: flex; flex-direction: column; align-items: center;
+  padding: 6px 14px 12px; isolation: isolate; background: linear-gradient(90deg, transparent, #111317d9 28%);
+}
+.igs-exp-sites::before {
+  content: ''; position: absolute; inset: 0; z-index: -1; background: url("${getDeskMapBgUrl()}") center / cover;
+  filter: grayscale(1) contrast(.78) brightness(.38); mask-image: radial-gradient(ellipse closest-side, #000 60%, transparent 120%);
+}
+.igs-exp-atlas { position: relative; flex: 1; width: 100%; container-type: size; }
+.igs-exp-map { position: absolute; inset: 0; margin: auto; width: min(100cqw,100cqh); height: min(100cqw,100cqh); container-type: inline-size; }
+.igs-exp-plan .igs-exp-ring-tabs { display: flex; justify-content: center; gap: clamp(8px,2vw,24px); }
+.igs-exp-plan .igs-exp-ring-tab { min-height: 36px; white-space: nowrap; font-size: 12px; letter-spacing: .04em; color: #eceae4ac; }
+.igs-exp-plan .igs-exp-ring-tab[data-active="1"] { color: var(--paper); font-weight: 600; text-decoration: underline #eceae480; text-underline-offset: 4px; }
+.igs-exp-map .igs-exp-orbit { position: absolute; inset: var(--inset); border-radius: 50%; box-shadow: inset 0 0 0 1px #eceae426; pointer-events: none; }
+.igs-exp-base, .igs-exp-map .igs-exp-site {
+  position: absolute; left: var(--x,50%); top: var(--y,50%); transform: translate(-50%,-50%);
+  display: grid; align-content: center; justify-items: center; gap: 7px; width: max(44px,18%); height: 44px;
+  font: 500 clamp(11px,3.4cqw,14px)/1.2 var(--song); letter-spacing: 0; text-shadow: 0 2px 6px #000; color: #eceae4dc;
+}
+.igs-exp-base::before, .igs-exp-site i { content: ''; display: block; width: 7px; height: 7px; background: currentColor; transform: rotate(45deg); }
+.igs-exp-site i { position: relative; border-radius: 50%; transform: none; box-shadow: 0 0 6px #0008; }
+.igs-exp-site[data-risk="high"] i { background: #d96b6b; }
+.igs-exp-site span { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.igs-exp-map .igs-exp-site[aria-pressed="true"] { color: var(--paper); font-weight: 700; z-index: 1; }
+.igs-exp-site:is([aria-pressed="true"],:focus-visible,:hover) i::after, .igs-exp-site[aria-pressed="true"] i::before {
+  content: ''; position: absolute; inset: -5px; border-radius: 50%; box-shadow: 0 0 0 1px #eceae4cc, 0 0 10px #eceae455;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .igs-exp-site[aria-pressed="true"] i::before { animation: igs-exp-beacon 2.4s ease-out infinite; }
+}
+@keyframes igs-exp-beacon { from { opacity: .8; } to { opacity: 0; transform: scale(1.9); } }
 .igs-exp-plan :is(.igs-exp-story,[aria-pressed="true"]) .igs-exp-risk, .igs-exp-plan [data-danger="1"], .igs-exp-injury { color: var(--rust); }
-.igs-exp-site[aria-pressed="true"]::after { content: ''; position: absolute; right: 0; top: 4px; bottom: 4px; width: 2px; background: #eceae4aa; }
 .igs-exp-lower { display: grid; grid-template-columns: minmax(0,1fr) clamp(322px,27vw,388px); gap: 3vw; padding: 0 var(--gutter) 22px; }
 .igs-exp-formation { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .igs-exp-formation .igs-exp-kicker { margin-bottom: 4px; }
@@ -151034,10 +151182,12 @@ const EXPEDITION_PLAN_CSS = `
 .igs-exp-plan .igs-exp-btn { color: #eceae4; }
 .igs-exp-plan .igs-exp-alert, .igs-exp-plan .igs-exp-notice, .igs-exp-plan .igs-exp-confirm { color: var(--paper); margin-bottom: 12px; }
 @media (max-width: 720px) {
-  .igs-exp-plan { grid-template-rows: 46% 54%; min-height: 750px; }
-  .igs-exp-story, .igs-exp-sites { top: 6%; }
+  .igs-exp-plan { grid-template-rows: 60% 40%; min-height: 1120px; }
+  .igs-exp-plan .igs-exp-scene { display: flex; flex-direction: column; }
+  .igs-exp-story { position: relative; inset: auto; width: auto; margin: 10px var(--gutter) 16px; }
+  .igs-exp-sites { position: relative; inset: auto; order: -1; flex: 0 0 min(100vw,340px); padding: 0 12px; background: #111317c9; }
+  .igs-exp-sites:has(.igs-exp-ring-tabs) { flex-basis: min(calc(100vw + 72px),412px); }
   .igs-exp-story .igs-exp-headline { font-size: 25px; }
-  .igs-exp-sites .igs-exp-site, .igs-exp-sites .igs-exp-site[aria-pressed="true"] { font-size: 14px; padding-right: 7px; }
   .igs-exp-story .igs-exp-blurb { margin: 10px 0; font-size: 12px; }
   .igs-exp-lower { display: flex; flex-direction: column; padding-bottom: 8px; gap: 10px; }
   .igs-exp-formation { flex: 1; }
@@ -151279,9 +151429,37 @@ function renderAwayRisk(state, config, squad, selectedDeputyId) {
         </select></label>
     </div>`;
 }
+function renderRegionFilters(unlockedRings, activeRing, action) {
+    return `<div class="igs-exp-ring-tabs" data-exp-ring-tabs="1" role="group" aria-label="探索区域环级筛选">
+        ${['all', 1, 2, 3].map(ring => {
+            const unlocked = ring === 'all' || unlockedRings.includes(ring);
+            const active = activeRing === ring;
+            return `<button type="button" class="igs-exp-ring-tab" ${action} data-ring="${ring}"
+                data-active="${active ? '1' : '0'}" aria-pressed="${active}" data-locked="${unlocked ? '0' : '1'}" ${unlocked ? '' : 'disabled'}>${ring === 'all' ? '全部' : RING_BUDGET_CONFIG[ring].label}</button>`;
+        }).join('')}
+    </div>`;
+}
+
+function renderRegionMap(destinations, selected, siteAction) {
+    const coords = [];
+    const pins = destinations.map(d => {
+        const coord = computeRegionMapCoord(d, coords);
+        coords.push(coord);
+        const level = dangerLevel(d.danger);
+        const label = `${d.name} · ${DANGER_NAMES[level - 1]} · ${Number(d.travelSlots) || 1}时段`;
+        return `<button type="button" class="igs-exp-site" ${siteAction} data-dest-card="${escapeHtml(d.id)}" data-ring="${Number(d.ring) || 1}"
+            style="--x:${coord.mapX}%;--y:${coord.mapY}%" data-danger="${escapeHtml(d.danger)}" data-risk="${level >= 3 ? 'high' : 'normal'}"
+            data-quest-rescue="${d.isQuestRescue ? '1' : '0'}" aria-pressed="${d === selected}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}">
+            <i aria-hidden="true"></i><span>${escapeHtml(d.name)}</span></button>`;
+    }).join('');
+    return `<div class="igs-exp-atlas"><div class="igs-exp-map" role="group" aria-label="废土探索地图">
+        ${[20, 33, 44].map((radius, index) => `<span class="igs-exp-orbit" style="--inset:${50 - radius}%" aria-hidden="true" title="${RING_BUDGET_CONFIG[index + 1].label}"></span>`).join('')}
+        <span class="igs-exp-base">据点</span>${pins}
+    </div></div>`;
+}
 function renderExpeditionPlan({
     view, destinations, destinationId, selectedIds, selectedDeputyId = null, getPortrait, getAbilityScore, bgImgSrcAttrs,
-    memberAction, siteAction, backAction, renderDispatch, status, links, filters = '', notice = '', travelTime,
+    memberAction, siteAction, backAction, renderDispatch, status, links, filters = '', discovery = '', notice = '', travelTime,
     spirePlanning = view?.spirePlanning,
 }) {
     const preview = view?.preview || {};
@@ -151304,11 +151482,7 @@ function renderExpeditionPlan({
     const carry = spirePlanning && squad.includes('lead') ? computeExpeditionCarryState(preview, {
         squad, broughtSupplies: expeditionSupplies(preview.camp, squad),
     }) : null;
-    const sites = destinations.map((d) => `
-      <button type="button" class="igs-exp-site" ${siteAction} data-dest-card="${escapeHtml(d.id)}" data-ring="${Number(d.ring) || 1}"
-        data-danger="${escapeHtml(d.danger)}" data-quest-rescue="${d.isQuestRescue ? '1' : '0'}" aria-pressed="${d === dest}">
-        ${escapeHtml(d.name)}<small>${renderSiteFacts(d)}</small>
-      </button>`).join('');
+
     const landscape = destinations.map((d) => {
         const bg = resolveDestinationBgSpec(d);
         return `<img class="igs-camp-dest-img" ${bgImgSrcAttrs(bg.url)} ${d === dest ? '' : 'hidden'} alt="" style="object-position:${escapeHtml(bg.focalPos)}" decoding="async" draggable="false">`;
@@ -151317,11 +151491,11 @@ function renderExpeditionPlan({
     return `<section class="igs-exp-plan" aria-label="外出探索">
       <div class="igs-exp-scene">
         <div class="igs-exp-landscape" style="background-color: #1a1d22; background-image: linear-gradient(135deg, #22262e 0%, #15181e 100%)">${landscape}</div>
-        <div class="igs-exp-story">
+        <div class="igs-exp-story" aria-live="polite">
           <div class="igs-exp-kicker">${escapeHtml(phase)}探索规划 · DAY ${String(Number(clock.day) || 1).padStart(2, '0')}</div>
           ${renderSiteStory(dest, view?.config)}
         </div>
-        <div class="igs-exp-sites"><div class="igs-exp-kicker">探索目标</div>${sites}${filters}</div>
+        <div class="igs-exp-sites">${filters}${renderRegionMap(destinations, dest, siteAction)}${discovery}</div>
       </div>
       <div class="igs-exp-lower">
         <div class="igs-exp-formation">
@@ -151365,6 +151539,7 @@ function createExpeditionPanel({
     let lastView = null;
     let dispatchSeq = 0;
     let destinationId = null;
+    let activeRing = 'all';
     let selectedIds = ['lead'];
     let selectedDeputyId = null;
     let offPill = null;
@@ -151604,9 +151779,16 @@ function createExpeditionPanel({
             }
             return;
         }
+        if (action === 'filter-ring') {
+            activeRing = Number(btn.getAttribute('data-ring')) || 'all';
+            render();
+            root?.querySelector?.('.igs-exp-ring-tab[aria-pressed="true"]')?.focus?.({ preventScroll: true });
+            return;
+        }
         if (action === 'select-site') {
             destinationId = btn.getAttribute('data-dest-card');
             render();
+            root?.querySelector?.('.igs-exp-site[aria-pressed="true"]')?.focus?.({ preventScroll: true });
             return;
         }
         if (action === 'toggle-member') {
@@ -151660,9 +151842,12 @@ function createExpeditionPanel({
             : (phase === 'ready-unread' ? '探险归来 · 查看战报' : '待命');
 
         const hasRegionsState = Boolean(lastView?.preview && typeof lastView.preview === 'object' && lastView.preview.regions && typeof lastView.preview.regions === 'object');
-        const destinations = lastView?.ok
+        const allDestinations = lastView?.ok
             ? getAvailableDestinations(lastView.preview, lastView.config, { includeAllStatic: !hasRegionsState })
             : [];
+        const unlocked = getUnlockedRegionRings(lastView?.preview);
+        if (!unlocked.includes(activeRing)) activeRing = 'all';
+        const destinations = allDestinations.filter(d => activeRing === 'all' || d.ring === activeRing);
         const activeExps = Object.values(lastView?.preview?.expeditions?.byId || {}).filter((e) => e.status === 'active');
 
         const activeCards = activeExps.map((exp) => {
@@ -151727,6 +151912,7 @@ function createExpeditionPanel({
         selectedDeputyId = validExpeditionDeputy(lastView.preview, selectedIds, selectedDeputyId);
         el.innerHTML = renderExpeditionPlan({
             view: lastView, destinations, destinationId, selectedIds, selectedDeputyId, links,
+            filters: renderRegionFilters(unlocked, activeRing, 'data-exp-action="filter-ring"'),
             spirePlanning: Boolean(onEnterSpire),
             getPortrait: (m) => global.__IGS_SURVIVAL_SPRITE_RESOLVE__?.(m.name || m.id, '平和', { survivor: m })?.url || m.portraitUrl,
             bgImgSrcAttrs: (url) => `src="${escapeHtml(url)}"`,
@@ -151802,6 +151988,7 @@ __igsDefine(exports, "renderPassiveChips", () => renderPassiveChips);
 __igsDefine(exports, "bindPassiveChips", () => bindPassiveChips);
 __igsDefine(exports, "expeditionSupplies", () => expeditionSupplies);
 __igsDefine(exports, "validExpeditionDeputy", () => validExpeditionDeputy);
+__igsDefine(exports, "renderRegionFilters", () => renderRegionFilters);
 __igsDefine(exports, "renderExpeditionPlan", () => renderExpeditionPlan);
 __igsDefine(exports, "createExpeditionPanel", () => createExpeditionPanel);
 __igsDefine(exports, "EXPEDITION_PANEL_STYLE_ID", () => EXPEDITION_PANEL_STYLE_ID);
@@ -151817,9 +152004,9 @@ const SPIRE_PANEL_STYLE_ID = 'igs-survival-spire-panel-style';
 const ROOT = 'igs-survival-spire-panel';
 const CSS = `
 #${ROOT} {
-  --ivory:#f0ebe1; --bone:#d4cfc4; --mist:#96a2ae; --ice:#a4c8de; --amber:#e0a860; --rust:#df867c;
+  --ivory:#eceae4; --bone:rgba(236,234,228,.92); --mist:rgba(236,234,228,.64); --rust:#d96b6b;
   --song:"Noto Serif SC","Source Han Serif SC","Songti SC","STSong","SimSun",serif;
-  --gutter:clamp(16px,3.33vw,64px); --hair:linear-gradient(90deg,#e8e2d633,#e8e2d614 34%,#d4746a3d 50%,#e8e2d614 66%,#e8e2d633);
+  --gutter:clamp(16px,3.33vw,64px); --hair:linear-gradient(90deg,#eceae433,#eceae414 34%,#eceae43d 50%,#eceae414 66%,#eceae433);
   position:fixed; inset:0; z-index:2147483067; display:none; overflow:hidden; isolation:isolate;
   color:var(--ivory); background:#080b0f; text-shadow:0 2px 14px #000; letter-spacing:.9px;
   font:12.5px/1.45 "Noto Sans SC","Microsoft YaHei UI",sans-serif; font-variant-numeric:tabular-nums;
@@ -151830,17 +152017,17 @@ const CSS = `
 #${ROOT} * {box-sizing:border-box; margin:0; padding:0; min-width:0}
 #${ROOT} ::-webkit-scrollbar {width:4px; height:4px}
 #${ROOT} ::-webkit-scrollbar-track {background:transparent}
-#${ROOT} ::-webkit-scrollbar-thumb {background:#acc4da38; border-radius:4px}
+#${ROOT} ::-webkit-scrollbar-thumb {background:#eceae438; border-radius:4px}
 @supports not selector(::-webkit-scrollbar) {
-  #${ROOT} * {scrollbar-width:thin; scrollbar-color:#acc4da38 transparent}
+  #${ROOT} * {scrollbar-width:thin; scrollbar-color:#eceae438 transparent}
 }
 #${ROOT} button {appearance:none; border:none; box-shadow:none; background:none; text-shadow:inherit; color:inherit; font:14px/1.4 var(--song); letter-spacing:2px; cursor:pointer}
 #${ROOT} button:disabled {cursor:default}
-#${ROOT} button:enabled:hover, #${ROOT} button:focus-visible {color:var(--ivory); text-shadow:0 0 12px #9ec2d8aa}
-#${ROOT} button:focus-visible {outline:1px dotted var(--ice); outline-offset:2px}
+#${ROOT} button:enabled:hover, #${ROOT} button:focus-visible {color:var(--ivory); text-shadow:0 0 12px #eceae4aa}
+#${ROOT} button:focus-visible {outline:none; filter:drop-shadow(0 0 4px #eceae478)}
 #${ROOT} .scene {position:absolute; inset:0; z-index:-2; width:100%; height:100%; object-fit:cover; object-position:50% 42%; filter:saturate(.22) contrast(1.14) brightness(.50); transform:scale(1.02)}
 #${ROOT}::before {content:''; position:absolute; inset:0; z-index:-1; background:
-  radial-gradient(1.5px at 29% 22%,#d8e4ef55,transparent),radial-gradient(1.5px at 44% 38%,#e0c8a455,transparent),radial-gradient(1.5px at 72% 54%,#e0c8a455,transparent),
+  radial-gradient(1.5px at 29% 22%,#eceae455,transparent),radial-gradient(1.5px at 44% 38%,#eceae455,transparent),radial-gradient(1.5px at 72% 54%,#eceae455,transparent),
   linear-gradient(180deg,#070a0eeb,#080b1085 14%,#090d1275 52%,#080b0fc7 84%,#070a0ef5),
   linear-gradient(90deg,#070a0ee6,#080b0f8f 24%,#080b0f57 50%,#080b0f8f 76%,#070a0eeb)}
 #${ROOT} .top {grid-column:1/-1; display:grid; grid-template-columns:1fr auto 1fr; gap:12px; align-items:center; min-height:72px; background:var(--hair) bottom/100% 1px no-repeat; color:var(--mist)}
@@ -151848,73 +152035,75 @@ const CSS = `
 #${ROOT} .radio {text-align:center; max-width:46vw; padding:6px 0}
 #${ROOT} .radio .alert::before {content:''; display:inline-block; width:4px; height:4px; margin:0 8px 3px; border-radius:50%; background:#d46960; box-shadow:0 0 8px #d46960cc}
 #${ROOT} .alert, #${ROOT} .hurt .health {color:var(--rust)}
-#${ROOT} .gold {color:var(--amber)}
-#${ROOT} .back {justify-self:end; color:#e8e2d6ad; padding:8px 0}
+#${ROOT} .gold {color:var(--ivory)}
+#${ROOT} .back {justify-self:end; color:rgba(236,234,228,.64); padding:8px 0; margin-right:calc(154px + env(safe-area-inset-right) - var(--gutter)); white-space:nowrap}
 #${ROOT} .team, #${ROOT} .right {overflow:auto; margin:30px 0 38px; display:flex; flex-direction:column; gap:20px}
-#${ROOT} .kicker {color:#8995a2; font-size:11px; letter-spacing:3px; display:flex; justify-content:space-between}
+#${ROOT} .kicker {color:var(--mist); font-size:11px; letter-spacing:3px; display:flex; justify-content:space-between}
 #${ROOT} .members {display:grid; gap:20px}
 #${ROOT} .member {display:flex; align-items:center; gap:14px}
-#${ROOT} .portrait {position:relative; flex:none; width:58px; height:76px; overflow:hidden; mask-image:linear-gradient(#000 68%,transparent); background:radial-gradient(ellipse,#84adc517,transparent 75%)}
+#${ROOT} .portrait {position:relative; flex:none; width:58px; height:76px; overflow:hidden; mask-image:linear-gradient(#000 68%,transparent); background:radial-gradient(ellipse,#eceae417,transparent 75%)}
 #${ROOT} .portrait img {position:absolute; width:98px; max-width:none; left:50%; transform:translateX(-50%); top:-5px; filter:contrast(1.04) saturate(.9)}
 #${ROOT} .hurt img {filter:contrast(1.06) saturate(.74)}
-#${ROOT} .vitals {flex:1; color:#8995a2; font-size:11px}
+#${ROOT} .vitals {flex:1; color:var(--mist); font-size:11px}
 #${ROOT} .vitals > div {display:flex; justify-content:space-between; align-items:baseline; gap:3px}
 #${ROOT} .name {font:500 16.5px var(--song); color:var(--ivory); letter-spacing:2px}
 #${ROOT} .vitals .meter {font-size:10.5px; margin:6px 0 3px}
-#${ROOT} .track {display:block; background:#e8e2d61f; height:2px}
-#${ROOT} .track i {display:block; height:100%; background:linear-gradient(90deg,#d4dae09e,#eef0f2eb)}
+#${ROOT} .track {display:block; background:#eceae41f; height:2px}
+#${ROOT} .track i {display:block; height:100%; background:linear-gradient(90deg,#eceae49e,#eceae4eb)}
 #${ROOT} .hurt .track i, #${ROOT} .over .track i {background:linear-gradient(90deg,#ba584eb8,#d87066f2)}
-#${ROOT} .track.sta i {background:linear-gradient(90deg,#709ab494,#a4c8dee0)}
-#${ROOT} .load {margin-top:auto; padding-top:18px; color:var(--bone); background:linear-gradient(90deg,#e8e2d633,transparent) top/100% 1px no-repeat}
+#${ROOT} .track.sta i {background:linear-gradient(90deg,#eceae494,#eceae4e0)}
+#${ROOT} .load {margin-top:auto; padding-top:18px; color:var(--bone); background:linear-gradient(90deg,#eceae433,transparent) top/100% 1px no-repeat}
 #${ROOT} .load .track {margin:8px 0 16px}
 #${ROOT} .load.over {color:var(--rust)}
-#${ROOT} .pack {display:grid; gap:8px; color:#d4cfc4c2; overflow-wrap:anywhere}
+#${ROOT} .pack {display:grid; gap:8px; color:#eceae4c2; overflow-wrap:anywhere}
 #${ROOT} .pack button {display:flex; justify-content:space-between; text-align:left; font:inherit; letter-spacing:.9px; gap:6px; padding:2px 0}
 #${ROOT} .pack small {white-space:nowrap; color:var(--mist); font:12px var(--song)}
-#${ROOT} .pack button:hover small {color:var(--amber)}
+#${ROOT} .pack button:hover small {color:var(--ivory)}
 #${ROOT} .map {position:relative; overflow:auto; overscroll-behavior:contain; margin:0 1.4vw; container-type:inline-size}
 #${ROOT} .sky {height:100%; min-height:660px; position:relative; margin-left:12px}
 #${ROOT} .paths {position:absolute; inset:0; width:100%; height:100%; pointer-events:none}
-#${ROOT} .ruler {position:absolute; left:0; transform:translateY(-50%); font:11px Bahnschrift,monospace; color:#96a2ae61}
-#${ROOT} .mark {color:#e0a86099}
-#${ROOT} .star {position:absolute; width:42px; height:42px; transform:translate(-50%,-50%); display:grid; place-items:center; color:#ced6e0bf; font:12.5px sans-serif; letter-spacing:1.1px; white-space:nowrap}
-#${ROOT} .dot {position:relative; width:16px; height:16px; border:1px solid #a8b4c07a; border-radius:50%; background:#0a0e13; color:#b6c2ce99; display:grid; place-items:center}
+#${ROOT} .ruler {position:absolute; left:0; transform:translateY(-50%); font:11px Bahnschrift,monospace; color:#eceae461}
+#${ROOT} .mark {color:#eceae499}
+#${ROOT} .star {position:absolute; width:42px; height:42px; transform:translate(-50%,-50%); display:grid; place-items:center; color:#eceae4bf; font:12.5px sans-serif; letter-spacing:1.1px; white-space:nowrap}
+#${ROOT} .dot {position:relative; width:16px; height:16px; border:1px solid #eceae47a; border-radius:50%; background:#0a0e13; color:#eceae499; display:grid; place-items:center}
 #${ROOT} .dot::after {content:''; width:4px; height:4px; border-radius:50%; background:currentColor}
 #${ROOT} .label {position:absolute; left:calc(50% + 15px); text-align:left; line-height:1.2; text-shadow:0 2px 14px #000,0 0 6px #080b0f}
 #${ROOT} .west .label {left:auto; right:calc(50% + 15px); text-align:right}
-#${ROOT} .label small {color:#9aa6b28f; font:11px sans-serif; letter-spacing:.9px}
+#${ROOT} .label small {color:#eceae48f; font:11px sans-serif; letter-spacing:.9px}
 #${ROOT} .label small::before {content:' · '; opacity:.45}
 #${ROOT} .elite .dot, #${ROOT} .elite small {color:#de8c84cc; border-color:#de8c8488}
 #${ROOT} .skipped {opacity:.32; font-size:11.5px}
-#${ROOT} .past {color:#ded8ccad}
-#${ROOT} .past .dot {color:#e0a860aa; border-color:currentColor}
-#${ROOT} .next {font:500 15px var(--song); letter-spacing:1.6px; color:#e2dcd0}
-#${ROOT} .next small {color:var(--ice)}
-#${ROOT} .next .dot {color:var(--ice); border-color:currentColor; box-shadow:0 0 14px #84adc555}
+#${ROOT} .past {color:#eceae4ad}
+#${ROOT} .past .dot {color:#eceae4aa; border-color:currentColor}
+#${ROOT} .next {font:500 15px var(--song); letter-spacing:1.6px; color:#eceae4}
+#${ROOT} .next small {color:var(--bone)}
+#${ROOT} .next .dot {color:var(--bone); border-color:currentColor; box-shadow:0 0 14px #eceae455}
 #${ROOT} .chosen {font:500 17px var(--song); letter-spacing:2px; color:var(--ivory); z-index:1}
-#${ROOT} .chosen small {color:var(--amber); font-size:12px}
-#${ROOT} .chosen .dot, #${ROOT} .landmark .dot {width:21px; height:21px; color:var(--amber); border-color:currentColor; box-shadow:0 0 24px 6px #e0a86033}
-#${ROOT} .chosen .dot::before, #${ROOT} .landmark .dot::before {content:''; position:absolute; inset:-7px; border:1px solid #e0a86099; border-radius:inherit}
-#${ROOT} .chosen .dot::after, #${ROOT} .landmark .dot::after {width:7px; height:7px; box-shadow:0 0 10px var(--amber)}
+#${ROOT} .chosen small {color:var(--ivory); font-size:12px}
+#${ROOT} .chosen .dot, #${ROOT} .landmark .dot {width:21px; height:21px; color:var(--ivory); border-color:currentColor; box-shadow:0 0 24px 6px #eceae433}
+#${ROOT} .chosen .dot::before, #${ROOT} .landmark .dot::before {content:''; position:absolute; inset:-7px; box-shadow:0 0 12px #eceae455; border-radius:inherit}
+#${ROOT} .chosen .dot::after, #${ROOT} .landmark .dot::after {width:7px; height:7px; box-shadow:0 0 10px var(--ivory)}
 #${ROOT} .chosen.west .label {right:calc(50% + 24px)}
 #${ROOT} .chosen:not(.west) .label {left:calc(50% + 24px)}
 #${ROOT} .landmark .dot {transform:rotate(45deg); border-radius:1px; width:24px; height:24px}
-#${ROOT} .star.landmark .label {left:calc(50% + 40px); color:#f4dfc0; font:500 18px var(--song); letter-spacing:2.6px}
-#${ROOT} .landmark::before {content:''; position:absolute; inset:-10px; border-radius:50%; border:1px dashed #e0a86057}
-#${ROOT} .landmark.chosen::before {border-color:var(--amber); box-shadow:0 0 22px #e0a86033}
+#${ROOT} .star.landmark .label {left:calc(50% + 40px); color:#eceae4; font:500 18px var(--song); letter-spacing:2.6px}
+#${ROOT} .landmark::before {content:''; position:absolute; inset:-10px; border-radius:50%; box-shadow:0 0 16px #eceae422}
+#${ROOT} .landmark.chosen::before {box-shadow:0 0 22px #eceae433}
 #${ROOT} .right {text-align:right; align-items:flex-end; gap:22px}
-#${ROOT} .dossier {margin-top:auto; padding-bottom:28px; background:linear-gradient(270deg,#e8e2d647,transparent) bottom right/min(248px,100%) 1px no-repeat}
-#${ROOT} .dossier small {font-size:11.5px; color:var(--amber); letter-spacing:3.2px}
+#${ROOT} .dossier {margin-top:auto; padding-bottom:28px; background:linear-gradient(270deg,#eceae447,transparent) bottom right/min(248px,100%) 1px no-repeat}
+#${ROOT} .dossier small {font-size:11.5px; color:var(--ivory); letter-spacing:3.2px}
 #${ROOT} .title {font:500 30px/1.15 var(--song); letter-spacing:3.6px; margin:10px 0 16px}
 #${ROOT} .flavor {font-size:13px; color:#ced4daca; line-height:1.78; max-width:286px}
-#${ROOT} .advance {font:500 28px/1.1 var(--song); letter-spacing:.18em; padding:6px 0 10px; text-align:right; min-width:min(148px,100%); background:linear-gradient(270deg,#e0a860e0,#ece6da42 68%,transparent) bottom/100% 1px no-repeat}
-#${ROOT} .retreat {color:#cad0d68f; font-size:13.5px; letter-spacing:1.8px}
+#${ROOT} .advance {font:500 28px/1.1 var(--song); letter-spacing:.18em; padding:6px 0 10px; text-align:right; min-width:min(148px,100%); background:linear-gradient(270deg,#eceae4e0,#eceae442 68%,transparent) bottom/100% 1px no-repeat}
+#${ROOT} .story-actions {display:grid; justify-items:end; gap:8px}
+#${ROOT} .skip, #${ROOT} .retreat {color:rgba(236,234,228,.64); font-size:13.5px; letter-spacing:1.8px}
+#${ROOT} .skip {padding:5px 0}
 #${ROOT} .retreat:disabled {opacity:.4}
-#${ROOT} .notice {position:absolute; bottom:22px; left:50%; transform:translateX(-50%); z-index:2; color:var(--amber); background:radial-gradient(ellipse,#080b0f 35%,transparent); text-align:center; padding:10px 32px; pointer-events:none}
+#${ROOT} .notice {position:absolute; bottom:22px; left:50%; transform:translateX(-50%); z-index:2; color:var(--ivory); background:radial-gradient(ellipse,#080b0f 35%,transparent); text-align:center; padding:10px 32px; pointer-events:none}
 #${ROOT} .veil {position:absolute; inset:0; background:radial-gradient(ellipse,#10151cef,#06090dfc 86%); backdrop-filter:blur(12px); z-index:3; display:flex; flex-direction:column; gap:22px; align-items:center; text-align:center; justify-content:center; padding:24px}
 #${ROOT} .veil .title {font-size:clamp(26px,4vw,48px); letter-spacing:.22em}
 #${ROOT} .veil p {font:16px/1.9 var(--song); color:var(--bone); max-width:32em}
-#${ROOT} .veil button {font-size:18px; padding:8px; color:#f4dfc0}
+#${ROOT} .veil button {font-size:18px; padding:8px; color:#eceae4}
 #${ROOT} .veil .pack {width:min(360px,90vw); overflow:auto; max-height:54vh}
 #${ROOT} .veil .pack button {font-size:15px}
 #${ROOT} .mobile {display:none}
@@ -151931,6 +152120,8 @@ const CSS = `
   #${ROOT} .desktop, #${ROOT} .dossier, #${ROOT} .team .kicker, #${ROOT} .vitals > div, #${ROOT} .vitals .sta {display:none}
   #${ROOT} .mobile {display:inline}
   #${ROOT} .top {grid-template-columns:1fr auto; margin:0 var(--gutter); padding:10px 0 4px; gap:0; min-height:78px}
+  #${ROOT} .back {margin-right:env(safe-area-inset-right)}
+  #${ROOT} .top > div:first-child {padding-right:calc(110px + env(safe-area-inset-right))}
   #${ROOT} .location {font-size:18px; letter-spacing:2.4px; margin-right:11px}
   #${ROOT} .radio {grid-area:2/1/3/-1; max-width:none; text-align:left; font-size:11.5px; letter-spacing:.5px}
   #${ROOT} .map {grid-row:2; margin:0; mask-image:linear-gradient(transparent,#000e 7%,#000 14%,#000 88%,#000d 94%,transparent)}
@@ -151941,7 +152132,7 @@ const CSS = `
   #${ROOT} .team {grid-row:3}
   #${ROOT} .members {display:flex; gap:12px; overflow:auto}
   #${ROOT} .member {flex:none; display:block}
-  #${ROOT} .portrait {width:36px; height:36px; border-radius:50%; mask-image:none; border:1px solid #e2dcd057; overflow:hidden; margin-bottom:4px}
+  #${ROOT} .portrait {width:36px; height:36px; border-radius:50%; mask-image:none; overflow:hidden; margin-bottom:4px}
   #${ROOT} .portrait img {width:60px; top:-3px}
   #${ROOT} .load {flex:none; background:none; margin:0; padding:0; font-size:11.5px; text-align:right}
   #${ROOT} .load .track {margin:5px 0}
@@ -151958,10 +152149,11 @@ const modal = (title, body) => `<div class="veil" role="dialog" aria-modal="true
 
 function memberRow(member, portrait) {
     const down = isSpireDowned(member);
-    const max = Number(member.maxHp) || 100;
-    const hp = down ? 0 : Number(member.hp ?? Math.round(max * (1 - (member.injury || 0) / 100)));
-    const stamina = Number(member.stamina ?? 100);
-    const injury = describeInjuryTier(member.injury || (100 - 100 * hp / max));
+    const max = Math.max(1, Math.round(Number(member.maxHp) || 100));
+    const current = Number.isFinite(member.hp) ? member.hp : max * (1 - (member.injury || 0) / 100);
+    const hp = down ? 0 : Math.min(max, Math.max(0, Math.round(current)));
+    const stamina = Math.min(100, Math.max(0, Math.round(member.stamina ?? 100)));
+    const injury = describeInjuryTier(Math.max(member.injury || 0, 100 - 100 * hp / max));
     const severe = member.wounds?.some(w => /重伤|重度|重创/.test(w.label || w) || ['heavy', 'severe'].includes(w.severity));
     const status = member.dead || member.status === 'dead' ? '阵亡' : down || severe || injury.pct >= 60 ? '重伤'
         : injury.pct || member.wounds?.length ? '轻伤' : stamina <= 0 || member.energy === 0 ? '力竭' : '';
@@ -151997,7 +152189,7 @@ function skyMap(exp, available, selected) {
                 const from = points.get(id);
                 const dy = (from.y - y) * .46;
                 const active = walked.has(id) && (past || next);
-                const stroke = !active ? '#96a2ae29' : next && !chosen ? '#84adc5a8' : '#e0a860d6';
+                const stroke = !active ? '#eceae429' : next && !chosen ? '#eceae4a8' : '#eceae4d6';
                 paths += `<path d="M${from.x} ${from.y} C${from.x} ${from.y - dy},${x} ${y + dy},${x} ${y}" stroke="${stroke}" stroke-width="${active ? 1.6 : 1}" vector-effect="non-scaling-stroke"/>`;
             }
             const kind = node.kindLabel && !skipped ? `<small>${esc(node.kindLabel)}</small>` : '';
@@ -152009,10 +152201,12 @@ function skyMap(exp, available, selected) {
 }
 function createSpirePanel({
     global = globalThis.window || globalThis, replayState, onMoveNode, onExtract, onDiscardLoot,
-    onOpenEncounter, onEnterStoryNode, onBackToCamp, onLoadGame, onNewGame,
+    onOpenEncounter, onEnterStoryNode, onSkipStoryNode, onBackToCamp, onLoadGame, onNewGame,
 } = {}) {
     let root, state, config, exp, selectedId, discard, noticeTimer;
     let packOpen = false, busy = false, destroyed = false, revision = 0;
+    let storyRequest = null;
+    const storyBlocked = '剧情连接受阻，可重试或略过继续';
     const isOpen = () => root?.dataset.open === '1';
     const resourceName = id => config?.resources?.find(r => r.id === id)?.name || ({ food: '口粮', water: '净水', scrap: '废铁', blueprint: '图纸', medicine: '药品', meds: '药品', ammo: '弹药', wood: '木材' })[id] || id;
     const candidates = () => exp.pendingStory || exp.pendingEncounter || exp.pendingAmbush ? []
@@ -152060,8 +152254,9 @@ function createSpirePanel({
           <div class="desktop"><div class="kicker">本趟行囊</div>${pack}</div>
         </div>${skyMap(exp, available, chosen)}
         <div class="right"><div class="dossier"><small>${esc(chosen?.kindLabel)}</small><div class="title">${esc(chosen?.title)}</div><div class="flavor">${esc(chosen?.flavor)}</div></div>
-          ${button('advance', '继续推进', 'class="advance"')}
-          ${button('attempt', `提前撤离 · <span class="desktop">拦路风险 </span><span class="gold">${percent}%</span>`, `class="retreat" ${locked}`)}
+          <div class="story-actions">${button('advance', '继续推进', 'class="advance"')}
+            ${exp.pendingStory ? button('skip-story', '略过剧情继续', 'class="skip"') : ''}</div>
+          ${button('attempt', `提前撤离 · <span class="desktop">拦路风险 </span><span class="gold">${percent}%</span>`, `class="retreat" ${exp.pendingEncounter || exp.pendingAmbush ? 'disabled' : ''}`)}
         </div><div class="notice" role="status"></div>${overlay}`;
         const map = root.querySelector('.map');
         map.scrollTop = focus ? (root.querySelector('.chosen')?.offsetTop || 0) - map.clientHeight * .66 : scroll;
@@ -152072,7 +152267,29 @@ function createSpirePanel({
         }
     }
 
+    function cancelStory() {
+        storyRequest?.abort();
+        storyRequest = null;
+    }
+
+    // 等待主 API 时不占用地图操作锁；离开节点后忽略迟到的结果。
+    async function enterStory(node) {
+        if (storyRequest) return;
+        const request = new AbortController();
+        storyRequest = request;
+        notice('静候回音…');
+        try {
+            const result = await onEnterStoryNode(exp, node, request.signal);
+            if (!request.signal.aborted && result?.ok === false) notice(result.message || storyBlocked);
+        } catch {
+            if (!request.signal.aborted) notice(storyBlocked);
+        } finally {
+            if (storyRequest === request) storyRequest = null;
+        }
+    }
+
     function close() {
+        cancelStory();
         revision++;
         clearTimeout(noticeTimer);
         if (root) root.dataset.open = '0';
@@ -152102,6 +152319,7 @@ function createSpirePanel({
         const btn = event.target.closest('[data-spire-action]');
         if (!btn || busy || btn.disabled || !isOpen()) return;
         const { spireAction: action, nodeId, key, item } = btn.dataset;
+        if (storyRequest && action === 'advance') return;
         busy = true;
         try {
             if (action === 'new' || action === 'load') {
@@ -152127,14 +152345,18 @@ function createSpirePanel({
             if (action === 'confirm' || action === 'all') {
                 result = await onDiscardLoot({ expId, resources: discard.key ? { [discard.key]: action === 'all' ? discard.count : 1 } : {}, itemIds: discard.item ? [discard.item] : [] });
             } else if (['attempt', 'fight-ambush', 'decoy-drop'].includes(action)) {
+                cancelStory();
                 result = await onExtract({ expId, mode: action });
+            } else if (action === 'skip-story' && exp.pendingStory) {
+                cancelStory();
+                result = await onSkipStoryNode(exp, exp.nodes.at(-1));
             } else if (!exp.pendingEncounter && !exp.pendingStory) {
                 const next = candidates().find(n => n.id === selectedId) || candidates()[0];
                 if (!next) return;
                 result = await onMoveNode({ expId, nodeId: next.id });
             }
             if (!isOpen()) return;
-            if (result?.ok === false) { notice('行动受阻，请重试'); return; }
+            if (result?.ok === false) { notice(result.message || '行动受阻，请重试'); return; }
             const updated = await refresh(result);
             if (!updated.ok) {
                 if (updated.reason === 'spire-not-active') await onBackToCamp?.();
@@ -152145,13 +152367,12 @@ function createSpirePanel({
             const node = exp.nodes.at(-1);
             if (exp.pendingEncounter) result = await onOpenEncounter(exp, exp.pendingEncounter);
             else if (exp.pendingStory) {
-                notice('静候回音…');
-                result = await onEnterStoryNode(exp, node);
+                void enterStory(node);
             } else if (action === 'node' || action === 'advance') {
                 const gains = Object.entries(node.loot || {}).map(([k, n]) => `${resourceName(k)} +${n}`).join(' · ');
                 notice(gains || (node.kind === 'rest' ? '小队恢复体力' : '退路已探明'));
             }
-            if (result?.ok === false) notice('暂时失去联络，请重试');
+            if (result?.ok === false) notice(result.message || '暂时失去联络，请重试');
         } catch {
             notice('行动受阻，请重试');
         } finally { busy = false; }
@@ -160447,6 +160668,7 @@ function createSurvivalCombatHost({
 
     async function open({
         kind = 'expedition',
+        difficulty = 'standard',
         combatId = `cbt_${Date.now()}`,
         encounterTitle = '',
         enemyName = '废土暴徒',
@@ -160507,6 +160729,7 @@ function createSurvivalCombatHost({
 
         const session = createSurvivalCombatSession({
             kind,
+            difficulty,
             combatId,
             encounterTitle,
             enemyName,
@@ -179214,9 +179437,12 @@ __igsRegister("src/survival/survival-combat-session.js", function(module, export
 // 与真实 AAA 战斗前端（visual/igs-ui/combat-panel.js），战后仅生成标准 v1 combat-report op 落入 draftsStore（严禁物理写楼）。
 const { applyAction, createBattle, legalActions, seedFor } = require("src/combat/engine.js");
 const { enemyArtKeyFor } = require("src/combat/enemy-art.js");
+const { ENEMIES, materializeEnemy } = require("src/combat/enemies/index.js");
+const { enemyAffixes } = require("src/combat/enemy-loadout.js");
+const { KIN_FIELDS } = require("src/combat/kin.js");
 const { chooseAllyPlay, pickCards } = require("src/combat/policy.js");
 const { injuryLevel, reportIdFor } = require("src/combat/report.js");
-const { COMBAT_RULES } = require("src/combat/rules.js");
+const { COMBAT_RULES, difficultyRule } = require("src/combat/rules.js");
 const { createAttributePolicy, OFFENSE_ABILITY } = require("src/combat/attribute-policy.js");
 const { fixedPoolsFor } = require("src/combat/fixed-cards/index.js");
 const { defaultHeroSkill } = require("src/combat/card-templates.js");
@@ -179490,14 +179716,22 @@ function buildProtagonistKit(protagonist, spec) {
     };
 }
 
+function startingHp(survivor, maxHp, kind) {
+    // 已回写的剩余生命含战损，不再按伤势标签重复扣血。旧档仍走原伤势估算。
+    if (kind === 'expedition' && Number.isFinite(survivor?.hp) && survivor.hp > 0) {
+        return clamp(Math.round(survivor.hp), 1, maxHp);
+    }
+    const woundPenalty = Math.min(Math.round(maxHp * 0.35), (survivor?.wounds?.length || 0) * 8);
+    return Math.max(Math.round(maxHp * 0.45), maxHp - woundPenalty);
+}
+
 function buildAllySkillUnit(survivor, index, defenseBonus = 0, kind = 'expedition', maxHpBonus = 0) {
     const built = buildSurvivorSkillCharacter({ ...survivor, status: 'member' });
     const profile = built.ok ? built.profile : null;
     const id = safeUnitId(profile?.id || `ally_${index + 1}`, `ally_${index + 1}`);
     const baseMaxHp = clamp(Number(profile?.base?.hp) || 58, 36, 130);
     const maxHp = clamp(baseMaxHp + Math.max(0, Math.round(Number(maxHpBonus) || 0)), 36, 180);
-    const woundPenalty = Math.min(Math.round(maxHp * 0.35), (survivor?.wounds?.length || 0) * 8);
-    const hp = Math.max(Math.round(maxHp * 0.45), maxHp - woundPenalty);
+    const hp = startingHp(survivor, maxHp, kind);
     const passives = Array.isArray(profile?.passives) ? profile.passives.map((p) => ({ ...p })) : [];
     const specialty = buildAllySpecialtyCombatPassive(survivor, built.tacticalPassives);
     if (specialty) passives.push(specialty);
@@ -179528,76 +179762,44 @@ function buildAllySkillUnit(survivor, index, defenseBonus = 0, kind = 'expeditio
     };
 }
 
-function buildSingleEnemyUnit({ id, name, hp, baseDmg, speed, tier, isBeast, isBoss }) {
-    const atk1 = clamp(Math.round(baseDmg), 4, 32);
-    const heavy = clamp(Math.round(baseDmg * 1.45), 6, 44);
-    const blk = clamp(Math.round(baseDmg * 0.9), 4, 24);
-    const multi = clamp(Math.round(baseDmg * 0.55), 3, 18);
+// 生存小队只从能独立行动、有固有被动和多招脚本的正式档案中选取。
+const enemyPools = { normal: [], elite: [], boss: [] };
+for (const entry of ENEMIES) {
+    if (entry.status !== 'release' || entry.excluded || entry.encounterOnly) continue;
+    const model = entry.original;
+    if (model.script && model.passives?.length && model.skills.length > 1) enemyPools[entry.tier].push(entry);
+}
 
-    const skills = isBeast
-        ? [
-            { id: `${id}_bite`, name: '凶猛撕咬', intent: 'attack', weight: 3, effects: [{ op: 'damage', amount: atk1, target: 'enemy' }] },
-            {
-                id: `${id}_pounce`,
-                name: '疯扑连袭',
-                intent: 'attack',
-                weight: 2,
-                cooldown: 2,
-                effects: [
-                    { op: 'damage', amount: multi, hits: 2, target: 'enemy' },
-                    { op: 'status', status: 'vulnerable', stacks: 1, target: 'enemy' },
-                ],
-            },
-            {
-                id: `${id}_venom`,
-                name: '腐毒喷吐',
-                intent: 'debuff',
-                weight: 1,
-                cooldown: 2,
-                effects: [
-                    { op: 'damage', amount: Math.max(3, Math.round(atk1 * 0.6)), target: 'enemy' },
-                    { op: 'status', status: 'poison', stacks: 3, target: 'enemy' },
-                ],
-            },
-        ]
-        : [
-            { id: `${id}_shot`, name: '荒原袭射', intent: 'attack', weight: 3, effects: [{ op: 'damage', amount: atk1, target: 'enemy' }] },
-            {
-                id: `${id}_heavy`,
-                name: isBoss ? '狂暴扫射' : '凶狠重击',
-                intent: 'attack',
-                weight: 2,
-                cooldown: 2,
-                effects: isBoss
-                    ? [{ op: 'damage', amount: Math.max(5, Math.round(atk1 * 0.85)), target: 'all-enemies' }, { op: 'status', status: 'weak', stacks: 1, target: 'all-enemies' }]
-                    : [{ op: 'damage', amount: heavy, target: 'enemy' }],
-            },
-            {
-                id: `${id}_cover`,
-                name: '依托掩体',
-                intent: 'defend',
-                weight: 1,
-                cooldown: 1,
-                effects: [
-                    { op: 'block', amount: blk, target: 'self' },
-                    { op: 'status', status: 'strength', stacks: 1, target: 'self' },
-                ],
-            },
-        ];
-
+function buildSingleEnemyUnit({ id, name, hp, baseDmg, speed, tier }, { seed, difficulty, used }) {
+    const pool = enemyPools[tier];
+    const remaining = pool.filter(entry => !used.has(entry.id));
+    const choices = remaining.length ? remaining : pool;
+    const key = [seed, name, tier, id].join('|');
+    const entry = choices[hash32(key) % choices.length];
+    used.add(entry.id);
+    const profile = materializeEnemy(entry, 'original');
+    const { template, script, skills, passives, phases } = profile;
+    // 敌方槽位 id 跨场复用，词缀则按遭遇和模板洗牌。轻松档精英保底一条。
+    const affixes = enemyAffixes({ id: key + '|' + entry.id, tier },
+        tier === 'elite' && difficulty === 'easy' ? 'normal' : difficulty);
+    // 原库精英没有阶段。无原生阶段的强敌在半血时公示一次本模板攻击，仍由引擎执行。
+    if (tier !== 'normal' && !phases.length) {
+        const attack = skills.find(s => !s.maxUses && s.effects.some(e => e.op === 'damage'));
+        if (attack) phases.push({ hpBelowPct: difficultyRule(difficulty).enrageAt, intent: attack.id });
+    }
+    // 生存侧给定血量和攻击预算；格挡、复生也计入耐久，避免开场护甲和第二条命重复放大。
+    const guard = passives.flatMap(p => p.effects).reduce((n, e) => n + (e.op === 'block' ? e.amount : 0), 0);
+    const lives = 1 + phases.reduce((n, p) => n + (p.onDefeat ? (p.maxHpPct || 0) / 100 : 0), 0);
+    const rule = difficultyRule(difficulty);
+    const damageScale = baseDmg * rule.damage / COMBAT_RULES.tiers[tier].damageCap;
     return {
-        id,
-        name: String(name || '废土暴徒').slice(0, 24),
-        side: 'enemy',
-        kind: 'skill',
-        maxHp: clamp(Math.round(hp), 24, 999),
+        id, name: String(name || '废土暴徒').slice(0, 24), side: 'enemy', kind: 'skill', tier,
+        maxHp: clamp(Math.round((hp * rule.hp - guard) / lives), 24, 999),
+        damageScale: clamp(Math.round(damageScale * 100) / 100, 0.25, 1.5),
         speed: clamp(Math.round(speed), 50, 150),
-        skills,
-        passives: isBoss
-            ? [{ id: `${id}_boss_guard`, name: '顽固悍匪', trigger: 'battle-start', effects: [{ op: 'block', amount: Math.round(blk * 0.8), target: 'self' }] }]
-            : [],
+        template, script, skills, phases, passives: [...passives, ...affixes],
+        ...Object.fromEntries(KIN_FIELDS.filter(k => profile[k] !== undefined).map(k => [k, profile[k]])),
         art: enemyArtKeyFor({ name, tier }),
-        ...(tier === 'elite' || tier === 'boss' ? { tier } : {}),
     };
 }
 
@@ -179638,97 +179840,45 @@ function normalizeEnemyDisplayName(rawName, threatKind = '') {
     return cleaned || '废土暴徒';
 }
 
-function buildEnemySquad({ enemyName, enemyThreat, kind, allyCount, enemyList }) {
+function buildEnemySquad({ enemyName, enemyThreat, kind, allyCount, enemyList, seed, difficulty, tacticalPackage }) {
     const threat = clamp(Number(enemyThreat) || 18, 10, 80);
     const partyScale = 1 + Math.min(2, allyCount) * 0.24;
     const rawName = String(enemyName || '废土暴徒').trim() || '废土暴徒';
     const cleanName = normalizeEnemyDisplayName(rawName, kind);
-    const isBeast = /犬|狼|鼠|虫|蛛|蛇|兽|尸|怪|变异|丧尸/.test(cleanName) || /犬|狼|鼠|虫|蛛|蛇|兽|尸|怪|变异|丧尸/.test(rawName);
-    const tier = threat >= 36 ? 'boss' : (threat >= 24 ? 'elite' : 'normal');
-
+    const tierFor = t => t >= 36 ? 'boss' : (t >= 24 ? 'elite' : 'normal');
+    const context = { seed: [seed, kind, rawName].join('|'), difficulty, used: new Set() };
+    const foes = [];
+    function add(name, tier, hp, baseDmg, speed) {
+        const id = 'foe_' + (foes.length + 1);
+        foes.push(buildSingleEnemyUnit({ id, name, tier, hp: hp * partyScale, baseDmg, speed }, context));
+    }
     if (Array.isArray(enemyList) && enemyList.length > 0) {
-        return enemyList.slice(0, 3).map((item, idx) => {
+        enemyList.slice(0, 3).forEach((item, idx) => {
             const t = clamp(Number(item?.threat) || threat, 10, 80);
-            const itemName = normalizeEnemyDisplayName(item?.name || rawName, kind);
-            const itemTier = item?.tier || (t >= 36 ? 'boss' : (t >= 24 ? 'elite' : 'normal'));
-            return buildSingleEnemyUnit({
-                id: `foe_${idx + 1}`,
-                name: itemName,
-                hp: Math.round((28 + t * 1.15) * partyScale),
-                baseDmg: 5 + t * 0.26,
-                speed: 82 + (idx % 2) * 12,
-                tier: itemTier,
-                isBeast: /犬|狼|鼠|虫|蛛|蛇|兽|尸|怪|变异|丧尸/.test(itemName),
-                isBoss: itemTier === 'boss',
-            });
+            const tier = Object.hasOwn(enemyPools, item?.tier) ? item.tier : tierFor(t);
+            add(normalizeEnemyDisplayName(item?.name || rawName, kind), tier, 28 + t * 1.15, 5 + t * 0.26, 82 + (idx % 2) * 12);
         });
+    } else if (threat >= 25 || /队|群|伙|贼|匪|劫掠/.test(rawName)) {
+        const isBeast = /犬|狼|鼠|虫|蛛|蛇|兽|尸|怪|变异/.test(rawName + cleanName);
+        const flankName = isBeast ? (/尸/.test(cleanName) ? '游荡腐尸' : '畸变潜伏犬')
+            : (kind === 'raid' ? '铁锈帮哨兵' : '废土掠夺打手');
+        const flankHp = 22 + threat * 0.78;
+        add(cleanName, tierFor(threat), 30 + threat * 1.05, 6 + threat * 0.25, 90);
+        add(flankName, 'normal', flankHp, 5 + threat * 0.2, 102);
+        if (kind === 'raid' && threat >= 32) add('废土纵火手', 'normal', flankHp * 0.85, 5 + threat * 0.18, 96);
+    } else {
+        add(cleanName, tierFor(threat), 34 + threat * 1.45, 6 + threat * 0.28, 88);
     }
-
-    const looksLikeGroup = /队|群|伙|贼|匪|掠夺队|劫掠|武装队/.test(rawName);
-    const multiEnemy = (kind === 'raid' && threat >= 25) || looksLikeGroup || threat >= 25;
-
-    if (!multiEnemy) {
-        return [
-            buildSingleEnemyUnit({
-                id: 'foe_1',
-                name: cleanName,
-                hp: Math.round((34 + threat * 1.45) * partyScale),
-                baseDmg: 6 + threat * 0.28,
-                speed: 88,
-                tier,
-                isBeast,
-                isBoss: tier === 'boss',
-            }),
-        ];
+    if (tacticalPackage?.mode === 'disadvantage' && tacticalPackage.enemyCountDelta > 0 && foes.length < 4) {
+        add('闻声扑来的游荡腐尸', 'normal', 22 + threat * 0.7, 5 + threat * 0.18, 92);
     }
-
-    const flankName = isBeast
-        ? (/尸|丧尸/.test(cleanName) ? '游荡腐尸' : '畸变潜伏犬')
-        : (kind === 'raid' ? '铁锈帮哨兵' : '废土掠夺打手');
-    const leaderHp = Math.round((30 + threat * 1.05) * partyScale);
-    const flankHp = Math.round((22 + threat * 0.78) * partyScale);
-
-    const foes = [
-        buildSingleEnemyUnit({
-            id: 'foe_1',
-            name: cleanName,
-            hp: leaderHp,
-            baseDmg: 6 + threat * 0.25,
-            speed: 90,
-            tier: tier === 'normal' ? 'elite' : tier,
-            isBeast,
-            isBoss: tier === 'boss',
-        }),
-        buildSingleEnemyUnit({
-            id: 'foe_2',
-            name: flankName,
-            hp: flankHp,
-            baseDmg: 5 + threat * 0.2,
-            speed: 102,
-            tier: 'normal',
-            isBeast,
-            isBoss: false,
-        }),
-    ];
-
-    if (kind === 'raid' && threat >= 32) {
-        foes.push(buildSingleEnemyUnit({
-            id: 'foe_3',
-            name: '废土纵火手',
-            hp: Math.round(flankHp * 0.85),
-            baseDmg: 5 + threat * 0.18,
-            speed: 96,
-            tier: 'normal',
-            isBeast: false,
-            isBoss: false,
-        }));
-    }
-
     return foes;
 }
 function buildSurvivalCombatSetup({
     kind = 'expedition',
     combatId = `cbt_${Date.now()}`,
+    seedKey = combatId,
+    difficulty = 'standard',
     encounterTitle = '',
     enemyName = '废土暴徒',
     enemyThreat = 18,
@@ -179775,8 +179925,7 @@ function buildSurvivalCombatSetup({
         ? clamp(Math.round(Number(ledgerStats?.hp) || 80), 40, 240)
         : clamp(Math.round(62 + con * 2.4), 60, 120);
     const maxHp = clamp(baseHeroMaxHp + totalHeroHpBonus, 40, 280);
-    const woundPenalty = Math.min(Math.round(maxHp * 0.35), (protagonist?.wounds?.length || 0) * 8);
-    const hp = Math.max(Math.round(maxHp * 0.45), maxHp - woundPenalty);
+    const hp = startingHp(protagonist, maxHp, kind);
     const speed = useLedgerHero
         ? clamp(Math.round(Number(ledgerStats?.speed) || 100), 50, 200)
         : clamp(Math.round(88 + dex * 2.2), 80, 150);
@@ -179963,6 +180112,9 @@ function buildSurvivalCombatSetup({
     }
 
     const foeUnits = buildEnemySquad({
+        seed: seedKey,
+        difficulty: difficulty === 'relaxed' ? 'easy' : difficulty === 'standard' ? 'normal' : difficulty,
+        tacticalPackage,
         enemyName,
         enemyThreat,
         kind,
@@ -180045,18 +180197,6 @@ function buildSurvivalCombatSetup({
                     }];
                 }
             }
-            if (Number(tacticalPackage.enemyCountDelta) > 0 && foeUnits.length < 4) {
-                foeUnits.push(buildSingleEnemyUnit({
-                    id: `foe_${foeUnits.length + 1}`,
-                    name: '闻声扑来的游荡腐尸',
-                    hp: Math.round(22 + (Number(enemyThreat) || 18) * 0.7),
-                    baseDmg: 5 + (Number(enemyThreat) || 18) * 0.18,
-                    speed: 92,
-                    tier: 'normal',
-                    isBeast: true,
-                    isBoss: false,
-                }));
-            }
         }
     }
 
@@ -180137,7 +180277,7 @@ function buildSurvivalCombatSetup({
         const prev = startEnemies.find((e) => e.name === f.name);
         if (prev) prev.count += 1;
         else startEnemies.push({ name: f.name, count: 1 });
-        lobbyEnemiesMap.set(f.name, { tier: f.tier || 'normal', art: f.art || null });
+        lobbyEnemiesMap.set(f.name, { tier: f.tier, art: f.art || null, template: f.template });
     }
 
     const vitals = {};
@@ -180159,7 +180299,7 @@ function buildSurvivalCombatSetup({
         ],
         controllable: ['hero'],
         enemies: lobbyEnemiesMap,
-        templated: [],
+        templated: [...lobbyEnemiesMap.keys()],
         absent: [],
         downed: [],
         vitals,
@@ -180377,9 +180517,12 @@ function createSurvivalCombatSession(config = {}) {
 
         const gearWear = collectArmoryWear(events, battleState.catalog?.hero, config.combatBridge?.forgedGear);
         const wounds = [];
+        const partyVitals = [];
         for (const [unitId, survId] of Object.entries(built.survivorIdByUnitId)) {
             const unit = battleState?.units?.[unitId];
             if (!unit) continue;
+            const maxHp = Math.max(1, Math.round(unit.maxHp));
+            partyVitals.push({ survivorId: survId, hp: clamp(Math.round(unit.hp), 0, maxHp), maxHp });
             const lostRatio = unit.maxHp > 0 ? (unit.maxHp - Math.max(0, unit.hp)) / unit.maxHp : 0;
             if (!unit.alive || lostRatio >= 0.25) {
                 wounds.push({
@@ -180408,6 +180551,7 @@ function createSurvivalCombatSession(config = {}) {
             ...(gearWear.length ? { gearWear } : {}),
             ...(Object.keys(battleState.consumedSupplies || {}).length ? { consumedSupplies: { ...battleState.consumedSupplies } } : {}),
             wounds,
+            partyVitals,
             growth,
             ...(spoils && Object.keys(spoils).length ? { spoils } : {}),
         };
@@ -180746,6 +180890,79 @@ __igsDefine(exports, "collectArmoryWear", () => collectArmoryWear);
 __igsDefine(exports, "normalizeEnemyDisplayName", () => normalizeEnemyDisplayName);
 __igsDefine(exports, "buildSurvivalCombatSetup", () => buildSurvivalCombatSetup);
 __igsDefine(exports, "createSurvivalCombatSession", () => createSurvivalCombatSession);
+});
+__igsRegister("src/combat/enemy-loadout.js", function(module, exports, require) {
+// 敌人装配：按难度档与阶级给敌人补词缀（被动）和补满的技能。
+// 词缀表与补技能名表为冻结常量，输出前对 effects 做 JSON 深拷贝以免调用方改动共享数据。
+const { COMBAT_RULES, SKILL_COUNT_MAX, difficultyRule, skillTarget } = require("src/combat/rules.js");
+const { SKILL_TEMPLATES, skillFromTemplate } = require("src/combat/card-templates.js");
+const { hash32 } = require("src/combat/random.js");
+const { ENEMY_AFFIXES } = require("src/combat/enemy-affixes.js");
+const __igsReExportSource1 = require("src/combat/enemy-affixes.js");
+__igsReExport(exports, __igsReExportSource1, [["ENEMY_AFFIXES","ENEMY_AFFIXES"]]);
+// 补技能时可选的模板键 -> 技能名。
+const FILL_SKILL_NAMES = Object.freeze({
+    slash: '斩击', heavy: '重劈', combo: '连击', cleave: '横扫', drain: '噬血', venom: '毒牙', curse: '衰咒', expose: '破甲',
+    guard: '架势', shelter: '结阵', roar: '咆哮', mend: '疗伤', gash: '裂创', sunder: '震地', 'guard-strike': '攻守',
+    ward: '庇护', warcry: '战吼', leech: '汲取', plague: '瘟疫',
+});
+
+const normalizeDifficulty = (key) => (Object.hasOwn(COMBAT_RULES.difficulty, key) ? key : 'normal');
+const cloneJson = (value) => JSON.parse(JSON.stringify(value));
+
+// 按 seed 哈希对字符串数组做稳定排序（哈希相同按字典序）。
+function shuffleByHash(items, seed) {
+    return items
+        .map((item) => [item, hash32(`${seed}|${item}`)])
+        .sort((a, b) => a[1] - b[1] || (a[0] < b[0] ? -1 : 1))
+        .map(([item]) => item);
+}
+
+// 给敌人挑词缀：数量由难度档与阶级决定；名额不少于 2 时保证优先放入一条减益类词缀，只有 1 个名额时按洗牌顺序取
+// （否则只限普通阶级的非减益词缀，如 E05 硬化、E11 不灭，永远抽不到）。只影响新建 setup，已保存的记录照旧重放。
+function enemyAffixes(enemy, difficulty = 'normal') {
+    const diff = normalizeDifficulty(difficulty);
+    const tier = Object.hasOwn(COMBAT_RULES.tiers, enemy?.tier) ? enemy.tier : 'normal';
+    const count = difficultyRule(diff).affixes[tier] || 0;
+    if (!count || !enemy?.id) return [];
+    const order = shuffleByHash(Object.keys(ENEMY_AFFIXES).filter((key) => !ENEMY_AFFIXES[key].tiers || ENEMY_AFFIXES[key].tiers.includes(tier)), `affix:${enemy.id}:${diff}`);
+    const firstDebuff = count >= 2 ? order.find((key) => ENEMY_AFFIXES[key].debuff) : undefined;
+    const picked = firstDebuff ? [firstDebuff, ...order.filter((key) => key !== firstDebuff)] : order;
+    return picked.slice(0, count).map((key) => {
+        const def = ENEMY_AFFIXES[key];
+        return {
+            id: `af-${key}`,
+            name: def.name,
+            trigger: def.trigger,
+            ...(def.cardType ? { cardType: def.cardType } : {}),
+            effects: cloneJson(def.effects),
+            source: 'affix',
+        };
+    });
+}
+
+// 把非生成敌人的技能补到阶级应有的数量（并加上难度额外技能数），不超过技能数上限。
+function enemyFillSkills(enemy, level = 1, difficulty = 'normal') {
+    const tierRule = COMBAT_RULES.tiers[enemy?.tier];
+    if (!tierRule || !enemy?.id || !Array.isArray(enemy.skills)) return [];
+    const have = enemy.skills.length;
+    const base = enemy.generated === false ? Math.max(have, skillTarget(level, enemy.tier)) : have;
+    const missing = Math.min(SKILL_COUNT_MAX, base + difficultyRule(normalizeDifficulty(difficulty)).extraSkills) - have;
+    if (missing <= 0) return [];
+    const usedNames = new Set(enemy.skills.map((skill) => skill.name));
+    const keys = Object.keys(FILL_SKILL_NAMES).filter((key) => Object.hasOwn(SKILL_TEMPLATES, key));
+    return shuffleByHash(keys, `fill:${enemy.id}`)
+        .filter((key) => !usedNames.has(FILL_SKILL_NAMES[key]))
+        .slice(0, missing)
+        .map((key, index) => ({ id: `${enemy.id}-f${index + 1}`, name: FILL_SKILL_NAMES[key], ...skillFromTemplate(key, tierRule.damageCap) }));
+}
+function enemyLoadout(enemy, level, difficulty) {
+    return { skills: enemyFillSkills(enemy, level, difficulty), passives: enemyAffixes(enemy, difficulty) };
+}
+
+__igsDefine(exports, "enemyAffixes", () => enemyAffixes);
+__igsDefine(exports, "enemyFillSkills", () => enemyFillSkills);
+__igsDefine(exports, "enemyLoadout", () => enemyLoadout);
 });
 __igsRegister("src/combat/session.js", function(module, exports, require) {
 // 战斗会话：一场战斗从「定位战斗标签」到「回写战报」的状态机。
@@ -183210,79 +183427,6 @@ __igsDefine(exports, "isRetryableGeneration", () => isRetryableGeneration);
 __igsDefine(exports, "generateWithRetry", () => generateWithRetry);
 __igsDefine(exports, "COMBAT_GENERATION_RETRY_DELAYS", () => COMBAT_GENERATION_RETRY_DELAYS);
 });
-__igsRegister("src/combat/enemy-loadout.js", function(module, exports, require) {
-// 敌人装配：按难度档与阶级给敌人补词缀（被动）和补满的技能。
-// 词缀表与补技能名表为冻结常量，输出前对 effects 做 JSON 深拷贝以免调用方改动共享数据。
-const { COMBAT_RULES, SKILL_COUNT_MAX, difficultyRule, skillTarget } = require("src/combat/rules.js");
-const { SKILL_TEMPLATES, skillFromTemplate } = require("src/combat/card-templates.js");
-const { hash32 } = require("src/combat/random.js");
-const { ENEMY_AFFIXES } = require("src/combat/enemy-affixes.js");
-const __igsReExportSource1 = require("src/combat/enemy-affixes.js");
-__igsReExport(exports, __igsReExportSource1, [["ENEMY_AFFIXES","ENEMY_AFFIXES"]]);
-// 补技能时可选的模板键 -> 技能名。
-const FILL_SKILL_NAMES = Object.freeze({
-    slash: '斩击', heavy: '重劈', combo: '连击', cleave: '横扫', drain: '噬血', venom: '毒牙', curse: '衰咒', expose: '破甲',
-    guard: '架势', shelter: '结阵', roar: '咆哮', mend: '疗伤', gash: '裂创', sunder: '震地', 'guard-strike': '攻守',
-    ward: '庇护', warcry: '战吼', leech: '汲取', plague: '瘟疫',
-});
-
-const normalizeDifficulty = (key) => (Object.hasOwn(COMBAT_RULES.difficulty, key) ? key : 'normal');
-const cloneJson = (value) => JSON.parse(JSON.stringify(value));
-
-// 按 seed 哈希对字符串数组做稳定排序（哈希相同按字典序）。
-function shuffleByHash(items, seed) {
-    return items
-        .map((item) => [item, hash32(`${seed}|${item}`)])
-        .sort((a, b) => a[1] - b[1] || (a[0] < b[0] ? -1 : 1))
-        .map(([item]) => item);
-}
-
-// 给敌人挑词缀：数量由难度档与阶级决定；名额不少于 2 时保证优先放入一条减益类词缀，只有 1 个名额时按洗牌顺序取
-// （否则只限普通阶级的非减益词缀，如 E05 硬化、E11 不灭，永远抽不到）。只影响新建 setup，已保存的记录照旧重放。
-function enemyAffixes(enemy, difficulty = 'normal') {
-    const diff = normalizeDifficulty(difficulty);
-    const tier = Object.hasOwn(COMBAT_RULES.tiers, enemy?.tier) ? enemy.tier : 'normal';
-    const count = difficultyRule(diff).affixes[tier] || 0;
-    if (!count || !enemy?.id) return [];
-    const order = shuffleByHash(Object.keys(ENEMY_AFFIXES).filter((key) => !ENEMY_AFFIXES[key].tiers || ENEMY_AFFIXES[key].tiers.includes(tier)), `affix:${enemy.id}:${diff}`);
-    const firstDebuff = count >= 2 ? order.find((key) => ENEMY_AFFIXES[key].debuff) : undefined;
-    const picked = firstDebuff ? [firstDebuff, ...order.filter((key) => key !== firstDebuff)] : order;
-    return picked.slice(0, count).map((key) => {
-        const def = ENEMY_AFFIXES[key];
-        return {
-            id: `af-${key}`,
-            name: def.name,
-            trigger: def.trigger,
-            ...(def.cardType ? { cardType: def.cardType } : {}),
-            effects: cloneJson(def.effects),
-            source: 'affix',
-        };
-    });
-}
-
-// 把非生成敌人的技能补到阶级应有的数量（并加上难度额外技能数），不超过技能数上限。
-function enemyFillSkills(enemy, level = 1, difficulty = 'normal') {
-    const tierRule = COMBAT_RULES.tiers[enemy?.tier];
-    if (!tierRule || !enemy?.id || !Array.isArray(enemy.skills)) return [];
-    const have = enemy.skills.length;
-    const base = enemy.generated === false ? Math.max(have, skillTarget(level, enemy.tier)) : have;
-    const missing = Math.min(SKILL_COUNT_MAX, base + difficultyRule(normalizeDifficulty(difficulty)).extraSkills) - have;
-    if (missing <= 0) return [];
-    const usedNames = new Set(enemy.skills.map((skill) => skill.name));
-    const keys = Object.keys(FILL_SKILL_NAMES).filter((key) => Object.hasOwn(SKILL_TEMPLATES, key));
-    return shuffleByHash(keys, `fill:${enemy.id}`)
-        .filter((key) => !usedNames.has(FILL_SKILL_NAMES[key]))
-        .slice(0, missing)
-        .map((key, index) => ({ id: `${enemy.id}-f${index + 1}`, name: FILL_SKILL_NAMES[key], ...skillFromTemplate(key, tierRule.damageCap) }));
-}
-function enemyLoadout(enemy, level, difficulty) {
-    return { skills: enemyFillSkills(enemy, level, difficulty), passives: enemyAffixes(enemy, difficulty) };
-}
-
-__igsDefine(exports, "enemyAffixes", () => enemyAffixes);
-__igsDefine(exports, "enemyFillSkills", () => enemyFillSkills);
-__igsDefine(exports, "enemyLoadout", () => enemyLoadout);
-});
 __igsRegister("src/combat/challenge-foe-pick.js", function(module, exports, require) {
 // 日常挑战备战生成：
 // 1. 敌人从与战斗模式一致的 enemyPool（本档位原版 + 等量程序缝合项）中挑选并物化；
@@ -185367,7 +185511,7 @@ const { buildEventSpawnOp } = require("src/survival/camp-event-director.js");
 const { buildCombatBridgePayload, canCraftRecipe, canForgeArmoryGear, canRepairArmoryGear, computeArmoryRepairPlan, getActiveGearRepairJob, listCampRepairBays, computeArmorySalvage, computeForgeQualityOdds, FORGED_GEAR_QUALITIES, listForgedGear, collectUnlockedBlueprintIds, getArmoryForgeRecipe, listUnlockedArmoryRecipes, listUnlockedCraftRecipes, resolveRecipeCost } = require("src/survival/camp-arsenal.js");
 const { getCornerstoneDefs, hasCornerstone, listActiveOrders } = require("src/survival/camp-orders.js");
 const { deriveNpcBehaviorProfile, getEventBehaviorSpec } = require("src/survival/camp-npc-autonomy.js");
-const { getAvailableDestinations, getUnlockedRegionRings, resolveDestinationById } = require("src/survival/expedition-planner.js");
+const { getAvailableDestinations, getRegionDiscoveryQuota, getUnlockedRegionRings, resolveDestinationById } = require("src/survival/expedition-planner.js");
 const { evaluateRecruitPersuasionCheck, getNextBondMilestone, getSurvivorDisplayAppearance, parseFavorDelta, resolveCampResourceId } = require("src/survival/survivor-engine.js");
 const { getRegionTraitDefs, RING_BUDGET_CONFIG } = require("src/survival/region-compiler.js");
 const { createRegionDirector } = require("src/survival/region-director.js");
@@ -185399,7 +185543,7 @@ const { deriveActiveSystemQuest } = require("src/visual/survival/survival-igs-hu
 const { inventoryIconKey, RECORD_ICONS } = require("src/visual/igs-ui/record-icons.js");
 const { activeSquadIds, isDetained, isProtagonistAway, readCampOrder, revealsPrivateRole, CASE_RESOLUTIONS, listCampCaseViews, tryProximityCaseDiscovery } = require("src/survival/camp-intrigue-engine.js");
 const { buildingArtImg, getEmotionArtUrl, getOutcomeIllustrationSpec, resourceArtImg, shelterCrestImg, tileArtImg, uiArtImg } = require("src/visual/survival/camp-panel-icons.js");
-const { bindPassiveChips, renderPassiveChips, describeInjuryTier, resolveDestinationBgSpec, renderExpeditionPlan, validExpeditionDeputy, EXPEDITION_PLAN_CSS } = require("src/visual/survival/expedition-panel.js");
+const { bindPassiveChips, renderPassiveChips, describeInjuryTier, resolveDestinationBgSpec, renderExpeditionPlan, renderRegionFilters, validExpeditionDeputy, EXPEDITION_PLAN_CSS } = require("src/visual/survival/expedition-panel.js");
 __igsDefine(exports, "describeInjuryTier", () => describeInjuryTier);
 __igsDefine(exports, "resolveDestinationBgSpec", () => resolveDestinationBgSpec);
 const { computeIsoLayout, renderRingMapHtml } = require("src/visual/survival/camp-panel-map.js");
@@ -186947,14 +187091,8 @@ function createCampPanel({
     let threatPlanRequestedKey = '';
     let offSegmentRunner = null;
     let offEventRunner = null;
-    const CAMP_VIEW_MODE_KEY = 'igs_surv_camp_view_mode_v1';
-    function readCampViewMode() {
-        return 'oil';
-    }
-    function writeCampViewMode(next) {
-        try { global?.localStorage?.setItem?.(CAMP_VIEW_MODE_KEY, next === 'desk' ? 'desk' : 'oil'); } catch { /* ignore */ }
-    }
-    let mapViewMode = readCampViewMode(); // 默认据点实景 ('oil' | 'desk')
+    // 视图属于本次营地会话，不继承旧缓存中的建设模式。
+    let mapViewMode = 'oil';
     let mapHeatmapLayer = 'none'; // 'none' | 'power' | 'thermal' | 'adjacency'
     let depotTab = null;
     let depotSelection = { gear: null, stock: null };
@@ -189182,10 +189320,6 @@ function createCampPanel({
         }
         if (action === 'close-drawer') {
             activeDrawer = null;
-            if (mapViewMode === 'desk') {
-                mapViewMode = 'oil';
-                writeCampViewMode(mapViewMode);
-            }
             renderCurrentView();
             return;
         }
@@ -189199,7 +189333,6 @@ function createCampPanel({
                 const hasUrgentThreatDrawerItems = listPendingRaids(lastView?.preview).some((r) => r && (r.status === 'pending' || r.status === 'in-combat' || r.status === 'active'))
                     || (Array.isArray(lastView?.preview?.camp?.incidents) && lastView.preview.camp.incidents.some((i) => i && i.status === 'active'));
                 if (mapViewMode === 'oil' && activeDrawer === 'threat' && !hasUrgentThreatDrawerItems) activeDrawer = null;
-                writeCampViewMode(mapViewMode);
                 renderCurrentView();
             }
             return;
@@ -189429,7 +189562,6 @@ function createCampPanel({
         }
         if (action === 'open-desk-threat') {
             mapViewMode = 'desk';
-            writeCampViewMode('desk');
             activeDrawer = 'threat';
             renderCurrentView();
             return;
@@ -189472,7 +189604,6 @@ function createCampPanel({
             highlightedBuildId = buildingHint || null;
             supplyRemedyResId = null;
             mapViewMode = 'desk';
-            writeCampViewMode('desk');
             activeDrawer = 'lot';
             renderCurrentView();
             return;
@@ -189601,7 +189732,6 @@ function createCampPanel({
             if (!kind || !targetId) return;
             if (mapViewMode !== 'desk' && !directRepair) {
                 mapViewMode = 'desk';
-                writeCampViewMode('desk');
                 activeDrawer = kind === 'repair' ? 'lot' : 'threat';
                 showToast('设施修缮与反制布防需在「布防图纸」界面安排，已为你切至图纸台', 'info');
                 renderCurrentView();
@@ -189637,7 +189767,6 @@ function createCampPanel({
             if (action === 'defer-threat-arrival-modal') {
                 activeTab = 'build';
                 mapViewMode = 'desk';
-                writeCampViewMode('desk');
                 activeDrawer = 'threat';
             }
             renderCurrentView();
@@ -190293,13 +190422,10 @@ function createCampPanel({
             return;
         }
         if (action === 'build-on-map') {
-            const lots = Object.values(getLotsForZone(lastView.preview.camp, activeZoneId));
-            const plot = lots.find((lot) => lot.unlocked && !lot.needsClear && !lot.project && !lot.building);
-            selectedLotId = (plot || lots.find((lot) => lot.project || lot.building) || lots[0])?.id || null;
-            activeDrawer = selectedLotId ? 'lot' : 'zones';
+            activeDrawer = null;
             highlightedBuildId = null;
             activeTab = 'build';
-            mapViewMode = 'oil';
+            mapViewMode = 'desk';
             renderCurrentView();
             return;
         }
@@ -190313,9 +190439,7 @@ function createCampPanel({
                     : tabMode;
                 activeTab = 'build';
                 mapViewMode = nextMode;
-                if (mapViewMode === 'oil') activeDrawer = null;
-                else if (!activeDrawer) activeDrawer = 'lot';
-                writeCampViewMode(mapViewMode);
+                activeDrawer = null;
             } else {
                 activeTab = tab;
             }
@@ -190468,6 +190592,7 @@ function createCampPanel({
         if (action === 'exp-select-site') {
             selectedDestinationId = target.getAttribute('data-dest-card');
             renderCurrentView();
+            root?.querySelector?.('.igs-exp-site[aria-pressed="true"]')?.focus?.({ preventScroll: true });
             return;
         }
         if (action === 'exp-toggle-member') {
@@ -190851,6 +190976,7 @@ function createCampPanel({
             const rawRing = target.getAttribute('data-ring') || 'all';
             activeExpRingFilter = rawRing === 'all' ? 'all' : Math.max(1, Math.min(3, Number(rawRing) || 1));
             renderCurrentView();
+            root?.querySelector?.('.igs-exp-ring-tab[aria-pressed="true"]')?.focus?.({ preventScroll: true });
             return;
         }
         if (action === 'discover-new-region') {
@@ -190858,8 +190984,12 @@ function createCampPanel({
             const preview = lastView.preview;
             const config = lastView.config;
             const unlockedRings = getUnlockedRegionRings(preview);
-            const requestedRing = Number(target.getAttribute('data-ring')) || (activeExpRingFilter !== 'all' ? Number(activeExpRingFilter) : (unlockedRings[unlockedRings.length - 1] || 1));
-            const targetRing = unlockedRings.includes(requestedRing) ? requestedRing : (unlockedRings[unlockedRings.length - 1] || 1);
+            const targetRing = Number(target.getAttribute('data-ring')) || (activeExpRingFilter !== 'all' ? Number(activeExpRingFilter) : (unlockedRings.at(-1) || 1));
+            const quota = getRegionDiscoveryQuota(preview, config, targetRing);
+            if (!quota.canDiscover) {
+                showToast(!quota.unlocked ? '本环未解锁' : !quota.remainingSlots ? '本环已探明' : '需要探索线索', 'info');
+                return;
+            }
             const hasRegionsState = Boolean(preview && typeof preview === 'object' && preview.regions && typeof preview.regions === 'object');
             const existingRegions = getAvailableDestinations(preview, config, { includeAllStatic: !hasRegionsState });
             const latestClue = Array.isArray(preview?.regions?.clueLogs) && preview.regions.clueLogs.length
@@ -190871,6 +191001,7 @@ function createCampPanel({
                 const director = getRegionDirectorInstance();
                 const res = await director.generateRegionCandidate({
                     state: preview,
+                    config,
                     ring: targetRing,
                     clueText: latestClue,
                     existingRegions,
@@ -190884,6 +191015,7 @@ function createCampPanel({
                 }
                 const enq = await enqueueCampOp(res.op, '');
                 if (enq.ok) {
+                    selectedDestinationId = res.region.id;
                     activeRegionDiscoveryModal = {
                         region: res.region,
                         source: res.source || 'procedural',
@@ -192586,46 +192718,16 @@ function createCampPanel({
             }).join('')
             : (quickCompletedBannerHtml ? '' : '<div class="igs-camp-kv-row"><span class="igs-camp-tag">无进行中探险</span></div>');
 
-        const ringLabelMap = { 1: '近郊环', 2: '中环工业', 3: '禁区环' };
-        const ringUnlockHintMap = {
-            2: '需完成 3 次探索、跨入纪元 II 或修好载具解锁',
-            3: '需跨入纪元 III 或安装载具改装件解锁',
-        };
-        const ringTabsHtml = `
-          <div class="igs-exp-ring-tabs" data-exp-ring-tabs="1" role="tablist" aria-label="探索区域环级筛选">
-            <button type="button" class="igs-exp-ring-tab" data-camp-action="exp-filter-ring" data-ring="all" data-active="${activeExpRingFilter === 'all' ? '1' : '0'}">全部 (${allDestinations.length})</button>
-            ${[1, 2, 3].map((rNum) => {
-                const isUnlocked = unlockedRings.includes(rNum);
-                const count = allDestinations.filter((d) => (Number(d.ring) || 1) === rNum).length;
-                const lockTitle = isUnlocked ? `${ringLabelMap[rNum]} (Ring ${rNum})` : `未解锁：${ringUnlockHintMap[rNum]}`;
-                return `<button type="button" class="igs-exp-ring-tab" data-camp-action="exp-filter-ring" data-ring="${rNum}" data-active="${activeExpRingFilter === rNum ? '1' : '0'}" data-locked="${isUnlocked ? '0' : '1'}" title="${escapeHtml(lockTitle)}" ${isUnlocked ? '' : 'disabled'}>${escapeHtml(ringLabelMap[rNum])} (Ring ${rNum})${isUnlocked ? ` · ${count}` : ''}</button>`;
-            }).join('')}
-          </div>
-        `;
+        const ringTabsHtml = renderRegionFilters(unlockedRings, activeExpRingFilter, 'data-camp-action="exp-filter-ring"');
         const expDayMs = clockSync.getDayMs();
-        const pendingClues = Math.max(0, Number(preview?.regions?.pendingClues) || 0);
-        const fogTargetRing = (activeExpRingFilter !== 'all' && unlockedRings.includes(Number(activeExpRingFilter)))
-            ? Number(activeExpRingFilter)
-            : (unlockedRings[unlockedRings.length - 1] || 1);
-        const fogTargetLabel = ringLabelMap[fogTargetRing] || '近郊环';
+        const fogTargetRing = activeExpRingFilter === 'all' ? unlockedRings.at(-1) : activeExpRingFilter;
+        const { pendingClues, remainingSlots, maxRegions, canDiscover } = getRegionDiscoveryQuota(preview, config, fogTargetRing, { destinations: allDestinations });
         const fogDiscoverCardHtml = `
           <div class="igs-exp-fog-card" data-exp-fog-card="1" data-target-ring="${fogTargetRing}" data-pending-clues="${pendingClues}">
-            <div class="igs-exp-fog-title-wrap">
-              <strong class="igs-exp-fog-title">未探明信号区</strong>
-              <span class="igs-exp-fog-badge" data-tone="${pendingClues > 0 ? 'good' : 'accent'}" title="${escapeHtml(`${fogTargetLabel} (Ring ${fogTargetRing})`)}">${pendingClues > 0 ? `线索 ${pendingClues}` : `待勘探 · ${escapeHtml(fogTargetLabel)}`}</span>
-            </div>
-            <div class="igs-exp-fog-actions">
-              <button
-                type="button"
-                class="igs-exp-fog-cta"
-                data-variant="primary"
-                data-size="sm"
-                data-camp-action="discover-new-region"
-                data-ring="${fogTargetRing}"
-                title="${escapeHtml(pendingClues > 0 ? `消耗 1 条线索锁定「${fogTargetLabel}」新区域` : `测绘「${fogTargetLabel}」外围未知信号源`)}"
-                ${discoverRegionBusy ? 'disabled' : ''}
-              >${discoverRegionBusy ? '破译中…' : (pendingClues > 0 ? '破译新区域' : '勘探新区域')}</button>
-            </div>
+            <span class="igs-exp-fog-badge">${RING_BUDGET_CONFIG[fogTargetRing].label}</span>
+            ${!remainingSlots ? `本环已探明（${maxRegions}/${maxRegions}）` : `
+              <button type="button" class="igs-exp-fog-cta" data-camp-action="discover-new-region" data-ring="${fogTargetRing}"
+                ${discoverRegionBusy || !canDiscover ? 'disabled' : ''}>${discoverRegionBusy ? '破译中…' : canDiscover ? `破译新信号（余 ${pendingClues} 条线索）` : '待获取探索线索'}</button>`}
           </div>
         `;
 
@@ -192721,7 +192823,7 @@ function createCampPanel({
             siteAction: 'data-camp-action="exp-select-site"', memberAction: 'data-camp-action="exp-toggle-member"',
             backAction: 'data-camp-action="switch-tab" data-tab="build" data-camp-tab-mode="oil"',
             status: escapeHtml(leadLock ? '主角忙碌中' : selectedModeLabel), links,
-            filters: `${ringTabsHtml}${fogDiscoverCardHtml}`,
+            filters: ringTabsHtml, discovery: fogDiscoverCardHtml,
             travelTime: (d) => {
                 const time = formatSlotsAndRealTime(Math.max(1, Number(d.travelSlots) || 1), expDayMs);
                 return `${time.gameText} · 现实 ${time.realText}`;
@@ -196472,8 +196574,7 @@ function createCampPanel({
                   <span class="igs-camp-era-pill" data-camp-era="${eraReport.currentEra}" title="${escapeHtml(`${eraReport.eraDef?.name || '残火求生'}（${eraReport.progressPct}%）`)}">纪元 ${['', 'I', 'II', 'III', 'IV'][eraReport.currentEra] || eraReport.currentEra} · ${escapeHtml(eraReport.eraDef?.name || '残火求生')}${zeitgeistMod.routeId ? ` · ${escapeHtml(zeitgeistMod.routeName)}` : ''}</span>
                   ${headerTerrainBadgeHtml}
                   <span class="igs-camp-explore-tag" data-busy="${isExploreBusy ? '1' : '0'}">${isRecovery ? '局势待定' : (isExploreBusy ? '探索中' : '营地运转')}</span>
-                  <button type="button" class="igs-camp-tab" data-camp-action="switch-tab" data-tab="build" data-camp-tab-mode="oil" data-active="${activeTab === 'build' && mapViewMode !== 'desk' ? '1' : '0'}"${allPendingSpecialEvents.length > 0 ? ` title="有 ${allPendingSpecialEvents.length} 个未过期营地事件待处理（${escapeHtml(pendingEventDeadlineText)}）"` : ''}><span>据点</span>${allPendingSpecialEvents.length > 0 ? `<span class="igs-tab-event-dot" data-pending-events="${allPendingSpecialEvents.length}" aria-label="有待处理营地事件"></span><em class="igs-tab-count igs-tab-event-badge">${escapeHtml(pendingEventDeadlineText)}</em>` : ''}</button>
-                  <button type="button" class="igs-camp-tab" data-camp-action="switch-tab" data-tab="build" data-camp-tab-mode="desk" data-active="${activeTab === 'build' && mapViewMode === 'desk' ? '1' : '0'}" title="切入布防图纸规划建设（再次点击返回据点实景）"><span>布防图纸</span></button>
+                  ${allPendingSpecialEvents.length ? `<span class="igs-tab-event-dot" data-pending-events="${allPendingSpecialEvents.length}" aria-label="有待处理营地事件"></span><span class="igs-tab-count igs-tab-event-badge">${escapeHtml(pendingEventDeadlineText)}</span>` : ''}
                   ${typeof onOpenHeroBag === 'function' ? '<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-hero-bag" title="打开主角随身背包与统一战备袋">背包</button>' : ''}
                   ${typeof onOpenHeroDeck === 'function' ? '<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-hero-deck" title="打开主角人物状态与卡组构筑">构筑</button>' : ''}
                   ${typeof onOpenReader === 'function' ? '<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-story-archive" title="浏览过往剧情目录">剧情</button>' : ''}
@@ -196547,7 +196648,8 @@ function createCampPanel({
                 title="${dockArrivedWarn ? '压境威胁已抵近防线，需二次点击确认' : '推进 6 小时'}">${advanceArmed ? '确认推进' : '推进时段'}${leadAway ? '<small>探险中</small>' : ''}</button>
           </div>
           <nav class="igs-camp-orders" aria-label="营地指令">
-            <button type="button" data-camp-action="build-on-map" data-active="${drawerTab === 'lot' ? '1' : '0'}">建造</button>
+            <button type="button" data-camp-action="switch-tab" data-tab="build" data-camp-tab-mode="oil" data-active="${mapViewMode === 'oil' ? '1' : '0'}" aria-pressed="${mapViewMode === 'oil'}">营地</button>
+            <button type="button" data-camp-action="build-on-map" data-camp-tab-mode="desk" data-active="${mapViewMode === 'desk' ? '1' : '0'}" aria-pressed="${mapViewMode === 'desk'}">建造</button>
             <button type="button" class="igs-camp-tab" data-camp-action="switch-tab" data-tab="expedition" data-active="0">探索</button>
             <button type="button" data-camp-action="toggle-drawer" data-drawer="arsenal" data-active="${['arsenal', 'strategy', 'threat'].includes(activeDrawer) ? '1' : '0'}">制作·商路</button>
             <button type="button" data-camp-action="toggle-drawer" data-drawer="tech" data-active="${activeDrawer === 'tech' ? '1' : '0'}">发展</button>
@@ -196820,7 +196922,7 @@ function createCampPanel({
         depotTab = null;
         if (openOptions.viewMode === 'desk' || openOptions.viewMode === 'oil') {
             mapViewMode = openOptions.viewMode;
-        } else {
+        } else if (!isOpen) {
             mapViewMode = 'oil';
         }
         if (openOptions.primaryMode !== undefined) primaryMode = Boolean(openOptions.primaryMode);
@@ -207510,7 +207612,7 @@ const CAMP_PANEL_CSS = `
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-camp-terrain-bg {
   /* 完整保留手绘墨线与纸纹，适度去黄调和成中性亚麻素描纸色温，与炭灰指挥界面浑然一体 */
-  filter: saturate(0.56) brightness(0.96) contrast(1.06) hue-rotate(-6deg) !important;
+  filter: grayscale(1) brightness(.96) contrast(1.06) !important;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-painterly-atmosphere {
   background: radial-gradient(ellipse 92% 92% at 50% 50%, transparent 66%, rgba(16, 15, 14, 0.42) 100%);
@@ -207518,22 +207620,21 @@ const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-desk-sketch-img {
   mix-blend-mode: multiply;
   opacity: 0.94;
-  filter: saturate(0.45) contrast(1.18);
+  filter: grayscale(1) contrast(1.18);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-desk-empty-mark {
   width: 42px;
   height: 42px;
   border-radius: 50%;
   background:
-    radial-gradient(circle, rgba(164, 42, 34, 0.10) 54%, rgba(164, 42, 34, 0.62) 56%, rgba(164, 42, 34, 0.62) 64%, transparent 67%);
-  color: #9c251c;
-  box-shadow: 0 3px 10px rgba(164, 42, 34, 0.16);
+    radial-gradient(circle, #eceae478 30%, #181b2177 62%, transparent 70%);
+  color: #181b21;
+  box-shadow: none;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-painterly-lot-node:hover .igs-desk-empty-mark,
 #${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-painterly-lot-node[data-selected="1"] .igs-desk-empty-mark {
-  background:
-    radial-gradient(circle, rgba(164, 42, 34, 0.22) 54%, rgba(158, 32, 24, 0.86) 56%, rgba(158, 32, 24, 0.86) 66%, transparent 69%);
-  color: #7c1912;
+  background: radial-gradient(circle, #eceae4cb 42%, #181b21a6 62%, transparent 70%);
+  color: #111317;
   transform: scale(1.12);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-desk-locked-mark {
@@ -207541,14 +207642,14 @@ const CAMP_PANEL_CSS = `
   height: 44px;
   border-radius: 4px;
   background:
-    repeating-linear-gradient(-45deg, rgba(140, 42, 34, 0.06) 0 5px, rgba(140, 42, 34, 0.30) 5px 7px);
-  color: #8c261e;
+    repeating-linear-gradient(-45deg, #181b210f 0 5px, #181b214d 5px 7px);
+  color: #22262e;
   box-shadow: 0 2px 8px rgba(24, 18, 16, 0.18);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-painterly-plate,
 #${CAMP_PANEL_ROOT_ID} .igs-homestead-node[data-view-mode="desk"] .igs-hs-plate {
   border-radius: 3px;
-  border: 1px solid rgba(156, 37, 27, 0.22);
+  border: none;
   background:
     radial-gradient(ellipse 98% 92% at 50% 50%, rgba(238, 235, 230, 0.94) 55%, rgba(234, 230, 224, 0.72) 86%, transparent 100%);
   color: #1c1e22;
@@ -207558,9 +207659,8 @@ const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-painterly-lot-node:hover .igs-painterly-plate,
 #${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-painterly-lot-node[data-selected="1"] .igs-painterly-plate,
 #${CAMP_PANEL_ROOT_ID} .igs-homestead-node[data-view-mode="desk"]:hover .igs-hs-plate {
-  border-color: rgba(156, 37, 27, 0.64);
-  background: rgba(244, 241, 236, 0.98);
-  box-shadow: 0 6px 16px rgba(18, 17, 16, 0.30), 0 0 10px rgba(156, 37, 27, 0.22);
+  background: #eceae4de;
+  box-shadow: 0 6px 16px #1113174d;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-lot-name {
   color: #181a1e;
@@ -207573,7 +207673,7 @@ const CAMP_PANEL_CSS = `
   text-shadow: none;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-painterly-stage[data-view-mode="desk"] .igs-painterly-lot-node[data-running="1"] .igs-lot-meta {
-  color: #9c251b;
+  color: #22262e;
   font-weight: 700;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-desk-threat-stamp {
@@ -209200,18 +209300,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   transition: opacity 220ms ease-in;
 }
 
-/* ====== 探索三环分栏、特质徽章、探索度条与「勘探新区域」信号区 ====== */
-#${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-ring-tabs {
-  display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 14px; margin-top: 14px;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-ring-tab {
-  background: none; border: none; box-shadow: none; padding: 3px 0; white-space: nowrap;
-  font: 11.5px/1.35 ${FONT_SANS}; color: var(--mist); letter-spacing: .04em;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-ring-tab[data-active="1"] {
-  color: var(--paper); font-weight: 600; text-decoration: underline;
-  text-decoration-color: #ece6da80; text-decoration-thickness: 1px; text-underline-offset: 4px;
-}
+/* ====== 探索特质、探索度与信号区 ====== */
 
 #${CAMP_PANEL_ROOT_ID} .igs-exp-trait-chip {
   display: inline-flex;
@@ -209269,14 +209358,11 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   transition: width 0.28s ease;
 }
 
-#${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-fog-card,
-#${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-fog-title-wrap {
-  display: flex; flex-wrap: wrap; align-items: baseline; justify-content: flex-end; gap: 4px 12px;
+#${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-fog-card {
+  display: flex; align-items: center; justify-content: center; gap: 12px; min-height: 36px; color: var(--mist);
 }
-#${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-fog-card { margin-top: 12px; color: var(--mist); }
-#${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-fog-title { font-size: 12px; font-weight: 500; letter-spacing: .06em; }
 #${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-fog-badge { font-size: 11px; }
-#${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-fog-cta { font: 500 13px/1.5 var(--song); color: var(--paper); }
+#${CAMP_PANEL_ROOT_ID} .igs-exp-plan .igs-exp-fog-cta { min-height: 36px; font: 500 13px/1.5 var(--song); color: var(--paper); }
 
 /* ====== 二次元手游式聚光灯新手引导 ====== */
 @keyframes igsGuideSpotlightPulse {
@@ -209627,7 +209713,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-hub-back { align-self: start; margin: 16px var(--margin); }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-orders {
   position: absolute; z-index: 6; bottom: 28px; left: 50%; transform: translateX(-50%); display: flex; justify-content: center;
-  padding-bottom: 10px; gap: min(2.64vw,38px); width: min(46vw,510px); color: #eceae4c7; white-space: nowrap;
+  padding-bottom: 10px; gap: min(2vw,30px); width: min(46vw,510px); color: #eceae4c7; white-space: nowrap;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-camp-orders button { font: 400 15.5px var(--song); letter-spacing: .18em; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-camp-orders button[data-active="1"] { color: var(--paper); font-weight: 500; }
@@ -209685,17 +209771,8 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-camp-objectives .igs-threat-action-btn { color: var(--ice); font: 12px/1.5 var(--song); white-space: nowrap; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-map-hud-top .igs-zone-switcher { gap: 12px; color: #bec9d4; font: 12px var(--song); }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-zone-switcher .igs-zone-tab-pill[data-active="1"] { color: var(--paper); }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-camp-plot {
-  position: absolute; transform: translate(-50%,-50%); width: 13%; aspect-ratio: 1.72; pointer-events: auto; opacity: 0; transition: opacity .2s; font: 13px var(--song);
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-plot::before {
-  content: ''; position: absolute; inset: 0; background: #9ec2d83d; outline: 1px solid #9ec2d8;
-  transform: scaleY(.577) rotate(45deg) scale(.71,1.22); box-shadow: inset 0 0 22px #9ec2d866;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-plot span { position: relative; text-shadow: 0 2px 8px #000; }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-body[data-building="1"] .igs-camp-map-pane .igs-camp-plot,
-#${CAMP_PANEL_ROOT_ID} .igs-camp-shell .igs-camp-map-pane .igs-camp-plot:is(:hover,:focus-visible) { opacity: 1; }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-plot[data-selected="1"]::before { background: #e0a86055; outline-color: #e0a860; box-shadow: inset 0 0 24px #e0a86088; }
+/* 行走地图的空地不再截获点击或键盘焦点；手绘视图由独立地块节点负责建设。 */
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-view-mode="oil"] .igs-camp-plot { display: none; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage[data-view-mode="oil"] .igs-camp-lot-node .igs-oil-pip { display: none; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage[data-view-mode="oil"] .igs-camp-lot-node .igs-painterly-plate {
   opacity: 1; bottom: 90%; min-width: max-content; max-width: none; padding: 3px 18px 4px; gap: 6px; flex-flow: row wrap;
@@ -209975,7 +210052,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   color: var(--paper); font-family: var(--song); letter-spacing: .1em; position: relative;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-camp-btn:is([data-variant="primary"],[data-primary="1"])::after {
-  content: ''; position: absolute; bottom: 0; left: 0; width: 100%; height: 1px; background: linear-gradient(270deg,#e0a860c7,#ece6da3d 64%,transparent);
+  content: ''; position: absolute; bottom: 0; left: 0; width: 100%; height: 1px; background: linear-gradient(270deg,#eceae4a6,#eceae43d 64%,transparent);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] :is(.igs-iso-event-dot,.igs-portal-arrow,.igs-portal-cue,.igs-iso-exp-pulse,.igs-iso-exp-dot,.igs-tab-event-dot) { display: none; }
 @media (min-width: 861px) and (max-width: 1240px) {
@@ -209999,7 +210076,8 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   #${CAMP_PANEL_ROOT_ID} .igs-ledger-item .igs-chip-label { font-size: 10px; letter-spacing: 0; }
   #${CAMP_PANEL_ROOT_ID} .igs-camp-tools { top: 38px; }
   #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page="survivors"] .igs-camp-tools { top: 10px; }
-  #${CAMP_PANEL_ROOT_ID} .igs-camp-orders { bottom: 12px; width: 96%; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-orders { bottom: 12px; width: 96%; justify-content: space-evenly; gap: 0; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-camp-orders button { letter-spacing: .04em; min-height: 32px; }
   #${CAMP_PANEL_ROOT_ID} .igs-camp-shell .igs-command-desk { bottom: 58px; }
   #${CAMP_PANEL_ROOT_ID} .igs-camp-shell .igs-camp-body .igs-camp-map-hud-row { bottom: 58px; }
   #${CAMP_PANEL_ROOT_ID} .igs-camp-shell .igs-camp-body .igs-camp-objectives { width: 42%; font-size: 11px; }

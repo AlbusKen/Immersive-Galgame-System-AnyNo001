@@ -16,6 +16,7 @@ import {
     compileInitialCampTerrain,
     pickProceduralRegionSeed,
 } from './region-compiler.js';
+import { getAvailableDestinations, getRegionDiscoveryQuota } from './expedition-planner.js';
 
 const REGION_DIRECTOR_STORAGE_KEY = 'igs_surv_region_director_meta_v1';
 const DEFAULT_TIMEOUT_MS = 15000;
@@ -281,6 +282,9 @@ export function createRegionDirector({
      */
     async function generateRegionCandidate({
         state = null,
+        config = null,
+        free = false,
+        source = '',
         ring = 1,
         clueText = '',
         existingRegions = [],
@@ -289,9 +293,18 @@ export function createRegionDirector({
         discoveredDay = null,
     } = {}) {
         const targetRing = clampInt(ring, 1, 3, 1);
+        const destinations = getAvailableDestinations(state, config);
+        const known = Array.isArray(existingRegions) ? existingRegions : Object.values(existingRegions?.byId || existingRegions || {});
+        const quota = getRegionDiscoveryQuota(state, config, targetRing, {
+            destinations, existingRegions: known, free: free === true || source === 'quest',
+        });
+        if (!quota.canDiscover) return { ok: false, reason: quota.reason };
+        const discoveryOp = region => ({ v: 1, op: 'region-discover', region,
+            ...(source === 'quest' ? { source } : free === true ? { free } : {}),
+        });
         const day = clampInt(discoveredDay ?? state?.clock?.day, 1, 9999, 1);
         const resolvedEra = clampInt(era ?? state?.camp?.era, 1, 4, Math.min(4, targetRing));
-        const { existingIds, existingNames } = collectExistingRegions(state, existingRegions);
+        const { existingIds, existingNames } = collectExistingRegions(state, [...destinations, ...known]);
         const effectiveSeed = String(seed || `${state?.meta?.seed || state?.seed || 'offline'}|d${day}|r${targetRing}|${cleanText(clueText, 64)}|n${existingIds.length}`);
         const shortageResources = analyzeResourceShortages(state, targetRing);
 
@@ -319,8 +332,8 @@ export function createRegionDirector({
                     const candidate = (parsed && typeof parsed === 'object' && parsed.region && typeof parsed.region === 'object')
                         ? parsed.region
                         : parsed;
-                    const cleanName = cleanText(candidate?.name || '', 44);
-                    if (candidate && typeof candidate === 'object' && cleanName.length >= 2) {
+                    const cleanName = cleanText(candidate?.name || '', 40);
+                    if (candidate && typeof candidate === 'object' && cleanName.length >= 2 && !existingNames.includes(cleanName)) {
                         const region = compileDynamicRegion(candidate, {
                             ring: targetRing,
                             era: resolvedEra,
@@ -338,7 +351,7 @@ export function createRegionDirector({
                             region,
                             source: 'ai',
                             fallback: false,
-                            op: { v: 1, op: 'region-discover', region },
+                            op: discoveryOp(region),
                         };
                     }
                     fallbackReason = 'invalid-region-json';
@@ -353,10 +366,12 @@ export function createRegionDirector({
         // 离线或副 API 失败：无缝静默降级至 21 种子确定性生成器 + 三环防作弊核价编译器
         const seedProposal = pickProceduralRegionSeed({
             ring: targetRing,
+            discoveredCount: quota.discoveredCount,
             seed: effectiveSeed,
             existingIds,
             existingNames,
         });
+        if (!seedProposal) return { ok: false, reason: 'region-seeds-exhausted' };
         const region = compileDynamicRegion(seedProposal, {
             ring: targetRing,
             era: resolvedEra,
@@ -377,7 +392,7 @@ export function createRegionDirector({
             source: 'procedural',
             fallback: true,
             fallbackReason,
-            op: { v: 1, op: 'region-discover', region },
+            op: discoveryOp(region),
         };
     }
 

@@ -7,9 +7,9 @@ export const SPIRE_PANEL_STYLE_ID = 'igs-survival-spire-panel-style';
 const ROOT = 'igs-survival-spire-panel';
 const CSS = `
 #${ROOT} {
-  --ivory:#f0ebe1; --bone:#d4cfc4; --mist:#96a2ae; --ice:#a4c8de; --amber:#e0a860; --rust:#df867c;
+  --ivory:#eceae4; --bone:rgba(236,234,228,.92); --mist:rgba(236,234,228,.64); --rust:#d96b6b;
   --song:"Noto Serif SC","Source Han Serif SC","Songti SC","STSong","SimSun",serif;
-  --gutter:clamp(16px,3.33vw,64px); --hair:linear-gradient(90deg,#e8e2d633,#e8e2d614 34%,#d4746a3d 50%,#e8e2d614 66%,#e8e2d633);
+  --gutter:clamp(16px,3.33vw,64px); --hair:linear-gradient(90deg,#eceae433,#eceae414 34%,#eceae43d 50%,#eceae414 66%,#eceae433);
   position:fixed; inset:0; z-index:2147483067; display:none; overflow:hidden; isolation:isolate;
   color:var(--ivory); background:#080b0f; text-shadow:0 2px 14px #000; letter-spacing:.9px;
   font:12.5px/1.45 "Noto Sans SC","Microsoft YaHei UI",sans-serif; font-variant-numeric:tabular-nums;
@@ -20,17 +20,17 @@ const CSS = `
 #${ROOT} * {box-sizing:border-box; margin:0; padding:0; min-width:0}
 #${ROOT} ::-webkit-scrollbar {width:4px; height:4px}
 #${ROOT} ::-webkit-scrollbar-track {background:transparent}
-#${ROOT} ::-webkit-scrollbar-thumb {background:#acc4da38; border-radius:4px}
+#${ROOT} ::-webkit-scrollbar-thumb {background:#eceae438; border-radius:4px}
 @supports not selector(::-webkit-scrollbar) {
-  #${ROOT} * {scrollbar-width:thin; scrollbar-color:#acc4da38 transparent}
+  #${ROOT} * {scrollbar-width:thin; scrollbar-color:#eceae438 transparent}
 }
 #${ROOT} button {appearance:none; border:none; box-shadow:none; background:none; text-shadow:inherit; color:inherit; font:14px/1.4 var(--song); letter-spacing:2px; cursor:pointer}
 #${ROOT} button:disabled {cursor:default}
-#${ROOT} button:enabled:hover, #${ROOT} button:focus-visible {color:var(--ivory); text-shadow:0 0 12px #9ec2d8aa}
-#${ROOT} button:focus-visible {outline:1px dotted var(--ice); outline-offset:2px}
+#${ROOT} button:enabled:hover, #${ROOT} button:focus-visible {color:var(--ivory); text-shadow:0 0 12px #eceae4aa}
+#${ROOT} button:focus-visible {outline:none; filter:drop-shadow(0 0 4px #eceae478)}
 #${ROOT} .scene {position:absolute; inset:0; z-index:-2; width:100%; height:100%; object-fit:cover; object-position:50% 42%; filter:saturate(.22) contrast(1.14) brightness(.50); transform:scale(1.02)}
 #${ROOT}::before {content:''; position:absolute; inset:0; z-index:-1; background:
-  radial-gradient(1.5px at 29% 22%,#d8e4ef55,transparent),radial-gradient(1.5px at 44% 38%,#e0c8a455,transparent),radial-gradient(1.5px at 72% 54%,#e0c8a455,transparent),
+  radial-gradient(1.5px at 29% 22%,#eceae455,transparent),radial-gradient(1.5px at 44% 38%,#eceae455,transparent),radial-gradient(1.5px at 72% 54%,#eceae455,transparent),
   linear-gradient(180deg,#070a0eeb,#080b1085 14%,#090d1275 52%,#080b0fc7 84%,#070a0ef5),
   linear-gradient(90deg,#070a0ee6,#080b0f8f 24%,#080b0f57 50%,#080b0f8f 76%,#070a0eeb)}
 #${ROOT} .top {grid-column:1/-1; display:grid; grid-template-columns:1fr auto 1fr; gap:12px; align-items:center; min-height:72px; background:var(--hair) bottom/100% 1px no-repeat; color:var(--mist)}
@@ -38,73 +38,75 @@ const CSS = `
 #${ROOT} .radio {text-align:center; max-width:46vw; padding:6px 0}
 #${ROOT} .radio .alert::before {content:''; display:inline-block; width:4px; height:4px; margin:0 8px 3px; border-radius:50%; background:#d46960; box-shadow:0 0 8px #d46960cc}
 #${ROOT} .alert, #${ROOT} .hurt .health {color:var(--rust)}
-#${ROOT} .gold {color:var(--amber)}
-#${ROOT} .back {justify-self:end; color:#e8e2d6ad; padding:8px 0}
+#${ROOT} .gold {color:var(--ivory)}
+#${ROOT} .back {justify-self:end; color:rgba(236,234,228,.64); padding:8px 0; margin-right:calc(154px + env(safe-area-inset-right) - var(--gutter)); white-space:nowrap}
 #${ROOT} .team, #${ROOT} .right {overflow:auto; margin:30px 0 38px; display:flex; flex-direction:column; gap:20px}
-#${ROOT} .kicker {color:#8995a2; font-size:11px; letter-spacing:3px; display:flex; justify-content:space-between}
+#${ROOT} .kicker {color:var(--mist); font-size:11px; letter-spacing:3px; display:flex; justify-content:space-between}
 #${ROOT} .members {display:grid; gap:20px}
 #${ROOT} .member {display:flex; align-items:center; gap:14px}
-#${ROOT} .portrait {position:relative; flex:none; width:58px; height:76px; overflow:hidden; mask-image:linear-gradient(#000 68%,transparent); background:radial-gradient(ellipse,#84adc517,transparent 75%)}
+#${ROOT} .portrait {position:relative; flex:none; width:58px; height:76px; overflow:hidden; mask-image:linear-gradient(#000 68%,transparent); background:radial-gradient(ellipse,#eceae417,transparent 75%)}
 #${ROOT} .portrait img {position:absolute; width:98px; max-width:none; left:50%; transform:translateX(-50%); top:-5px; filter:contrast(1.04) saturate(.9)}
 #${ROOT} .hurt img {filter:contrast(1.06) saturate(.74)}
-#${ROOT} .vitals {flex:1; color:#8995a2; font-size:11px}
+#${ROOT} .vitals {flex:1; color:var(--mist); font-size:11px}
 #${ROOT} .vitals > div {display:flex; justify-content:space-between; align-items:baseline; gap:3px}
 #${ROOT} .name {font:500 16.5px var(--song); color:var(--ivory); letter-spacing:2px}
 #${ROOT} .vitals .meter {font-size:10.5px; margin:6px 0 3px}
-#${ROOT} .track {display:block; background:#e8e2d61f; height:2px}
-#${ROOT} .track i {display:block; height:100%; background:linear-gradient(90deg,#d4dae09e,#eef0f2eb)}
+#${ROOT} .track {display:block; background:#eceae41f; height:2px}
+#${ROOT} .track i {display:block; height:100%; background:linear-gradient(90deg,#eceae49e,#eceae4eb)}
 #${ROOT} .hurt .track i, #${ROOT} .over .track i {background:linear-gradient(90deg,#ba584eb8,#d87066f2)}
-#${ROOT} .track.sta i {background:linear-gradient(90deg,#709ab494,#a4c8dee0)}
-#${ROOT} .load {margin-top:auto; padding-top:18px; color:var(--bone); background:linear-gradient(90deg,#e8e2d633,transparent) top/100% 1px no-repeat}
+#${ROOT} .track.sta i {background:linear-gradient(90deg,#eceae494,#eceae4e0)}
+#${ROOT} .load {margin-top:auto; padding-top:18px; color:var(--bone); background:linear-gradient(90deg,#eceae433,transparent) top/100% 1px no-repeat}
 #${ROOT} .load .track {margin:8px 0 16px}
 #${ROOT} .load.over {color:var(--rust)}
-#${ROOT} .pack {display:grid; gap:8px; color:#d4cfc4c2; overflow-wrap:anywhere}
+#${ROOT} .pack {display:grid; gap:8px; color:#eceae4c2; overflow-wrap:anywhere}
 #${ROOT} .pack button {display:flex; justify-content:space-between; text-align:left; font:inherit; letter-spacing:.9px; gap:6px; padding:2px 0}
 #${ROOT} .pack small {white-space:nowrap; color:var(--mist); font:12px var(--song)}
-#${ROOT} .pack button:hover small {color:var(--amber)}
+#${ROOT} .pack button:hover small {color:var(--ivory)}
 #${ROOT} .map {position:relative; overflow:auto; overscroll-behavior:contain; margin:0 1.4vw; container-type:inline-size}
 #${ROOT} .sky {height:100%; min-height:660px; position:relative; margin-left:12px}
 #${ROOT} .paths {position:absolute; inset:0; width:100%; height:100%; pointer-events:none}
-#${ROOT} .ruler {position:absolute; left:0; transform:translateY(-50%); font:11px Bahnschrift,monospace; color:#96a2ae61}
-#${ROOT} .mark {color:#e0a86099}
-#${ROOT} .star {position:absolute; width:42px; height:42px; transform:translate(-50%,-50%); display:grid; place-items:center; color:#ced6e0bf; font:12.5px sans-serif; letter-spacing:1.1px; white-space:nowrap}
-#${ROOT} .dot {position:relative; width:16px; height:16px; border:1px solid #a8b4c07a; border-radius:50%; background:#0a0e13; color:#b6c2ce99; display:grid; place-items:center}
+#${ROOT} .ruler {position:absolute; left:0; transform:translateY(-50%); font:11px Bahnschrift,monospace; color:#eceae461}
+#${ROOT} .mark {color:#eceae499}
+#${ROOT} .star {position:absolute; width:42px; height:42px; transform:translate(-50%,-50%); display:grid; place-items:center; color:#eceae4bf; font:12.5px sans-serif; letter-spacing:1.1px; white-space:nowrap}
+#${ROOT} .dot {position:relative; width:16px; height:16px; border:1px solid #eceae47a; border-radius:50%; background:#0a0e13; color:#eceae499; display:grid; place-items:center}
 #${ROOT} .dot::after {content:''; width:4px; height:4px; border-radius:50%; background:currentColor}
 #${ROOT} .label {position:absolute; left:calc(50% + 15px); text-align:left; line-height:1.2; text-shadow:0 2px 14px #000,0 0 6px #080b0f}
 #${ROOT} .west .label {left:auto; right:calc(50% + 15px); text-align:right}
-#${ROOT} .label small {color:#9aa6b28f; font:11px sans-serif; letter-spacing:.9px}
+#${ROOT} .label small {color:#eceae48f; font:11px sans-serif; letter-spacing:.9px}
 #${ROOT} .label small::before {content:' · '; opacity:.45}
 #${ROOT} .elite .dot, #${ROOT} .elite small {color:#de8c84cc; border-color:#de8c8488}
 #${ROOT} .skipped {opacity:.32; font-size:11.5px}
-#${ROOT} .past {color:#ded8ccad}
-#${ROOT} .past .dot {color:#e0a860aa; border-color:currentColor}
-#${ROOT} .next {font:500 15px var(--song); letter-spacing:1.6px; color:#e2dcd0}
-#${ROOT} .next small {color:var(--ice)}
-#${ROOT} .next .dot {color:var(--ice); border-color:currentColor; box-shadow:0 0 14px #84adc555}
+#${ROOT} .past {color:#eceae4ad}
+#${ROOT} .past .dot {color:#eceae4aa; border-color:currentColor}
+#${ROOT} .next {font:500 15px var(--song); letter-spacing:1.6px; color:#eceae4}
+#${ROOT} .next small {color:var(--bone)}
+#${ROOT} .next .dot {color:var(--bone); border-color:currentColor; box-shadow:0 0 14px #eceae455}
 #${ROOT} .chosen {font:500 17px var(--song); letter-spacing:2px; color:var(--ivory); z-index:1}
-#${ROOT} .chosen small {color:var(--amber); font-size:12px}
-#${ROOT} .chosen .dot, #${ROOT} .landmark .dot {width:21px; height:21px; color:var(--amber); border-color:currentColor; box-shadow:0 0 24px 6px #e0a86033}
-#${ROOT} .chosen .dot::before, #${ROOT} .landmark .dot::before {content:''; position:absolute; inset:-7px; border:1px solid #e0a86099; border-radius:inherit}
-#${ROOT} .chosen .dot::after, #${ROOT} .landmark .dot::after {width:7px; height:7px; box-shadow:0 0 10px var(--amber)}
+#${ROOT} .chosen small {color:var(--ivory); font-size:12px}
+#${ROOT} .chosen .dot, #${ROOT} .landmark .dot {width:21px; height:21px; color:var(--ivory); border-color:currentColor; box-shadow:0 0 24px 6px #eceae433}
+#${ROOT} .chosen .dot::before, #${ROOT} .landmark .dot::before {content:''; position:absolute; inset:-7px; box-shadow:0 0 12px #eceae455; border-radius:inherit}
+#${ROOT} .chosen .dot::after, #${ROOT} .landmark .dot::after {width:7px; height:7px; box-shadow:0 0 10px var(--ivory)}
 #${ROOT} .chosen.west .label {right:calc(50% + 24px)}
 #${ROOT} .chosen:not(.west) .label {left:calc(50% + 24px)}
 #${ROOT} .landmark .dot {transform:rotate(45deg); border-radius:1px; width:24px; height:24px}
-#${ROOT} .star.landmark .label {left:calc(50% + 40px); color:#f4dfc0; font:500 18px var(--song); letter-spacing:2.6px}
-#${ROOT} .landmark::before {content:''; position:absolute; inset:-10px; border-radius:50%; border:1px dashed #e0a86057}
-#${ROOT} .landmark.chosen::before {border-color:var(--amber); box-shadow:0 0 22px #e0a86033}
+#${ROOT} .star.landmark .label {left:calc(50% + 40px); color:#eceae4; font:500 18px var(--song); letter-spacing:2.6px}
+#${ROOT} .landmark::before {content:''; position:absolute; inset:-10px; border-radius:50%; box-shadow:0 0 16px #eceae422}
+#${ROOT} .landmark.chosen::before {box-shadow:0 0 22px #eceae433}
 #${ROOT} .right {text-align:right; align-items:flex-end; gap:22px}
-#${ROOT} .dossier {margin-top:auto; padding-bottom:28px; background:linear-gradient(270deg,#e8e2d647,transparent) bottom right/min(248px,100%) 1px no-repeat}
-#${ROOT} .dossier small {font-size:11.5px; color:var(--amber); letter-spacing:3.2px}
+#${ROOT} .dossier {margin-top:auto; padding-bottom:28px; background:linear-gradient(270deg,#eceae447,transparent) bottom right/min(248px,100%) 1px no-repeat}
+#${ROOT} .dossier small {font-size:11.5px; color:var(--ivory); letter-spacing:3.2px}
 #${ROOT} .title {font:500 30px/1.15 var(--song); letter-spacing:3.6px; margin:10px 0 16px}
 #${ROOT} .flavor {font-size:13px; color:#ced4daca; line-height:1.78; max-width:286px}
-#${ROOT} .advance {font:500 28px/1.1 var(--song); letter-spacing:.18em; padding:6px 0 10px; text-align:right; min-width:min(148px,100%); background:linear-gradient(270deg,#e0a860e0,#ece6da42 68%,transparent) bottom/100% 1px no-repeat}
-#${ROOT} .retreat {color:#cad0d68f; font-size:13.5px; letter-spacing:1.8px}
+#${ROOT} .advance {font:500 28px/1.1 var(--song); letter-spacing:.18em; padding:6px 0 10px; text-align:right; min-width:min(148px,100%); background:linear-gradient(270deg,#eceae4e0,#eceae442 68%,transparent) bottom/100% 1px no-repeat}
+#${ROOT} .story-actions {display:grid; justify-items:end; gap:8px}
+#${ROOT} .skip, #${ROOT} .retreat {color:rgba(236,234,228,.64); font-size:13.5px; letter-spacing:1.8px}
+#${ROOT} .skip {padding:5px 0}
 #${ROOT} .retreat:disabled {opacity:.4}
-#${ROOT} .notice {position:absolute; bottom:22px; left:50%; transform:translateX(-50%); z-index:2; color:var(--amber); background:radial-gradient(ellipse,#080b0f 35%,transparent); text-align:center; padding:10px 32px; pointer-events:none}
+#${ROOT} .notice {position:absolute; bottom:22px; left:50%; transform:translateX(-50%); z-index:2; color:var(--ivory); background:radial-gradient(ellipse,#080b0f 35%,transparent); text-align:center; padding:10px 32px; pointer-events:none}
 #${ROOT} .veil {position:absolute; inset:0; background:radial-gradient(ellipse,#10151cef,#06090dfc 86%); backdrop-filter:blur(12px); z-index:3; display:flex; flex-direction:column; gap:22px; align-items:center; text-align:center; justify-content:center; padding:24px}
 #${ROOT} .veil .title {font-size:clamp(26px,4vw,48px); letter-spacing:.22em}
 #${ROOT} .veil p {font:16px/1.9 var(--song); color:var(--bone); max-width:32em}
-#${ROOT} .veil button {font-size:18px; padding:8px; color:#f4dfc0}
+#${ROOT} .veil button {font-size:18px; padding:8px; color:#eceae4}
 #${ROOT} .veil .pack {width:min(360px,90vw); overflow:auto; max-height:54vh}
 #${ROOT} .veil .pack button {font-size:15px}
 #${ROOT} .mobile {display:none}
@@ -121,6 +123,8 @@ const CSS = `
   #${ROOT} .desktop, #${ROOT} .dossier, #${ROOT} .team .kicker, #${ROOT} .vitals > div, #${ROOT} .vitals .sta {display:none}
   #${ROOT} .mobile {display:inline}
   #${ROOT} .top {grid-template-columns:1fr auto; margin:0 var(--gutter); padding:10px 0 4px; gap:0; min-height:78px}
+  #${ROOT} .back {margin-right:env(safe-area-inset-right)}
+  #${ROOT} .top > div:first-child {padding-right:calc(110px + env(safe-area-inset-right))}
   #${ROOT} .location {font-size:18px; letter-spacing:2.4px; margin-right:11px}
   #${ROOT} .radio {grid-area:2/1/3/-1; max-width:none; text-align:left; font-size:11.5px; letter-spacing:.5px}
   #${ROOT} .map {grid-row:2; margin:0; mask-image:linear-gradient(transparent,#000e 7%,#000 14%,#000 88%,#000d 94%,transparent)}
@@ -131,7 +135,7 @@ const CSS = `
   #${ROOT} .team {grid-row:3}
   #${ROOT} .members {display:flex; gap:12px; overflow:auto}
   #${ROOT} .member {flex:none; display:block}
-  #${ROOT} .portrait {width:36px; height:36px; border-radius:50%; mask-image:none; border:1px solid #e2dcd057; overflow:hidden; margin-bottom:4px}
+  #${ROOT} .portrait {width:36px; height:36px; border-radius:50%; mask-image:none; overflow:hidden; margin-bottom:4px}
   #${ROOT} .portrait img {width:60px; top:-3px}
   #${ROOT} .load {flex:none; background:none; margin:0; padding:0; font-size:11.5px; text-align:right}
   #${ROOT} .load .track {margin:5px 0}
@@ -148,10 +152,11 @@ const modal = (title, body) => `<div class="veil" role="dialog" aria-modal="true
 
 function memberRow(member, portrait) {
     const down = isSpireDowned(member);
-    const max = Number(member.maxHp) || 100;
-    const hp = down ? 0 : Number(member.hp ?? Math.round(max * (1 - (member.injury || 0) / 100)));
-    const stamina = Number(member.stamina ?? 100);
-    const injury = describeInjuryTier(member.injury || (100 - 100 * hp / max));
+    const max = Math.max(1, Math.round(Number(member.maxHp) || 100));
+    const current = Number.isFinite(member.hp) ? member.hp : max * (1 - (member.injury || 0) / 100);
+    const hp = down ? 0 : Math.min(max, Math.max(0, Math.round(current)));
+    const stamina = Math.min(100, Math.max(0, Math.round(member.stamina ?? 100)));
+    const injury = describeInjuryTier(Math.max(member.injury || 0, 100 - 100 * hp / max));
     const severe = member.wounds?.some(w => /重伤|重度|重创/.test(w.label || w) || ['heavy', 'severe'].includes(w.severity));
     const status = member.dead || member.status === 'dead' ? '阵亡' : down || severe || injury.pct >= 60 ? '重伤'
         : injury.pct || member.wounds?.length ? '轻伤' : stamina <= 0 || member.energy === 0 ? '力竭' : '';
@@ -187,7 +192,7 @@ function skyMap(exp, available, selected) {
                 const from = points.get(id);
                 const dy = (from.y - y) * .46;
                 const active = walked.has(id) && (past || next);
-                const stroke = !active ? '#96a2ae29' : next && !chosen ? '#84adc5a8' : '#e0a860d6';
+                const stroke = !active ? '#eceae429' : next && !chosen ? '#eceae4a8' : '#eceae4d6';
                 paths += `<path d="M${from.x} ${from.y} C${from.x} ${from.y - dy},${x} ${y + dy},${x} ${y}" stroke="${stroke}" stroke-width="${active ? 1.6 : 1}" vector-effect="non-scaling-stroke"/>`;
             }
             const kind = node.kindLabel && !skipped ? `<small>${esc(node.kindLabel)}</small>` : '';
@@ -200,10 +205,12 @@ function skyMap(exp, available, selected) {
 
 export function createSpirePanel({
     global = globalThis.window || globalThis, replayState, onMoveNode, onExtract, onDiscardLoot,
-    onOpenEncounter, onEnterStoryNode, onBackToCamp, onLoadGame, onNewGame,
+    onOpenEncounter, onEnterStoryNode, onSkipStoryNode, onBackToCamp, onLoadGame, onNewGame,
 } = {}) {
     let root, state, config, exp, selectedId, discard, noticeTimer;
     let packOpen = false, busy = false, destroyed = false, revision = 0;
+    let storyRequest = null;
+    const storyBlocked = '剧情连接受阻，可重试或略过继续';
     const isOpen = () => root?.dataset.open === '1';
     const resourceName = id => config?.resources?.find(r => r.id === id)?.name || ({ food: '口粮', water: '净水', scrap: '废铁', blueprint: '图纸', medicine: '药品', meds: '药品', ammo: '弹药', wood: '木材' })[id] || id;
     const candidates = () => exp.pendingStory || exp.pendingEncounter || exp.pendingAmbush ? []
@@ -251,8 +258,9 @@ export function createSpirePanel({
           <div class="desktop"><div class="kicker">本趟行囊</div>${pack}</div>
         </div>${skyMap(exp, available, chosen)}
         <div class="right"><div class="dossier"><small>${esc(chosen?.kindLabel)}</small><div class="title">${esc(chosen?.title)}</div><div class="flavor">${esc(chosen?.flavor)}</div></div>
-          ${button('advance', '继续推进', 'class="advance"')}
-          ${button('attempt', `提前撤离 · <span class="desktop">拦路风险 </span><span class="gold">${percent}%</span>`, `class="retreat" ${locked}`)}
+          <div class="story-actions">${button('advance', '继续推进', 'class="advance"')}
+            ${exp.pendingStory ? button('skip-story', '略过剧情继续', 'class="skip"') : ''}</div>
+          ${button('attempt', `提前撤离 · <span class="desktop">拦路风险 </span><span class="gold">${percent}%</span>`, `class="retreat" ${exp.pendingEncounter || exp.pendingAmbush ? 'disabled' : ''}`)}
         </div><div class="notice" role="status"></div>${overlay}`;
         const map = root.querySelector('.map');
         map.scrollTop = focus ? (root.querySelector('.chosen')?.offsetTop || 0) - map.clientHeight * .66 : scroll;
@@ -263,7 +271,29 @@ export function createSpirePanel({
         }
     }
 
+    function cancelStory() {
+        storyRequest?.abort();
+        storyRequest = null;
+    }
+
+    // 等待主 API 时不占用地图操作锁；离开节点后忽略迟到的结果。
+    async function enterStory(node) {
+        if (storyRequest) return;
+        const request = new AbortController();
+        storyRequest = request;
+        notice('静候回音…');
+        try {
+            const result = await onEnterStoryNode(exp, node, request.signal);
+            if (!request.signal.aborted && result?.ok === false) notice(result.message || storyBlocked);
+        } catch {
+            if (!request.signal.aborted) notice(storyBlocked);
+        } finally {
+            if (storyRequest === request) storyRequest = null;
+        }
+    }
+
     function close() {
+        cancelStory();
         revision++;
         clearTimeout(noticeTimer);
         if (root) root.dataset.open = '0';
@@ -293,6 +323,7 @@ export function createSpirePanel({
         const btn = event.target.closest('[data-spire-action]');
         if (!btn || busy || btn.disabled || !isOpen()) return;
         const { spireAction: action, nodeId, key, item } = btn.dataset;
+        if (storyRequest && action === 'advance') return;
         busy = true;
         try {
             if (action === 'new' || action === 'load') {
@@ -318,14 +349,18 @@ export function createSpirePanel({
             if (action === 'confirm' || action === 'all') {
                 result = await onDiscardLoot({ expId, resources: discard.key ? { [discard.key]: action === 'all' ? discard.count : 1 } : {}, itemIds: discard.item ? [discard.item] : [] });
             } else if (['attempt', 'fight-ambush', 'decoy-drop'].includes(action)) {
+                cancelStory();
                 result = await onExtract({ expId, mode: action });
+            } else if (action === 'skip-story' && exp.pendingStory) {
+                cancelStory();
+                result = await onSkipStoryNode(exp, exp.nodes.at(-1));
             } else if (!exp.pendingEncounter && !exp.pendingStory) {
                 const next = candidates().find(n => n.id === selectedId) || candidates()[0];
                 if (!next) return;
                 result = await onMoveNode({ expId, nodeId: next.id });
             }
             if (!isOpen()) return;
-            if (result?.ok === false) { notice('行动受阻，请重试'); return; }
+            if (result?.ok === false) { notice(result.message || '行动受阻，请重试'); return; }
             const updated = await refresh(result);
             if (!updated.ok) {
                 if (updated.reason === 'spire-not-active') await onBackToCamp?.();
@@ -336,13 +371,12 @@ export function createSpirePanel({
             const node = exp.nodes.at(-1);
             if (exp.pendingEncounter) result = await onOpenEncounter(exp, exp.pendingEncounter);
             else if (exp.pendingStory) {
-                notice('静候回音…');
-                result = await onEnterStoryNode(exp, node);
+                void enterStory(node);
             } else if (action === 'node' || action === 'advance') {
                 const gains = Object.entries(node.loot || {}).map(([k, n]) => `${resourceName(k)} +${n}`).join(' · ');
                 notice(gains || (node.kind === 'rest' ? '小队恢复体力' : '退路已探明'));
             }
-            if (result?.ok === false) notice('暂时失去联络，请重试');
+            if (result?.ok === false) notice(result.message || '暂时失去联络，请重试');
         } catch {
             notice('行动受阻，请重试');
         } finally { busy = false; }

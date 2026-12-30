@@ -1535,6 +1535,8 @@ export function bootstrapIGS(options = {}) {
             }
             let pending = null;
             let commitScope = null;
+            const spire = id.startsWith('spire_') ? segmentRunner.getState(id)?.meta?.spire : null;
+            const originScope = resolveSyncScopeKey();
             if (kind === 'expedition') {
                 const snap = await logicalSource.read({ force: true });
                 if (!snap.ok) return { ok: false, reason: 'expedition-snapshot-unavailable' };
@@ -1545,24 +1547,38 @@ export function bootstrapIGS(options = {}) {
                 if (!composed.ok) return composed;
                 input = composed.input;
             }
-            let committed = null;
+            const prepared = {
+                input: input || `[营地沉浸事件·第${segmentIndex}段｜${id}]`,
+                body,
+                markerId: markerId || `commit_${id}_s${segmentIndex}`,
+            };
+            const scopeChanged = () => ({ ok: false, code: 'scope-changed', message: '剧情存档已变化，可重试或略过继续' });
+            if (spire && (state.destroyed || originScope !== resolveSyncScopeKey() || !segmentRunner.getState(id))) return scopeChanged();
+            let committed;
             try {
                 committed = await api.commitZeroLayerPreparedTurn({
-                    input: input || `[营地沉浸事件·第${segmentIndex}段｜${id}]`,
-                    body,
-                    markerId: markerId || `commit_${id}_s${segmentIndex}`,
+                    ...prepared,
                     expectedSessionId: expectedSessionId || undefined,
                     expectedBranchId: expectedBranchId || undefined,
                 });
             } catch (err) {
-                if (err?.code === 'scope-changed' && !id.startsWith('spire_')) {
+                if (err?.code !== 'scope-changed') throw err;
+                committed = scopeChanged();
+            }
+            if (committed?.ok === false && (committed.code || committed.reason) === 'scope-changed') {
+                if (id.startsWith('spire_')) {
+                    // 只允许预取的旧期望值失效；真正切档、换节点或草稿所在楼层变更不能重投。
+                    const view = await publicApi.replayCampWithDrafts({ force: true });
+                    const exp = view.ok && activeSpire(view.preview);
+                    if (!spire || state.destroyed || !exp || view.preview.gameOver?.gameOver
+                        || exp.expId !== spire.expId || exp.pendingStory?.nodeId !== spire.nodeId
+                        || originScope !== resolveSyncScopeKey() || !segmentRunner.getState(id)
+                        || view.scope.headTurnId !== commitScope.headTurnId) return scopeChanged();
                     committed = await api.commitZeroLayerPreparedTurn({
-                        input: input || `[营地沉浸事件·第${segmentIndex}段｜${id}]`,
-                        body,
-                        markerId: markerId || `commit_${id}_s${segmentIndex}`,
+                        ...prepared, expectedSessionId: view.scope.sessionId, expectedBranchId: view.scope.branchId,
                     });
                 } else {
-                    throw err;
+                    committed = await api.commitZeroLayerPreparedTurn(prepared);
                 }
             }
             if (!committed || committed.ok === false || !committed.turnId) {
@@ -1919,6 +1935,7 @@ export function bootstrapIGS(options = {}) {
 
         return survivalCombatHost.open({
             kind: effectiveKind,
+            difficulty: preview?.startConfig?.difficulty || state?.startConfig?.difficulty || 'standard',
             combatId: encounter?.combatId || `cbt_${Date.now()}`,
             encounterTitle: encounter?.encounterTitle || encounter?.title || '',
             enemyName: encounter?.enemyName || encounter?.title || '废土敌对目标',
@@ -2047,26 +2064,52 @@ export function bootstrapIGS(options = {}) {
         }
     }
 
-    async function enterSpireStory(exp, node) {
+    function clearSpireStory(key) {
+        spireFlights.delete(`${resolveSyncScopeKey()}::${key}`);
+        const cleared = segmentRunner.clearRecord(key);
+        return cleared.reason === 'record-not-found' ? { ok: true } : cleared;
+    }
+
+    async function enterSpireStory(exp, node, signal) {
         const key = storyKey(exp, node.id);
         const scope = resolveSyncScopeKey();
-        const rec = segmentRunner.getState(key);
-        const { stale, fingerprint } = exp.pendingStory;
-        const meta = rec?.meta?.spire;
-        const committed = rec?.segments?.some(s => s.committed);
-        const invalid = rec && !committed && ((stale && !meta?.live) || meta?.fingerprint !== fingerprint);
-        if (invalid) {
-            const cleared = segmentRunner.clearRecord(key);
-            if (!cleared.ok) return cleared;
+        const current = () => !signal?.aborted && !state.destroyed && spirePanel.isOpen() && scope === resolveSyncScopeKey();
+        const failure = result => ({
+            ok: false, reason: result?.error?.code || result?.code || result?.reason || 'spire-story-unavailable',
+            message: result?.error?.message || result?.message || '剧情连接受阻，可重试或略过继续',
+        });
+        let result;
+        // 旧预取（含失败、孤儿）算第一次尝试；只允许一次现场重建。
+        for (let attempt = 0; attempt < 2 && current(); attempt++) {
+            const view = await publicApi.replayCampWithDrafts();
+            const live = view.ok && activeSpire(view.preview);
+            if (!current() || !live || live.expId !== exp.expId || live.pendingStory?.nodeId !== node.id
+                || live.pendingAmbush || view.preview.gameOver?.gameOver) return failure({ reason: 'spire-story-mismatch' });
+            const fingerprint = computeSpireTeamFingerprint(view.preview, live);
+            const rec = segmentRunner.getState(key);
+            const run = spireFlights.get(`${scope}::${key}`);
+            const stale = rec && !rec.segments.some(s => s.committed) && (rec.meta?.spire?.fingerprint !== fingerprint
+                || (live.pendingStory.stale && !rec.meta?.spire?.live));
+            if (stale || rec?.phase === SEGMENT_PHASES.FAILED || (rec?.phase === SEGMENT_PHASES.GENERATING && !run)) {
+                result = failure(rec?.lastError || { reason: 'spire-story-stale' });
+            } else {
+                try {
+                    result = await (rec ? run : startSpireStory(live, node, fingerprint, true));
+                    if (!current()) return failure({ reason: 'scope-changed' });
+                    if (result?.ok !== false) result = await openImmersiveCampEvent('opening', key, signal);
+                    if (result?.ok !== false) return result;
+                } catch (err) {
+                    result = failure(err);
+                }
+            }
+            if (!current()) break;
+            // 已发布而仅阅读器打开失败时，重开同一楼，不能再次提交正文。
+            const latest = segmentRunner.getState(key);
+            if (latest?.segments.at(-1)?.committed && latest.phase === SEGMENT_PHASES.VIEWING) continue;
+            const cleared = clearSpireStory(key);
+            if (!cleared.ok) return failure(cleared);
         }
-        let run;
-        if (!rec || invalid) run = startSpireStory(exp, node, fingerprint, true);
-        else if (rec.phase === SEGMENT_PHASES.FAILED) run = segmentRunner.retry(key);
-        else run = spireFlights.get(`${scope}::${key}`);
-        const generated = await run;
-        if (generated?.ok === false) return generated;
-        if (scope !== resolveSyncScopeKey() || state.destroyed || !spirePanel.isOpen()) return { ok: false, reason: 'scope-changed' };
-        return openImmersiveCampEvent('opening', key);
+        return failure(result);
     }
 
     async function enqueueSpire(op, data, view = null) {
@@ -3154,7 +3197,7 @@ export function bootstrapIGS(options = {}) {
         return buildEventStageOverlayForRecord(rec, { liveView: preview ? { preview } : null });
     }
 
-    async function openImmersiveCampEvent(mode = 'opening', linkedEventId = null) {
+    async function openImmersiveCampEvent(mode = 'opening', linkedEventId = null, signal = null) {
         if (mode === 'retry') {
             return retryImmersiveCampEvent(linkedEventId);
         }
@@ -3173,11 +3216,13 @@ export function bootstrapIGS(options = {}) {
 
         const cur = segmentRunner.getState(targetId);
         if (!cur) return { ok: false, reason: 'record-not-found', message: '事件尚未准备就绪' };
+        const originScope = resolveSyncScopeKey();
+        const invalidated = () => cur.meta?.spire && (state.destroyed || signal?.aborted || originScope !== resolveSyncScopeKey());
         if (cur.meta?.spire) {
             const { expId, nodeId, fingerprint } = cur.meta.spire;
             const view = await publicApi.replayCampWithDrafts();
             const exp = view.preview?.expeditions?.byId?.[expId];
-            if (exp?.pendingStory?.nodeId !== nodeId || exp.status !== 'active' || view.preview.gameOver?.gameOver) {
+            if (invalidated() || exp?.pendingStory?.nodeId !== nodeId || exp.status !== 'active' || view.preview.gameOver?.gameOver) {
                 return { ok: false, reason: 'spire-story-mismatch' };
             }
             if (!cur.segments.some(s => s.committed) && computeSpireTeamFingerprint(view.preview, exp) !== fingerprint) {
@@ -3193,7 +3238,7 @@ export function bootstrapIGS(options = {}) {
             if (!openRes || openRes.ok === false) {
                 return {
                     ok: false,
-                    reason: openRes?.reason || 'commit-prepared-turn-failed',
+                    reason: openRes?.error?.code || openRes?.reason || 'commit-prepared-turn-failed',
                     message: openRes?.error?.message || openRes?.message || '现场展开受阻，请稍后重试',
                 };
             }
@@ -3209,6 +3254,7 @@ export function bootstrapIGS(options = {}) {
         }
 
         const liveView = await publicApi?.replayCampWithDrafts?.().catch(() => null);
+        if (invalidated()) return { ok: false, reason: 'scope-changed' };
         const overlayPayload = buildEventStageOverlayForRecord(openRec, { openOrdinal, liveView });
         if (overlayPayload) {
             survivalIgsHud?.setEventStageOverlay?.(overlayPayload);
@@ -3219,7 +3265,11 @@ export function bootstrapIGS(options = {}) {
             ? await publicApi.openViewerFromMessage(openOrdinal, 'web', { skipTitle: true, ...(openAtEnd ? { startAtEnd: true } : {}) })
             : (await publicApi?.openLatestAvailable?.('web', { skipTitle: true, ...(openAtEnd ? { startAtEnd: true } : {}) }) || { ok: false });
         campPanel.close();
-        if (cur.meta?.spire && openReaderRes?.ok !== false) spirePanel.close();
+        if (invalidated()) return { ok: false, reason: 'scope-changed' };
+        if (cur.meta?.spire) {
+            if (openReaderRes?.ok !== false) spirePanel.close();
+            else survivalIgsHud?.setEventStageOverlay?.(null);
+        }
         if (openAtEnd) {
             try {
                 survivalIgsHud?.setReaderLastPage?.(true, {
@@ -3336,6 +3386,13 @@ export function bootstrapIGS(options = {}) {
         onExtract: data => enqueueSpire('spire-extract', data),
         onOpenEncounter: openSpireEncounter,
         onEnterStoryNode: enterSpireStory,
+        onSkipStoryNode: async (exp, node) => {
+            const cleared = clearSpireStory(storyKey(exp, node.id));
+            if (!cleared.ok) return cleared;
+            return enqueueSpire('spire-story-settle', {
+                expId: exp.expId, nodeId: node.id, outcomeText: '小队绕过此处，继续前行。', resources: {}, items: [],
+            });
+        },
         onBackToCamp: () => campPanel.open({ primaryMode: true, tab: 'build' }),
         onLoadGame: options.onLoadGame || (() => {
             // 真正的存档跟随酒馆聊天；阅读器的快速读档只改变页码。

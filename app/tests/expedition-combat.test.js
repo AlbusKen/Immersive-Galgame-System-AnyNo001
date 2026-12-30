@@ -10,6 +10,82 @@ import { createCombatOutbox } from '../src/survival/combat-outbox.js';
 import { createCombatChatRecord } from '../src/survival/combat-outbox-adapter.js';
 import { computeExpeditionCombatId, planExpedition } from '../src/survival/expedition-planner.js';
 import { normalizeProfile } from '../src/combat/schema.js';
+import { enemyById, materializeEnemy } from '../src/combat/enemies/index.js';
+import { buildSurvivalCombatSetup, createSurvivalCombatSession } from '../src/survival/survival-combat-session.js';
+
+test('生存普通、精英、首领：正式模板、固有被动、词缀、行动脚本及阶段均由实战引擎执行', () => {
+    for (const [tier, threat, count] of [['normal', 14, 0], ['elite', 25, 1], ['boss', 40, 2]]) {
+        const session = createSurvivalCombatSession({ combatId: 'test0', enemyList: [{ name: '荒野猎手', tier, threat }] });
+        assert.ok(session.start().ok);
+        const { lobby, record } = session.state();
+        const foe = record.setup.units.find(u => u.side === 'enemy');
+        assert.deepEqual(lobby.templated, [foe.name]);
+        assert.deepEqual(lobby.enemies.get(foe.name).template, foe.template);
+        assert.equal(foe.name, '荒野猎手');
+        const entry = enemyById(foe.template.enemyId);
+        assert.ok(entry.status === 'release' && !entry.excluded && !entry.encounterOnly && entry.tier === tier);
+        const profile = materializeEnemy(entry, 'original');
+        assert.deepEqual(foe.skills, profile.skills);
+        assert.deepEqual(foe.script, profile.script);
+        assert.deepEqual(foe.passives.filter(p => p.source !== 'affix'), profile.passives);
+        const affixes = foe.passives.filter(p => p.source === 'affix');
+        assert.equal(affixes.length, count);
+        for (let i = 0; i < 3; i++) assert.ok(session.act({ type: 'end-turn' }).ok);
+        const { events, battle } = session.state();
+        const acted = events.filter(e => e.unitId === foe.id);
+        assert.ok(battle.units.hero.hp > 0 && battle.units.hero.hp < battle.units.hero.maxHp);
+        assert.ok(battle.scripts[foe.id].opened);
+        assert.ok(acted.filter(e => e.type === 'skill' && profile.skills.some(s => s.id === e.skillId)).length >= 3);
+        const triggered = passive => acted.some(e => e.type === 'passive' && e.passiveId === passive.id);
+        assert.ok(profile.passives.some(triggered));
+        if (tier === 'elite') assert.ok(battle.units[foe.id].block > 0);
+        if (count) {
+            assert.ok(affixes.some(triggered));
+            assert.ok(foe.phases.length);
+            assert.ok(session.autoPlay().ok);
+            assert.ok(session.state().events.some(e => e.unitId === foe.id && e.type === 'phase'));
+        }
+        session.dispose();
+    }
+});
+
+test('同场同名模板去重、同种子复现、难度映射与轻松档精英词缀保底', () => {
+    const squad = (seedKey, tier, difficulty) => buildSurvivalCombatSetup({
+        seedKey, difficulty, enemyList: Array.from({ length: 3 }, () => ({ name: '腐狼群', tier, threat: 24 })),
+    }).setup.units.filter(u => u.side === 'enemy');
+    const group = squad('a', 'normal', 'standard');
+    assert.deepEqual(group, squad('a', 'normal', 'normal'));
+    assert.ok(group.every(f => f.name === '灰皮腐狼王' && f.art));
+    assert.equal(new Set(group.map(f => f.template.enemyId)).size, 3);
+    assert.notDeepEqual(group.map(f => f.template), squad('b', 'normal', 'standard').map(f => f.template));
+    assert.deepEqual(squad('a', 'elite', 'relaxed'), squad('a', 'elite', 'easy'));
+    assert.ok(squad('a', 'elite', 'relaxed').every(f => f.passives.some(p => p.source === 'affix')));
+    assert.ok(squad('a', 'normal', 'hard')[0].damageScale > group[0].damageScale);
+});
+
+test('战报完整保留队伍残血，下一场不重扣旧伤；旧日志仍可用，拒绝非法生命值', async () => {
+    let report;
+    const config = { combatId: 'spire_vitals', protagonist: { id: 'lead', hp: 84 }, allies: [{ id: 'm1', name: '同伴', hp: 30 }],
+        onCommitReport: op => { report = op; return { ok: true }; } };
+    const session = createSurvivalCombatSession(config);
+    assert.ok(session.start().ok);
+    assert.ok(session.act({ type: 'end-turn' }).ok);
+    assert.ok(session.act({ type: 'escape' }).ok);
+    const { units } = session.state().battle;
+    assert.ok((await session.finish()).ok);
+    assert.ok(validateOp(report).ok);
+    const { partyVitals, ...legacy } = report;
+    assert.ok(validateOp(legacy).ok);
+    assert.deepEqual(partyVitals, [units.hero, units.surv_m1].map(({ hp, maxHp }, i) => ({ survivorId: ['lead', 'm1'][i], hp, maxHp })));
+    for (const row of [{ hp: -1 }, { hp: 1.5 }, { hp: 1000 }, { maxHp: 0 }, { survivorId: '' }]) {
+        assert.equal(validateOp({ ...report, partyVitals: [{ ...partyVitals[0], ...row }] }).field, 'partyVitals');
+    }
+    const next = buildSurvivalCombatSetup({ ...config, combatId: 'spire_next',
+        protagonist: { ...config.protagonist, ...partyVitals[0] }, allies: [{ ...config.allies[0], ...partyVitals[1], wounds: ['轻伤'] }],
+    });
+    assert.deepEqual(Object.values(next.lobby.vitals).map(v => v.hp), partyVitals.map(v => v.hp));
+    session.dispose();
+});
 
 function getConfig() {
     const res = validateSurvivalConfig(buildSampleSurvivalConfig());
