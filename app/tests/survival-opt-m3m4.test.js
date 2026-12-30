@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { JSDOM } from 'jsdom';
+import { bootstrapSurvivalIGS } from '../src/core/bootstrap-survival.js';
+import { createSurvivalWelcomePanel } from '../src/visual/survival/welcome-panel.js';
+import { preloadSurvivalCoreAssets, clearPreloadedAssetBlobs } from '../src/survival/asset-preloader.js';
 
 import {
     DIPLOMACY_TIER_LABELS,
@@ -232,7 +235,7 @@ test('M4-13: welcome card HTML and 末日求生卡.json use 星脉数据库 III 
         assert.ok(content.includes('星脉数据库 III → API'), `${label} must reference 星脉数据库 III → API`);
         assert.ok(content.includes('未检测到零层数据库'), `${label} must include missing zero-layer DB guidance`);
         assert.ok(content.includes('已检测到数据库但主 LLM 生成失败（请检查 API 连接与模型名称）'), `${label} must distinguish 502/LLM failure when DB exists`);
-        assert.ok(content.includes('await igs.openWelcome()'), `${label} must prefer the fullscreen welcome API`);
+        assert.ok(content.includes('await igs.openWelcome({ difficulty: selectedDifficulty })'), `${label} must prefer the fullscreen welcome API`);
         assert.ok(content.includes('await igs.openProtagonistCreator({'), `${label} must preserve the old CDN creator path`);
         assert.equal(/caravan|ruin_outpost/.test(content), false, `${label} must remove unused scene layers`);
     }
@@ -252,14 +255,23 @@ test('M4-13 DOM: 欢迎卡优先 openWelcome，旧 CDN 运行时回退捏脸并�
                 beforeParse(win) {
                     win.AutoCardUpdaterAPI = { zeroLayer: { getSnapshot: async () => ({ ok: true, value: { status: 'published', turns: [] } }) } };
                     win.IGS = { openProtagonistCreator: async (opts) => calls.push(['creator', { ...opts }]) };
-                    if (modern) win.IGS.openWelcome = async () => calls.push(['welcome']);
+                    if (modern) win.IGS.openWelcome = async opts => calls.push(['welcome', { ...opts }]);
                 },
             });
             try {
-                dom.window.document.querySelector('[data-difficulty="hard"]').click();
+                const doc = dom.window.document;
+                const current = () => doc.querySelector('#difficultyGrid [data-difficulty]:not([hidden])');
+                for (const id of ['standard', 'hard', 'relaxed']) {
+                    assert.equal(current().dataset.difficulty, id);
+                    current().click();
+                }
+                assert.equal(current().dataset.difficulty, 'standard');
+                doc.querySelector('[data-difficulty="hard"]').click();
+                assert.equal(current().dataset.difficulty, 'hard');
+                assert.equal(doc.getElementById('difficultyTip').textContent, '产出 0.9× · 消耗 1.15× · 威胁 1.2×');
                 dom.window.document.getElementById('startBtn').click();
                 await new Promise((resolve) => setImmediate(resolve));
-                assert.deepEqual(calls, modern ? [['welcome']] : [['creator', { scenario: 'open_wasteland', difficulty: 'hard' }]]);
+                assert.deepEqual(calls, modern ? [['welcome', { difficulty: 'hard' }]] : [['creator', { scenario: 'open_wasteland', difficulty: 'hard' }]]);
                 assert.equal(dom.window.document.getElementById('startBtn').disabled, false);
             } finally {
                 dom.window.close();
@@ -277,4 +289,114 @@ test('M3-DOM smoke: camp-panel renders Chinese needs ladder, Chinese diplomacy t
     assert.ok(campPanelSource.includes('data-camp-caravan-remedy-hint="1"'), 'caravan emergency trade hint present');
     assert.ok(campPanelSource.includes('尚未建成发电/供热设施（升级火塘 Lv.2 或建废土工坊解锁）'), '0kW grid toast hint present');
     assert.ok(campPanelSource.includes('data-camp-panel-open'), 'camp panel toggles root attribute so top IGS banner gives way');
+});
+
+const openingHtml = () => fs.readFileSync('E:/xiangmu/奶龙王一键制卡/output/末日求生卡/frontend/opening-regex.html', 'utf8');
+
+test('统一启动：宿主编排期间不抢跑，DB 和 Tier 1 单飞，首次开页立即可用', async t => {
+    const dom = new JSDOM('<div id="chat"></div>', { url: 'http://localhost/' });
+    const win = dom.window;
+    const doc = win.document;
+    win.__IGS_SURVIVAL_LOADER__ = { loading: true };
+    win.AutoCardUpdaterAPI = {
+        version: '2.2.2', submitZeroLayerInput() {}, submitZeroLayerConcurrent() {}, registerZeroLayerPromptInputTransform() {},
+    };
+    const snap = { ok: true, sessionId: 'boot', branchId: 'main', turns: [] };
+    const igs = bootstrapSurvivalIGS({
+        global: win, autoAttachMagicWand: false, autoAttachCampLauncher: false, autoAttachExplorationPill: false,
+        autoPrefetchSurvivalBg: false, startupDelayMs: 60000, indexedDB: null,
+        logicalSource: { getCached: () => snap, read: async () => snap, subscribe: () => () => {}, destroy() {} },
+        survivalBgCache: { applyBackground() {}, resolveDetailed: async () => ({ ok: true }), destroy() {} },
+        igsUi: { closeReader() {}, getState: () => ({}), destroy() {} },
+    });
+    t.after(async () => { await igs.shutdown(); win.close(); clearPreloadedAssetBlobs(); });
+    const urls = [];
+    win.fetch = async url => {
+        urls.push(url);
+        return { ok: true, json: async () => [], blob: async () => new Blob(['asset']) };
+    };
+    const progress = [];
+    const task = igs.prepareBootReadiness({ onProgress: info => progress.push(info), maxDurationMs: 15000 });
+    assert.equal(igs.prepareBootReadiness(), task);
+    assert.equal(igs.isBootPreloadReady(), false);
+    assert.equal((await task).state, 'ready');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(doc.querySelector('#igs-survival-welcome'), null);
+    assert.equal(igs.isBootPreloadReady(), true);
+    assert.ok(progress.some(info => info.pct === 0 && info.stage.includes('数据库')));
+    assert.ok(progress.some(info => info.pct > 20 && info.pct < 100 && info.stage.includes('预载')));
+    assert.equal(progress.at(-1).pct, 100);
+    assert.equal(urls.filter(url => url === '/api/extensions/discover').length, 1);
+    const count = urls.length;
+    assert.ok(count > 1);
+    for (const difficulty of ['standard', 'hard', 'hard']) {
+        assert.equal(igs.openWelcome({ difficulty }).ok, true);
+        assert.equal(doc.querySelector('.igs-wlc-mask[data-visible="1"]'), null);
+        assert.equal(doc.querySelector('[data-welcome-start]').disabled, false);
+        assert.equal(doc.querySelector('[data-wlc-preload-label]').textContent, 'ARCHIVE // READY');
+        assert.equal(doc.querySelector('[data-difficulty]:not([hidden])').dataset.difficulty, difficulty);
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(urls.length, count);
+});
+
+test('统一启动：运行中的 open 等待同一个准备任务；限时 partial 后队列静默完成', { timeout: 3000 }, async t => {
+    const dom = new JSDOM('<body></body>', { url: 'http://localhost/' });
+    let finish, requests = 0, checks = 0;
+    const pending = new Promise(resolve => { finish = resolve; });
+    const progress = [];
+    const panel = createSurvivalWelcomePanel({
+        global: dom.window,
+        checkDatabasePlugin: async () => { checks++; return { ok: true }; },
+        preloadAssets: opts => preloadSurvivalCoreAssets({
+            ...opts, concurrency: 1, startBackgroundTier2: false,
+            survivalBgCache: { resolveDetailed: async () => { requests++; await pending; return { ok: true }; } },
+        }),
+    });
+    t.after(() => { finish(); panel.destroy(); dom.window.close(); });
+    const task = panel.prepareBeforeOpen({ maxDurationMs: 15, onProgress: info => progress.push(info) });
+    const opened = panel.open();
+    assert.equal(panel.getState().open, false);
+    assert.equal((await task).state, 'partial');
+    assert.equal((await opened).ok, true);
+    assert.equal(panel.getState().preloadPct, 100);
+    assert.equal(dom.window.document.querySelector('[data-welcome-start]').disabled, false);
+    assert.equal(requests, 1);
+    const count = progress.length;
+    finish();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(requests, 3);
+    assert.equal(progress.length, count);
+    assert.equal(checks, 1);
+});
+
+test('统一启动：数据库要求刷新时仅外层显示刷新，已挂载零层不能提前解锁 #0', async t => {
+    const dom = new JSDOM(openingHtml(), {
+        url: 'http://localhost/', runScripts: 'dangerously',
+        beforeParse(win) {
+            win.AutoCardUpdaterAPI = { zeroLayer: { getSnapshot: async () => ({ ok: true, value: { turns: [] } }) } };
+            win.__IGS_SURVIVAL_LOADER__ = { loading: true, progress: 58 };
+        },
+    });
+    const win = dom.window;
+    const panel = createSurvivalWelcomePanel({ global: win,
+        checkDatabasePlugin: async () => ({ ok: true, needsReload: true, installedVersion: '3.1.0' }),
+    });
+    t.after(() => { panel.destroy(); win.close(); });
+    const result = await panel.prepareBeforeOpen();
+    assert.equal(result.needsReload, true);
+    assert.match(result.message, /3\.1\.0.*刷新/);
+    assert.equal(panel.isBootPreloadReady(), false);
+    assert.equal(panel.getState().preloadState, 'idle');
+    assert.equal(panel.getState().dbMaskMode, 'idle');
+    const ui = win.__IGS_SURVIVAL_BOOT_UI__;
+    assert.equal(ui.version, 3);
+    ui.update('igs', { progress: 100, stage: result.message, needsReload: true });
+    await new Promise(resolve => setTimeout(resolve, 320));
+    const doc = win.document;
+    assert.equal(doc.querySelector('#startBtn').disabled, true);
+    assert.equal(doc.querySelector('[data-boot-pct]').textContent, '100%');
+    assert.equal(doc.querySelector('[data-boot-stage]').textContent, result.message);
+    assert.ok(doc.querySelector('[data-boot-actions][data-show="1"] [data-boot-reload]'));
+    assert.equal(doc.querySelector('.igs-wlc-mask'), null);
 });

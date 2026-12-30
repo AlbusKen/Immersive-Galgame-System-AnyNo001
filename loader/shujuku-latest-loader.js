@@ -63,215 +63,102 @@
     }
 
     function ensureHostBootOverlay(win) {
-        if (win[BOOT_UI_KEY] && win[BOOT_UI_KEY].version === 2) {
+        if (win[BOOT_UI_KEY] && win[BOOT_UI_KEY].version >= 3) {
             return win[BOOT_UI_KEY];
         }
         if (win[BOOT_UI_KEY] && typeof win[BOOT_UI_KEY].destroy === 'function') {
             try { win[BOOT_UI_KEY].destroy(); } catch { /* ignore */ }
         }
-        const doc = win.document || document;
+        const targetDoc = win.document || document;
         const owners = new Set();
         let currentProgress = 0;
-        let currentStage = '正在载入必要数据…';
+        let currentStage = '正在载入运行环境…';
         let failedMessage = '';
         let promptReload = false;
         let fadeTimer = null;
 
         const CSS_TEXT = `
 #${BOOT_OVERLAY_ID} {
-  position: fixed;
-  inset: 0;
-  z-index: 2147483075;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background:
-    radial-gradient(ellipse 68% 54% at 50% 42%, rgba(20, 28, 39, 0.9) 0%, rgba(7, 10, 15, 0.97) 72%, rgba(5, 7, 11, 0.99) 100%);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  color: #eef2f6;
-  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Microsoft YaHei UI", "Noto Sans SC", sans-serif;
-  opacity: 1;
-  transition: opacity 0.36s cubic-bezier(0.22, 1, 0.36, 1);
-  overflow: hidden;
-  user-select: none;
+  position: fixed; inset: 0; z-index: 2147483647; overflow: auto;
+  background: radial-gradient(ellipse 66% 82% at 78% 49%, #1c2631, transparent 95%), #090c10;
+  color: #ece6da; font-family: 'PingFang SC', 'Microsoft YaHei UI', sans-serif;
+  --mono: 'Cascadia Mono', Consolas, monospace; transition: opacity .36s ease;
 }
-#${BOOT_OVERLAY_ID}[data-closing="1"] {
-  opacity: 0;
-  pointer-events: none;
-}
-#${BOOT_OVERLAY_ID}::before {
-  content: "";
-  position: absolute;
-  inset: -20%;
-  background:
-    radial-gradient(circle 280px at 28% 36%, rgba(164, 190, 218, 0.08), transparent 70%),
-    radial-gradient(circle 240px at 72% 62%, rgba(200, 62, 54, 0.11), transparent 72%);
-  animation: igs-boot-drift 9s ease-in-out infinite alternate;
-  pointer-events: none;
-}
+#${BOOT_OVERLAY_ID}[data-closing="1"] { opacity: 0; pointer-events: none; }
 #${BOOT_OVERLAY_ID} .igs-boot-panel {
-  position: relative;
-  z-index: 1;
-  width: min(420px, 84vw);
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
+  display: flex; flex-direction: column; box-sizing: border-box; min-height: 100%;
+  padding: 8.15vh 6.53vw 9.63vh; gap: 24px; text-align: left;
 }
-#${BOOT_OVERLAY_ID} .igs-boot-head {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 10px;
-}
+#${BOOT_OVERLAY_ID} .igs-boot-head { margin-bottom: auto; }
+#${BOOT_OVERLAY_ID} .igs-boot-crest { display: block; margin-bottom: 20px; filter: drop-shadow(0 2px 14px rgba(224,155,74,.16)); }
 #${BOOT_OVERLAY_ID} .igs-boot-title {
-  margin: 0;
-  font-family: "Source Han Serif CN", "Noto Serif CJK SC", "Noto Serif SC", "Songti SC", serif;
-  font-size: 24px;
-  font-weight: 600;
-  letter-spacing: 0.28em;
-  color: #eef2f6;
-  text-shadow: 0 4px 24px rgba(0, 0, 0, 0.72);
+  margin: 0 0 0 -4px; color: #ece6da; letter-spacing: .26em;
+  font: 500 clamp(36px,5.14vw,86px)/1.05 'Source Han Serif CN','Noto Serif CJK SC','Noto Serif SC','Songti SC',serif;
 }
-#${BOOT_OVERLAY_ID} .igs-boot-rule {
-  width: 28px;
-  height: 2px;
-  background: #c83e36;
-  box-shadow: 0 0 12px rgba(200, 62, 54, 0.6);
+#${BOOT_OVERLAY_ID} .igs-boot-subtitle {
+  margin-top: 24px; display: flex; align-items: center; gap: 18px;
+  font: 11.5px var(--mono); letter-spacing: .22em; color: rgba(232,226,214,.56);
 }
-#${BOOT_OVERLAY_ID} .igs-boot-bar-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+#${BOOT_OVERLAY_ID} .igs-boot-subtitle::before {
+  content: ''; width: min(174px,12vw); height: 10px; opacity: .68;
+  background: linear-gradient(currentColor,currentColor) center / 100% 1px no-repeat,
+    repeating-linear-gradient(90deg,currentColor 0 1px,transparent 1px 29px),
+    repeating-linear-gradient(90deg,currentColor 0 1px,transparent 1px 5.8px) center / 100% 4px no-repeat;
 }
-#${BOOT_OVERLAY_ID} .igs-boot-track {
-  position: relative;
-  width: 100%;
-  height: 3px;
-  background: rgba(218, 228, 238, 0.13);
-  overflow: hidden;
-}
+#${BOOT_OVERLAY_ID} .igs-boot-track { height: 1px; background: rgba(236,230,218,.13); }
 #${BOOT_OVERLAY_ID} .igs-boot-fill {
-  position: relative;
-  height: 100%;
-  width: 6%;
-  background: linear-gradient(90deg, rgba(200, 62, 54, 0.92) 0%, #dce7f3 80%, #ffffff 100%);
-  box-shadow: 0 0 14px rgba(226, 236, 248, 0.65), 0 0 8px rgba(200, 62, 54, 0.45);
-  transition: width 0.24s cubic-bezier(0.22, 1, 0.36, 1);
-}
-#${BOOT_OVERLAY_ID} .igs-boot-fill::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.55) 50%, transparent 100%);
-  transform: translateX(-100%);
-  animation: igs-boot-sheen 1.8s ease-in-out infinite;
-}
-#${BOOT_OVERLAY_ID}[data-error="1"] .igs-boot-fill {
-  background: linear-gradient(90deg, #982b25 0%, #d84b43 100%);
-  box-shadow: 0 0 14px rgba(216, 75, 67, 0.65);
-}
-#${BOOT_OVERLAY_ID}[data-error="1"] .igs-boot-fill::after {
-  animation: none;
-  opacity: 0;
-}
-#${BOOT_OVERLAY_ID} .igs-boot-ticks {
-  height: 4px;
-  width: 100%;
-  opacity: 0.18;
-  background-image: repeating-linear-gradient(90deg, rgba(226, 236, 248, 0.7) 0 1px, transparent 1px 18px);
+  height: 100%; background: linear-gradient(90deg,#e09b4a,#ece6da);
+  box-shadow: 0 0 8px rgba(224,155,74,.65); transition: width .18s ease-out;
 }
 #${BOOT_OVERLAY_ID} .igs-boot-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  font-size: 12px;
-  letter-spacing: 0.06em;
+  display: flex; justify-content: space-between; align-items: baseline; gap: 16px; margin-top: 16px;
+  font-size: 13px; letter-spacing: .1em; color: rgba(236,230,218,.72); overflow-wrap: anywhere;
 }
-#${BOOT_OVERLAY_ID} .igs-boot-stage {
-  color: rgba(218, 228, 238, 0.72);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-#${BOOT_OVERLAY_ID}[data-error="1"] .igs-boot-stage {
-  color: #f0a19c;
-  white-space: normal;
-}
-#${BOOT_OVERLAY_ID} .igs-boot-pct {
-  color: #eef2f6;
-  font-variant-numeric: tabular-nums;
-  font-weight: 600;
-  flex-shrink: 0;
-}
-#${BOOT_OVERLAY_ID} .igs-boot-actions {
-  display: none;
-  align-items: center;
-  gap: 10px;
-  margin-top: 4px;
-}
-#${BOOT_OVERLAY_ID} .igs-boot-actions[data-show="1"] {
-  display: flex;
-}
+#${BOOT_OVERLAY_ID} .igs-boot-pct { color: #ece6da; font: 14px var(--mono); letter-spacing: .12em; }
+#${BOOT_OVERLAY_ID} .igs-boot-actions:not([data-show="1"]) { display: none; }
 #${BOOT_OVERLAY_ID} .igs-boot-btn {
-  appearance: none;
-  border: none;
-  outline: none;
-  padding: 8px 18px;
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.12em;
-  cursor: pointer;
-  background: rgba(238, 242, 246, 0.92);
-  color: #0b1017;
-  transition: background 0.16s ease, transform 0.16s ease;
+  appearance: none; border: 0; padding: 6px 0; border-bottom: 1px solid #e09b4a;
+  background: transparent; color: #ece6da; font: 16px serif; letter-spacing: .14em; cursor: pointer;
 }
-#${BOOT_OVERLAY_ID} .igs-boot-btn:hover {
-  background: #ffffff;
-  transform: translateY(-1px);
-}
-@keyframes igs-boot-sheen {
-  0% { transform: translateX(-100%); }
-  100% { transform: translateX(220%); }
-}
-@keyframes igs-boot-drift {
-  0% { transform: translate3d(-1.5%, -1%, 0); }
-  100% { transform: translate3d(1.5%, 1.2%, 0); }
-}
-@media (prefers-reduced-motion: reduce) {
-  #${BOOT_OVERLAY_ID}::before,
-  #${BOOT_OVERLAY_ID} .igs-boot-fill::after { animation: none; }
-}
+#${BOOT_OVERLAY_ID} .igs-boot-btn:hover { color: #e09b4a; }
 `;
 
         function ensureMounted() {
-            if (!doc || (!doc.body && !doc.documentElement)) return null;
+            if (!targetDoc || (!targetDoc.body && !targetDoc.documentElement)) return null;
             if (fadeTimer) {
                 clearTimeout(fadeTimer);
                 fadeTimer = null;
             }
-            if (!doc.getElementById(BOOT_STYLE_ID)) {
-                const style = doc.createElement('style');
+            if (!targetDoc.getElementById(BOOT_STYLE_ID)) {
+                const style = targetDoc.createElement('style');
                 style.id = BOOT_STYLE_ID;
                 style.textContent = CSS_TEXT;
-                (doc.head || doc.documentElement).appendChild(style);
+                (targetDoc.head || targetDoc.documentElement).appendChild(style);
             }
-            let el = doc.getElementById(BOOT_OVERLAY_ID);
+            let el = targetDoc.getElementById(BOOT_OVERLAY_ID);
             if (!el) {
-                el = doc.createElement('div');
+                el = targetDoc.createElement('div');
                 el.id = BOOT_OVERLAY_ID;
                 el.setAttribute('role', 'status');
                 el.setAttribute('aria-live', 'polite');
                 el.innerHTML = `
 <div class="igs-boot-panel">
   <div class="igs-boot-head">
-    <h2 class="igs-boot-title">灰烬避难所</h2>
-    <div class="igs-boot-rule"></div>
+    <svg xmlns="http://www.w3.org/2000/svg" class="igs-boot-crest" width="52" height="52" viewBox="0 0 36 36" aria-hidden="true" focusable="false" fill="none">
+  <defs><linearGradient id="igs-boot-ember" x1="0" y1="1" x2="0" y2="0">
+    <stop stop-color="#e4a957"/><stop offset="1" stop-color="#f7e8cc"/>
+  </linearGradient></defs>
+  <g stroke="rgba(232,226,214,0.72)" stroke-width="1.25">
+    <path d="M3 16 16 3M20 3 33 16M33 20 20 33M16 33 3 20"/>
+    <path d="M18 0v5M36 18h-5M18 36v-5M0 18h5"/>
+  </g>
+  <path fill="url(#igs-boot-ember)" d="M18 7 11 20 17 27 15 20Z M18 7 25 20 19 27 21 20Z"/>
+</svg>
+    <h2 class="igs-boot-title">灰烬纪元</h2>
+    <div class="igs-boot-subtitle">ASHEN ERA // YEAR 03</div>
   </div>
   <div class="igs-boot-bar-wrap">
     <div class="igs-boot-track"><div class="igs-boot-fill" data-boot-fill></div></div>
-    <div class="igs-boot-ticks"></div>
     <div class="igs-boot-meta">
       <span class="igs-boot-stage" data-boot-stage></span>
       <span class="igs-boot-pct" data-boot-pct>0%</span>
@@ -284,7 +171,7 @@
                 el.querySelector('[data-boot-reload]')?.addEventListener('click', () => {
                     try { win.location.reload(); } catch { /* ignore */ }
                 });
-                (doc.body || doc.documentElement).appendChild(el);
+                (targetDoc.body || targetDoc.documentElement).appendChild(el);
             }
             delete el.dataset.closing;
             return el;
@@ -311,20 +198,16 @@
         }
 
         const api = {
-            version: 2,
+            version: 3,
             acquire(owner, stage, progress) {
-                owners.add(owner);
-                failedMessage = '';
-                promptReload = false;
-                if (typeof stage === 'string' && stage) currentStage = stage;
-                if (Number.isFinite(progress)) currentProgress = Math.max(currentProgress, progress);
-                render();
+                api.update(owner, { progress, stage });
             },
             update(owner, { progress, stage, needsReload } = {}) {
                 if (owner) owners.add(owner);
-                if (failedMessage) return;
+                // IGS 在场独占进度与刷新指引，数据库和 #0 只持有各自的挂载权。
+                if (failedMessage || (owners.has('igs') && owner !== 'igs')) return;
                 if (typeof stage === 'string' && stage) currentStage = stage;
-                if (Number.isFinite(progress)) currentProgress = Math.max(currentProgress, Math.min(99, progress));
+                if (Number.isFinite(progress)) currentProgress = Math.max(currentProgress, Math.min(100, progress));
                 if (typeof needsReload === 'boolean') promptReload = needsReload;
                 render();
             },
@@ -335,13 +218,13 @@
             },
             finish(owner) {
                 if (owner) owners.delete(owner);
-                if (owners.size > 0 || failedMessage) return;
+                if (owners.size > 0 || failedMessage || promptReload) return;
                 currentProgress = 100;
-                currentStage = '正在进入灰烬避难所…';
+                currentStage = '正在进入灰烬纪元…';
                 promptReload = false;
                 render();
                 fadeTimer = setTimeout(() => {
-                    const el = doc.getElementById(BOOT_OVERLAY_ID);
+                    const el = targetDoc.getElementById(BOOT_OVERLAY_ID);
                     if (el) el.dataset.closing = '1';
                     fadeTimer = setTimeout(() => {
                         api.destroy();
@@ -351,8 +234,8 @@
             destroy() {
                 owners.clear();
                 if (fadeTimer) { clearTimeout(fadeTimer); fadeTimer = null; }
-                try { doc.getElementById(BOOT_OVERLAY_ID)?.remove(); } catch { /* ignore */ }
-                try { doc.getElementById(BOOT_STYLE_ID)?.remove(); } catch { /* ignore */ }
+                try { targetDoc.getElementById(BOOT_OVERLAY_ID)?.remove(); } catch { /* ignore */ }
+                try { targetDoc.getElementById(BOOT_STYLE_ID)?.remove(); } catch { /* ignore */ }
                 if (win[BOOT_UI_KEY] === api) {
                     try { delete win[BOOT_UI_KEY]; } catch { win[BOOT_UI_KEY] = null; }
                 }

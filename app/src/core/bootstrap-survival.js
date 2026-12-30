@@ -69,7 +69,7 @@ import { createSpirePanel } from '../visual/survival/spire-panel.js';
 import { createRadioPanel } from '../visual/survival/radio-panel.js';
 import { validateOp as validateRadioOp } from '../survival/turn-journal/ops-schema.js';
 import { createProtagonistCreatorPanel } from '../visual/survival/protagonist-creator.js';
-import { createSurvivalWelcomePanel, WELCOME_ROOT_ID } from '../visual/survival/welcome-panel.js';
+import { createSurvivalWelcomePanel } from '../visual/survival/welcome-panel.js';
 import { createSurvivalIgsHud, deriveActiveSystemQuest } from '../visual/survival/survival-igs-hud.js';
 import { createSurvivalCombatHost } from '../visual/survival/survival-combat-host.js';
 import { resolveSpriteAsset } from '../scene/asset-match.js';
@@ -4570,15 +4570,11 @@ export function bootstrapIGS(options = {}) {
     publicApi.submitReaderInput = submitReaderNativeInput;
     publicApi.protagonistCreator = protagonistCreator;
     publicApi.openProtagonistCreator = (opts = {}) => protagonistCreator.open(opts);
-    publicApi.openWelcome = (options = {}) => {
-        const result = welcomePanel.open();
-        if (result.ok && options?.difficulty) {
-            const choices = globalObject.document.querySelectorAll(`#${WELCOME_ROOT_ID} [data-difficulty]`);
-            const choice = Array.from(choices).find((btn) => btn.dataset.difficulty === options.difficulty);
-            choice?.click();
-            choice?.focus();
-        }
-        return result;
+    publicApi.prepareBootReadiness = (opts = {}) => welcomePanel.prepareBeforeOpen(opts);
+    publicApi.isBootPreloadReady = () => welcomePanel.isBootPreloadReady();
+    publicApi.openWelcome = (opts = {}) => {
+        welcomeChecked = true;
+        return welcomePanel.open(opts);
     };
     publicApi.survivalIgsHud = survivalIgsHud;
     publicApi.survivalCombatHost = survivalCombatHost;
@@ -4708,6 +4704,7 @@ export function bootstrapIGS(options = {}) {
             pendingOps,
             authoritative: replayed.authoritative,
             preview: replayed.preview,
+            campUnlocked: getCampUnlockStatus(replayed.preview || replayed.authoritative).unlocked,
             pendingAccepted: replayed.pendingAccepted,
             pendingRejected: replayed.pendingRejected,
         };
@@ -4739,7 +4736,7 @@ export function bootstrapIGS(options = {}) {
     let welcomeChecked = false;
 
     function maybeAutoOpenWelcome() {
-        if (state.destroyed || welcomeChecked) return;
+        if (state.destroyed || welcomeChecked || globalObject.__IGS_SURVIVAL_LOADER__?.loading === true) return;
         const epoch = welcomeChatEpoch;
         void Promise.resolve().then(async () => {
             if (state.destroyed || epoch !== welcomeChatEpoch) return;
@@ -4781,6 +4778,7 @@ export function bootstrapIGS(options = {}) {
 
     const maybeAutoEnterSurvivalIgs = (snap, attempt = 0) => {
         if (state.destroyed || options.autoEnterSurvivalUi === false || pendingProtagonist) return;
+        if (globalObject.__IGS_SURVIVAL_LOADER__?.loading === true) return;
         if (!snap || snap.ok !== true || !Array.isArray(snap.turns)) return;
         if (snap.turns.length < 1) {
             clearAutoEnterRetry();
@@ -4821,10 +4819,10 @@ export function bootstrapIGS(options = {}) {
                 const view = await publicApi.replayCampWithDrafts();
                 if (state.destroyed || pendingProtagonist) return;
                 if (view.preview?.gameOver?.gameOver) return openSpireMap(view);
-                const unlock = view?.ok ? getCampUnlockStatus(view.preview || view.authoritative) : { unlocked: false };
+                const campUnlocked = view?.ok && view.campUnlocked;
                 // 序章尚未解锁据点时：直接进入全屏 IGS（绝不出现据点界面）；
                 // 已建立据点后默认进入角色卡：后台将开场白楼层切为内嵌 IGS（方便退出据点时无缝承接），并优先直接打开据点主界面！
-                const targetMode = unlock.unlocked ? 'embedded' : 'web';
+                const targetMode = campUnlocked ? 'embedded' : 'web';
                 if (view?.ok && view.preview?.survivors?.byId) {
                     for (const s of Object.values(view.preview.survivors.byId)) {
                         void spriteProvider.resolveAsync(s.name || s.id, '平和', survivorSpriteContext(s)).catch(() => {});
@@ -4833,7 +4831,7 @@ export function bootstrapIGS(options = {}) {
                 if (publicApi && typeof publicApi.openLatestAvailable === 'function') {
                     await publicApi.openLatestAvailable(targetMode, { skipTitle: true });
                 }
-                if (unlock.unlocked && !state.destroyed && !pendingProtagonist && campPanel && typeof campPanel.open === 'function') {
+                if (campUnlocked && !state.destroyed && !pendingProtagonist && campPanel && typeof campPanel.open === 'function') {
                     await campPanel.open({ primaryMode: true }).catch(() => {});
                 }
                 void survivalIgsHud?.refresh?.().catch(() => {});

@@ -119,7 +119,7 @@ const { createSpirePanel } = require("src/visual/survival/spire-panel.js");
 const { createRadioPanel } = require("src/visual/survival/radio-panel.js");
 const { validateOp: validateRadioOp } = require("src/survival/turn-journal/ops-schema.js");
 const { createProtagonistCreatorPanel } = require("src/visual/survival/protagonist-creator.js");
-const { createSurvivalWelcomePanel, WELCOME_ROOT_ID } = require("src/visual/survival/welcome-panel.js");
+const { createSurvivalWelcomePanel } = require("src/visual/survival/welcome-panel.js");
 const { createSurvivalIgsHud, deriveActiveSystemQuest } = require("src/visual/survival/survival-igs-hud.js");
 const { createSurvivalCombatHost } = require("src/visual/survival/survival-combat-host.js");
 const { resolveSpriteAsset } = require("src/survival/asset-match-survival.js");
@@ -4598,15 +4598,11 @@ function bootstrapIGS(options = {}) {
     publicApi.submitReaderInput = submitReaderNativeInput;
     publicApi.protagonistCreator = protagonistCreator;
     publicApi.openProtagonistCreator = (opts = {}) => protagonistCreator.open(opts);
-    publicApi.openWelcome = (options = {}) => {
-        const result = welcomePanel.open();
-        if (result.ok && options?.difficulty) {
-            const choices = globalObject.document.querySelectorAll(`#${WELCOME_ROOT_ID} [data-difficulty]`);
-            const choice = Array.from(choices).find((btn) => btn.dataset.difficulty === options.difficulty);
-            choice?.click();
-            choice?.focus();
-        }
-        return result;
+    publicApi.prepareBootReadiness = (opts = {}) => welcomePanel.prepareBeforeOpen(opts);
+    publicApi.isBootPreloadReady = () => welcomePanel.isBootPreloadReady();
+    publicApi.openWelcome = (opts = {}) => {
+        welcomeChecked = true;
+        return welcomePanel.open(opts);
     };
     publicApi.survivalIgsHud = survivalIgsHud;
     publicApi.survivalCombatHost = survivalCombatHost;
@@ -4736,6 +4732,7 @@ function bootstrapIGS(options = {}) {
             pendingOps,
             authoritative: replayed.authoritative,
             preview: replayed.preview,
+            campUnlocked: getCampUnlockStatus(replayed.preview || replayed.authoritative).unlocked,
             pendingAccepted: replayed.pendingAccepted,
             pendingRejected: replayed.pendingRejected,
         };
@@ -4767,7 +4764,7 @@ function bootstrapIGS(options = {}) {
     let welcomeChecked = false;
 
     function maybeAutoOpenWelcome() {
-        if (state.destroyed || welcomeChecked) return;
+        if (state.destroyed || welcomeChecked || globalObject.__IGS_SURVIVAL_LOADER__?.loading === true) return;
         const epoch = welcomeChatEpoch;
         void Promise.resolve().then(async () => {
             if (state.destroyed || epoch !== welcomeChatEpoch) return;
@@ -4809,6 +4806,7 @@ function bootstrapIGS(options = {}) {
 
     const maybeAutoEnterSurvivalIgs = (snap, attempt = 0) => {
         if (state.destroyed || options.autoEnterSurvivalUi === false || pendingProtagonist) return;
+        if (globalObject.__IGS_SURVIVAL_LOADER__?.loading === true) return;
         if (!snap || snap.ok !== true || !Array.isArray(snap.turns)) return;
         if (snap.turns.length < 1) {
             clearAutoEnterRetry();
@@ -4849,10 +4847,10 @@ function bootstrapIGS(options = {}) {
                 const view = await publicApi.replayCampWithDrafts();
                 if (state.destroyed || pendingProtagonist) return;
                 if (view.preview?.gameOver?.gameOver) return openSpireMap(view);
-                const unlock = view?.ok ? getCampUnlockStatus(view.preview || view.authoritative) : { unlocked: false };
+                const campUnlocked = view?.ok && view.campUnlocked;
                 // 序章尚未解锁据点时：直接进入全屏 IGS（绝不出现据点界面）；
                 // 已建立据点后默认进入角色卡：后台将开场白楼层切为内嵌 IGS（方便退出据点时无缝承接），并优先直接打开据点主界面！
-                const targetMode = unlock.unlocked ? 'embedded' : 'web';
+                const targetMode = campUnlocked ? 'embedded' : 'web';
                 if (view?.ok && view.preview?.survivors?.byId) {
                     for (const s of Object.values(view.preview.survivors.byId)) {
                         void spriteProvider.resolveAsync(s.name || s.id, '平和', survivorSpriteContext(s)).catch(() => {});
@@ -4861,7 +4859,7 @@ function bootstrapIGS(options = {}) {
                 if (publicApi && typeof publicApi.openLatestAvailable === 'function') {
                     await publicApi.openLatestAvailable(targetMode, { skipTitle: true });
                 }
-                if (unlock.unlocked && !state.destroyed && !pendingProtagonist && campPanel && typeof campPanel.open === 'function') {
+                if (campUnlocked && !state.destroyed && !pendingProtagonist && campPanel && typeof campPanel.open === 'function') {
                     await campPanel.open({ primaryMode: true }).catch(() => {});
                 }
                 void survivalIgsHud?.refresh?.().catch(() => {});
@@ -147704,7 +147702,7 @@ __igsRegister("src/survival/asset-preloader.js", function(module, exports, requi
 // 开局核心资产优先预载器（基础地图、捏人角色立绘核心部件、核心开局背景）：
 // - 接入大陆多镜像自动重试切换（cdn-mirrors.js），并将下载好的 Blob 写入共享内存缓存；
 // - 立绘合成器（sprite/composer.js）直接命中内存 Blob，进入捏人页与切换外观实现零等待秒出图；
-// - Tier 1 必载包（基础地图 + 捏人 4 出身主力素体/服装/发型/配饰 + 开局主景）完成后即解锁「开始求生」，
+// - Tier 1 必载包（基础地图 + 捏人 4 出身主力素体/服装/发型 + 开局主景）完成后即解锁「开始求生」，
 //   Tier 2 其余部件在后台低并发静默续传。
 const { buildJsDelivrMirrorUrls, getPreferredMirrorHost, rememberWorkingMirrorHost } = require("src/survival/cdn-mirrors.js");
 const { SURVIVAL_BG_ASSETS } = require("src/survival/survival-bg-catalog.js");
@@ -147712,15 +147710,14 @@ const MAX_BLOB_CACHE_ENTRIES = 128;
 const preloadedBlobs = new Map();
 const inflightFetches = new Map();
 
-// 捏人页首屏与四出身男/女预设覆盖的核心部件 ID（保证进捏人切换性别/出身/配饰即时出图）
+// 捏人页首屏与四出身男/女预设覆盖的核心部件 ID（保证进捏人切换性别/出身即时出图）
 const CORE_SPRITE_PART_IDS = Object.freeze({
-    base: new Set(['masc_young', 'fem_young', 'masc_broad', 'fem_mature_full', 'fem_petite_flat', 'fem_older', 'youth_slim', 'masc_older']),
+    base: new Set(['masc_young', 'fem_young', 'masc_broad', 'fem_petite_flat', 'fem_older', 'youth_slim', 'masc_older']),
     outfit: new Set(['engineer', 'medic', 'scout', 'parka', 'tactical_vest', 'fitted_jacket', 'knit_sweater',
         'masc_medic_coat', 'masc_scout_poncho', 'fp_hoodie', 'fo_medic', 'my_hoodie', 'mb_heavy_exo', 'mo_parka']),
     hair: new Set(['short', 'messy', 'ponytail', 'bob', 'long_wavy', 'masc_messy_fringe',
         'fp_twin_braid', 'fo_bun', 'my_messy', 'mb_spiky', 'mo_older_short']),
     hair_back: new Set(['long_wavy_back', 'fp_twin_braid_back']),
-    gear: new Set(['goggles', 'glasses', 'headset', 'scarf']),
 });
 
 function normalizeBlobKey(url) {
@@ -147940,6 +147937,7 @@ async function preloadSurvivalCoreAssets({
     extraMapItems = [],
     concurrency = 6,
     timeoutMs = 8000,
+    maxDurationMs,
     onProgress = null,
     isCancelled = null,
     startBackgroundTier2 = true,
@@ -147961,7 +147959,11 @@ async function preloadSurvivalCoreAssets({
         pct: 0,
     });
 
-    const res = await runConcurrentPreload(tier1, {
+    // 限时只解除前台等待；原队列继续复用在途下载和缓存，不重复派发。
+    let deadline;
+    let foreground = true;
+    let loadedCount = 0;
+    const downloads = runConcurrentPreload(tier1, {
         globalObj,
         fetchImpl,
         survivalBgCache,
@@ -147969,6 +147971,8 @@ async function preloadSurvivalCoreAssets({
         timeoutMs,
         isCancelled,
         onItemDone: ({ item, done, loaded, failed, pct }) => {
+            if (!foreground) return;
+            loadedCount = loaded;
             onProgress?.({
                 state: 'loading',
                 label: phaseLabelForCategory(item?.category),
@@ -147982,6 +147986,17 @@ async function preloadSurvivalCoreAssets({
         },
     });
 
+    let res;
+    try {
+        res = maxDurationMs > 0 && Number.isFinite(maxDurationMs)
+            ? await Promise.race([downloads, new Promise(resolve => {
+                deadline = setTimeout(() => resolve({ total, loaded: loadedCount, failed: total - loadedCount }), maxDurationMs);
+            })])
+            : await downloads;
+    } finally {
+        foreground = false;
+        clearTimeout(deadline);
+    }
     if (isCancelled?.()) {
         return { ok: false, state: 'cancelled', ...res };
     }
@@ -148001,14 +148016,14 @@ async function preloadSurvivalCoreAssets({
 
     // Tier 1 完成后静默后台续传其余立绘部件与场景图，零阻塞
     if (startBackgroundTier2 && tier2.length > 0 && !isCancelled?.()) {
-        void runConcurrentPreload(tier2, {
+        void downloads.then(() => runConcurrentPreload(tier2, {
             globalObj,
             fetchImpl,
             survivalBgCache,
             concurrency: 2,
             timeoutMs: 10000,
             isCancelled,
-        });
+        }));
     }
 
     return { ok: true, state: finalState, ...res };
@@ -155507,6 +155522,7 @@ function createSurvivalWelcomePanel({
     let activeSlot = 0;
     let slideTimer = null;
     let preloadTimer = null;
+    let bootPreparation = null;
     let dbCheckStarted = false;
     let assetPreloadStarted = false;
     let assetPreloadRunId = 0;
@@ -155641,11 +155657,11 @@ function createSurvivalWelcomePanel({
             const fillEl = preloadBox.querySelector('[data-wlc-preload-fill]');
             const retryBtn = preloadBox.querySelector('[data-wlc-preload-retry]');
             if (labelEl) {
-                labelEl.textContent = uiState.preloadState === 'ready' ? 'ARCHIVE // READY' : 'ARCHIVE // ';
+                labelEl.textContent = isBootPreloadReady() ? 'ARCHIVE // READY' : 'ARCHIVE // ';
                 labelEl.title = uiState.preloadLabel;
             }
             if (statEl) {
-                statEl.textContent = uiState.preloadState === 'ready' ? '' : `${uiState.preloadPct}%`;
+                statEl.textContent = isBootPreloadReady() ? '' : `${uiState.preloadPct}%`;
                 statEl.title = `${uiState.preloadDone}/${uiState.preloadTotal} · ${uiState.preloadLabel}`;
             }
             if (fillEl) fillEl.style.width = `${Math.max(0, Math.min(100, Number(uiState.preloadPct) || 0))}%`;
@@ -155769,11 +155785,11 @@ function createSurvivalWelcomePanel({
         `;
     }
 
-    async function runDatabaseGuard({ force = false } = {}) {
+    async function runDatabaseGuard({ force = false, silentOverlay = false, onProgress } = {}) {
         if (destroyed || (skipAutoDbCheck && !force)) return { ok: true, skipped: true };
         if (dbCheckStarted && !force) return { ok: true, reused: true };
         dbCheckStarted = true;
-        uiState.dbMaskMode = 'loading';
+        uiState.dbMaskMode = silentOverlay ? 'idle' : 'loading';
         uiState.dbProgressText = '正在校验数据库组件版本';
         uiState.dbErrorText = '';
         syncDynamicDom();
@@ -155782,10 +155798,12 @@ function createSurvivalWelcomePanel({
             const res = await checkDatabasePlugin(global, {
                 requiredVersion: requiredDbVersion,
                 repoUrl: BOUND_DB_PLUGIN_REPO_URL,
-                onProgress: ({ detail }) => {
+                onProgress: ({ phase, detail }) => {
                     if (destroyed) return;
                     if (detail) {
                         uiState.dbProgressText = detail;
+                        const pct = { checking: 0, 'disabling-old': 5, 'enabling-bound': 10, updating: 10, saving: 15, ready: 20, 'needs-reload': 20 }[phase];
+                        onProgress?.({ pct: pct ?? 10, stage: detail });
                         syncDynamicDom();
                     }
                 },
@@ -155793,7 +155811,7 @@ function createSurvivalWelcomePanel({
             if (destroyed) return res;
             if (res?.ok && !res.needsReload) {
                 uiState.dbMaskMode = 'idle';
-                refreshApiPresetStatus({ autoPrompt: true });
+                refreshApiPresetStatus({ autoPrompt: !silentOverlay });
                 syncDynamicDom();
                 return res;
             }
@@ -155801,31 +155819,31 @@ function createSurvivalWelcomePanel({
                 const disabledNote = Array.isArray(res.disabledOldNames) && res.disabledOldNames.length
                     ? `，已停用旧版（${res.disabledOldNames.join('、')}）`
                     : '';
-                uiState.dbMaskMode = 'needs-reload';
+                uiState.dbMaskMode = silentOverlay ? 'idle' : 'needs-reload';
                 uiState.dbResultText = `已加载最新数据库插件 v${res.installedVersion || requiredDbVersion}${disabledNote}，请刷新页面生效。`;
                 syncDynamicDom();
                 return res;
             }
             if (res?.reason === 'host-api-unavailable') {
                 uiState.dbMaskMode = 'idle';
-                refreshApiPresetStatus({ autoPrompt: true });
+                refreshApiPresetStatus({ autoPrompt: !silentOverlay });
                 syncDynamicDom();
                 return { ok: true, needsReload: false, skipped: true };
             }
-            uiState.dbMaskMode = 'error';
+            uiState.dbMaskMode = silentOverlay ? 'idle' : 'error';
             uiState.dbErrorText = res?.message || `需安装或更新最新数据库插件（v${requiredDbVersion}+）。`;
             syncDynamicDom();
             return res;
         } catch (err) {
             if (destroyed) return { ok: false };
-            uiState.dbMaskMode = 'error';
+            uiState.dbMaskMode = silentOverlay ? 'idle' : 'error';
             uiState.dbErrorText = String(err?.message || err || '加载必要数据时出现异常');
             syncDynamicDom();
             return { ok: false, error: err };
         }
     }
 
-    async function runCoreAssetPreload({ force = false } = {}) {
+    async function runCoreAssetPreload({ force = false, maxDurationMs, onProgress } = {}) {
         const canRun = !skipAssetPreload && (typeof preloadAssets === 'function' || typeof global?.fetch === 'function');
         if (destroyed || !canRun) {
             uiState.preloadState = 'ready';
@@ -155859,6 +155877,7 @@ function createSurvivalWelcomePanel({
 
         try {
             const res = await runner({
+                maxDurationMs,
                 onProgress: (info) => {
                     if (destroyed || myRunId !== assetPreloadRunId || !info) return;
                     if (info.state) uiState.preloadState = info.state;
@@ -155867,6 +155886,7 @@ function createSurvivalWelcomePanel({
                     if (Number.isFinite(Number(info.total))) uiState.preloadTotal = Number(info.total);
                     if (Number.isFinite(Number(info.failed))) uiState.preloadFailed = Number(info.failed);
                     if (Number.isFinite(Number(info.pct))) uiState.preloadPct = Number(info.pct);
+                    if (uiState.preloadPct < 100) onProgress?.({ pct: 20 + uiState.preloadPct * 0.8, stage: uiState.preloadLabel });
                     syncDynamicDom();
                 },
                 isCancelled: () => destroyed || myRunId !== assetPreloadRunId,
@@ -155893,6 +155913,27 @@ function createSurvivalWelcomePanel({
             syncDynamicDom();
             return { ok: true, state: 'partial' };
         }
+    }
+
+    function isBootPreloadReady() {
+        return !destroyed && (uiState.preloadState === 'ready' || uiState.preloadState === 'partial');
+    }
+
+    function prepareBeforeOpen({ onProgress, maxDurationMs } = {}) {
+        if (bootPreparation) return bootPreparation;
+        const task = Promise.resolve().then(async () => {
+            if (destroyed || bootPreparation !== task) return { ok: false, cancelled: true };
+            const db = await runDatabaseGuard({ force: false, silentOverlay: true, onProgress });
+            if (destroyed || bootPreparation !== task) return { ok: false, cancelled: true };
+            if (db?.needsReload) return { ok: true, needsReload: true, message: uiState.dbResultText };
+            if (!db?.ok) return { ok: false, message: uiState.dbErrorText };
+            const assets = await runCoreAssetPreload({ force: false, maxDurationMs, onProgress });
+            if (assets.cancelled) return assets;
+            onProgress?.({ pct: 100, stage: uiState.preloadLabel });
+            return { ok: true, state: uiState.preloadState };
+        });
+        bootPreparation = task;
+        return task;
     }
 
     function launchCreator() {
@@ -156184,24 +156225,28 @@ function createSurvivalWelcomePanel({
         return root;
     }
 
-    function open() {
+    function open({ difficulty: selected } = {}) {
         if (destroyed) return { ok: false, reason: 'destroyed' };
         if (!doc?.body) return { ok: false, reason: 'dom-unavailable' };
+        if (DIFFICULTY_META.some(item => item.id === selected)) difficulty = selected;
+        if (bootPreparation && !isBootPreloadReady()) {
+            return bootPreparation.then(result => isBootPreloadReady() ? open() : result);
+        }
         ensureMounted();
         root.dataset.open = '1';
         root.inert = false;
         root.removeAttribute('inert');
         root.removeAttribute('aria-hidden');
         const willRunDbGuard = !skipAutoDbCheck && typeof global?.fetch === 'function';
-        refreshApiPresetStatus({ autoPrompt: !willRunDbGuard });
+        refreshApiPresetStatus({ autoPrompt: !bootPreparation && !willRunDbGuard });
         syncDynamicDom();
         scheduleNextSlide();
         particles?.start?.();
         root.querySelector(`[data-difficulty="${difficulty}"]`)?.focus?.();
-        if (willRunDbGuard) {
-            void runDatabaseGuard({ force: false });
+        if (!bootPreparation) {
+            if (willRunDbGuard) void runDatabaseGuard({ force: false });
+            void runCoreAssetPreload({ force: false });
         }
-        void runCoreAssetPreload({ force: false });
         return { ok: true };
     }
 
@@ -156230,6 +156275,8 @@ function createSurvivalWelcomePanel({
         }
         doc?.getElementById(WELCOME_STYLE_ID)?.remove();
         autoOpened = false;
+        bootPreparation = null;
+        uiState.preloadState = 'idle';
         dbCheckStarted = false;
         assetPreloadStarted = false;
         assetPreloadRunId += 1;
@@ -156250,6 +156297,8 @@ function createSurvivalWelcomePanel({
         unmount,
         destroy,
         runDatabaseGuard,
+        prepareBeforeOpen,
+        isBootPreloadReady,
         setUiStateForPreview,
         getState: () => ({
             open: root?.dataset.open === '1',

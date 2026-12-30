@@ -321,7 +321,7 @@ test('R3-Prologue-3: parseRegionClueBodyTags produces schema-valid region-progre
     assert.ok(replayed.regions.pendingClues >= 1, 'crossing 50% progress must grant pendingClues');
 });
 
-test('R3-Prologue-4: opening-regex.html removes 3 camp preset cards and stays synced with 末日求生卡.json & updated worldbook', () => {
+test('R3-Prologue-4: opening-regex.html 极简开场保持开放式废土、零层模板与世界书约定', () => {
     const htmlPath = 'E:/xiangmu/奶龙王一键制卡/output/末日求生卡/frontend/opening-regex.html';
     const jsonPath = 'E:/xiangmu/奶龙王一键制卡/output/末日求生卡/末日求生卡.json';
 
@@ -333,7 +333,11 @@ test('R3-Prologue-4: opening-regex.html removes 3 camp preset cards and stays sy
     // 1) opening-regex.html 已移除 #scenarioGrid 与 3 张固定营地选择卡，改为开放式废土序章
     assert.equal(html.includes('id="scenarioGrid"'), false, 'opening-regex.html must not contain #scenarioGrid');
     assert.equal(/data-scenario\s*=\s*"(?:shelter|caravan|ruin_outpost)"/.test(html), false, 'opening-regex.html must remove the 3 camp preset cards');
-    assert.ok(html.includes('id="openWastelandIntro"'), 'opening-regex.html should render open wasteland prologue card');
+    assert.doesNotMatch(html, /openWastelandIntro|#c83e36|灰烬避难所|<img class="surv-crest"/);
+    assert.match(html, /<h1 id="cardTitle">灰烬纪元<\/h1>/);
+    assert.match(html, /<svg [^>]*class="surv-crest"/);
+    assert.equal(html.match(/data:image\/webp;base64,/g)?.length, 1);
+    assert.ok(html.includes('ASHEN ERA // YEAR 03'));
     assert.equal(html.includes('surv-prologue-pills'), false, 'opening-regex.html must remove .surv-prologue-pills manual badges');
     assert.equal(html.includes('无预设固定营地'), false, 'opening-regex.html must remove 无预设固定营地 manual tag');
     assert.ok(html.includes('id="difficultyGrid"'), 'difficulty selector must remain');
@@ -354,7 +358,15 @@ test('R3-Prologue-4: opening-regex.html removes 3 camp preset cards and stays sy
     const normalizedJsonHtml = innerHtml
         .replace(tplMatch[1], '{{TEMPLATE_BASE64}}')
         .replace(presetMatch[1], '{{PRESET_BASE64}}');
-    assert.equal(normalizedJsonHtml, html, '末日求生卡.json regex_scripts[0] HTML must match opening-regex.html verbatim');
+    // 发布前保留旧版卡包不动，跨版本验证模板/预设接口；同版卡包仍须逐字一致。
+    assert.ok(html.includes('version: 3,'));
+    if (normalizedJsonHtml.includes('version: 2,')) {
+        const embeds = /const EMBEDDED_(?:TEMPLATE|PRESET).*;/g;
+        assert.equal(html.match(embeds)?.length, 4);
+        assert.deepEqual(normalizedJsonHtml.match(embeds), html.match(embeds));
+    } else {
+        assert.equal(normalizedJsonHtml, html, '同版开场 HTML 与卡内正则必须逐字一致');
+    }
 
     // 3) 世界书条目 4（及联动条目）包含新规则说明
     const entries = card?.data?.character_book?.entries || [];

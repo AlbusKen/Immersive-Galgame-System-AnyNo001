@@ -1,7 +1,7 @@
 // 开局核心资产优先预载器（基础地图、捏人角色立绘核心部件、核心开局背景）：
 // - 接入大陆多镜像自动重试切换（cdn-mirrors.js），并将下载好的 Blob 写入共享内存缓存；
 // - 立绘合成器（sprite/composer.js）直接命中内存 Blob，进入捏人页与切换外观实现零等待秒出图；
-// - Tier 1 必载包（基础地图 + 捏人 4 出身主力素体/服装/发型/配饰 + 开局主景）完成后即解锁「开始求生」，
+// - Tier 1 必载包（基础地图 + 捏人 4 出身主力素体/服装/发型 + 开局主景）完成后即解锁「开始求生」，
 //   Tier 2 其余部件在后台低并发静默续传。
 
 import { buildJsDelivrMirrorUrls, getPreferredMirrorHost, rememberWorkingMirrorHost } from './cdn-mirrors.js';
@@ -11,15 +11,14 @@ const MAX_BLOB_CACHE_ENTRIES = 128;
 const preloadedBlobs = new Map();
 const inflightFetches = new Map();
 
-// 捏人页首屏与四出身男/女预设覆盖的核心部件 ID（保证进捏人切换性别/出身/配饰即时出图）
+// 捏人页首屏与四出身男/女预设覆盖的核心部件 ID（保证进捏人切换性别/出身即时出图）
 const CORE_SPRITE_PART_IDS = Object.freeze({
-    base: new Set(['masc_young', 'fem_young', 'masc_broad', 'fem_mature_full', 'fem_petite_flat', 'fem_older', 'youth_slim', 'masc_older']),
+    base: new Set(['masc_young', 'fem_young', 'masc_broad', 'fem_petite_flat', 'fem_older', 'youth_slim', 'masc_older']),
     outfit: new Set(['engineer', 'medic', 'scout', 'parka', 'tactical_vest', 'fitted_jacket', 'knit_sweater',
         'masc_medic_coat', 'masc_scout_poncho', 'fp_hoodie', 'fo_medic', 'my_hoodie', 'mb_heavy_exo', 'mo_parka']),
     hair: new Set(['short', 'messy', 'ponytail', 'bob', 'long_wavy', 'masc_messy_fringe',
         'fp_twin_braid', 'fo_bun', 'my_messy', 'mb_spiky', 'mo_older_short']),
     hair_back: new Set(['long_wavy_back', 'fp_twin_braid_back']),
-    gear: new Set(['goggles', 'glasses', 'headset', 'scarf']),
 });
 
 function normalizeBlobKey(url) {
@@ -245,6 +244,7 @@ export async function preloadSurvivalCoreAssets({
     extraMapItems = [],
     concurrency = 6,
     timeoutMs = 8000,
+    maxDurationMs,
     onProgress = null,
     isCancelled = null,
     startBackgroundTier2 = true,
@@ -266,7 +266,11 @@ export async function preloadSurvivalCoreAssets({
         pct: 0,
     });
 
-    const res = await runConcurrentPreload(tier1, {
+    // 限时只解除前台等待；原队列继续复用在途下载和缓存，不重复派发。
+    let deadline;
+    let foreground = true;
+    let loadedCount = 0;
+    const downloads = runConcurrentPreload(tier1, {
         globalObj,
         fetchImpl,
         survivalBgCache,
@@ -274,6 +278,8 @@ export async function preloadSurvivalCoreAssets({
         timeoutMs,
         isCancelled,
         onItemDone: ({ item, done, loaded, failed, pct }) => {
+            if (!foreground) return;
+            loadedCount = loaded;
             onProgress?.({
                 state: 'loading',
                 label: phaseLabelForCategory(item?.category),
@@ -287,6 +293,17 @@ export async function preloadSurvivalCoreAssets({
         },
     });
 
+    let res;
+    try {
+        res = maxDurationMs > 0 && Number.isFinite(maxDurationMs)
+            ? await Promise.race([downloads, new Promise(resolve => {
+                deadline = setTimeout(() => resolve({ total, loaded: loadedCount, failed: total - loadedCount }), maxDurationMs);
+            })])
+            : await downloads;
+    } finally {
+        foreground = false;
+        clearTimeout(deadline);
+    }
     if (isCancelled?.()) {
         return { ok: false, state: 'cancelled', ...res };
     }
@@ -306,14 +323,14 @@ export async function preloadSurvivalCoreAssets({
 
     // Tier 1 完成后静默后台续传其余立绘部件与场景图，零阻塞
     if (startBackgroundTier2 && tier2.length > 0 && !isCancelled?.()) {
-        void runConcurrentPreload(tier2, {
+        void downloads.then(() => runConcurrentPreload(tier2, {
             globalObj,
             fetchImpl,
             survivalBgCache,
             concurrency: 2,
             timeoutMs: 10000,
             isCancelled,
-        });
+        }));
     }
 
     return { ok: true, state: finalState, ...res };

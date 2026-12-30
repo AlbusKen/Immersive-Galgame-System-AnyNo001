@@ -3,7 +3,7 @@
     'use strict';
 
     const RUNTIME_REPO = 'AlbusKen/igs-survival-runtime';
-    const RUNTIME_REF = '657b4c3377b914cff33d8dfcd2f77f5545035f3c';
+    const RUNTIME_REF = '0997cab19020b51f618a42f4ba2987fdd2f21b1a';
     const JSD_MIRROR_HOSTS = [
         'cdn.jsdmirror.com',
         'jsd.onmicrosoft.cn',
@@ -48,7 +48,9 @@
     // 当切离绑定了本脚本的角色卡、酒馆助手销毁脚本 iframe 时，自动卸载生存版悬浮 UI，避免污染其他普通卡。
     if (window !== root) {
         const cleanupOnLeave = () => {
+            if (leftPage) return;
             leftPage = true;
+            delete root[INSTANCE_KEY];
             try {
                 root[BOOT_UI_KEY]?.destroy?.();
             } catch { /* ignore */ }
@@ -62,12 +64,13 @@
         window.addEventListener('pagehide', cleanupOnLeave, { once: true });
     }
     Promise.resolve(loadSurvivalRuntime()).catch((error) => {
+        if (leftPage) return;
         if (root[INSTANCE_KEY]) {
             root[INSTANCE_KEY].loading = false;
             root[INSTANCE_KEY].error = String(error?.message || error || 'unknown');
         }
         bootUi.fail('igs', '生存版运行环境加载失败，请检查网络后刷新重试');
-        console.error('[IGS Survival Loader] 全部镜像加载失败：', error);
+        console.error('[IGS Survival Loader] 运行环境加载失败：', error);
     });
 
     function resolveRootWindow() {
@@ -83,7 +86,7 @@
     }
 
     function ensureHostBootOverlay(win) {
-        if (win[BOOT_UI_KEY] && win[BOOT_UI_KEY].version === 2) {
+        if (win[BOOT_UI_KEY] && win[BOOT_UI_KEY].version >= 3) {
             return win[BOOT_UI_KEY];
         }
         if (win[BOOT_UI_KEY] && typeof win[BOOT_UI_KEY].destroy === 'function') {
@@ -99,170 +102,48 @@
 
         const CSS_TEXT = `
 #${BOOT_OVERLAY_ID} {
-  position: fixed;
-  inset: 0;
-  z-index: 2147483075;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background:
-    radial-gradient(ellipse 68% 54% at 50% 42%, rgba(20, 28, 39, 0.9) 0%, rgba(7, 10, 15, 0.97) 72%, rgba(5, 7, 11, 0.99) 100%);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  color: #eef2f6;
-  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Microsoft YaHei UI", "Noto Sans SC", sans-serif;
-  opacity: 1;
-  transition: opacity 0.36s cubic-bezier(0.22, 1, 0.36, 1);
-  overflow: hidden;
-  user-select: none;
+  position: fixed; inset: 0; z-index: 2147483647; overflow: auto;
+  background: radial-gradient(ellipse 66% 82% at 78% 49%, #1c2631, transparent 95%), #090c10;
+  color: #ece6da; font-family: 'PingFang SC', 'Microsoft YaHei UI', sans-serif;
+  --mono: 'Cascadia Mono', Consolas, monospace; transition: opacity .36s ease;
 }
-#${BOOT_OVERLAY_ID}[data-closing="1"] {
-  opacity: 0;
-  pointer-events: none;
-}
-#${BOOT_OVERLAY_ID}::before {
-  content: "";
-  position: absolute;
-  inset: -20%;
-  background:
-    radial-gradient(circle 280px at 28% 36%, rgba(164, 190, 218, 0.08), transparent 70%),
-    radial-gradient(circle 240px at 72% 62%, rgba(200, 62, 54, 0.11), transparent 72%);
-  animation: igs-boot-drift 9s ease-in-out infinite alternate;
-  pointer-events: none;
-}
+#${BOOT_OVERLAY_ID}[data-closing="1"] { opacity: 0; pointer-events: none; }
 #${BOOT_OVERLAY_ID} .igs-boot-panel {
-  position: relative;
-  z-index: 1;
-  width: min(420px, 84vw);
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
+  display: flex; flex-direction: column; box-sizing: border-box; min-height: 100%;
+  padding: 8.15vh 6.53vw 9.63vh; gap: 24px; text-align: left;
 }
-#${BOOT_OVERLAY_ID} .igs-boot-head {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 10px;
-}
+#${BOOT_OVERLAY_ID} .igs-boot-head { margin-bottom: auto; }
+#${BOOT_OVERLAY_ID} .igs-boot-crest { display: block; margin-bottom: 20px; filter: drop-shadow(0 2px 14px rgba(224,155,74,.16)); }
 #${BOOT_OVERLAY_ID} .igs-boot-title {
-  margin: 0;
-  font-family: "Source Han Serif CN", "Noto Serif CJK SC", "Noto Serif SC", "Songti SC", serif;
-  font-size: 24px;
-  font-weight: 600;
-  letter-spacing: 0.28em;
-  color: #eef2f6;
-  text-shadow: 0 4px 24px rgba(0, 0, 0, 0.72);
+  margin: 0 0 0 -4px; color: #ece6da; letter-spacing: .26em;
+  font: 500 clamp(36px,5.14vw,86px)/1.05 'Source Han Serif CN','Noto Serif CJK SC','Noto Serif SC','Songti SC',serif;
 }
-#${BOOT_OVERLAY_ID} .igs-boot-rule {
-  width: 28px;
-  height: 2px;
-  background: #c83e36;
-  box-shadow: 0 0 12px rgba(200, 62, 54, 0.6);
+#${BOOT_OVERLAY_ID} .igs-boot-subtitle {
+  margin-top: 24px; display: flex; align-items: center; gap: 18px;
+  font: 11.5px var(--mono); letter-spacing: .22em; color: rgba(232,226,214,.56);
 }
-#${BOOT_OVERLAY_ID} .igs-boot-bar-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+#${BOOT_OVERLAY_ID} .igs-boot-subtitle::before {
+  content: ''; width: min(174px,12vw); height: 10px; opacity: .68;
+  background: linear-gradient(currentColor,currentColor) center / 100% 1px no-repeat,
+    repeating-linear-gradient(90deg,currentColor 0 1px,transparent 1px 29px),
+    repeating-linear-gradient(90deg,currentColor 0 1px,transparent 1px 5.8px) center / 100% 4px no-repeat;
 }
-#${BOOT_OVERLAY_ID} .igs-boot-track {
-  position: relative;
-  width: 100%;
-  height: 3px;
-  background: rgba(218, 228, 238, 0.13);
-  overflow: hidden;
-}
+#${BOOT_OVERLAY_ID} .igs-boot-track { height: 1px; background: rgba(236,230,218,.13); }
 #${BOOT_OVERLAY_ID} .igs-boot-fill {
-  position: relative;
-  height: 100%;
-  width: 6%;
-  background: linear-gradient(90deg, rgba(200, 62, 54, 0.92) 0%, #dce7f3 80%, #ffffff 100%);
-  box-shadow: 0 0 14px rgba(226, 236, 248, 0.65), 0 0 8px rgba(200, 62, 54, 0.45);
-  transition: width 0.24s cubic-bezier(0.22, 1, 0.36, 1);
-}
-#${BOOT_OVERLAY_ID} .igs-boot-fill::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.55) 50%, transparent 100%);
-  transform: translateX(-100%);
-  animation: igs-boot-sheen 1.8s ease-in-out infinite;
-}
-#${BOOT_OVERLAY_ID}[data-error="1"] .igs-boot-fill {
-  background: linear-gradient(90deg, #982b25 0%, #d84b43 100%);
-  box-shadow: 0 0 14px rgba(216, 75, 67, 0.65);
-}
-#${BOOT_OVERLAY_ID}[data-error="1"] .igs-boot-fill::after {
-  animation: none;
-  opacity: 0;
-}
-#${BOOT_OVERLAY_ID} .igs-boot-ticks {
-  height: 4px;
-  width: 100%;
-  opacity: 0.18;
-  background-image: repeating-linear-gradient(90deg, rgba(226, 236, 248, 0.7) 0 1px, transparent 1px 18px);
+  height: 100%; background: linear-gradient(90deg,#e09b4a,#ece6da);
+  box-shadow: 0 0 8px rgba(224,155,74,.65); transition: width .18s ease-out;
 }
 #${BOOT_OVERLAY_ID} .igs-boot-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  font-size: 12px;
-  letter-spacing: 0.06em;
+  display: flex; justify-content: space-between; align-items: baseline; gap: 16px; margin-top: 16px;
+  font-size: 13px; letter-spacing: .1em; color: rgba(236,230,218,.72); overflow-wrap: anywhere;
 }
-#${BOOT_OVERLAY_ID} .igs-boot-stage {
-  color: rgba(218, 228, 238, 0.72);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-#${BOOT_OVERLAY_ID}[data-error="1"] .igs-boot-stage {
-  color: #f0a19c;
-  white-space: normal;
-}
-#${BOOT_OVERLAY_ID} .igs-boot-pct {
-  color: #eef2f6;
-  font-variant-numeric: tabular-nums;
-  font-weight: 600;
-  flex-shrink: 0;
-}
-#${BOOT_OVERLAY_ID} .igs-boot-actions {
-  display: none;
-  align-items: center;
-  gap: 10px;
-  margin-top: 4px;
-}
-#${BOOT_OVERLAY_ID} .igs-boot-actions[data-show="1"] {
-  display: flex;
-}
+#${BOOT_OVERLAY_ID} .igs-boot-pct { color: #ece6da; font: 14px var(--mono); letter-spacing: .12em; }
+#${BOOT_OVERLAY_ID} .igs-boot-actions:not([data-show="1"]) { display: none; }
 #${BOOT_OVERLAY_ID} .igs-boot-btn {
-  appearance: none;
-  border: none;
-  outline: none;
-  padding: 8px 18px;
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.12em;
-  cursor: pointer;
-  background: rgba(238, 242, 246, 0.92);
-  color: #0b1017;
-  transition: background 0.16s ease, transform 0.16s ease;
+  appearance: none; border: 0; padding: 6px 0; border-bottom: 1px solid #e09b4a;
+  background: transparent; color: #ece6da; font: 16px serif; letter-spacing: .14em; cursor: pointer;
 }
-#${BOOT_OVERLAY_ID} .igs-boot-btn:hover {
-  background: #ffffff;
-  transform: translateY(-1px);
-}
-@keyframes igs-boot-sheen {
-  0% { transform: translateX(-100%); }
-  100% { transform: translateX(220%); }
-}
-@keyframes igs-boot-drift {
-  0% { transform: translate3d(-1.5%, -1%, 0); }
-  100% { transform: translate3d(1.5%, 1.2%, 0); }
-}
-@media (prefers-reduced-motion: reduce) {
-  #${BOOT_OVERLAY_ID}::before,
-  #${BOOT_OVERLAY_ID} .igs-boot-fill::after { animation: none; }
-}
+#${BOOT_OVERLAY_ID} .igs-boot-btn:hover { color: #e09b4a; }
 `;
 
         function ensureMounted() {
@@ -286,12 +167,21 @@
                 el.innerHTML = `
 <div class="igs-boot-panel">
   <div class="igs-boot-head">
-    <h2 class="igs-boot-title">灰烬避难所</h2>
-    <div class="igs-boot-rule"></div>
+    <svg xmlns="http://www.w3.org/2000/svg" class="igs-boot-crest" width="52" height="52" viewBox="0 0 36 36" aria-hidden="true" focusable="false" fill="none">
+  <defs><linearGradient id="igs-boot-ember" x1="0" y1="1" x2="0" y2="0">
+    <stop stop-color="#e4a957"/><stop offset="1" stop-color="#f7e8cc"/>
+  </linearGradient></defs>
+  <g stroke="rgba(232,226,214,0.72)" stroke-width="1.25">
+    <path d="M3 16 16 3M20 3 33 16M33 20 20 33M16 33 3 20"/>
+    <path d="M18 0v5M36 18h-5M18 36v-5M0 18h5"/>
+  </g>
+  <path fill="url(#igs-boot-ember)" d="M18 7 11 20 17 27 15 20Z M18 7 25 20 19 27 21 20Z"/>
+</svg>
+    <h2 class="igs-boot-title">灰烬纪元</h2>
+    <div class="igs-boot-subtitle">ASHEN ERA // YEAR 03</div>
   </div>
   <div class="igs-boot-bar-wrap">
     <div class="igs-boot-track"><div class="igs-boot-fill" data-boot-fill></div></div>
-    <div class="igs-boot-ticks"></div>
     <div class="igs-boot-meta">
       <span class="igs-boot-stage" data-boot-stage></span>
       <span class="igs-boot-pct" data-boot-pct>0%</span>
@@ -331,20 +221,16 @@
         }
 
         const api = {
-            version: 2,
+            version: 3,
             acquire(owner, stage, progress) {
-                owners.add(owner);
-                failedMessage = '';
-                promptReload = false;
-                if (typeof stage === 'string' && stage) currentStage = stage;
-                if (Number.isFinite(progress)) currentProgress = Math.max(currentProgress, progress);
-                render();
+                api.update(owner, { progress, stage });
             },
             update(owner, { progress, stage, needsReload } = {}) {
                 if (owner) owners.add(owner);
-                if (failedMessage) return;
+                // IGS 在场独占进度与刷新指引，数据库和 #0 只持有各自的挂载权。
+                if (failedMessage || (owners.has('igs') && owner !== 'igs')) return;
                 if (typeof stage === 'string' && stage) currentStage = stage;
-                if (Number.isFinite(progress)) currentProgress = Math.max(currentProgress, Math.min(99, progress));
+                if (Number.isFinite(progress)) currentProgress = Math.max(currentProgress, Math.min(100, progress));
                 if (typeof needsReload === 'boolean') promptReload = needsReload;
                 render();
             },
@@ -355,9 +241,9 @@
             },
             finish(owner) {
                 if (owner) owners.delete(owner);
-                if (owners.size > 0 || failedMessage) return;
+                if (owners.size > 0 || failedMessage || promptReload) return;
                 currentProgress = 100;
-                currentStage = '正在进入灰烬避难所…';
+                currentStage = '正在进入灰烬纪元…';
                 promptReload = false;
                 render();
                 fadeTimer = setTimeout(() => {
@@ -383,6 +269,7 @@
     }
 
     function setIgsLoaderProgress(progress, stage, needsReload) {
+        if (leftPage) return;
         if (root[INSTANCE_KEY]) {
             root[INSTANCE_KEY].progress = Math.max(root[INSTANCE_KEY].progress || 0, Math.min(100, Math.round(progress)));
             if (stage) root[INSTANCE_KEY].stage = stage;
@@ -449,24 +336,27 @@
         return list;
     }
 
-    function injectCssWithFallback(cssUrls) {
-        const urls = Array.isArray(cssUrls) ? cssUrls.filter(Boolean) : [cssUrls].filter(Boolean);
-        if (!urls.length) return;
-        let idx = 0;
-        let link = doc.getElementById(CSS_ID);
-        if (!link) {
-            link = doc.createElement('link');
-            link.id = CSS_ID;
-            link.rel = 'stylesheet';
-            doc.head.appendChild(link);
-        }
-        link.onerror = () => {
-            idx += 1;
-            if (idx < urls.length) {
-                link.href = urls[idx];
+    async function loadRuntimeCss(urls) {
+        const link = doc.createElement('link');
+        link.id = CSS_ID;
+        link.rel = 'stylesheet';
+        doc.getElementById(CSS_ID)?.remove();
+        doc.head.appendChild(link);
+        for (const url of urls) {
+            if (leftPage) return;
+            try {
+                await withTimeout(new Promise((resolve, reject) => {
+                    link.onload = resolve;
+                    link.onerror = reject;
+                    link.href = url;
+                }), ATTEMPT_TIMEOUT_MS, url);
+                return;
+            } catch {
+                // 可选的 @import 字体不可达也会触发 link.onerror，主样式表已挂载时不重试。
+                if (link.sheet) return;
             }
-        };
-        link.href = urls[0];
+        }
+        throw new Error('运行时样式加载失败');
     }
 
     function withTimeout(promise, ms, label) {
@@ -570,21 +460,21 @@
 
             if (boundActive) {
                 const dbPct = Number.isFinite(boundState.progress) ? boundState.progress : 35;
-                setIgsLoaderProgress(Math.max(66, Math.min(92, dbPct)), boundState.stage || '正在同步数据库核心…', false);
+                setIgsLoaderProgress(42 + 0.16 * dbPct, boundState.stage || '正在同步数据库核心…', false);
             } else {
                 if (!attemptedAutoEnable && elapsed >= AUTO_ENABLE_BOUND_DB_AFTER_MS) {
                     attemptedAutoEnable = true;
                     const activated = await tryEnableBoundDatabaseScript();
                     if (activated) {
                         enabledAt = Date.now();
-                        setIgsLoaderProgress(86, '已启用角色卡绑定数据库，正在载入…', false);
+                        setIgsLoaderProgress(52, '已启用角色卡绑定数据库，正在载入…', false);
                     }
                 }
                 if (enabledAt && Date.now() - enabledAt > 8000 && !root[DB_LOADER_KEY]?.loading) {
-                    setIgsLoaderProgress(90, '已自动启用绑定数据库，请刷新页面生效', true);
+                    setIgsLoaderProgress(57, '已自动启用绑定数据库，请刷新页面生效', true);
                 } else {
                     const eased = 1 - Math.exp(-elapsed / 4500);
-                    setIgsLoaderProgress(66 + eased * 22, '正在等待龙血玄黄·数据库就绪…', false);
+                    setIgsLoaderProgress(42 + eased * 15, '正在等待龙血玄黄·数据库就绪…', false);
                 }
             }
             await new Promise((r) => setTimeout(r, 180));
@@ -596,9 +486,9 @@
         try {
             const wlc = doc.getElementById('igs-survival-welcome');
             if (wlc && wlc.dataset?.open === '1') return true;
-            const camp = doc.getElementById('igs-camp-panel');
+            const camp = doc.getElementById('igs-survival-camp-panel');
             if (camp && camp.dataset?.open === '1') return true;
-            const creator = doc.getElementById('igs-protagonist-creator');
+            const creator = doc.getElementById('igs-survival-protagonist-creator');
             if (creator && creator.dataset?.open === '1') return true;
             const ov = doc.getElementById('igs-overlay');
             if (ov && (ov.classList?.contains('open') || (ov.style?.display !== 'none' && ov.offsetWidth > 0))) return true;
@@ -608,27 +498,16 @@
 
     // 数据库与运行时均就绪后直接进入网页全屏 IGS，避免闪现酒馆 #0 卡片
     async function enterFullscreenIgsDirect() {
-        const naturalDeadline = Date.now() + 2400;
-        while (!leftPage && Date.now() < naturalDeadline) {
-            if (isFullscreenIgsVisible()) return true;
-            await new Promise((r) => setTimeout(r, 100));
-        }
-
+        if (isFullscreenIgsVisible()) return true;
         const igs = root.IGS;
-        if (igs) {
-            try {
-                const view = typeof igs.replayCampWithDrafts === 'function'
-                    ? await igs.replayCampWithDrafts().catch(() => null)
-                    : null;
-                const started = Boolean(view?.ok && (view.preview?.started || view.preview?.protagonist));
-                if (started && typeof igs.openLatestAvailable === 'function') {
-                    await igs.openLatestAvailable('web', { skipTitle: true }).catch(() => {});
-                } else if (typeof igs.openWelcome === 'function') {
-                    await Promise.resolve(igs.openWelcome()).catch(() => {});
-                } else if (typeof igs.openLatestAvailable === 'function') {
-                    await igs.openLatestAvailable('web', { skipTitle: true }).catch(() => {});
-                }
-            } catch { /* ignore */ }
+        const view = await igs.replayCampWithDrafts?.().catch(() => null);
+        if (leftPage) return false;
+        const started = view?.ok && (view.preview?.started || view.preview?.protagonist || view.campUnlocked);
+        if (!started && igs.openWelcome) {
+            await igs.openWelcome();
+        } else {
+            await igs.openLatestAvailable(view?.campUnlocked ? 'embedded' : 'web', { skipTitle: true });
+            if (!leftPage && view?.campUnlocked) await igs.openCampMain();
         }
 
         const paintDeadline = Date.now() + 1800;
@@ -654,66 +533,61 @@
         const candidates = buildCandidateSources();
         const bundleName = root.IGS_DEBUG === true ? 'igs-survival.bundle.debug.js' : 'igs-survival.bundle.js';
         const cssCandidates = candidates.filter((c) => c.mode === 'direct').map((c) => `${c.base}/igs-survival.bundle.css`);
-        if (cssCandidates.length) {
-            injectCssWithFallback(cssCandidates);
+        // 生产 bundle 默认在 import 时自启动；宿主接管时须等零层挂载后再显式启动。
+        const previousAutoBoot = root.IGS_AUTO_BOOTSTRAP;
+        root.IGS_AUTO_BOOTSTRAP = false;
+        let runtime;
+        try {
+            [runtime] = await Promise.all([loadRuntimeModule(candidates, bundleName), loadRuntimeCss(cssCandidates)]);
+        } finally {
+            if (previousAutoBoot === undefined) delete root.IGS_AUTO_BOOTSTRAP;
+            else root.IGS_AUTO_BOOTSTRAP = previousAutoBoot;
         }
+        if (leftPage) return;
+        const { mod, candidate, attemptIndex } = runtime;
+        setIgsLoaderProgress(42, '正在等待零层数据库就绪…');
+        if (!await waitForDatabaseBeforeBootstrap() || leftPage) return;
+        setIgsLoaderProgress(58, '正在校验数据库组件版本', false);
+        if (!root.IGS) mod.bootstrapSurvivalIGS({ global: root });
+        const res = await root.IGS.prepareBootReadiness({
+            maxDurationMs: 15000,
+            onProgress: ({ pct, stage }) => setIgsLoaderProgress(58 + pct * 0.37, stage),
+        });
+        if (leftPage) return;
+        if (res.needsReload || !res.ok) {
+            setIgsLoaderProgress(100, res.message || '数据库未就绪，请刷新页面重试', true);
+            return res;
+        }
+        setIgsLoaderProgress(95, '正在进入灰烬纪元…');
+        const visible = await enterFullscreenIgsDirect();
+        if (leftPage) return;
+        if (!visible) throw new Error('未能打开求生舞台');
+        Object.assign(root[INSTANCE_KEY], {
+            loading: false, progress: 100, stage: '就绪',
+            base: candidate.base, host: candidate.host, mode: candidate.mode, attemptIndex, loadedAt: Date.now(),
+        });
+        bootUi.finish('igs');
+        return { ok: true, base: candidate.base, host: candidate.host };
+    }
+
+    async function loadRuntimeModule(candidates, bundleName) {
         const prev = doc.getElementById(SCRIPT_ID);
         if (prev) prev.remove();
 
         let lastError = null;
         for (let i = 0; i < candidates.length; i += 1) {
+            if (leftPage) return;
             const candidate = candidates[i];
             try {
                 setIgsLoaderProgress(
-                    Math.min(52, 18 + i * 5),
+                    Math.min(36, 16 + i * 4),
                     i === 0 ? '正在载入生存版运行环境…' : `正在切换镜像节点（${i + 1}/${candidates.length}）…`,
                 );
                 const mod = await loadModuleFromCandidate(candidate, bundleName);
-                setIgsLoaderProgress(62, '正在装配界面资源…');
-                if (candidate.host) {
-                    rememberMirrorHost(candidate.host);
-                    const cssFromWinner = `${candidate.base}/igs-survival.bundle.css`;
-                    if (candidate.host !== 'cdn.jsdmirror.com') {
-                        try {
-                            const cssText = await fetchTextWithTimeout(cssFromWinner, ATTEMPT_TIMEOUT_MS);
-                            const rewritten = cssText.replace(/https:\/\/cdn\.jsdmirror\.com\/gh\//g, `https://${candidate.host}/gh/`);
-                            let styleEl = doc.getElementById(`${CSS_ID}-inline`);
-                            if (!styleEl) {
-                                styleEl = doc.createElement('style');
-                                styleEl.id = `${CSS_ID}-inline`;
-                                doc.head.appendChild(styleEl);
-                            }
-                            styleEl.textContent = rewritten;
-                            const oldLink = doc.getElementById(CSS_ID);
-                            if (oldLink) oldLink.remove();
-                        } catch {
-                            injectCssWithFallback([cssFromWinner, ...cssCandidates.filter((u) => u !== cssFromWinner)]);
-                        }
-                    } else {
-                        injectCssWithFallback([cssFromWinner, ...cssCandidates.filter((u) => u !== cssFromWinner)]);
-                    }
-                }
-                const dbReady = await waitForDatabaseBeforeBootstrap();
-                if (!dbReady || leftPage) {
-                    return { ok: false, reason: 'left-before-db-ready' };
-                }
-                setIgsLoaderProgress(94, '正在进入网页全屏 IGS…', false);
-                if (!root.IGS && mod && typeof mod.bootstrapSurvivalIGS === 'function') {
-                    mod.bootstrapSurvivalIGS({ global: root });
-                }
-                await enterFullscreenIgsDirect();
-                root[INSTANCE_KEY] = {
-                    loading: false,
-                    progress: 100,
-                    stage: '就绪',
-                    base: candidate.base,
-                    host: candidate.host || '',
-                    mode: candidate.mode,
-                    attemptIndex: i,
-                    loadedAt: Date.now(),
-                };
-                bootUi.finish('igs');
-                return { ok: true, base: candidate.base, host: candidate.host };
+                if (leftPage) return;
+                setIgsLoaderProgress(40, '正在装配界面资源…');
+                if (candidate.host) rememberMirrorHost(candidate.host);
+                return { mod, candidate, attemptIndex: i };
             } catch (err) {
                 lastError = err;
                 console.warn(

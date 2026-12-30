@@ -602,6 +602,7 @@ export function createSurvivalWelcomePanel({
     let activeSlot = 0;
     let slideTimer = null;
     let preloadTimer = null;
+    let bootPreparation = null;
     let dbCheckStarted = false;
     let assetPreloadStarted = false;
     let assetPreloadRunId = 0;
@@ -736,11 +737,11 @@ export function createSurvivalWelcomePanel({
             const fillEl = preloadBox.querySelector('[data-wlc-preload-fill]');
             const retryBtn = preloadBox.querySelector('[data-wlc-preload-retry]');
             if (labelEl) {
-                labelEl.textContent = uiState.preloadState === 'ready' ? 'ARCHIVE // READY' : 'ARCHIVE // ';
+                labelEl.textContent = isBootPreloadReady() ? 'ARCHIVE // READY' : 'ARCHIVE // ';
                 labelEl.title = uiState.preloadLabel;
             }
             if (statEl) {
-                statEl.textContent = uiState.preloadState === 'ready' ? '' : `${uiState.preloadPct}%`;
+                statEl.textContent = isBootPreloadReady() ? '' : `${uiState.preloadPct}%`;
                 statEl.title = `${uiState.preloadDone}/${uiState.preloadTotal} · ${uiState.preloadLabel}`;
             }
             if (fillEl) fillEl.style.width = `${Math.max(0, Math.min(100, Number(uiState.preloadPct) || 0))}%`;
@@ -864,11 +865,11 @@ export function createSurvivalWelcomePanel({
         `;
     }
 
-    async function runDatabaseGuard({ force = false } = {}) {
+    async function runDatabaseGuard({ force = false, silentOverlay = false, onProgress } = {}) {
         if (destroyed || (skipAutoDbCheck && !force)) return { ok: true, skipped: true };
         if (dbCheckStarted && !force) return { ok: true, reused: true };
         dbCheckStarted = true;
-        uiState.dbMaskMode = 'loading';
+        uiState.dbMaskMode = silentOverlay ? 'idle' : 'loading';
         uiState.dbProgressText = '正在校验数据库组件版本';
         uiState.dbErrorText = '';
         syncDynamicDom();
@@ -877,10 +878,12 @@ export function createSurvivalWelcomePanel({
             const res = await checkDatabasePlugin(global, {
                 requiredVersion: requiredDbVersion,
                 repoUrl: BOUND_DB_PLUGIN_REPO_URL,
-                onProgress: ({ detail }) => {
+                onProgress: ({ phase, detail }) => {
                     if (destroyed) return;
                     if (detail) {
                         uiState.dbProgressText = detail;
+                        const pct = { checking: 0, 'disabling-old': 5, 'enabling-bound': 10, updating: 10, saving: 15, ready: 20, 'needs-reload': 20 }[phase];
+                        onProgress?.({ pct: pct ?? 10, stage: detail });
                         syncDynamicDom();
                     }
                 },
@@ -888,7 +891,7 @@ export function createSurvivalWelcomePanel({
             if (destroyed) return res;
             if (res?.ok && !res.needsReload) {
                 uiState.dbMaskMode = 'idle';
-                refreshApiPresetStatus({ autoPrompt: true });
+                refreshApiPresetStatus({ autoPrompt: !silentOverlay });
                 syncDynamicDom();
                 return res;
             }
@@ -896,31 +899,31 @@ export function createSurvivalWelcomePanel({
                 const disabledNote = Array.isArray(res.disabledOldNames) && res.disabledOldNames.length
                     ? `，已停用旧版（${res.disabledOldNames.join('、')}）`
                     : '';
-                uiState.dbMaskMode = 'needs-reload';
+                uiState.dbMaskMode = silentOverlay ? 'idle' : 'needs-reload';
                 uiState.dbResultText = `已加载最新数据库插件 v${res.installedVersion || requiredDbVersion}${disabledNote}，请刷新页面生效。`;
                 syncDynamicDom();
                 return res;
             }
             if (res?.reason === 'host-api-unavailable') {
                 uiState.dbMaskMode = 'idle';
-                refreshApiPresetStatus({ autoPrompt: true });
+                refreshApiPresetStatus({ autoPrompt: !silentOverlay });
                 syncDynamicDom();
                 return { ok: true, needsReload: false, skipped: true };
             }
-            uiState.dbMaskMode = 'error';
+            uiState.dbMaskMode = silentOverlay ? 'idle' : 'error';
             uiState.dbErrorText = res?.message || `需安装或更新最新数据库插件（v${requiredDbVersion}+）。`;
             syncDynamicDom();
             return res;
         } catch (err) {
             if (destroyed) return { ok: false };
-            uiState.dbMaskMode = 'error';
+            uiState.dbMaskMode = silentOverlay ? 'idle' : 'error';
             uiState.dbErrorText = String(err?.message || err || '加载必要数据时出现异常');
             syncDynamicDom();
             return { ok: false, error: err };
         }
     }
 
-    async function runCoreAssetPreload({ force = false } = {}) {
+    async function runCoreAssetPreload({ force = false, maxDurationMs, onProgress } = {}) {
         const canRun = !skipAssetPreload && (typeof preloadAssets === 'function' || typeof global?.fetch === 'function');
         if (destroyed || !canRun) {
             uiState.preloadState = 'ready';
@@ -954,6 +957,7 @@ export function createSurvivalWelcomePanel({
 
         try {
             const res = await runner({
+                maxDurationMs,
                 onProgress: (info) => {
                     if (destroyed || myRunId !== assetPreloadRunId || !info) return;
                     if (info.state) uiState.preloadState = info.state;
@@ -962,6 +966,7 @@ export function createSurvivalWelcomePanel({
                     if (Number.isFinite(Number(info.total))) uiState.preloadTotal = Number(info.total);
                     if (Number.isFinite(Number(info.failed))) uiState.preloadFailed = Number(info.failed);
                     if (Number.isFinite(Number(info.pct))) uiState.preloadPct = Number(info.pct);
+                    if (uiState.preloadPct < 100) onProgress?.({ pct: 20 + uiState.preloadPct * 0.8, stage: uiState.preloadLabel });
                     syncDynamicDom();
                 },
                 isCancelled: () => destroyed || myRunId !== assetPreloadRunId,
@@ -988,6 +993,27 @@ export function createSurvivalWelcomePanel({
             syncDynamicDom();
             return { ok: true, state: 'partial' };
         }
+    }
+
+    function isBootPreloadReady() {
+        return !destroyed && (uiState.preloadState === 'ready' || uiState.preloadState === 'partial');
+    }
+
+    function prepareBeforeOpen({ onProgress, maxDurationMs } = {}) {
+        if (bootPreparation) return bootPreparation;
+        const task = Promise.resolve().then(async () => {
+            if (destroyed || bootPreparation !== task) return { ok: false, cancelled: true };
+            const db = await runDatabaseGuard({ force: false, silentOverlay: true, onProgress });
+            if (destroyed || bootPreparation !== task) return { ok: false, cancelled: true };
+            if (db?.needsReload) return { ok: true, needsReload: true, message: uiState.dbResultText };
+            if (!db?.ok) return { ok: false, message: uiState.dbErrorText };
+            const assets = await runCoreAssetPreload({ force: false, maxDurationMs, onProgress });
+            if (assets.cancelled) return assets;
+            onProgress?.({ pct: 100, stage: uiState.preloadLabel });
+            return { ok: true, state: uiState.preloadState };
+        });
+        bootPreparation = task;
+        return task;
     }
 
     function launchCreator() {
@@ -1279,24 +1305,28 @@ export function createSurvivalWelcomePanel({
         return root;
     }
 
-    function open() {
+    function open({ difficulty: selected } = {}) {
         if (destroyed) return { ok: false, reason: 'destroyed' };
         if (!doc?.body) return { ok: false, reason: 'dom-unavailable' };
+        if (DIFFICULTY_META.some(item => item.id === selected)) difficulty = selected;
+        if (bootPreparation && !isBootPreloadReady()) {
+            return bootPreparation.then(result => isBootPreloadReady() ? open() : result);
+        }
         ensureMounted();
         root.dataset.open = '1';
         root.inert = false;
         root.removeAttribute('inert');
         root.removeAttribute('aria-hidden');
         const willRunDbGuard = !skipAutoDbCheck && typeof global?.fetch === 'function';
-        refreshApiPresetStatus({ autoPrompt: !willRunDbGuard });
+        refreshApiPresetStatus({ autoPrompt: !bootPreparation && !willRunDbGuard });
         syncDynamicDom();
         scheduleNextSlide();
         particles?.start?.();
         root.querySelector(`[data-difficulty="${difficulty}"]`)?.focus?.();
-        if (willRunDbGuard) {
-            void runDatabaseGuard({ force: false });
+        if (!bootPreparation) {
+            if (willRunDbGuard) void runDatabaseGuard({ force: false });
+            void runCoreAssetPreload({ force: false });
         }
-        void runCoreAssetPreload({ force: false });
         return { ok: true };
     }
 
@@ -1325,6 +1355,8 @@ export function createSurvivalWelcomePanel({
         }
         doc?.getElementById(WELCOME_STYLE_ID)?.remove();
         autoOpened = false;
+        bootPreparation = null;
+        uiState.preloadState = 'idle';
         dbCheckStarted = false;
         assetPreloadStarted = false;
         assetPreloadRunId += 1;
@@ -1345,6 +1377,8 @@ export function createSurvivalWelcomePanel({
         unmount,
         destroy,
         runDatabaseGuard,
+        prepareBeforeOpen,
+        isBootPreloadReady,
         setUiStateForPreview,
         getState: () => ({
             open: root?.dataset.open === '1',
