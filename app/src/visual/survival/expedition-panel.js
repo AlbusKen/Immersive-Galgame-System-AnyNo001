@@ -1,6 +1,6 @@
 // 亲征从规划页直接进入地图；保留代行和旧存档的多段探险。
 
-import { getDeskMapBgUrl, getDestinationBgSpec } from './camp-panel-icons.js';
+import { getRegionSurveyMapUrl, getDestinationBgSpec } from './camp-panel-icons.js';
 import { activeSquadIds, evaluateAwayRisk, isDetained, isProtagonistAway } from '../../survival/camp-intrigue-engine.js';
 import { getSurvivorVitalTier } from '../../survival/survivor-vitals.js';
 import { resolveSurvivorSpecialties } from '../../survival/specialty-bonuses.js';
@@ -60,8 +60,10 @@ export const EXPEDITION_PLAN_CSS = `
   padding: 6px 14px 12px; isolation: isolate; background: linear-gradient(90deg, transparent, #111317d9 28%);
 }
 .igs-exp-sites::before {
-  content: ''; position: absolute; inset: 0; z-index: -1; background: url("${getDeskMapBgUrl()}") center / cover;
-  filter: grayscale(1) contrast(.78) brightness(.38); mask-image: radial-gradient(ellipse closest-side, #000 60%, transparent 120%);
+  content: ''; position: absolute; inset: 0; z-index: -1; background: url("${getRegionSurveyMapUrl()}") center / cover;
+  filter: grayscale(1); opacity: .84;
+  mask-image: linear-gradient(90deg, transparent, #0005 10%, #000 30%), linear-gradient(transparent, #000 16%, #000 80%, transparent);
+  mask-composite: intersect;
 }
 .igs-exp-atlas { position: relative; flex: 1; width: 100%; container-type: size; }
 .igs-exp-map { position: absolute; inset: 0; margin: auto; width: min(100cqw,100cqh); height: min(100cqw,100cqh); container-type: inline-size; }
@@ -72,7 +74,7 @@ export const EXPEDITION_PLAN_CSS = `
 .igs-exp-base, .igs-exp-map .igs-exp-site {
   position: absolute; left: var(--x,50%); top: var(--y,50%); transform: translate(-50%,-50%);
   display: grid; align-content: center; justify-items: center; gap: 7px; width: max(44px,18%); height: 44px;
-  font: 500 clamp(11px,3.4cqw,14px)/1.2 var(--song); letter-spacing: 0; text-shadow: 0 2px 6px #000; color: #eceae4dc;
+  font: 500 clamp(11px,3.4cqw,14px)/1.2 var(--song); letter-spacing: 0; text-shadow: 0 1px 3px #000, 0 0 8px #000; color: #eceae4;
 }
 .igs-exp-base::before, .igs-exp-site i { content: ''; display: block; width: 7px; height: 7px; background: currentColor; transform: rotate(45deg); }
 .igs-exp-site i { position: relative; border-radius: 50%; transform: none; box-shadow: 0 0 6px #0008; }

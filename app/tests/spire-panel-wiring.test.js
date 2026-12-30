@@ -5,6 +5,7 @@ import { bootstrapSurvivalIGS } from '../src/core/bootstrap-survival.js';
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
 import { replayWithPendingDrafts } from '../src/survival/turn-journal/replay.js';
 import { computeExpeditionCarryState } from '../src/survival/spire-map-engine.js';
+import { SEGMENT_PHASES } from '../src/survival/immersive-segment-runner.js';
 import { createSurvivalCombatHost } from '../src/visual/survival/survival-combat-host.js';
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
 import { createSpirePanel, SPIRE_PANEL_STYLE_ID } from '../src/visual/survival/spire-panel.js';
@@ -134,12 +135,44 @@ function runtime(t, ops, survivalConfig = config) {
     const api = bootstrapSurvivalIGS({ global: dom.window, indexedDB: null, startupDelayMs: 0, autoAttachMagicWand: false,
         survivalConfig, autoAttachExplorationPill: false,
         survivalIgsHud: { setEventStageOverlay(value) { overlay = value; }, showOutcomeModal(value) { outcomes.push(value); }, async refresh() {} },
-        survivalCombatHost: { open(e) { encounters.push(e); return { ok: true }; } },
+        survivalCombatHost: {
+            open(e) { encounters.push(e); return { ok: true }; },
+            getState() { return { open: encounters.length > 0 }; },
+        },
     });
     api.openViewerFromMessage = async id => { reader.push(id); return { ok: true }; };
     t.after(async () => { await api.shutdown(); dom.window.close(); });
     return { api, doc, requests, encounters, outcomes, turns, reader, getOverlay: () => overlay };
 }
+
+test('电台结算仅在营地显示；切换尖塔、战斗或无上下文立即清除旧通知', async t => {
+    const { api, doc } = runtime(t, [start, depart]);
+    const notice = () => doc.querySelector('#igs-survival-radio-panel .notice');
+    const resolveCall = context => {
+        const call = { id: 'radio_1', context, expId: 'run', speakerName: '老陶', status: 'pending' };
+        const sync = data => api.radioPanel.sync({ radioCalls: { order: [data.id], byId: { [data.id]: data } } }, context);
+        sync(call);
+        assert.ok(doc.querySelector('[data-radio-alert]'));
+        sync({ ...call, status: 'auto-resolved', resolutionText: '热饭端上去了。' });
+        assert.equal(doc.querySelector('[data-radio-alert]'), null);
+    };
+    resolveCall('camp');
+    assert.equal(notice().textContent, '老陶：热饭端上去了。');
+    api.radioPanel.sync(null, null);
+    assert.equal(notice(), null);
+    resolveCall('camp');
+    assert.ok(notice());
+    assert.ok((await api.openSpireMap()).ok);
+    assert.equal(notice(), null);
+    resolveCall('spire');
+    assert.equal(notice(), null);
+    api.spirePanel.close();
+    await api.openCampMain();
+    resolveCall('camp');
+    assert.ok(notice());
+    assert.ok((await api.openLocalCombat({ kind: 'raid', combatId: 'radio_raid' })).ok);
+    assert.equal(notice(), null);
+});
 
 test('亲征零请求；从营地重进并交接卡牌战斗', async t => {
     const { api, doc, requests, encounters } = runtime(t, [start]);
@@ -221,16 +254,17 @@ function beforeThirdFloor() {
 }
 
 const storyId = 'spire_run_f5_0';
-async function walkToStory({ api, doc }) {
+async function walkToStory({ api, doc }, phase = SEGMENT_PHASES.SEGMENT_READY) {
     assert.ok((await api.openSpireMap()).ok);
     for (const floor of [3, 4, 5]) {
+        if (floor === 5) assert.equal(api.segmentRunner.getState(storyId)?.phase, phase);
         click(doc, 'advance');
         await until(async () => (await api.replayCampWithDrafts()).preview.expeditions.byId.run.currentFloor === floor);
         await tick();
     }
 }
 
-test('第05层预取 scope-changed 只按当前存档重投一次；旧正文提交失败后现场重建', async t => {
+test('第05层预取 scope-changed 只按当前存档重投已生成的正文，重进 VIEWING 不重复提交', async t => {
     const ctx = runtime(t, beforeThirdFloor());
     const host = ctx.doc.defaultView.AutoCardUpdaterAPI;
     const submit = host.submitZeroLayerConcurrent;
@@ -240,39 +274,101 @@ test('第05层预取 scope-changed 只按当前存档重投一次；旧正文提
     host.commitZeroLayerPreparedTurn = async data => {
         calls.push(data);
         if (calls.length === 1) throw Object.assign(new Error('旧预取'), { code: 'scope-changed' });
-        if (calls.length === 2) return { ok: false, code: 'commit-prepared-turn-failed' };
         return commit(data);
     };
     await walkToStory(ctx);
     await until(() => ctx.reader.length);
-    assert.deepEqual(calls.map(c => c.expectedBranchId), ['old', 'main', 'main']);
+    assert.equal(ctx.api.segmentRunner.getState(storyId).phase, SEGMENT_PHASES.VIEWING);
+    await ctx.api.openSpireMap();
+    assert.deepEqual(ctx.reader, [2, 2]);
+    assert.deepEqual(calls.map(c => c.expectedBranchId), ['old', 'main']);
     assert.equal(calls[1].expectedSessionId, 'spire');
-    assert.equal(ctx.requests.length, 2);
+    assert.equal(ctx.requests.length, 1);
     assert.equal(ctx.turns.length, 2);
     assert.equal(ctx.api.spirePanel.isOpen(), false);
 });
 
-test('第05层持续提交失败清掉损坏记录，略过不调用模型、不发奖励，立即解锁第06层', async t => {
-    const ctx = runtime(t, beforeThirdFloor());
-    const { api, doc, requests, reader, turns } = ctx;
-    doc.defaultView.AutoCardUpdaterAPI.commitZeroLayerPreparedTurn = async () => ({ ok: false, message: '剧情连接超时' });
-    await walkToStory(ctx);
-    await until(() => doc.querySelector('.notice')?.textContent === '剧情连接超时');
-    assert.equal(requests.length, 2);
-    assert.equal(api.segmentRunner.getState(storyId), null);
-    assert.equal(doc.querySelector('.retreat').disabled, false);
-    assert.equal(doc.querySelector('.skip').textContent, '略过剧情继续');
-    click(doc, 'skip-story');
+async function assertSilentPass({ api, doc, requests, reader, turns, getOverlay }, requestCount = 1, turnCount = 1) {
     await until(() => doc.querySelector('[data-node-id="f6_0"]')?.disabled === false);
+    assert.equal(api.segmentRunner.getState(storyId), null);
+    assert.equal(api.spirePanel.isOpen(), true);
+    assert.equal(doc.querySelector('#igs-survival-spire-panel .notice').textContent, '');
+    assert.doesNotMatch(doc.documentElement.textContent, /静候回音|剧情连接超时|暂时失去联络|略过剧情继续/);
+    assert.equal(doc.querySelector('#igs-survival-radio-panel .notice'), null);
+    assert.ok(!getOverlay());
     const after = await api.replayCampWithDrafts();
     assert.equal(after.preview.expeditions.byId.run.pendingStory, null);
     const settled = after.pendingOps.filter(op => op.op === 'spire-story-settle');
-    assert.equal(settled.length, 1);
-    assert.deepEqual([settled[0].resources, settled[0].items], [{}, []]);
-    assert.deepEqual([requests.length, reader.length, turns.length], [2, 0, 1]);
+    assert.deepEqual(settled, [{ v: 1, op: 'spire-story-settle', expId: 'run', nodeId: 'f5_0', outcomeText: '', resources: {}, items: [] }]);
+    assert.deepEqual([requests.length, reader.length, turns.length], [requestCount, 0, turnCount]);
+}
+
+test('第05层预取 FAILED 时无提示、无现场重试，静默放行', async t => {
+    const ctx = runtime(t, beforeThirdFloor());
+    const host = ctx.doc.defaultView.AutoCardUpdaterAPI;
+    const submit = host.submitZeroLayerConcurrent;
+    host.submitZeroLayerConcurrent = async (...args) => ({ ...await submit(...args), ok: false, message: '剧情连接超时' });
+    await walkToStory(ctx, SEGMENT_PHASES.FAILED);
+    await assertSilentPass(ctx);
 });
 
-test('预取一直在途时仍能略过；迟到的正文不能重新锁定地图或提交', async t => {
+test('读档重进第05层 pendingStory 无预取记录，零请求直接解锁第06层', async t => {
+    const ctx = runtime(t, [...beforeThirdFloor(), move('f3_0'), move('f4_0'), move('f5_0')]);
+    assert.equal((await ctx.api.replayCampWithDrafts()).preview.expeditions.byId.run.pendingStory.nodeId, 'f5_0');
+    await ctx.api.openSpireMap();
+    await assertSilentPass(ctx, 0);
+});
+
+test('第05层已有 SEGMENT_READY 但队伍指纹失配，静默放行', async t => {
+    const ctx = runtime(t, [...beforeThirdFloor(), move('f3_0'), move('f4_0')]);
+    const { api, doc } = ctx;
+    await api.openSpireMap();
+    await api.segmentRunner.start('expedition', storyId, {
+        pregenerate: true, previewOnly: true, playerText: '抵达第五层',
+        meta: { spire: { expId: 'run', nodeId: 'f5_0', fingerprint: 'old-team' } },
+    });
+    assert.equal(api.segmentRunner.getState(storyId).phase, SEGMENT_PHASES.SEGMENT_READY);
+    click(doc, 'advance');
+    await assertSilentPass(ctx);
+});
+
+test('第10层无预取立即结算返营，不打开剧情或结局浮层', async t => {
+    const ops = [...beforeThirdFloor(), move('f3_0'), move('f4_0'), move('f5_0'),
+        { v: 1, op: 'spire-story-settle', expId: 'run', nodeId: 'f5_0', outcomeText: '', resources: {}, items: [] },
+        move('f6_1')];
+    for (const floor of [7, 8, 9]) {
+        const run = replay(ops).expeditions.byId.run;
+        const next = run.spireMap.floors[floor - 1].find(n => n.prevIds.includes(run.currentNodeId));
+        ops.push(move(next.id));
+        const pending = replay(ops).expeditions.byId.run.pendingEncounter;
+        if (pending) ops.push({ v: 1, op: 'combat-report', combatId: pending.combatId, reportId: `rep${floor}`, outcome: 'victory' });
+    }
+    const { api, doc, requests, outcomes, reader } = runtime(t, ops);
+    await api.openSpireMap();
+    assert.equal(doc.querySelector('[data-node-id="f10_0"]').disabled, false);
+    click(doc, 'advance');
+    await until(() => !api.spirePanel.isOpen() && api.campPanel.getState().open);
+    const run = (await api.replayCampWithDrafts()).preview.expeditions.byId.run;
+    assert.equal(run.status, 'returned');
+    assert.equal(run.pendingStory, null);
+    assert.deepEqual([requests, reader, outcomes], [[], [], []]);
+});
+
+test('第05层已就绪但正文提交失败，不重新生成、不弹错误，自动解锁第06层', async t => {
+    const ctx = runtime(t, beforeThirdFloor());
+    ctx.doc.defaultView.AutoCardUpdaterAPI.commitZeroLayerPreparedTurn = async () => ({ ok: false, message: '剧情连接超时' });
+    await walkToStory(ctx);
+    await assertSilentPass(ctx);
+});
+
+test('第05层提交后阅读器抛错，清除阅读浮层并按新楼层静默结算', async t => {
+    const ctx = runtime(t, beforeThirdFloor());
+    ctx.api.openViewerFromMessage = async () => { throw new Error('暂时失去联络'); };
+    await walkToStory(ctx);
+    await assertSilentPass(ctx, 1, 2);
+});
+
+test('第05层抵达时仍在 GENERATING 立即放行，迟到的正文不能重新锁定地图或提交', async t => {
     const ctx = runtime(t, beforeThirdFloor());
     const { api, doc, requests, reader, turns } = ctx;
     const host = doc.defaultView.AutoCardUpdaterAPI;
@@ -284,15 +380,15 @@ test('预取一直在途时仍能略过；迟到的正文不能重新锁定地�
         await stalled;
         return result;
     };
-    await walkToStory(ctx);
-    await until(() => doc.querySelector('.skip'));
-    assert.ok(api.segmentRunner.getState(storyId));
-    click(doc, 'skip-story');
-    await until(() => !doc.querySelector('.skip'));
+    await walkToStory(ctx, SEGMENT_PHASES.GENERATING);
+    await assertSilentPass(ctx);
+    assert.equal(requests[0].opts.signal.aborted, true);
+    click(doc, 'advance');
+    await until(() => doc.querySelector('[data-node-id="f6_0"]').disabled);
     release();
     await tick();
     assert.equal(api.segmentRunner.getState(storyId), null);
-    assert.equal((await api.replayCampWithDrafts()).preview.expeditions.byId.run.pendingStory, null);
+    assert.equal((await api.replayCampWithDrafts()).preview.expeditions.byId.run.currentFloor, 6);
     assert.deepEqual([requests.length, reader.length, turns.length], [1, 0, 1]);
 });
 
@@ -310,6 +406,7 @@ test('第3/8层预取不落盘，5/10层直接接入阅读器，自定义输入�
     assert.match(requests[0].opts.turnPrompts.map(p => p.content).join(''), /战损.*scrap/s);
     assert.equal(turns.length, 1);
     await advance(4);
+    assert.equal(api.segmentRunner.getState(storyId).phase, SEGMENT_PHASES.SEGMENT_READY);
     await advance(5);
     await until(() => reader.length === 1);
     assert.equal(requests.length, 1);
@@ -334,6 +431,7 @@ test('第3/8层预取不落盘，5/10层直接接入阅读器，自定义输入�
     await until(() => requests.length === 3);
     assert.equal(turns.length, 3);
     await advance(9);
+    assert.equal(api.segmentRunner.getState('spire_run_f10_0').phase, SEGMENT_PHASES.SEGMENT_READY);
     await advance(10);
     await until(() => reader.length === 3);
     assert.equal((await settle()).ok, true);

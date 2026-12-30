@@ -834,7 +834,7 @@ export function buildSurvivalCombatSetup({
         openingCharged: true,
         units: [heroUnit, ...allyBindings.map((a) => a.unit), ...foeUnits],
         tacticalSupplies: true,
-        awaken: spec.awaken,
+        ...(kind === 'raid' || topTier === 'boss' ? { awaken: spec.awaken } : {}),
         ...(items.length ? { items } : {}),
     };
 

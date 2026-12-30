@@ -66,7 +66,7 @@ test('亲征：二层来电，挂断保留，只有实际前进三层才结案�
     assert.ok(after.pendingBriefLines.some(line => line.includes(done.resolutionText)));
     panel.sync(after, 'spire');
     assert.equal(doc.querySelector('[data-radio-alert]'), null);
-    assert.ok(doc.querySelector('[role=status]').textContent.includes(done.resolutionText));
+    assert.equal(doc.querySelector('[role=status]'), null);
     assert.equal(replay(climb(6)).radioCalls.seq, 2);
     assert.deepEqual(replayJournal([turn(climb(5))], config, scope).radioCalls, after.radioCalls);
 });

@@ -284,6 +284,10 @@ export function createRadioPanel({ global = globalThis.window || globalThis, onR
 
     function sync(next, context) {
         if (destroyed || !doc?.body) return;
+        if (context !== 'camp') {
+            clearTimeout(noticeTimer);
+            root?.querySelector('.notice')?.remove();
+        }
         view = next?.preview || next;
         const previous = current;
         const pending = context && !view?.gameOver?.gameOver ? listPendingRadioCalls(view, context) : [];
@@ -296,7 +300,7 @@ export function createRadioPanel({ global = globalThis.window || globalThis, onR
         opened = false;
         render();
         const done = previous && view?.radioCalls?.byId[previous.id];
-        if (done?.resolutionText && done.context === context && done.expId === previous.expId) {
+        if (context === 'camp' && done?.resolutionText && done.context === context && done.expId === previous.expId) {
             const notice = doc.createElement('div');
             notice.className = 'notice';
             notice.setAttribute('role', 'status');

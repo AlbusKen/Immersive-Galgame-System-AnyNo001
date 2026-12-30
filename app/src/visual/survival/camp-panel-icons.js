@@ -88,6 +88,7 @@ const CAMP_ART_FILES = Object.freeze({
 
     // 方案 3 融合态：营长指挥桌手绘牛皮纸布防图 + 正片叠底（multiply）炭笔建筑草图
     deskMapBg: new URL('../../../assets/survival-camp/desk-map-bg.webp', import.meta.url).href,
+    regionSurveyMap: new URL('../../../assets/survival-camp/region-survey-map.webp', import.meta.url).href,
     deskSketchHearth: new URL('../../../assets/survival-camp/desk-sketch-hearth.webp', import.meta.url).href,
     deskSketchTent: new URL('../../../assets/survival-camp/desk-sketch-tent.webp', import.meta.url).href,
     deskSketchWell: new URL('../../../assets/survival-camp/desk-sketch-well.webp', import.meta.url).href,
@@ -423,6 +424,10 @@ const DESK_SKETCH_BY_KIND = Object.freeze({
 
 export function getDeskMapBgUrl() {
     return CAMP_ART_FILES.deskMapBg;
+}
+
+export function getRegionSurveyMapUrl() {
+    return CAMP_ART_FILES.regionSurveyMap;
 }
 
 // 按分区地貌与双态（oil/desk）返回专属底图 URL（7 大地形全部拥有独立油画与炭笔图纸底图）

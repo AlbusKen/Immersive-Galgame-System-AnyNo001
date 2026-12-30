@@ -98,9 +98,7 @@ const CSS = `
 #${ROOT} .title {font:500 30px/1.15 var(--song); letter-spacing:3.6px; margin:10px 0 16px}
 #${ROOT} .flavor {font-size:13px; color:#ced4daca; line-height:1.78; max-width:286px}
 #${ROOT} .advance {font:500 28px/1.1 var(--song); letter-spacing:.18em; padding:6px 0 10px; text-align:right; min-width:min(148px,100%); background:linear-gradient(270deg,#eceae4e0,#eceae442 68%,transparent) bottom/100% 1px no-repeat}
-#${ROOT} .story-actions {display:grid; justify-items:end; gap:8px}
-#${ROOT} .skip, #${ROOT} .retreat {color:rgba(236,234,228,.64); font-size:13.5px; letter-spacing:1.8px}
-#${ROOT} .skip {padding:5px 0}
+#${ROOT} .retreat {color:rgba(236,234,228,.64); font-size:13.5px; letter-spacing:1.8px}
 #${ROOT} .retreat:disabled {opacity:.4}
 #${ROOT} .notice {position:absolute; bottom:22px; left:50%; transform:translateX(-50%); z-index:2; color:var(--ivory); background:radial-gradient(ellipse,#080b0f 35%,transparent); text-align:center; padding:10px 32px; pointer-events:none}
 #${ROOT} .veil {position:absolute; inset:0; background:radial-gradient(ellipse,#10151cef,#06090dfc 86%); backdrop-filter:blur(12px); z-index:3; display:flex; flex-direction:column; gap:22px; align-items:center; text-align:center; justify-content:center; padding:24px}
@@ -205,12 +203,12 @@ function skyMap(exp, available, selected) {
 
 export function createSpirePanel({
     global = globalThis.window || globalThis, replayState, onMoveNode, onExtract, onDiscardLoot,
-    onOpenEncounter, onEnterStoryNode, onSkipStoryNode, onBackToCamp, onLoadGame, onNewGame,
+    onOpenEncounter, onEnterStoryNode, onBackToCamp, onLoadGame, onNewGame,
 } = {}) {
     let root, state, config, exp, selectedId, discard, noticeTimer;
     let packOpen = false, busy = false, destroyed = false, revision = 0;
     let storyRequest = null;
-    const storyBlocked = '剧情连接受阻，可重试或略过继续';
+
     const isOpen = () => root?.dataset.open === '1';
     const resourceName = id => config?.resources?.find(r => r.id === id)?.name || ({ food: '口粮', water: '净水', scrap: '废铁', blueprint: '图纸', medicine: '药品', meds: '药品', ammo: '弹药', wood: '木材' })[id] || id;
     const candidates = () => exp.pendingStory || exp.pendingEncounter || exp.pendingAmbush ? []
@@ -258,8 +256,7 @@ export function createSpirePanel({
           <div class="desktop"><div class="kicker">本趟行囊</div>${pack}</div>
         </div>${skyMap(exp, available, chosen)}
         <div class="right"><div class="dossier"><small>${esc(chosen?.kindLabel)}</small><div class="title">${esc(chosen?.title)}</div><div class="flavor">${esc(chosen?.flavor)}</div></div>
-          <div class="story-actions">${button('advance', '继续推进', 'class="advance"')}
-            ${exp.pendingStory ? button('skip-story', '略过剧情继续', 'class="skip"') : ''}</div>
+          ${button('advance', '继续推进', 'class="advance"')}
           ${button('attempt', `提前撤离 · <span class="desktop">拦路风险 </span><span class="gold">${percent}%</span>`, `class="retreat" ${exp.pendingEncounter || exp.pendingAmbush ? 'disabled' : ''}`)}
         </div><div class="notice" role="status"></div>${overlay}`;
         const map = root.querySelector('.map');
@@ -276,17 +273,16 @@ export function createSpirePanel({
         storyRequest = null;
     }
 
-    // 等待主 API 时不占用地图操作锁；离开节点后忽略迟到的结果。
-    async function enterStory(node) {
+    // 落点和重进共用入口：已就绪则转入阅读器，否则直接显示结算后的路线。
+    async function enterStory() {
         if (storyRequest) return;
         const request = new AbortController();
         storyRequest = request;
-        notice('静候回音…');
         try {
-            const result = await onEnterStoryNode(exp, node, request.signal);
-            if (!request.signal.aborted && result?.ok === false) notice(result.message || storyBlocked);
-        } catch {
-            if (!request.signal.aborted) notice(storyBlocked);
+            const result = await onEnterStoryNode(exp, exp.nodes.at(-1), request.signal, state);
+            if (request.signal.aborted || !result?.preview) return;
+            const updated = await refresh(result);
+            if (updated.reason === 'spire-not-active') await onBackToCamp?.();
         } finally {
             if (storyRequest === request) storyRequest = null;
         }
@@ -351,9 +347,6 @@ export function createSpirePanel({
             } else if (['attempt', 'fight-ambush', 'decoy-drop'].includes(action)) {
                 cancelStory();
                 result = await onExtract({ expId, mode: action });
-            } else if (action === 'skip-story' && exp.pendingStory) {
-                cancelStory();
-                result = await onSkipStoryNode(exp, exp.nodes.at(-1));
             } else if (!exp.pendingEncounter && !exp.pendingStory) {
                 const next = candidates().find(n => n.id === selectedId) || candidates()[0];
                 if (!next) return;
@@ -371,7 +364,7 @@ export function createSpirePanel({
             const node = exp.nodes.at(-1);
             if (exp.pendingEncounter) result = await onOpenEncounter(exp, exp.pendingEncounter);
             else if (exp.pendingStory) {
-                void enterStory(node);
+                await enterStory();
             } else if (action === 'node' || action === 'advance') {
                 const gains = Object.entries(node.loot || {}).map(([k, n]) => `${resourceName(k)} +${n}`).join(' · ');
                 notice(gains || (node.kind === 'rest' ? '小队恢复体力' : '退路已探明'));
@@ -400,6 +393,7 @@ export function createSpirePanel({
         root.dataset.open = '1';
         const result = await refresh(opts);
         if (!result.ok && result.reason !== 'superseded') close();
+        if (result.ok && exp?.pendingStory && !exp.pendingAmbush && !state.gameOver?.gameOver) await enterStory();
         return result;
     }
 

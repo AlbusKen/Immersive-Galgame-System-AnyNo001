@@ -72,7 +72,7 @@ import { validateOp as validateRadioOp } from '../survival/turn-journal/ops-sche
 import { createProtagonistCreatorPanel } from '../visual/survival/protagonist-creator.js';
 import { createSurvivalWelcomePanel } from '../visual/survival/welcome-panel.js';
 import { createSurvivalIgsHud, deriveActiveSystemQuest, IGS_HUD_STYLE_ID } from '../visual/survival/survival-igs-hud.js';
-import { createSurvivalCombatHost } from '../visual/survival/survival-combat-host.js';
+import { createSurvivalCombatHost, SURVIVAL_COMBAT_HOST_ID } from '../visual/survival/survival-combat-host.js';
 import { createSurvivalAudioController } from '../visual/survival/survival-audio-controller.js';
 import { resolveSpriteAsset } from '../scene/asset-match.js';
 import { createTurnInputBar } from '../visual/survival/turn-input-bar.js';
@@ -1933,7 +1933,7 @@ export function bootstrapIGS(options = {}) {
             || encounter?.danger === 'extreme'
             || Number(encounter?.threat || encounter?.effectiveStrength || 0) >= 28;
 
-        return survivalCombatHost.open({
+        const result = await survivalCombatHost.open({
             kind: effectiveKind,
             difficulty: preview?.startConfig?.difficulty || state?.startConfig?.difficulty || 'standard',
             combatId: encounter?.combatId || `cbt_${Date.now()}`,
@@ -1962,6 +1962,8 @@ export function bootstrapIGS(options = {}) {
             canEscape: encounter?.canEscape !== false,
             autoStart: encounter?.autoStart === true,
         });
+        if (result?.ok) syncRadio(cachedHudPreview);
+        return result;
     }
     function getExpeditionRuntime(expId) {
         if (!expId) return null;
@@ -2031,85 +2033,51 @@ export function bootstrapIGS(options = {}) {
         return result;
     }
 
-    const spireFlights = new Map();
     const storyKey = (exp, nodeId) => `spire_${exp.expId}_${nodeId}`;
 
     function clearSpireStories() {
         for (const rec of segmentRunner.listActive()) {
-            if (rec.meta?.spire) segmentRunner.clearRecord(rec.id);
+            if (rec.meta?.spire) clearSpireStory(rec.id);
         }
-    }
-
-    // 同一跑团、节点和存档分支只发一次请求。clearRecord 会作废未返回请求的 epoch。
-    function startSpireStory(exp, node, fingerprint, live) {
-        const key = storyKey(exp, node.id);
-        const flightKey = `${resolveSyncScopeKey()}::${key}`;
-        const run = segmentRunner.start('expedition', key, {
-            pregenerate: true, previewOnly: true, title: node.title, badgeLabel: exp.destName,
-            playerText: `带领小队进入${exp.destName}的${node.title}。${node.flavor}`,
-            meta: { kind: 'expedition', spire: { expId: exp.expId, nodeId: node.id, fingerprint, live } },
-        }).finally(() => {
-            if (spireFlights.get(flightKey) === run) spireFlights.delete(flightKey);
-        });
-        spireFlights.set(flightKey, run);
-        return run;
     }
 
     function prefetchSpire(exp, preview) {
         const target = exp?.prefetch;
         if (!target || exp.currentFloor !== target.targetFloor - 2 || exp.pendingEncounter || preview.gameOver?.gameOver) return;
         const node = exp.spireMap.floors[target.targetFloor - 1][0];
-        if (!segmentRunner.getState(storyKey(exp, node.id))) {
-            void startSpireStory(exp, node, target.fingerprint, false).catch(() => {});
-        }
+        const key = storyKey(exp, node.id);
+        if (segmentRunner.getState(key)) return;
+        void segmentRunner.start('expedition', key, {
+            pregenerate: true, previewOnly: true, title: node.title, badgeLabel: exp.destName,
+            playerText: `带领小队进入${exp.destName}的${node.title}。${node.flavor}`,
+            meta: { kind: 'expedition', spire: { expId: exp.expId, nodeId: node.id, fingerprint: target.fingerprint } },
+        }).catch(() => {});
     }
 
     function clearSpireStory(key) {
-        spireFlights.delete(`${resolveSyncScopeKey()}::${key}`);
-        const cleared = segmentRunner.clearRecord(key);
-        return cleared.reason === 'record-not-found' ? { ok: true } : cleared;
+        // 即使记录尚未写入，也要作废在途预取，禁止迟到结果恢复剧情。
+        segmentRunner.clearRecord(key);
     }
 
-    async function enterSpireStory(exp, node, signal) {
+    async function enterSpireStory(exp, node, signal, preview) {
         const key = storyKey(exp, node.id);
         const scope = resolveSyncScopeKey();
-        const current = () => !signal?.aborted && !state.destroyed && spirePanel.isOpen() && scope === resolveSyncScopeKey();
-        const failure = result => ({
-            ok: false, reason: result?.error?.code || result?.code || result?.reason || 'spire-story-unavailable',
-            message: result?.error?.message || result?.message || '剧情连接受阻，可重试或略过继续',
-        });
-        let result;
-        // 旧预取（含失败、孤儿）算第一次尝试；只允许一次现场重建。
-        for (let attempt = 0; attempt < 2 && current(); attempt++) {
-            const view = await publicApi.replayCampWithDrafts();
-            const live = view.ok && activeSpire(view.preview);
-            if (!current() || !live || live.expId !== exp.expId || live.pendingStory?.nodeId !== node.id
-                || live.pendingAmbush || view.preview.gameOver?.gameOver) return failure({ reason: 'spire-story-mismatch' });
-            const fingerprint = computeSpireTeamFingerprint(view.preview, live);
-            const rec = segmentRunner.getState(key);
-            const run = spireFlights.get(`${scope}::${key}`);
-            const stale = rec && !rec.segments.some(s => s.committed) && (rec.meta?.spire?.fingerprint !== fingerprint
-                || (live.pendingStory.stale && !rec.meta?.spire?.live));
-            if (stale || rec?.phase === SEGMENT_PHASES.FAILED || (rec?.phase === SEGMENT_PHASES.GENERATING && !run)) {
-                result = failure(rec?.lastError || { reason: 'spire-story-stale' });
-            } else {
-                try {
-                    result = await (rec ? run : startSpireStory(live, node, fingerprint, true));
-                    if (!current()) return failure({ reason: 'scope-changed' });
-                    if (result?.ok !== false) result = await openImmersiveCampEvent('opening', key, signal);
-                    if (result?.ok !== false) return result;
-                } catch (err) {
-                    result = failure(err);
-                }
-            }
-            if (!current()) break;
-            // 已发布而仅阅读器打开失败时，重开同一楼，不能再次提交正文。
-            const latest = segmentRunner.getState(key);
-            if (latest?.segments.at(-1)?.committed && latest.phase === SEGMENT_PHASES.VIEWING) continue;
-            const cleared = clearSpireStory(key);
-            if (!cleared.ok) return failure(cleared);
+        const rec = segmentRunner.getState(key);
+        const ready = rec?.phase === SEGMENT_PHASES.SEGMENT_READY && !exp.pendingStory.stale
+            && rec.meta?.spire?.fingerprint === computeSpireTeamFingerprint(preview, exp);
+        const viewing = rec?.phase === SEGMENT_PHASES.VIEWING && rec.segments.at(-1)?.committed;
+        if (ready || viewing) {
+            try {
+                const opened = await openImmersiveCampEvent('opening', key, signal);
+                if (opened?.ok !== false) return opened;
+            } catch { /* 阅读器异常与预取未完成一样静默放行。 */ }
+            if (signal.aborted || state.destroyed || scope !== resolveSyncScopeKey()) return;
+            try { survivalIgsHud?.setEventStageOverlay?.(null); } catch { /* 浮层异常不阻断结算。 */ }
         }
-        return failure(result);
+        clearSpireStory(key);
+        return enqueueSpire('spire-story-settle', {
+            expId: exp.expId, nodeId: node.id, outcomeText: '', resources: {}, items: [],
+        });
     }
 
     async function enqueueSpire(op, data, view = null) {
@@ -3348,7 +3316,7 @@ export function bootstrapIGS(options = {}) {
     }
 
     const radioPanel = options.radioPanel || createRadioPanel({ global: globalObject, spriteProvider, onRespond: respondRadio });
-    // 两个面板的内部返回按钮直接调用各自的 close；只订阅开关属性，不观察大地图子树。
+    // 各面板的内部返回按钮直接调用各自的 close；只订阅开关属性，不观察大地图子树。
     const radioObserver = globalObject.MutationObserver && globalObject.document?.documentElement
         ? new globalObject.MutationObserver(() => syncRadio(cachedHudPreview)) : null;
     radioObserver?.observe(globalObject.document.documentElement, { attributes: true, attributeFilter: ['data-camp-panel-open'] });
@@ -3360,16 +3328,21 @@ export function bootstrapIGS(options = {}) {
             const root = globalObject.document.getElementById('igs-survival-spire-panel');
             if (root) radioObserver.observe(root, { attributes: true, attributeFilter: ['data-open'] });
         }
-        const context = spire ? 'spire' : campPanel.getState?.().open ? 'camp' : null;
+        const combat = survivalCombatHost.getState?.()?.open;
+        if (combat && radioObserver) {
+            const root = globalObject.document.getElementById(SURVIVAL_COMBAT_HOST_ID);
+            if (root) radioObserver.observe(root, { attributes: true, attributeFilter: ['data-open'] });
+        }
+        const context = combat ? null : spire ? 'spire' : campPanel.getState?.().open ? 'camp' : null;
         radioPanel.sync(view, context);
     }
 
     async function openSpireMap(opts = {}) {
         const res = await spirePanel.open(opts);
-        if (res?.ok) {
+        if (res?.ok && spirePanel.isOpen()) {
             campPanel.close();
             expeditionPanel.close?.();
-            syncRadio(opts.preview ? opts : cachedHudPreview);
+            syncRadio(cachedHudPreview || opts.preview);
         }
         return res;
     }
@@ -3386,13 +3359,6 @@ export function bootstrapIGS(options = {}) {
         onExtract: data => enqueueSpire('spire-extract', data),
         onOpenEncounter: openSpireEncounter,
         onEnterStoryNode: enterSpireStory,
-        onSkipStoryNode: async (exp, node) => {
-            const cleared = clearSpireStory(storyKey(exp, node.id));
-            if (!cleared.ok) return cleared;
-            return enqueueSpire('spire-story-settle', {
-                expId: exp.expId, nodeId: node.id, outcomeText: '小队绕过此处，继续前行。', resources: {}, items: [],
-            });
-        },
         onBackToCamp: () => campPanel.open({ primaryMode: true, tab: 'build' }),
         onLoadGame: options.onLoadGame || (() => {
             // 真正的存档跟随酒馆聊天；阅读器的快速读档只改变页码。

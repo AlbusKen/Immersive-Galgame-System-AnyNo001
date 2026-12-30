@@ -13,6 +13,30 @@ import { normalizeProfile } from '../src/combat/schema.js';
 import { enemyById, materializeEnemy } from '../src/combat/enemies/index.js';
 import { buildSurvivalCombatSetup, createSurvivalCombatSession } from '../src/survival/survival-combat-session.js';
 
+test('觉醒仅在首领战和营地大袭击装填，普通与精英远征不初始化也不可操作', () => {
+    for (const [kind, tier, enabled] of [
+        ['expedition', 'normal', false], ['expedition', 'elite', false],
+        ['expedition', 'boss', true], ['raid', 'normal', true],
+    ]) {
+        const combatId = `awaken_${kind}_${tier}`;
+        const session = createSurvivalCombatSession({ kind, combatId, enemyList: [{ name: '荒野猎手', tier }] });
+        try {
+            assert.ok(session.start().ok);
+            const { record: { setup }, battle, legal } = session.state();
+            assert.equal(Object.hasOwn(setup, 'awaken'), enabled, combatId);
+            assert.equal(legal.some(a => a.type === 'awaken'), enabled, combatId);
+            if (enabled) {
+                assert.equal(battle.awaken.type, setup.awaken.type);
+                assert.ok(session.act({ type: 'awaken' }).ok);
+                assert.equal(session.state().battle.awaken.used, true);
+            } else {
+                assert.equal(setup.awaken, undefined);
+                assert.equal(battle.awaken, undefined);
+            }
+        } finally { session.dispose(); }
+    }
+});
+
 test('生存普通、精英、首领：正式模板、固有被动、词缀、行动脚本及阶段均由实战引擎执行', () => {
     for (const [tier, threat, count] of [['normal', 14, 0], ['elite', 25, 1], ['boss', 40, 2]]) {
         const session = createSurvivalCombatSession({ combatId: 'test0', enemyList: [{ name: '荒野猎手', tier, threat }] });
