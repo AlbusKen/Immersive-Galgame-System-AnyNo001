@@ -3,8 +3,19 @@
 // - 当两个角色靠近或漫步经过已派驻建筑时，自动驻足冒泡展开微对话；
 // - 通过轻量化 DOM transform/坐标微更新运行，绝不重刷整个地图节点，卸载/关闭时彻底清理计时器。
 
+import { activeSquadIds, isDetained } from '../../survival/camp-intrigue-engine.js';
 import { buildAmbientChatter } from '../../survival/camp-interaction.js';
 import { assignRoamerZoneId } from '../../survival/zone-map-engine.js';
+
+export function pickDynamicPairLines(pool, a, b, seed = 0, camp = {}, clock = null) {
+    const matched = (Array.isArray(pool?.pairs) ? pool.pairs : []).filter(p => p && (
+        (p.a === a.id && p.b === b.id) || (p.a === b.id && p.b === a.id)
+    ));
+    if (!matched.length) return buildAmbientChatter({ speaker: a, listener: b, camp, clock, seed });
+    const pick = matched[Math.abs(Math.floor(seed)) % matched.length];
+    return pick.a === a.id ? { speakerText: pick.lineA, listenerText: pick.lineB }
+        : { speakerText: pick.lineB, listenerText: pick.lineA };
+}
 
 // 对应油画刮刀旧砖窑庭院与指挥桌手绘布防图共同的内圈泥泞步道漫游路标（百分比坐标）
 const ISO_WALK_WAYPOINTS = Object.freeze([
@@ -35,13 +46,7 @@ function dist(a, b) {
 }
 
 export function collectActiveExpeditionMemberIds(expeditions) {
-    const out = new Set();
-    for (const exp of Object.values(expeditions?.byId || {})) {
-        if (exp && exp.status === 'active') {
-            for (const id of exp.squad || []) out.add(id);
-        }
-    }
-    return out;
+    return activeSquadIds({ expeditions });
 }
 
 export function collectRoamingSurvivors({ camp, survivors, expeditions = null } = {}) {
@@ -52,6 +57,7 @@ export function collectRoamingSurvivors({ camp, survivors, expeditions = null } 
     for (const surv of Object.values(byId)) {
         if (!surv || !surv.id) continue;
         if (surv.status !== 'member' && surv.status !== 'wild') continue;
+        if (isDetained(camp, surv.id) || (surv.status === 'wild' && surv.expelledCount)) continue;
         if (assignments[surv.id]) continue; // 已派驻岗位的显示在建筑物中央
         if (outOnExp.has(surv.id)) continue; // 正在外出探险的小人离开营地
         out.push(surv);
@@ -102,21 +108,6 @@ export function createCampRoamingController({ tickMs = 170 } = {}) {
         return msg.speakerText;
     }
 
-    function pickDynamicPairLines(a, b, seed) {
-        const pairs = Array.isArray(dynamicChatterPool?.pairs) ? dynamicChatterPool.pairs : [];
-        const matched = pairs.filter(
-            (p) => p && ((p.a === a.id && p.b === b.id) || (p.a === b.id && p.b === a.id)),
-        );
-        const list = matched.length ? matched : pairs;
-        if (list.length) {
-            const pick = list[Math.abs(Math.floor(seed)) % list.length];
-            if (pick.a === b.id && pick.b === a.id) {
-                return { speakerText: pick.lineB, listenerText: pick.lineA };
-            }
-            return { speakerText: pick.lineA, listenerText: pick.lineB };
-        }
-        return buildAmbientChatter({ speaker: a, listener: b, camp: lastCamp || {}, clock: lastClock, seed });
-    }
 
     function clampLeadPos(x, y, ignoreBounds = false) {
         if (ignoreBounds) {
@@ -488,7 +479,7 @@ export function createCampRoamingController({ tickMs = 170 } = {}) {
                 actor.y = actor.targetY;
                 actor.state = 'idle';
                 actor.pauseTicks = 8 + (actor.seed % 10);
-                if (actor.chatCooldown === 0 && (actor.seed + globalTick) % 2 === 0) {
+                if (actor.chatCooldown === 0 && (actor.seed + globalTick) % 5 === 0) {
                     actor.bubble = pickDynamicSoloLine(actor, actor.seed + globalTick);
                     actor.bubbleTicks = 16;
                     actor.chatCooldown = 22;
@@ -510,7 +501,7 @@ export function createCampRoamingController({ tickMs = 170 } = {}) {
                 const b = normalList[j];
                 if (b.chatCooldown > 0) continue;
                 if (dist(a, b) <= 13) {
-                    const pair = pickDynamicPairLines(a, b, globalTick + i * 7 + j);
+                    const pair = pickDynamicPairLines(dynamicChatterPool, a, b, globalTick + i * 7 + j, lastCamp, lastClock);
                     a.state = 'chatting';
                     b.state = 'chatting';
                     a.pauseTicks = 14;

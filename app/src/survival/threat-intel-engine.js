@@ -6,8 +6,8 @@
 // 4. 10 项针对性反制布置全部走真实作业队列（30s~60s，与现游同步时钟联动，且点「休整/结束今日」完全等价）；
 // 5. 严禁导入 visual / host / core，绝不调用 Date.now()，100% 确定性回放兼容。
 
-import { createSeededRng, hashSeed32 } from './day-settle.js';
-import { resolveCampResourceId } from './survivor-engine.js';
+import { createSeededRng, hashSeed32 } from './seeded-rng.js';
+import { resolveCampResourceId } from './camp-resources.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
 import { formatSlotsAndRealTime } from './realtime-clock-engine.js';
 import { DEFAULT_REALTIME_DAY_MS } from './world-clock-sync.js';

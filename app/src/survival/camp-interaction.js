@@ -4,6 +4,10 @@
 // - 评估互动倾向（好感/赠礼/士气增益 vs 逆向恶化 vs 叛乱/暗杀/破坏暗流）；
 // - 构建触发酒馆主生成与全屏 IGS 演出的单人/多人深入互动零层提示词。
 
+import { pickNextGreeting } from './camp-chatter-director.js';
+import { buildSceneParticipantsPerspective } from './npc-perspective.js';
+import { revealsPrivateRole } from './camp-intrigue-engine.js';
+
 const GREETING_BANKS = Object.freeze({
     warm: [
         '营长，你可算过来了。刚腾出空，这儿一切都稳着呢。',
@@ -168,6 +172,8 @@ export function buildQuickGreeting({
     camp = {},
     locationLabel = '营地空地',
     assignedPost = '',
+    chatterPool = null,
+    greetingCursor = 0,
     seed = 0,
 } = {}) {
     if (!target) {
@@ -212,7 +218,7 @@ export function buildQuickGreeting({
             name: target.name || target.id,
             roleTitle: target.roleTitle || '幸存者',
             mood: moodByTone[outlook.tone] || '平和',
-            text: pickBySeed(primaryPool, seed),
+            text: pickNextGreeting(chatterPool, target.id, greetingCursor) || pickBySeed(primaryPool, seed),
         },
     ];
 
@@ -267,15 +273,18 @@ export function buildDeepInteractionPrompt({
     participants = [],
     nearby = [],
     locationLabel = '营地核心广场',
-    camp = {},
-    clock = {},
+    state = null,
+    config = null,
+    camp = state?.camp || {},
+    clock = state?.clock || {},
     customTopic = '',
     outlook = null,
-    recalledChroniclesPrompt = '',
+    recentPrivateChat = '',
+    participantsPerspective = '',
 } = {}) {
     const rawList = (Array.isArray(participants) ? participants : []).filter(Boolean);
     const primary = target || rawList[0] || null;
-    const rawNearby = (Array.isArray(nearby) && nearby.length ? nearby : rawList.slice(1)).filter(
+    const rawNearby = (Array.isArray(nearby) && nearby.length ? nearby : rawList).filter(
         (s) => s && s.id !== primary?.id && s.id !== 'lead',
     );
     const allPresent = [primary, ...rawNearby].filter(Boolean);
@@ -284,6 +293,11 @@ export function buildDeepInteractionPrompt({
     const slotName = clock?.slotName || '白天';
     const campName = camp?.name || '据点';
     const targetName = primary?.name || primary?.id || '营地同伴';
+    const perspective = participantsPerspective || buildSceneParticipantsPerspective(state || {
+        camp, clock, survivors: { byId: Object.fromEntries(allPresent.map(p => [p.id, p])) },
+    }, allPresent.map(p => p.id), config);
+    const chat = Array.isArray(recentPrivateChat) ? recentPrivateChat.slice(-6).map(m => typeof m === 'string' ? m
+        : `${m.role === 'user' ? '营长' : targetName}：${m.text}`).join('\n') : recentPrivateChat;
 
     const formatPerson = (s) => {
         const fav = getFavor(s);
@@ -321,8 +335,12 @@ export function buildDeepInteractionPrompt({
         `地点：${campName} · ${locationLabel}｜营地士气：${camp?.morale ?? 60}/100`,
         primary ? `主要对话对象：\n${formatPerson(primary)}` : '',
         nearbyBlock,
-        String(recalledChroniclesPrompt || '').trim(),
+        '[营地记忆召回·在场视角] 每人只按自己的亲历和公开所见说话。不得串用他人记忆，不在旁白、选项或纪要中解释幕后动机。',
+        perspective && !revealsPrivateRole(perspective) ? perspective : '',
+        chat && !revealsPrivateRole(chat) ? `刚才仅营长和${targetName}知道的私聊，旁人没有听见，承接话头而非复述：\n${chat}` : '',
+        '若幕后另有个人隐情，照常说话，不无故自曝或故作慌乱。只有反复追问击中实际矛盾才留一句破绽，其他人不得因此全知。',
         riskRule,
-        '文末附一条本次互动纪要 [surv:chronicle|简短标题|一句话核心概要|经过详情（2~3句）|关系或物资变动] 以便后续召回与填表，并仅输出实际发生的数值标签（未发生不写）：[surv:favor|角色名|上升/大涨/下降/暴跌|原因]、[surv:res|资源|±数量|原因]、[surv:morale|±数值|原因]、[surv:incident|rebellion/assassination/sabotage|主谋名|简述]。',
+        '文末附一条本次互动纪要 [surv:chronicle|简短标题|一句话核心概要|经过详情（2~3句）|关系或物资变动]，仅附实际发生的标签：[surv:favor|姓名|微涨/上升/大涨/微降/下降/大降|原因]、[surv:trust|姓名|微涨/上升/大涨/微降/下降/骤降|原因]、[surv:res|资源|±数量|原因]、[surv:morale|±数值|原因]、[surv:incident|rebellion/assassination/sabotage|主谋名|简述]。',
+        '确有既有疑点且当面对质戳中矛盾才附 [surv:intrigue-clue|strong/proof|姓名|破绽摘要]，仅写可核实的矛盾，实证才用 proof。',
     ].filter(Boolean).join('\n');
 }

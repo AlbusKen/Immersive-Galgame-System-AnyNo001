@@ -7,7 +7,7 @@ import { extractJournalLineage } from './lineage.js';
 import { validateOp } from './ops-schema.js';
 import {
     advanceCampOrderBySlots, applyCampDeputyOp, applyCampIntrigueActionOp, checkAwayDisobedience,
-    clearMemberIntrigue, isDetained, isProtagonistAway, registerCampRecruits,
+    applyCaseDiscoverOp, applyCaseResolveOp, clearMemberIntrigue, isProtagonistAway, registerCampRecruits, revealsPrivateRole, validChatClue,
 } from '../camp-intrigue-engine.js';
 import { stripCotBlocks } from '../logical-message-view.js';
 import { advanceToNextMilestone, applyBodyTimeTags, applyClockOp, createInitialClock, setClockSpeed } from '../clock.js';
@@ -42,6 +42,7 @@ import {
 import {
     applyBodyCompanionTags,
     applyBodyFavorTags,
+    parseFavorDelta,
     applySurvivorAction,
     applySurvivorAttack,
     applySurvivorMeet,
@@ -199,7 +200,7 @@ import {
     resolveMegaprojectCrisisOp,
 } from '../megaproject-engine.js';
 
-const SURV_TAG_RE = /(?:\[|【)surv:(time|res|injury|favor|morale|incident|camp-establish|companion|meet|recruit|exp-return|chronicle|event-resolve|event-choices|clue)(?:\||｜)([^\]】]+)(?:\]|】)/gi;
+const SURV_TAG_RE = /(?:\[|【)surv:(time|res|injury|favor|trust|intrigue-clue|check|morale|incident|camp-establish|companion|meet|recruit|exp-return|chronicle|event-resolve|event-choices|clue)(?:\||｜)([^\]】]+)(?:\]|】)/gi;
 
 const DEFAULT_STARTER_COMPANIONS = Object.freeze([
     {
@@ -549,6 +550,21 @@ export function parseBodySurvivalTags(body) {
         tags.push(tag);
     }
     return tags;
+}
+
+// 轻量私聊与正文使用同一个标签解释器；只转换为合法草稿，不在解析阶段修改状态。
+export function dialogueTagToOp(tag, survivorId, survivorName) {
+    const [first, second, reason] = tag.parts;
+    if (tag.parts.length !== 3 || !reason || revealsPrivateRole(reason)) return null;
+    if (tag.kind === 'intrigue-clue') {
+        if (![survivorId, survivorName].includes(second) || !validChatClue(first, reason)) return null;
+        return { v: 1, op: 'camp-intrigue-action', action: 'chat-clue', targetId: survivorId, severity: first, summary: reason };
+    }
+    if (tag.kind === 'trust' && [survivorId, survivorName].includes(first)
+        && ['微涨', '上升', '大涨', '微降', '下降', '骤降'].includes(second)) {
+        return { v: 1, op: 'survivor-action', action: 'chat-favor', survivorId, trustDelta: parseFavorDelta(second) };
+    }
+    return null;
 }
 
 function hasFullSurvivalConfig(config) {
@@ -1301,6 +1317,14 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             state.camp.ops.push({ ...op, turnId, ordinal });
             return { ok: true };
         }
+        if (op.op === 'camp-case-discover' || op.op === 'camp-case-resolve') {
+            const apply = op.op === 'camp-case-discover' ? applyCaseDiscoverOp : applyCaseResolveOp;
+            const res = apply(state, config, op);
+            if (!res.ok) return res;
+            state.camp.ops.push({ ...op, turnId, ordinal });
+            if (op.op === 'camp-case-resolve') recomputeCampDerived(state.camp, config, campCtx);
+            return res;
+        }
         if (op.op === 'camp-deputy' || op.op === 'camp-intrigue-action' || op.op === 'expel') {
             const res = op.op === 'camp-deputy'
                 ? applyCampDeputyOp(state, config, op)
@@ -1316,7 +1340,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             if (!memberCheck.ok) return memberCheck;
             const res = applyCampAssign(state.camp, config, op, campCtx);
             if (!res.ok) return res;
-            state.survivors.ops.push({ ...op, turnId, ordinal });
+            state.survivors.ops.push({ ...op, day: state.clock.day, turnId, ordinal });
             return { ok: true };
         }
         if (op.op === 'unassign') {
@@ -1419,9 +1443,6 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             return res;
         }
         if (op.op === 'expedition-depart') {
-            if ([op.leader, ...(op.squad || [])].some(id => isDetained(state.camp, id))) {
-                return { ok: false, reason: 'member-detained', message: '禁闭成员不能出征。' };
-            }
             const res = applyExpeditionDepart(state, config, op, { ...ctx, sessionId });
             if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
             return res;
@@ -1934,6 +1955,7 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
         const turnTimeTags = [];
         const turnResTags = [];
         const turnFavorTags = [];
+        const dialogueTags = [];
         const turnMoraleTags = [];
         const turnIncidentTags = [];
         const turnCompanionTags = [];
@@ -1962,12 +1984,13 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                 else if (tag.kind === 'res') turnResTags.push(record);
                 else if (tag.kind === 'injury') applyInjuryTag(state, tag.parts);
                 else if (tag.kind === 'favor') turnFavorTags.push(record);
+                else if (tag.kind === 'trust' || tag.kind === 'intrigue-clue') dialogueTags.push(record);
                 else if (tag.kind === 'morale') turnMoraleTags.push(record);
                 else if (tag.kind === 'incident') turnIncidentTags.push(record);
                 else if (tag.kind === 'companion' || tag.kind === 'recruit' || tag.kind === 'meet') turnCompanionTags.push(record);
                 else if (tag.kind === 'camp-establish') turnEstablishTags.push(record);
                 else if (tag.kind === 'exp-return') turnExpReturnTags.push(record);
-                else if (tag.kind === 'chronicle') turnChronicleTags.push(record);
+                else if (tag.kind === 'chronicle' && !revealsPrivateRole(tag.parts.join(' '))) turnChronicleTags.push(record);
                 else if (tag.kind === 'event-resolve') turnEventResolveTags.push(record);
                 else if (tag.kind === 'clue') turnClueTags.push(record);
             }
@@ -2037,6 +2060,26 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                     state.diagnostics.push({ ...d, turnId: entry.turnId, ordinal: entry.ordinal });
                 }
             }
+            const dialogueImpacts = [];
+            const handled = new Set();
+            for (const tag of dialogueTags) {
+                const ref = tag.parts[tag.kind === 'trust' ? 0 : 1];
+                const member = Object.values(state.survivors.byId).find(s => s.id === ref || s.name === ref);
+                const op = member && dialogueTagToOp(tag, member.id, member.name);
+                const key = `${tag.kind}:${member?.id}`;
+                if (!op || handled.has(key)) {
+                    state.diagnostics.push({ code: 'invalid-dialogue-tag', turnId: entry.turnId, ordinal: entry.ordinal });
+                    continue;
+                }
+                const result = tag.kind === 'trust' ? applySurvivorAction(state, config, op, ctx)
+                    : applyCampIntrigueActionOp(state, config, op, ctx);
+                if (!result.ok) {
+                    state.diagnostics.push({ code: result.reason, turnId: entry.turnId, ordinal: entry.ordinal, message: result.message });
+                    continue;
+                }
+                handled.add(key);
+                if (tag.kind === 'trust') dialogueImpacts.push(`${member.name}信任${tag.parts[1]}`);
+            }
             if (turnMoraleTags.length) {
                 const moraleOutcome = applyBodyMoraleTags(state.camp, config, turnMoraleTags);
                 for (const d of moraleOutcome.diagnostics) {
@@ -2071,15 +2114,22 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                 const expRet = applyBodyExpeditionReturnTags(state, config, turnExpReturnTags);
                 expReturnChronicleId = expRet?.settled?.[0]?.chronicle?.id || '';
             }
+            const rawInput = String(entry.playerText || entry.input || '');
+            const isInteractTurn = rawInput.includes('[营地深入互动');
+            const interactionTarget = isInteractTurn && rawInput.match(/主要对话对象：\s*-\s*([^\s（(]+)/)?.[1];
             if (turnChronicleTags.length) {
-                applyBodyChronicleTags(state, turnChronicleTags, {
+                const { applied } = applyBodyChronicleTags(state, turnChronicleTags, {
                     ...ctx,
                     mergeExpeditionChronicleId: expReturnChronicleId,
                 });
+                // 交谈提及外出或突发事件时，不能因标题自动分类而公开私聊。
+                if (interactionTarget) for (const rec of applied) {
+                    if (rec.id === expReturnChronicleId) continue;
+                    rec.kind = 'interaction';
+                    rec.participants = ['lead', interactionTarget];
+                }
             } else {
                 // 若正文未显式输出 [surv:chronicle|...]，为营地深入互动与特殊事件自动兜底归档包含「概要 + 经过 + 变动」的结构化纪要
-                const rawInput = String(entry.playerText || entry.input || '');
-                const isInteractTurn = rawInput.includes('[营地深入互动');
                 // 被拒绝/重复的结案标签不生成「已妥善收尾」的兜底结算纪要。
                 // 独立正文数值与显式纪要标签仍按原日志重放，避免追溯撤销旧档收益。
                 const isEventTurn = turnEventResolveTags.length > 0
@@ -2088,19 +2138,19 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                         || rawInput.includes('[营地沉浸事件·结局结算');
                 if (isInteractTurn || isEventTurn) {
                     const cleanBody = extractVisibleStoryExcerpt(entry.body, 260);
-                    const excerpt = cleanBody;
+                    const excerpt = revealsPrivateRole(cleanBody) ? '' : cleanBody;
                     const impactBits = [
+                        ...dialogueImpacts,
                         ...turnFavorTags.map((t) => `${t.parts?.[0] || ''}好感${t.parts?.[1] || ''}`),
                         ...turnResTags.map((t) => `${t.parts?.[0] || ''}${t.parts?.[1] || ''}`),
                         ...turnMoraleTags.map((t) => `士气${t.parts?.[0] || ''}`),
                     ].filter(Boolean);
                     const impactText = impactBits.join('、');
                     if (isInteractTurn) {
-                        const targetMatch = rawInput.match(/主要对话对象：\s*-\s*([^\s（(]+)/);
                         const locMatch = rawInput.match(/地点：([^｜\n]+)/);
                         const topicMatch = rawInput.split('\n')[0]?.trim() || '';
                         const rec = formatInteractionChronicle({
-                            targetName: targetMatch?.[1] || '营地同伴',
+                            targetName: interactionTarget || '营地同伴',
                             locationLabel: locMatch?.[1]?.trim() || state.camp?.name || '营地',
                             day: state.clock?.day || 1,
                             slotName: state.clock?.slotName || '白天',
@@ -2317,7 +2367,9 @@ export function replayWithPendingDrafts(lineageOrTurns, pendingOps = [], config 
         const raw = pendingOps[i];
         const op = raw && raw.op ? raw : (raw?.op?.op ? raw.op : null);
         if (!op) continue;
-        if (op.op === 'camp-deputy' || op.op === 'camp-intrigue-action') {
+        if (op.op === 'camp-deputy' || op.op === 'camp-intrigue-action'
+            || op.op === 'camp-case-discover' || op.op === 'camp-case-resolve' || op.op === 'expedition-depart'
+            || (op.op === 'survivor-action' && op.action === 'chat-favor')) {
             const check = validateOp(op);
             if (!check.ok) {
                 pendingRejected.push({ index: i, op, reason: check.reason, message: check.message });

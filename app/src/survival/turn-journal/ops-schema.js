@@ -3,7 +3,7 @@
 
 import { normalizeSpriteGender } from '../sprite/recipe.js';
 import { SUPPORTED_CRAFT_IDS } from '../camp-arsenal.js';
-import { INTRIGUE_ACTIONS } from '../camp-intrigue-engine.js';
+import { CASE_RESOLUTIONS, INTRIGUE_ACTIONS, validChatClue } from '../camp-intrigue-engine.js';
 import {
     CAMP_TERRAIN_CATALOG,
     REGION_BIOME_BG_MAP,
@@ -310,10 +310,11 @@ const BASE_OP_SPECS = Object.freeze({
         },
     },
     'expedition-depart': {
-        allowed: ['v', 'op', 'expId', 'leader', 'squad', 'destId', 'spire', 'carriedSupplies'],
+        allowed: ['v', 'op', 'expId', 'leader', 'squad', 'destId', 'spire', 'carriedSupplies', 'deputyId'],
         validate(raw) {
             if (!isNonEmptyString(raw.expId, 64)) return 'expId';
             if (!isNonEmptyString(raw.leader, 64)) return 'leader';
+            if (raw.deputyId != null && (raw.leader !== 'lead' || !isNonEmptyString(raw.deputyId, 64))) return 'deputyId';
             if (!isStringArray(raw.squad, { min: 0, max: 12 })) return 'squad';
             if (!isNonEmptyString(raw.destId, 64)) return 'destId';
             if (raw.spire !== undefined && typeof raw.spire !== 'boolean') return 'spire';
@@ -559,7 +560,7 @@ const BASE_OP_SPECS = Object.freeze({
         },
     },
     'survivor-action': {
-        allowed: ['v', 'op', 'survivorId', 'action', 'resource', 'amount', 'milestone', 'delta'],
+        allowed: ['v', 'op', 'survivorId', 'action', 'resource', 'amount', 'milestone', 'delta', 'trustDelta'],
         validate(raw) {
             if (!isNonEmptyString(raw.survivorId, 64)) return 'survivorId';
             if (!['treat', 'gift', 'spar', 'inspire', 'rest', 'bond-milestone', 'probe-clue', 'chat-favor'].includes(raw.action)) return 'action';
@@ -567,6 +568,8 @@ const BASE_OP_SPECS = Object.freeze({
             if (raw.amount !== undefined && !isPosInt(raw.amount, 1, 10)) return 'amount';
             if (raw.milestone !== undefined && !isPosInt(raw.milestone, 1, 100)) return 'milestone';
             if (raw.delta !== undefined && (!Number.isInteger(raw.delta) || raw.delta < -20 || raw.delta > 20)) return 'delta';
+            if (raw.trustDelta !== undefined && (raw.action !== 'chat-favor' || !Number.isInteger(raw.trustDelta)
+                || raw.trustDelta < -20 || raw.trustDelta > 20)) return 'trustDelta';
             return null;
         },
     },
@@ -1063,12 +1066,32 @@ const OP_SPECS = Object.freeze({
         validate: raw => raw.survivorId === null || isNonEmptyString(raw.survivorId, 64) ? null : 'survivorId',
     },
     'camp-intrigue-action': {
-        allowed: ['v', 'op', 'action', 'targetId', 'clueId'],
+        allowed: ['v', 'op', 'action', 'targetId', 'clueId', 'severity', 'summary'],
         validate(raw) {
             if (!INTRIGUE_ACTIONS.includes(raw.action)) return 'action';
+            if (raw.action === 'chat-clue') {
+                if (!validChatClue(raw.severity, raw.summary)) return 'chat-clue';
+            } else if (raw.severity !== undefined || raw.summary !== undefined) return 'action';
             if ((raw.action !== 'audit' || raw.targetId !== undefined) && !isNonEmptyString(raw.targetId, 64)) return 'targetId';
             if (raw.clueId !== undefined && !isNonEmptyString(raw.clueId, 64)) return 'clueId';
             return null;
+        },
+    },
+    'camp-case-discover': {
+        allowed: ['v', 'op', 'caseId', 'nodeId', 'channel', 'passed'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.caseId, 64)) return 'caseId';
+            if (!isNonEmptyString(raw.nodeId, 64)) return 'nodeId';
+            if (!['proximity', 'dialogue'].includes(raw.channel)) return 'channel';
+            if (raw.channel === 'dialogue' ? raw.passed !== true : raw.passed !== undefined) return 'passed';
+            return null;
+        },
+    },
+    'camp-case-resolve': {
+        allowed: ['v', 'op', 'caseId', 'resolution'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.caseId, 64)) return 'caseId';
+            return CASE_RESOLUTIONS.includes(raw.resolution) ? null : 'resolution';
         },
     },
 });

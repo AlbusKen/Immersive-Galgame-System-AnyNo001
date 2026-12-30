@@ -4,6 +4,7 @@ import { JSDOM } from 'jsdom';
 import { createCampPanel, formatPendingOpLabel } from '../src/visual/survival/camp-panel.js';
 import { createExpeditionPanel } from '../src/visual/survival/expedition-panel.js';
 import { resolveSurvivorSpecialties } from '../src/survival/specialty-bonuses.js';
+import { createSeededRng, hashSeed32 } from '../src/survival/day-settle.js';
 import { buildSurvivalZeroLayerContextSegment } from '../src/core/bootstrap-survival.js';
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
@@ -17,9 +18,27 @@ import {
     advanceCampOrderBySlots, applyCampDeputyOp, applyCampIntrigueActionOp, checkAwayDisobedience,
     computeOrderEfficiencyMult, createCampIntrigue, evaluateAwayRisk, INTRIGUE_ACTIONS, isDetained,
     isProtagonistAway, readCampOrder, registerCampRecruits, settleCampOrderAndIntrigue,
+    seedCampCaseChain, listCampCaseViews, tryProximityCaseDiscovery, resolveDialogueSkillCheck,
+    applyCaseDiscoverOp, applyCaseResolveOp, ORDINARY_CASE_KINDS,
 } from '../src/survival/camp-intrigue-engine.js';
 
 const config = validateSurvivalConfig(buildSampleSurvivalConfig()).value;
+test('拆分营地依赖后原入口与叶子模块共用同一实现，既有种子的随机序列不变', async () => {
+    const rng = await import('../src/survival/seeded-rng.js');
+    const resources = await import('../src/survival/camp-resources.js');
+    const camp = await import('../src/survival/camp-engine.js');
+    const survivors = await import('../src/survival/survivor-engine.js');
+    assert.equal(createSeededRng, rng.createSeededRng);
+    assert.equal(hashSeed32, rng.hashSeed32);
+    assert.equal(hashSeed32('bust9'), 2765676618);
+    const stream = createSeededRng('bust9');
+    assert.deepEqual([stream.next(), stream.int(0, 50), stream.next()], [0.6251965134870261, 46, 0.3318991691339761]);
+    assert.equal(camp.applyResourceChange, resources.applyResourceChange);
+    assert.equal(camp.getBuildingDefsMap(config), resources.getBuildingDefsMap(config));
+    assert.equal(camp.getResourceDefsMap(config), resources.getResourceDefsMap(config));
+    assert.equal(survivors.resolveCampResourceId, resources.resolveCampResourceId);
+});
+
 config.starterMembers = [{ id: 'guard', name: '柯林' }];
 config.lots[1].initialBuilding = { buildingId: 'farm', level: 1 };
 const post = config.lots[1].id;
@@ -80,6 +99,147 @@ test('协议只扩展 ALL_SUPPORTED_OPS；草稿与已提交操作共用严格�
     assert.deepEqual(authoritative.camp.intrigue, createCampIntrigue());
     assert.equal(persisted.camp.intrigue.deputyId, null);
     assert.equal(persisted.survivors.byId.guard.status, 'member');
+});
+
+test('跨日暗埋，旧档兼容、至多两件；稳定成员只有生活原因，风险成员约三成真实隐患', () => {
+    const s = fixture();
+    delete s.camp.intrigue.cases;
+    assert.deepEqual(listCampCaseViews(s), []);
+    const twin = structuredClone(s);
+    for (let day = 0; day < 4; day++) { night(s); night(twin); }
+    const cases = s.camp.intrigue.cases;
+    assert.deepEqual(cases, twin.camp.intrigue.cases);
+    assert.equal(cases.length, 2);
+    assert.doesNotMatch(JSON.stringify(listCampCaseViews(s)), /hiddenTruth|actorId|witnessIds|revealText|间谍|内鬼|spy|turncoat/);
+    let risks = 0;
+    const kinds = new Set();
+    for (let i = 0; i < 1000; i++) {
+        const draw = () => {
+            cases.length = 0;
+            const item = seedCampCaseChain(s, config, { seed: `case-${i}` });
+            assert.equal(item.status, 'active');
+            assert.deepEqual(item.keyNodes.map(n => n.kind), ['physical', 'witness', 'confront']);
+            assert.doesNotMatch(JSON.stringify(item.keyNodes), /间谍|内鬼|spy|turncoat/);
+            return item.hiddenTruth;
+        };
+        assert.ok(ORDINARY_CASE_KINDS.includes(draw().truthKind));
+        s.camp.intrigue.hiddenRoles.b = 'spy';
+        s.camp.intrigue.wavering.a = 5;
+        const { truthKind, actorId } = draw();
+        kinds.add(truthKind);
+        if (!ORDINARY_CASE_KINDS.includes(truthKind)) {
+            risks++;
+            assert.equal(actorId, truthKind === 'spy_infiltration' ? 'b' : 'a');
+        }
+        delete s.camp.intrigue.hiddenRoles.b;
+        delete s.camp.intrigue.wavering.a;
+    }
+    assert.equal(kinds.size, 6);
+    assert.ok(risks > 250 && risks < 350, String(risks));
+});
+
+test('案件按实际真相奖惩，不能抢先结案、重复领赏或伪造确证', () => {
+    function resolve(kind, resolution) {
+        const s = fixture();
+        const { camp } = s;
+        Object.assign(camp, { order: 55, morale: 55, resources: { wood: 10, scrap: 10, food: 10 } });
+        if (kind === 'spy_infiltration') camp.intrigue.hiddenRoles.b = 'spy';
+        if (kind === 'turncoat_sabotage') s.survivors.byId.a.dims.信任 = 15;
+        let item;
+        for (let seed = 1; seed <= 100; seed++) {
+            camp.intrigue.cases = [];
+            item = seedCampCaseChain(s, config, { seed });
+            if (item.hiddenTruth.truthKind === kind) break;
+        }
+        assert.equal(item.hiddenTruth.truthKind, kind);
+        const actor = s.survivors.byId[item.hiddenTruth.actorId];
+        Object.assign(actor, { injury: 14, wounds: [{ label: '轻伤' }], stamina: 30, energy: 30, dims: { 信任: 50, 好感: 10 } });
+        const node = item.keyNodes.find(n => n.kind === 'confront');
+        const finish = { v: 1, op: 'camp-case-resolve', caseId: item.id, resolution };
+        assert.equal(applyCaseResolveOp(s, config, finish).ok, false);
+        const params = { stat: 'cha', dc: node.dc, caseId: item.id, nodeId: node.id, targetId: actor.id, abilityScore: 30 };
+        assert.equal(resolveDialogueSkillCheck(s, config, { ...params, dc: 1 }).ok, false);
+        let hit;
+        for (let seed = 0; seed < 32 && !hit?.passed; seed++) hit = resolveDialogueSkillCheck(s, config, { ...params, seed });
+        assert.ok(hit.caseReady);
+        assert.ok(applyCaseDiscoverOp(s, config, hit.op).ok);
+        assert.equal(item.status, 'ready');
+        assert.equal(applyCaseDiscoverOp(s, config, hit.op).ok, false);
+        assert.ok(applyCaseResolveOp(s, config, finish).ok);
+        assert.equal(item.status, 'resolved');
+        assert.equal(applyCaseResolveOp(s, config, finish).ok, false);
+        return { s, camp, actor };
+    }
+    const plan = resolve('better_plan', 'adopt_plan');
+    assert.deepEqual(plan.camp.resources, { wood: 13, scrap: 13, food: 10 });
+    assert.deepEqual([plan.camp.morale, plan.actor.dims.信任], [59, 58]);
+    const wrong = resolve('better_plan', 'strict_discipline');
+    assert.deepEqual([wrong.camp.morale, wrong.actor.dims.信任], [50, 35]);
+    const rest = resolve('unwell', 'care_rest').actor;
+    assert.deepEqual(rest.dims, { 信任: 58, 好感: 20 });
+    assert.ok(rest.injury < 14 && !rest.wounds.length && rest.energy > 30 && rest.stamina > 30);
+    assert.equal(resolve('hungry_pilfer', 'gentle_reprimand').camp.resources.food, 12);
+    const strict = resolve('hungry_pilfer', 'strict_discipline');
+    assert.deepEqual([strict.camp.order, strict.actor.dims.信任], [60, 40]);
+    for (const choice of ['gentle_reprimand', 'care_rest']) assert.equal(resolve('personal_friction', choice).camp.morale, 59);
+    assert.deepEqual(resolve('unwell', 'expose_confront').camp.intrigue.clues, []);
+    for (const kind of ['turncoat_sabotage', 'spy_infiltration']) {
+        const { s, camp, actor } = resolve(kind, 'expose_confront');
+        assert.equal(camp.order, 61);
+        const [proof] = camp.intrigue.clues;
+        assert.equal(proof.severity, 'proof');
+        assert.deepEqual(proof.suspectIds, [actor.id]);
+        assert.ok(act(s, 'expel', actor.id).ok);
+        assert.equal(camp.order, 73);
+    }
+});
+
+test('靠近目标时才掷感知，失败完全静默，同一时段只执行一次，不更改权威快照', () => {
+    const s = fixture();
+    const item = seedCampCaseChain(s, config);
+    const { lotId, buildingId, id: nodeId, revealText } = item.keyNodes[0];
+    const silent = { discovered: false, silent: true };
+    const before = structuredClone(s);
+    let rolls = 0;
+    const check = (state, options) => tryProximityCaseDiscovery(state, config, { lotId, buildingId,
+        abilityScore: (id, stat) => { rolls++; assert.equal(id, 'lead'); assert.equal(stat, 'wis'); return 10; }, ...options });
+    assert.deepEqual(check(s, { lotId: 'wrong' }), silent);
+    assert.equal(rolls, 0);
+    const miss = Array.from({ length: 50 }, (_, seed) => seed).find(seed => !check(structuredClone(s), { seed }).discovered);
+    assert.notEqual(miss, undefined);
+    rolls = 0;
+    assert.deepEqual(check(s, { seed: miss }), silent);
+    assert.deepEqual(check(s, { seed: 'reroll' }), silent);
+    assert.equal(rolls, 1);
+    assert.deepEqual(s, before);
+    s.clock.slot++;
+    const hit = Array.from({ length: 50 }, (_, seed) => seed).find(seed => check(structuredClone(s), { seed }).discovered);
+    const result = check(s, { seed: hit, lotId: undefined });
+    assert.ok(result.discovered);
+    assert.equal(result.revealText, revealText);
+    assert.deepEqual(check(s, { seed: hit }), silent);
+    assert.deepEqual(result.op, { v: 1, op: 'camp-case-discover', caseId: item.id, nodeId, channel: 'proximity' });
+    assert.ok(applyCaseDiscoverOp(s, config, result.op).ok);
+    assert.equal(item.status, 'active');
+    assert.equal(listCampCaseViews(s)[0].keyNodes.length, 1);
+});
+
+test('两类新 op 只进扩展协议，草稿/持久化一致，拒绝越权字段、错误通道及离营调查', () => {
+    const input = [turn([start, clock(4)])];
+    const [item] = replayJournal(input, config).camp.intrigue.cases;
+    const discover = { v: 1, op: 'camp-case-discover', caseId: item.id, nodeId: item.keyNodes.at(-1).id, channel: 'dialogue', passed: true };
+    const resolve = { v: 1, op: 'camp-case-resolve', caseId: item.id, resolution: 'care_rest' };
+    for (const op of [discover, resolve]) {
+        assert.ok(validateOp(op).ok && ALL_SUPPORTED_OPS.includes(op.op) && !SUPPORTED_OPS.includes(op.op));
+    }
+    const forged = [{ ...discover, passed: false }, { ...discover, targetId: 'guard' }, { ...resolve, resolution: 'cheat' },
+        { ...discover, nodeId: item.keyNodes[0].id }, { ...resolve, truthKind: 'unwell' }];
+    const ops = [...forged, discover, resolve];
+    const { preview, pendingRejected } = replayWithPendingDrafts(input, ops, config);
+    assert.equal(pendingRejected.length, forged.length);
+    assert.equal(preview.camp.intrigue.cases[0].status, 'resolved');
+    assert.deepEqual(replayJournal([...input, turn(ops, '', 2)], config).camp.intrigue, preview.camp.intrigue);
+    assert.deepEqual(replayWithPendingDrafts(input, [depart, discover, resolve], config).pendingRejected.map(r => r.reason), ['protagonist-away', 'protagonist-away']);
 });
 
 test('旧档缺省、序章、在营/委派/尖塔/归队、时段上限和日结基数', () => {
@@ -440,7 +600,9 @@ async function mountCamp(t, state) {
         global: dom.window,
         draftsStore: { enqueueOp: async (_, op) => {
             assert.ok(validateOp(op).ok);
-            const result = op.op === 'camp-deputy' ? applyCampDeputyOp(state, config, op) : applyCampIntrigueActionOp(state, config, op);
+            const result = op.op === 'camp-case-resolve' ? applyCaseResolveOp(state, config, op)
+                : op.op === 'camp-case-discover' ? applyCaseDiscoverOp(state, config, op)
+                : applyCampIntrigueActionOp(state, config, op);
             assert.ok(result.ok, result.reason);
             ops.push(op);
             return { ok: true };
@@ -486,10 +648,11 @@ test('营地治安：线索链接单人详情，治营按零层协议入队，�
     const appointBtn = '[data-camp-action="camp-deputy"][data-target-id="a"]';
     const close = '[data-camp-action="interact-close"]';
     const auditBtn = '[data-intrigue-action="audit"]';
-    assert.match(drawer().textContent, /代理：未设.*营长在营/);
-    assert.match(drawer().textContent, /巡夜簿有涂改。/);
+    assert.match(drawer().textContent, /营长在营/);
+    assert.doesNotMatch(drawer().textContent, /代理：/);
+    assert.match(drawer().textContent, /营地异动[\s\S]*异动[\s\S]*巡夜簿有涂改。/);
     assert.match(drawer().textContent, /抗命记录3[\s\S]*抗命记录2/);
-    assert.doesNotMatch(drawer().outerHTML, /抗命记录1|visitor|hiddenRoles|wavering|private-marker|间谍|叛变|spy|target-id="lead"/);
+    assert.doesNotMatch(drawer().outerHTML, /抗命记录1|visitor|hiddenRoles|wavering|private-marker|间谍|内鬼|嫌疑人|实锤|暗线|处决|叛变|spy|target-id="lead"/);
     const publicHtml = drawer().outerHTML;
     camp.intrigue.hiddenRoles = { b: 'spy' };
     await panel.refresh();
@@ -500,27 +663,24 @@ test('营地治安：线索链接单人详情，治营按零层协议入队，�
     assert.equal(drawer().querySelectorAll('.igs-security-names button').length, 2);
     assert.equal(drawer().querySelector('.igs-security-member,[data-camp-action="camp-deputy"],[data-target-id]'), null);
     await click('.igs-security-names [data-survivor-id="a"]');
-    assert.ok(query('[data-camp-interact-modal][data-target-id="a"] .igs-governance details[open]'));
-    assert.match(query('.igs-governance').textContent, /委任代理[\s\S]*盘问看管逐出流放/);
-    await click(appointBtn);
-    assert.deepEqual(ops.at(-1), deputy('a'));
-    assert.equal(formatPendingOpLabel(ops.at(-1), config), '委任代理');
-    await click(close);
-    assert.match(drawer().textContent, /代理：陆秋/);
-    await click('.igs-security-meta button');
-    assert.equal(query(appointBtn).textContent, '卸任代理');
-    await click(appointBtn);
-    assert.deepEqual(ops.at(-1), deputy(null));
+    await click('[data-camp-interact-modal][data-target-id="a"] .igs-governance summary');
+    assert.ok(query('.igs-governance details[open]'));
+    assert.match(query('.igs-governance').textContent, /看管逐出流放/);
+    assert.equal(query(member('interrogate')), null);
+    assert.ok(query('.igs-member-sheet [data-camp-interact-topic]'));
+    assert.doesNotMatch(query('.igs-member-sheet').textContent, /盘问|处决|间谍|内鬼|嫌疑人|实锤|暗线/);
+    assert.equal(query(appointBtn), null);
     await click(close);
     await click(auditBtn);
-    assert.match(drawer().textContent, /强证/);
+    assert.match(drawer().textContent, /疑点/);
     await click('.igs-security-names [data-survivor-id="a"]');
     await click(member('detain'));
     assert.deepEqual(ops.at(-1), action('detain', 'a'));
-    assert.ok(query('[data-camp-action="camp-deputy"][data-target-id="a"]').disabled);
-    await click(member('interrogate'));
-    assert.deepEqual(ops.at(-1), action('interrogate', 'a'));
-    assert.match(drawer().textContent, /实锤/);
+    assert.equal(query(member('release')).textContent, '放行');
+    assert.equal(query(member('interrogate')), null);
+    camp.intrigue.clues.push({ id: 'cl_2', severity: 'proof', suspectIds: ['a'], summary: '核对了交接签字。' });
+    await panel.refresh();
+    assert.match(drawer().textContent, /确证/);
     assert.equal(drawer().querySelectorAll(auditBtn).length, 1);
     await click(member('release'));
     assert.deepEqual(ops.at(-1), action('release', 'a'));
@@ -538,13 +698,20 @@ test('营地治安：线索链接单人详情，治营按零层协议入队，�
     assert.equal(query('[data-camp-interact-modal]'), null);
 });
 
-test('单人详情：常态折叠治营，低信任自动展开，逐出后关闭', async t => {
+test('单人详情：无事时仅保留营地概况，治营始终折叠，逐出后关闭', async t => {
     const state = fixture();
     state.survivors.byId.guard.roleTitle = '警卫';
     appoint(state, 'guard');
     const { click, query, ops, panel } = await mountCamp(t, state);
     await click('[data-camp-metric="order"]');
-    await click('.igs-security-meta button');
+    assert.doesNotMatch(query('.igs-security').textContent, /营地异动|暗查|间谍|内鬼|暗线/);
+    assert.equal(query('.igs-security :is(h4,.igs-security-clue,.igs-security-names)'), null);
+    state.camp.intrigue.clues.push({ id: 'cl_other', severity: 'hint', suspectIds: ['a'], summary: '仓房失物' });
+    await panel.refresh();
+    assert.doesNotMatch(query('.igs-security').textContent, /代理：/);
+    await click('[data-camp-action="switch-tab"][data-tab="survivors"]');
+    await click('.igs-camp-surv-select-hit[data-survivor-id="guard"]');
+    assert.equal(query('.igs-member-sheet [data-camp-action="interact-deep-start"]').textContent, '剧情事件');
     assert.equal(query('.igs-governance details').open, false);
     await click('.igs-governance summary');
     assert.equal(query('.igs-governance details').open, true);
@@ -553,15 +720,17 @@ test('单人详情：常态折叠治营，低信任自动展开，逐出后关�
     state.survivors.byId.guard.dims.信任 = 54;
     await panel.refresh();
     assert.equal(query('.igs-exp-passive-tip'), null);
-    assert.ok(query('.igs-governance details').open);
+    assert.equal(query('.igs-governance details').open, false);
+    await click('.igs-governance summary');
     await click('.igs-governance [data-intrigue-action="expel"]');
     assert.deepEqual(ops.at(-1), action('expel', 'guard'));
     assert.equal(query('[data-camp-interact-modal]'), null);
 });
 
-test('离营禁用暗查及处置，不可指派离营或看管成员；代理可远程调整', async t => {
+test('离营禁用暗查及处置；临时代理只读', async t => {
     const state = fixture();
     state.camp.intrigue.clues.push({ id: 'cl_2', severity: 'hint', summary: '巡夜记录不符。', suspectIds: ['a', 'guard'] });
+    appoint(state, 'a');
     leave(state, ['lead', 'guard']);
     const { query, click, ops } = await mountCamp(t, state);
     await click('[data-camp-metric="order"]');
@@ -570,15 +739,49 @@ test('离营禁用暗查及处置，不可指派离营或看管成员；代理�
     assert.ok(drawer.querySelector('[data-intrigue-action="audit"]').disabled);
     assert.equal(drawer.querySelector('[data-intrigue-action]:enabled'), null);
     await click('.igs-security-names [data-survivor-id="guard"]');
-    assert.ok(query('[data-camp-action="camp-deputy"][data-target-id="guard"]').disabled);
+    assert.match(drawer.textContent, /代理：a/);
+    assert.equal(query('[data-camp-action="camp-deputy"]'), null);
     await click('[data-camp-action="interact-close"]');
     await click('.igs-security-names [data-survivor-id="a"]');
+    assert.ok(query('.igs-member-sheet .igs-camp-greet-line'));
+    for (const action of ['send-npc-chat', 'interact-deep-start']) assert.ok(query(`.igs-member-sheet [data-camp-action="${action}"]`).disabled);
     assert.equal(query('.igs-governance [data-intrigue-action]:enabled'), null);
-    await click('[data-camp-action="camp-deputy"][data-target-id="a"]');
-    assert.deepEqual(ops, [deputy('a')]);
+    assert.equal(query('[data-camp-action="camp-deputy"]'), null);
+    assert.deepEqual(ops, []);
 });
 
 for (const standalone of [false, true]) {
+    test(`出征代理（${standalone ? '独立' : '营地'}）：选定不单独写账，仅随亲征入队`, async t => {
+        const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost/' });
+        const scope = { sessionId: 'deputy', branchId: 'main', headTurnId: 't1' };
+        const ops = [];
+        const preview = () => replayWithPendingDrafts([turn([start])], ops, config, scope);
+        const panel = (standalone ? createExpeditionPanel : createCampPanel)({
+            global: dom.window,
+            draftsStore: { enqueueOp: async (_, op) => { ops.push(op); return { ok: true }; } },
+            replayCampWithDrafts: async () => ({ ok: true, config, scope, ...preview(), pendingOps: ops,
+                pendingItems: [], snapshot: { status: 'published', turns: [turn([start])] } }),
+            onSubmitBackgroundExpeditionTurn: async () => ({ ok: true }),
+        });
+        t.after(() => { panel.destroy(); dom.window.close(); });
+        assert.ok((await panel.open()).ok);
+        const query = selector => dom.window.document.querySelector(selector);
+        if (!standalone) {
+            query('.igs-camp-orders [data-tab="expedition"]').click();
+            await new Promise(resolve => setImmediate(resolve));
+        }
+        const select = query('[data-exp-deputy]');
+        assert.equal(select.value, '');
+        select.value = 'guard';
+        select.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+        assert.deepEqual(ops, []);
+        query(standalone ? '[data-exp-action="depart-led"]' : '[data-camp-action="exp-depart-squad"]').click();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(ops.map(op => [op.op, op.deputyId]), [['expedition-depart', 'guard']]);
+        assert.deepEqual(preview().pendingRejected, []);
+        assert.equal(preview().preview.camp.intrigue.deputyId, 'guard');
+    });
+
     test(`出征特性（${standalone ? '独立' : '营地'}）：悬停、点按、关闭不误选，角色键盘可选`, async t => {
         const state = fixture();
         const guard = state.survivors.byId.guard;
@@ -621,18 +824,83 @@ for (const standalone of [false, true]) {
 
 test('出征风险：代理留守、随行与小队代行实时切换，看管不计留守且不可出征', async t => {
     const state = fixture();
-    appoint(state, 'guard');
     act(state, 'detain', 'c');
     const { query, click } = await mountCamp(t, state);
     await click('.igs-camp-orders [data-tab="expedition"]');
     const risk = () => query('.igs-exp-away').textContent;
-    assert.match(risk(), /离营风险 低[\s\S]*留守 3 人[\s\S]*代理 柯林[\s\S]*秩序 -1.5\/段/);
+    const select = () => query('[data-exp-deputy]');
+    assert.deepEqual([...select().options].map(o => o.value), ['', 'guard', 'a', 'b']);
+    assert.match(risk(), /秩序 -3\/段/);
+    select().value = 'guard';
+    select().dispatchEvent(new (select().ownerDocument.defaultView.Event)('change', { bubbles: true }));
+    assert.equal(select().value, 'guard');
+    assert.equal(state.camp.intrigue.deputyId, null);
+    assert.match(risk(), /离营风险 低[\s\S]*留守 3 人[\s\S]*秩序 -1.5\/段/);
     assert.equal(query('.igs-exp-member[data-member-id="c"]'), null);
     await click('.igs-exp-member[data-member-id="guard"]');
-    assert.match(risk(), /留守 2 人[\s\S]*无代理[\s\S]*秩序 -3\/段/);
+    assert.equal(select().value, '');
+    assert.equal(select().querySelector('[value="guard"]'), null);
+    assert.match(risk(), /留守 2 人[\s\S]*秩序 -3\/段/);
     await click('.igs-exp-member[data-member-id="lead"]');
+    assert.equal(select(), null);
     assert.equal(risk(), '营长留守 · 秩序稳固');
     assert.equal(query('.igs-exp-launch [data-primary]').textContent, '小队代行');
     await click('.igs-exp-member[data-member-id="lead"]');
     assert.match(risk(), /离营风险/);
+});
+
+test('实景到达：未通过无提示、无草稿，同一时段不重检；下一时段成功只记一次', async t => {
+    const state = fixture();
+    const item = seedCampCaseChain(state, config);
+    const [physical] = item.keyNodes;
+    state.survivors.byId.lead.abilities = { wis: 12 };
+    const findSeed = pass => Array.from({ length: 100 }, (_, i) => `lot-${i}`).find(seed =>
+        tryProximityCaseDiscovery(structuredClone(state), config, { lotId: physical.lotId, seed, abilityScore: 12 }).discovered === pass);
+    const { query, click, ops } = await mountCamp(t, state);
+    const lot = `[data-camp-select-lot="${physical.lotId}"]`;
+    const arrive = async () => {
+        // 将点击目的地放在小人脚下，走真实的同步到达分支，不依赖定时器。
+        const lead = query('[data-camp-roamer-id="lead"]');
+        query(lot).dataset.lotX = parseFloat(lead.style.left);
+        query(lot).dataset.lotY = parseFloat(lead.style.top) - 6;
+        await click(lot);
+    };
+    state.startConfig.seed = findSeed(false);
+    await arrive();
+    state.startConfig.seed = findSeed(true);
+    await arrive();
+    assert.deepEqual(ops, []);
+    assert.equal(query('[data-camp-toast]').textContent, '');
+    state.clock.slot++;
+    state.startConfig.seed = findSeed(true);
+    await arrive();
+    assert.ok(query('[data-camp-toast]').textContent.includes(physical.revealText));
+    await arrive();
+    assert.deepEqual(ops, [{ v: 1, op: 'camp-case-discover', caseId: item.id, nodeId: physical.id, channel: 'proximity' }]);
+});
+
+test('调查：仅公开已发现的关键点，备齐才可结案，不再手动开启旧任务', async t => {
+    const state = fixture();
+    const item = seedCampCaseChain(state, config);
+    const [physical, witness, unseen] = item.keyNodes;
+    const { panel, query, click, ops } = await mountCamp(t, state);
+    await click('[data-camp-metric="order"]');
+    const article = () => query('.igs-security-case');
+    assert.equal(query('[data-camp-action="quest-start-case"]'), null);
+    assert.doesNotMatch(query('[data-drawer-pane="quests"]').textContent, /追踪求救电波|追查夜袭血迹|追查失窃药品|搜寻走失同伴/);
+    assert.equal(article().textContent.trim(), item.surfaceSummary);
+    assert.equal(query('.igs-case-actions'), null);
+    for (const node of [physical, witness]) {
+        const channel = node === physical ? 'proximity' : 'dialogue';
+        assert.ok(applyCaseDiscoverOp(state, config, { channel, caseId: item.id, nodeId: node.id,
+            ...(channel === 'dialogue' ? { passed: true } : {}) }).ok);
+        await panel.refresh();
+        assert.ok(article().textContent.includes(node.revealText));
+        assert.ok(!article().outerHTML.includes(unseen.revealText));
+        assert.ok(!article().outerHTML.includes(item.hiddenTruth.truthKind));
+    }
+    assert.equal(article().querySelectorAll('button').length, 5);
+    await click('[data-resolution="care_rest"]');
+    assert.deepEqual(ops, [{ v: 1, op: 'camp-case-resolve', caseId: item.id, resolution: 'care_rest' }]);
+    assert.equal(article(), null);
 });

@@ -1,41 +1,46 @@
 // 营地秩序与暗线。与其他结算器一样只写入调用方持有的重放草稿；所有随机流独立于日结其他阶段。
-import { createSeededRng } from './day-settle.js';
+import { activeSquadIds, isProtagonistAway } from './camp-presence.js';
+import { createSeededRng, hashSeed32 } from './seeded-rng.js';
+import { applyResourceChange, getBuildingDefsMap } from './camp-resources.js';
+import { resolveProtagonistStatScore, runCampSkillCheck } from './camp-skill-check.js';
+import { adjustSurvivorVitals } from './survivor-vitals.js';
+import { appendChronicleEntry } from './camp-chronicles.js';
 import { readMorale } from './morale.js';
 import { classifyCouncilFactions, createInitialCouncilState } from './social-mastery-engine.js';
 import { applySurvivorExpel, applySurvivorWounds } from './survivor-engine.js';
 import { tickThreatCountdown } from './threat-intel-engine.js';
 
-export const INTRIGUE_ACTIONS = Object.freeze(['audit', 'interrogate', 'detain', 'release', 'expel', 'execute']);
+export { activeSquadIds, isProtagonistAway };
+
+export const INTRIGUE_ACTIONS = Object.freeze(['audit', 'interrogate', 'detain', 'release', 'expel', 'execute', 'chat-clue']);
 const clamp = (n, min = 0) => Math.max(min, Math.min(100, n));
 const members = state => Object.values(state?.survivors?.byId || {}).filter(s => s?.status === 'member');
 const trust = s => Number(s?.dims?.信任 ?? s?.trust ?? 50);
 const favor = s => Number(s?.dims?.好感 ?? s?.favor ?? 0);
 const rejected = (reason, message) => ({ ok: false, reason, message });
-export const readCampOrder = camp => readMorale(camp?.order, 78);
-export const isDetained = (camp, id) => Boolean(camp?.intrigue?.detainedIds?.includes(id));
+export function readCampOrder(camp) {
+    return readMorale(camp?.order, 78);
+}
+export function isDetained(camp, id) {
+    return Boolean(camp?.intrigue?.detainedIds?.includes(id));
+}
+
+// 仅用于本人私密背景及零层 system 导演，绝不拼入公开简报。
+export function privateRoleMotive(role) {
+    if (role === 'spy') return '外部间谍，需要掩饰行踪，伺机向外传递消息。';
+    if (role === 'turncoat') return '内生叛变者，因长期积怨不再认同营长，想摆脱他的控制。';
+    return '';
+}
 
 export function createCampIntrigue() {
-    return { deputyId: null, hiddenRoles: {}, wavering: {}, clues: [], detainedIds: [], lastSabotageDay: 0, recentDisobey: [] };
+    return { deputyId: null, hiddenRoles: {}, wavering: {}, clues: [], cases: [], detainedIds: [], lastSabotageDay: 0, recentDisobey: [] };
 }
 
 function ensureIntrigue(camp) {
     camp.order = readCampOrder(camp);
-    return camp.intrigue ??= createCampIntrigue();
-}
-
-export function activeSquadIds(state) {
-    const out = new Set();
-    for (const exp of Object.values(state?.expeditions?.byId || {})) {
-        if (exp?.status !== 'active') continue;
-        if (exp.spire || exp.mode === 'led') out.add('lead');
-        if (exp.leader) out.add(exp.leader);
-        for (const id of exp.squad || []) out.add(id);
-    }
-    return out;
-}
-
-export function isProtagonistAway(state) {
-    return activeSquadIds(state).has('lead');
+    const intrigue = camp.intrigue ??= createCampIntrigue();
+    intrigue.cases ??= [];
+    return intrigue;
 }
 
 export function canVolunteerForCamp(state, survivor, away = isProtagonistAway(state)) {
@@ -163,6 +168,9 @@ export function clearMemberIntrigue(state, s) {
     releaseCampDuty(state, s);
     delete intrigue.hiddenRoles[s.id];
     delete intrigue.wavering[s.id];
+    for (const item of intrigue.cases || []) {
+        if (item.hiddenTruth.actorId === s.id) item.status = 'resolved';
+    }
     intrigue.detainedIds = intrigue.detainedIds.filter(id => id !== s.id);
     intrigue.clues = intrigue.clues.filter(c => !s.intrigueClueIds?.includes(c.id)
         && !(c.severity === 'proof' && c.suspectIds.includes(s.id)));
@@ -257,7 +265,8 @@ export function settleCampOrderAndIntrigue(state, config, { settledDay = state.c
     for (const s of Object.values(state.survivors?.byId || {})) {
         if (!s || s.id === 'lead') continue;
         if (s.status !== 'member') {
-            if (intrigue.hiddenRoles[s.id] || intrigue.wavering[s.id] || isDetained(camp, s.id) || s.id === intrigue.deputyId) clearMemberIntrigue(state, s);
+            if (intrigue.hiddenRoles[s.id] || intrigue.wavering[s.id] || isDetained(camp, s.id) || s.id === intrigue.deputyId
+                || intrigue.cases.some(c => openCase(c) && c.hiddenTruth.actorId === s.id)) clearMemberIntrigue(state, s);
             continue;
         }
         if (isDetained(camp, s.id)) {
@@ -271,6 +280,7 @@ export function settleCampOrderAndIntrigue(state, config, { settledDay = state.c
         else delete intrigue.wavering[s.id];
         if (progress === 100) intrigue.hiddenRoles[s.id] = 'turncoat';
     }
+    seedCampCaseChain(state, config, { day: settledDay, sessionId });
     // 代理可能在当夜动摇到达阈值，须按转变后的身份处理。
     const deputy = staying.find(s => s.id === intrigue.deputyId);
     const loyal = deputy && !intrigue.hiddenRoles[deputy.id] && trust(deputy) >= 60;
@@ -294,11 +304,257 @@ export function settleCampOrderAndIntrigue(state, config, { settledDay = state.c
         if (!summary) continue;
         intrigue.lastSabotageDay = settledDay;
         const caught = rng.next() < (loyal ? 0.65 : 0.1);
-        addClue(state, s, settledDay, caught ? 'strong' : 'hint', 'sabotage',
+        const clue = addClue(state, s, settledDay, caught ? 'strong' : 'hint', 'sabotage',
             summary + (caught ? '值哨人撞见一道身影，口供与换岗记录矛盾。' : ''), rng);
+        // 只保存可观察的损害，不把目击、核查或对质结果混入当事人的记忆。
+        if (clue) clue.publicSummary = summary;
         incident(state, settledDay, 'sabotage', summary);
         break;
     }
+}
+
+// 表象有意复用，地点、难度和编号也不由真相决定。只有成功发现的节点可投影到玩家端。
+const missedWatch = '昨夜的巡查簿空了一格。';
+const missingFood = '交班时少了一包干粮。';
+const nightNoise = '熄灯后还有人在附近停留。';
+const caseStories = {
+    better_plan: {
+        surface: missedWatch, secret: '你发现排水沟堵了，怕积水淹了菜畦，没等换班就先去疏通。',
+        physical: '沟边有一摊刚挖出的湿泥，水已经退了。', witness: '我看见那人拿着短锹，裤脚湿到膝盖。',
+        confront: '说是去疏通排水沟，领锹的时间和沟边的泥印对得上。',
+    },
+    unwell: {
+        surface: missedWatch, secret: '你半夜发低烧，头晕得站不住，怕被撤岗一直没敢声张。',
+        physical: '墙边压着条湿毛巾，旁边有散落的退热药纸。', witness: '我听见一阵干呕，那人扶着墙缓了好一会儿。',
+        confront: '承认昨晚发热没走完全程，手背摸上去还在发烫。',
+    },
+    hungry_pilfer: {
+        surface: missingFood, secret: '你半夜饿醒，顺手藏了一包公粮，不好意思开口讨吃的。',
+        physical: '垫板下露出一角带着配给戳的油纸。', witness: '那人问我还剩不剩饼渣，说晚饭没吃上。',
+        confront: '从衣襟里掏出没拆的干粮，低声说夜里实在饿得慌。',
+    },
+    personal_friction: {
+        surface: nightNoise, secret: '你和同伴为换班拌嘴，熄灯后才去赔不是，怕被人笑话。',
+        physical: '两串脚印在避风处相对停下，又各自折回。', witness: '我只听清一句“下回我替你值”，声音压得很低。',
+        confront: '说起换班的口角，两人已私下赔过不是。',
+    },
+    turncoat_sabotage: {
+        surface: missedWatch, secret: '你因积怨故意在换岗时卸下了固定销。',
+        physical: '固定销不见了，孔沿有刚撬过的白痕。', witness: '我听到金属碰响，那人把什么塞进了袖口。',
+        confront: '坚持没碰过支架，袖口却掉出一枚带新撬痕的固定销。',
+    },
+    spy_infiltration: {
+        surface: nightNoise, secret: '你趁夜藏下写有换岗时刻的纸条，等墙外的人来取。',
+        physical: '松砖里夹着半张纸，几行数字恰好是换岗时刻。', witness: '我看见那人在砖缝旁蹲了一阵，远处的灯闪了两下。',
+        confront: '说从没去过墙边，随身的半张纸却能拼上砖缝里的断口。',
+    },
+};
+export const ORDINARY_CASE_KINDS = Object.freeze(['better_plan', 'unwell', 'hungry_pilfer', 'personal_friction']);
+export const CASE_RESOLUTIONS = Object.freeze(['adopt_plan', 'care_rest', 'gentle_reprimand', 'strict_discipline', 'expose_confront']);
+const openCase = item => item.status === 'active' || item.status === 'ready';
+
+export function seedCampCaseChain(state, config, { day = state.clock?.day || 1, seed, sessionId = 'default' } = {}) {
+    const camp = state.camp;
+    if (!camp || camp.established === false || camp.gameOver) return null;
+    const { cases, hiddenRoles, wavering } = ensureIntrigue(camp);
+    if (cases.filter(openCase).length >= 2 || cases.some(c => c.day === day)) return null;
+    const roster = stayingMembers(state).filter(s => !camp.incidents?.some(i => i.status === 'active' && i.actorId === s.id));
+    if (!roster.length) return null;
+    const key = `${seed ?? state.startConfig?.seed ?? sessionId}|case|${day}`;
+    const rng = createSeededRng(key);
+    const pick = list => list[rng.int(0, list.length - 1)];
+    const risks = roster.filter(s => hiddenRoles[s.id] === 'spy' || hiddenRoles[s.id] === 'turncoat'
+        || wavering[s.id] > 0 || trust(s) <= 20);
+    const dangerous = risks.length && rng.next() < 0.3;
+    const actor = pick(dangerous ? risks : roster);
+    const truthKind = dangerous ? (hiddenRoles[actor.id] === 'spy' ? 'spy_infiltration' : 'turncoat_sabotage') : pick(ORDINARY_CASE_KINDS);
+    const others = roster.filter(s => s.id !== actor.id);
+    const witness = others.length ? pick(others) : null;
+    const sites = Object.entries(camp.lots || {}).filter(([, l]) => l && l.unlocked !== false && !l.needsClear);
+    const built = sites.filter(([, l]) => l.building);
+    const [lotId, lot] = pick(built.length ? built : sites) || [null, null];
+    const buildingId = lot?.building?.buildingId ?? null;
+    const place = lot?.building?.name || getBuildingDefsMap(config, state.customRegistry).get(buildingId)?.name || lot?.label;
+    const story = caseStories[truthKind];
+    const actorName = actor.name && !revealsPrivateRole(actor.name) ? actor.name : '';
+    const id = `case_${day}_${hashSeed32(key).toString(36)}`;
+    const node = (kind, index, targetId = null) => ({ id: `${id}_${index}`, kind, lotId, buildingId, targetId,
+        dc: kind === 'confront' ? 14 : 12, discovered: false,
+        revealText: kind === 'witness' && actorName ? `我认得${actorName}。${story[kind]}` : story[kind] });
+    const keyNodes = [node('physical', 1)];
+    if (witness) keyNodes.push(node('witness', 2, witness.id));
+    keyNodes.push(node('confront', 3, actor.id));
+    const item = { id, day, status: 'active', surfaceSummary: `${place && !revealsPrivateRole(place) ? place : '营地'}：${story.surface}`,
+        hiddenTruth: { truthKind, actorId: actor.id, witnessIds: witness ? [witness.id] : [], secretNarrative: story.secret },
+        keyNodes, checkedSlots: {} };
+    cases.push(item);
+    return item;
+}
+
+// UI 必须用白名单投影，不直接传案件、未解锁节点或候选人列表。
+export function listCampCaseViews(state) {
+    return (state.camp?.intrigue?.cases || []).filter(openCase).map(({ id, day, status, surfaceSummary, keyNodes }) => ({
+        id, day, status, surfaceSummary, keyNodes: keyNodes.filter(n => n.discovered).map(({ id, kind, revealText }) => ({ id, kind, revealText })),
+    }));
+}
+
+function caseAccessError(state) {
+    if (!state.camp || state.camp.established === false || state.camp.gameOver) return rejected('camp-locked', '当前无法调查。');
+    if (isProtagonistAway(state)) return rejected('protagonist-away', '回营后才能调查。');
+    return null;
+}
+
+function discoverableNode(state, item, nodeId, channel) {
+    if (!item || !openCase(item) || item.day > (state.clock?.day || 1)) return null;
+    const node = item.keyNodes.find(n => n.id === nodeId && !n.discovered);
+    if (!node) return null;
+    if (channel === 'proximity') return node.kind === 'physical' ? node : null;
+    if (channel !== 'dialogue' || !['witness', 'confront'].includes(node.kind)) return null;
+    const target = state.survivors?.byId?.[node.targetId];
+    if (targetError(state, target) || (target.recruitedDay || 1) > item.day) return null;
+    const related = node.kind === 'witness' ? item.hiddenTruth.witnessIds.includes(node.targetId) : item.hiddenTruth.actorId === node.targetId;
+    return related ? node : null;
+}
+
+// 唯一授权入口：提示中列出的节点与实际允许检定的集合一致。只把目标本人有权知道的事实送进私聊。
+export function privateCaseDialogue(state, targetId) {
+    const facts = [], checks = [];
+    if (!caseAccessError(state)) {
+        const target = state.survivors?.byId?.[targetId];
+        for (const item of state.camp.intrigue?.cases || []) {
+            if (!openCase(item) || !target || item.day > (state.clock?.day || 1) || item.day < (target.recruitedDay || 1)) continue;
+            const { actorId, truthKind, witnessIds, secretNarrative } = item.hiddenTruth;
+            if (actorId === targetId) {
+                facts.push(ORDINARY_CASE_KINDS.includes(truthKind)
+                    ? `${secretNarrative}被冤枉会委屈顶嘴；被关心、问到点子上时才愿松口。`
+                    : '此事守口如瓶，只作日常辩解。你不知道营长掌握了哪些证据。');
+            } else if (witnessIds.includes(targetId)) {
+                const seen = item.keyNodes.find(n => n.kind === 'witness' && n.targetId === targetId);
+                if (seen) facts.push(`你只记得这点见闻：${seen.revealText}不知其缘由。`);
+            }
+            for (const node of item.keyNodes) {
+                if (node.targetId === targetId && discoverableNode(state, item, node.id, 'dialogue')) {
+                    checks.push({ caseId: item.id, nodeId: node.id, dc: node.dc, topic: item.surfaceSummary });
+                }
+            }
+        }
+    }
+    return { facts, checks };
+}
+
+function readyAfter(item, node) {
+    return node.kind === 'confront' || item.keyNodes.some(n => n.id !== node.id && n.discovered);
+}
+
+const caseSlot = (state, slotKey) => `${state.clock?.day || 1}|${slotKey ?? state.clock?.slotIndex ?? state.clock?.slot ?? 0}`;
+
+function caseCheck(state, node, { stat, abilityScore, seed, slotKey, bonus = 0 }) {
+    const score = resolveProtagonistStatScore(state, stat, typeof abilityScore === 'function' ? abilityScore : () => abilityScore);
+    const slot = caseSlot(state, slotKey);
+    return runCampSkillCheck({ state, stat, score, bonus, dc: node.dc,
+        seed: `${seed ?? state.startConfig?.seed ?? 'default'}|${node.id}|${slot}` });
+}
+
+// 失败没有日志 op；以本次快照为作用域，避免把帧轮询写回权威状态或跨存档污染。
+const proximitySlots = new WeakMap();
+export function tryProximityCaseDiscovery(state, config, { lotId, buildingId, abilityScore, slotKey, seed } = {}) {
+    const silent = { discovered: false, silent: true };
+    if ((!lotId && !buildingId) || caseAccessError(state)) return silent;
+    const slot = caseSlot(state, slotKey);
+    for (const item of state.camp.intrigue?.cases || []) {
+        if (!openCase(item) || item.day > (state.clock?.day || 1)) continue;
+        for (const node of item.keyNodes) {
+            if (node.kind !== 'physical' || node.discovered) continue;
+            if (lotId ? node.lotId !== lotId : node.buildingId !== buildingId) continue;
+            if (buildingId && node.buildingId && buildingId !== node.buildingId) continue;
+            const checked = proximitySlots.get(node) || new Set();
+            if (checked.has(slot)) continue;
+            checked.add(slot);
+            proximitySlots.set(node, checked);
+            if (!caseCheck(state, node, { stat: 'wis', abilityScore, seed, slotKey }).passed) continue;
+            const op = { v: 1, op: 'camp-case-discover', caseId: item.id, nodeId: node.id, channel: 'proximity' };
+            return { discovered: true, caseId: item.id, nodeId: node.id, revealText: node.revealText, op };
+        }
+    }
+    return silent;
+}
+
+export function resolveDialogueSkillCheck(state, config, { stat, dc, caseId, nodeId, targetId, intent, abilityScore, seed } = {}) {
+    const error = caseAccessError(state);
+    if (error) return error;
+    const item = state.camp.intrigue?.cases?.find(c => c.id === caseId);
+    const node = discoverableNode(state, item, nodeId, 'dialogue');
+    if (!node || node.targetId !== targetId || !['wis', 'cha', 'int'].includes(stat) || dc !== node.dc
+        || (intent != null && (typeof intent !== 'string' || intent.length > 80 || revealsPrivateRole(intent)))) {
+        return rejected('invalid-dialogue-check', '当前无法核实。');
+    }
+    const s = state.survivors.byId[targetId];
+    const bonus = (favor(s) >= 25 ? 2 : favor(s) >= 10 ? 1 : favor(s) < 0 ? -1 : 0)
+        + (trust(s) >= 60 ? 1 : trust(s) <= 20 ? -1 : 0);
+    const { passed, statLabel, total } = caseCheck(state, node, { stat, abilityScore, seed, bonus });
+    return { ok: true, passed, stat, statLabel, total, dc, caseId, nodeId, revealText: passed ? node.revealText : '',
+        caseReady: item.status === 'ready' || (passed && readyAfter(item, node)),
+        op: passed ? { v: 1, op: 'camp-case-discover', caseId, nodeId, channel: 'dialogue', passed: true } : null };
+}
+
+export function applyCaseDiscoverOp(state, config, op) {
+    const error = caseAccessError(state);
+    if (error) return error;
+    const item = state.camp.intrigue?.cases?.find(c => c.id === op.caseId);
+    const node = discoverableNode(state, item, op.nodeId, op.channel);
+    if (!node || (op.channel === 'dialogue' ? op.passed !== true : op.passed !== undefined)) {
+        return rejected('invalid-case-node', '没有相符的新发现。');
+    }
+    node.discovered = true;
+    if (readyAfter(item, node)) item.status = 'ready';
+    return { ok: true, caseId: item.id, nodeId: node.id, revealText: node.revealText, caseReady: item.status === 'ready' };
+}
+
+export function applyCaseResolveOp(state, config, { caseId, resolution }) {
+    const error = caseAccessError(state);
+    if (error) return error;
+    const { camp } = state;
+    const item = camp.intrigue?.cases?.find(c => c.id === caseId);
+    if (item?.status !== 'ready' || !CASE_RESOLUTIONS.includes(resolution)) return rejected('case-not-ready', '暂时不能结案。');
+    const { actorId, truthKind } = item.hiddenTruth;
+    const actor = state.survivors?.byId?.[actorId];
+    const invalid = targetError(state, actor);
+    if (invalid) return invalid;
+    const adjustTrust = delta => { (actor.dims ??= {}).信任 = clamp(trust(actor) + delta, -100); };
+    const morale = delta => { camp.morale = clamp(readMorale(camp.morale) + delta); };
+    let clue;
+    if (truthKind === 'better_plan' && resolution === 'adopt_plan') {
+        applyResourceChange(camp, config, 'wood', 3);
+        applyResourceChange(camp, config, 'scrap', 3);
+        morale(4);
+        adjustTrust(8);
+    } else if (truthKind === 'better_plan' && resolution === 'strict_discipline') {
+        adjustTrust(-15);
+        morale(-5);
+    } else if (truthKind === 'unwell' && resolution === 'care_rest') {
+        actor.wounds?.shift();
+        actor.injury = Math.max(0, (actor.injury || 0) - 10);
+        adjustSurvivorVitals(actor, { staminaDelta: 15, energyDelta: 15 });
+        adjustTrust(8);
+        actor.dims.好感 = clamp(favor(actor) + 10, -100);
+    } else if (truthKind === 'hungry_pilfer' && resolution === 'gentle_reprimand') {
+        applyResourceChange(camp, config, 'food', 2);
+    } else if (truthKind === 'hungry_pilfer' && resolution === 'strict_discipline') {
+        camp.order = clamp(readCampOrder(camp) + 5);
+        adjustTrust(-10);
+    } else if (truthKind === 'personal_friction' && ['gentle_reprimand', 'care_rest'].includes(resolution)) {
+        morale(4);
+    } else if (['turncoat_sabotage', 'spy_infiltration'].includes(truthKind) && resolution === 'expose_confront') {
+        // 积怨者可能尚未达到日结转变阈值；实证成立后沿用既有处置归属，不能被当作无辜者。
+        if (truthKind === 'turncoat_sabotage') {
+            camp.intrigue.hiddenRoles[actorId] ??= 'turncoat';
+            delete camp.intrigue.wavering[actorId];
+        }
+        clue = addClue(state, actor, state.clock?.day || 1, 'proof', 'case', caseStories[truthKind].confront, createSeededRng(caseId));
+        camp.order = clamp(readCampOrder(camp) + 6);
+    }
+    item.status = 'resolved';
+    return { ok: true, caseId, resolution, ...(clue ? { clue } : {}) };
 }
 
 function targetError(state, s) {
@@ -346,6 +602,36 @@ function audit(state, op) {
     return { ok: true, clue };
 }
 
+// 只允许记录具体矛盾；公开的证据、纪要与危机简述不能直接宣告幕后身份。
+export function revealsPrivateRole(text) {
+    return /间谍|内鬼|暗线|叛变|潜伏者|叛徒|hiddenRoles|wavering|hiddenTruth|truthKind|secretNarrative|spy_infiltration|turncoat_sabotage|better_plan|unwell|hungry_pilfer|personal_friction|case_\d+_[a-z0-9]+|\b(?:spy|turncoat)\b/i.test(text);
+}
+
+export function validChatClue(severity, summary) {
+    return ['strong', 'proof'].includes(severity) && typeof summary === 'string'
+        && Boolean(summary.trim()) && summary.length <= 180 && !revealsPrivateRole(summary);
+}
+
+function upgradeChatClue(state, s, { clueId, severity, summary }, ctx) {
+    const intrigue = state.camp.intrigue;
+    if (!validChatClue(severity, summary)) return rejected('invalid-chat-clue', '请记录具体的口供矛盾。');
+    // 同在疑点名单不能证明归属。只有既有的本人线索可升级，不能新建、降级或串证。
+    const clue = intrigue?.clues.findLast(c => (!clueId || c.id === clueId)
+        && s.intrigueClueIds?.includes(c.id) && c.suspectIds.includes(s.id)
+        && (c.severity === 'hint' || (severity === 'proof' && c.severity === 'strong')));
+    if (!clue || !privateRoleMotive(intrigue.hiddenRoles[s.id])) return rejected('invalid-clue', '没有相符的新发现。');
+    clue.severity = severity;
+    clue.summary = summary.trim();
+    if (severity === 'proof') clue.suspectIds = [s.id];
+    appendChronicleEntry(state, {
+        id: `chr_chat_${clue.id}_${severity}`, kind: 'interaction', source: 'chat-clue',
+        title: `与${s.name || s.id}核对口供`, overview: clue.summary,
+        impact: severity === 'proof' ? '确证' : '疑点', participants: ['lead', s.id],
+        turnId: ctx.turnId, ordinal: ctx.ordinal,
+    });
+    return { ok: true, clue };
+}
+
 export function applyCampIntrigueActionOp(state, config, op, ctx = {}) {
     if (isProtagonistAway(state)) return rejected('protagonist-away', '主角回营后才能调查或处置。');
     const { camp } = state;
@@ -355,6 +641,7 @@ export function applyCampIntrigueActionOp(state, config, op, ctx = {}) {
     const s = state.survivors?.byId?.[op.targetId];
     const err = targetError(state, s);
     if (err) return err;
+    if (op.action === 'chat-clue') return upgradeChatClue(state, s, op, ctx);
     const detained = isDetained(camp, s.id);
     if (op.action === 'detain' && detained) return rejected('member-detained', '已经看管。');
     if (op.action === 'release' && !detained) return rejected('not-detained', '目标未被看管。');
@@ -414,8 +701,8 @@ export function formatPrivateIntrigue(state) {
     const intrigue = state?.camp?.intrigue;
     if (!intrigue || state.camp.established === false) return '';
     const roles = members(state).filter(s => intrigue.hiddenRoles[s.id]).map(s =>
-        `${s.name || s.id}（${intrigue.hiddenRoles[s.id] === 'spy' ? '间谍' : '内生叛变者'}${isDetained(state.camp, s.id) ? '，看管中' : ''}）`);
+        `${s.name || s.id}（${intrigue.hiddenRoles[s.id] === 'spy' ? '间谍' : '内生叛变者'}${isDetained(state.camp, s.id) ? '，看管中' : ''}）${privateRoleMotive(intrigue.hiddenRoles[s.id])}`);
     if (!roles.length) return '';
     const clues = intrigue.clues.slice(-3).map(c => c.summary).join('；');
-    return `【仅供幕后·营地暗线】${roles.join('、')}。近期异常：${clues || '尚无公开征兆'}。只通过言行破绽、不在场矛盾与细节伏笔自然演绎，严禁替玩家直接揭底剧透；不得在旁白、标题、选项、纪要或标签中泄露身份、代替调查或自行触发破坏与摊牌。`;
+    return `【仅供幕后·营地暗线】${roles.join('')}近期异常：${clues || '尚无公开征兆'}。只通过言行破绽、不在场矛盾与细节伏笔自然演绎，严禁替玩家直接揭底剧透；每个人只知本人的动机和行为，不知营长掌握的证据；不得在旁白、标题、选项、纪要或标签中泄露身份、代替调查或自行触发破坏与摊牌。`;
 }

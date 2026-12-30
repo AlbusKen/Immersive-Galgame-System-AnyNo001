@@ -2,6 +2,7 @@
 // 严禁导入 visual、host、core；全部节点规划与代行结算均为纯函数，重放严格确定。
 
 import { applyCampAssign, applyResourceChange, getBuildingDefsMap, getResourceDefsMap } from './camp-engine.js';
+import { applyCampDeputyOp, isDetained, isProtagonistAway } from './camp-intrigue-engine.js';
 import { applySurvivorMeet, applySurvivorWounds, attachFixedSpriteDescription, buildSurvivorSkillCharacter, deriveDefaultAbilities, ensureSurvivorRecord, getSpriteKitById } from './survivor-engine.js';
 import {
     computeExtractionAmbushChance, computeSpireTeamFingerprint, evaluateSpireGameOver, generateSpireMap,
@@ -929,6 +930,9 @@ export function applyExpeditionDepart(state, config, op, ctx = {}) {
     }
 
     const squad = Array.from(new Set([op.leader, ...(Array.isArray(op.squad) ? op.squad : [])].filter(Boolean)));
+    if (squad.some(id => isDetained(state.camp, id))) {
+        return { ok: false, reason: 'member-detained', message: '被看管的成员不能出征。' };
+    }
     const spire = op.leader === 'lead' && op.spire === true;
     if (squad.includes('lead') && Object.values(state.expeditions.byId).some(e =>
         e.status === 'active' && e.squad.includes('lead') && (spire || e.spire))) {
@@ -948,6 +952,16 @@ export function applyExpeditionDepart(state, config, op, ctx = {}) {
             }
         }
     }
+
+    // 所有出征校验完成后才委任；旧日志未传 deputyId 时兼容原先独立委任指令。
+    if (op.deputyId != null && (op.leader !== 'lead' || squad.includes(op.deputyId))) {
+        return { ok: false, reason: 'invalid-deputy', message: '亲征时只能委任留守成员。' };
+    }
+    if (op.leader === 'lead' && op.deputyId !== undefined && (op.deputyId !== null || state.camp?.intrigue?.deputyId)) {
+        const result = applyCampDeputyOp(state, config, { survivorId: op.deputyId });
+        if (!result.ok) return result;
+    }
+    if (state.camp?.intrigue?.deputyId && squad.includes(state.camp.intrigue.deputyId)) state.camp.intrigue.deputyId = null;
 
     // 临时解除出征人员营地岗位（同步清理地块与施工列表，确保场地建筑派驻小人立刻消失）；
     // 先记下原岗位（生产岗 lotId 或施工岗 build:<lotId>），回营时由 restoreExpeditionPosts 复岗
@@ -1110,6 +1124,7 @@ function checkSpireLoss(state, exp) {
     state.gameOver = loss;
     state.camp.gameOver = { ...loss, title: '荒野绝响' };
     exp.status = 'failed';
+    clearReturnedDeputy(state, exp);
     exp.summary = loss.summary;
     exp.pendingEncounter = null;
     state.pendingBriefLines.push(loss.summary);
@@ -1829,6 +1844,7 @@ function resolveSquadDisplayNames(state, squadIds) {
 // 复用 applyCampAssign 的岗位校验，不覆盖已占满的岗位；无法复岗时写一句简报提醒重新派工。
 // 阵亡或已离营的成员不复岗；外出期间已被重新派工的成员保持现岗。
 function restoreExpeditionPosts(state, config, exp) {
+    clearReturnedDeputy(state, exp);
     // 生存状态只由回合日志重放派生，经 applyExpeditionDepart 建档的记录必有 priorPosts；绕过出发流程直接构造的记录无原岗可还
     if (!exp.priorPosts) return;
     const bDefs = getBuildingDefsMap(config);
@@ -1983,6 +1999,11 @@ export function settleDueDelegatedExpeditions(state, config, { getAbilityScore =
     }
 
     return settledList;
+}
+
+function clearReturnedDeputy(state, exp) {
+    const led = exp.mode === 'led' || exp.leader === 'lead' || exp.squad?.includes('lead') || exp.spire;
+    if (led && state.camp?.intrigue && !isProtagonistAway(state)) state.camp.intrigue.deputyId = null;
 }
 
 // 5. expedition-return op：结算非主角小队实时到期自动归队，或主角亲征确认返营结算收益与纪要

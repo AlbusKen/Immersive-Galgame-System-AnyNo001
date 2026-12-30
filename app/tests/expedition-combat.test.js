@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
-import { replayJournal } from '../src/survival/turn-journal/replay.js';
+import { replayJournal, replayWithPendingDrafts } from '../src/survival/turn-journal/replay.js';
+import { validateOp } from '../src/survival/turn-journal/ops-schema.js';
 import { createDraftsStore } from '../src/survival/turn-journal/drafts-store.js';
 import { createCombatOutbox } from '../src/survival/combat-outbox.js';
 import { createCombatChatRecord } from '../src/survival/combat-outbox-adapter.js';
@@ -26,6 +27,45 @@ function makeTurn(ordinal, turnId, parentTurnId, ops, body = '风沙漫卷荒原
         body,
     };
 }
+
+test('临时代理只随合法亲征就任，拒绝随行、在途、看管与非成员；最后一支亲征归营自动卸任', () => {
+    const cfg = getConfig();
+    cfg.starterMembers = [{ id: 'guard', name: '柯林' }, { id: 'medic', name: '林晚' }];
+    const input = [makeTurn(1, 't1', null, [{ v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'out' }])];
+    const depart = { v: 1, op: 'expedition-depart', expId: 'road', destId: cfg.destinations[0].id, leader: 'lead', squad: [] };
+    const led = { ...depart, deputyId: 'guard' };
+    const home = expId => ({ v: 1, op: 'expedition-return', expId });
+    const delegated = { ...depart, expId: 'side', leader: 'medic', squad: ['medic'] };
+    assert.ok(validateOp({ ...depart, deputyId: null }).ok);
+    assert.ok(!validateOp({ ...depart, deputyId: 1 }).ok);
+    assert.ok(!validateOp({ ...delegated, deputyId: 'guard' }).ok);
+    const rejected = [
+        [{ ...led, squad: ['guard'] }], [{ ...led, deputyId: 'lead' }], [{ ...led, deputyId: 'missing' }],
+        [{ v: 1, op: 'camp-intrigue-action', action: 'detain', targetId: 'guard' }, led],
+        [delegated, { ...led, deputyId: 'medic' }],
+    ];
+    for (const ops of rejected) {
+        const { preview, pendingRejected } = replayWithPendingDrafts(input, ops, cfg);
+        assert.equal(pendingRejected.length, 1);
+        assert.equal(preview.camp.intrigue.deputyId, null);
+        assert.equal(preview.expeditions.byId.road, undefined);
+    }
+    function check(ops, expected) {
+        const { preview, pendingRejected } = replayWithPendingDrafts(input, ops, cfg);
+        const persisted = replayJournal([...input, makeTurn(2, 't2', 't1', ops)], cfg);
+        assert.deepEqual(pendingRejected, []);
+        assert.deepEqual(persisted.rejectedOps, []);
+        assert.equal(preview.camp.intrigue.deputyId, expected);
+        assert.equal(persisted.camp.intrigue.deputyId, expected);
+    }
+    check([led], 'guard');
+    check([led, delegated, home('side')], 'guard');
+    check([led, { ...depart, expId: 'road2' }, home('road')], 'guard');
+    check([led, home('road')], null);
+    check([led, { ...home('road'), outcome: 'retreated' }], null);
+    check([led, { ...depart, expId: 'road2' }, home('road'), home('road2')], null);
+    check([{ v: 1, op: 'camp-deputy', survivorId: 'guard' }, { ...depart, deputyId: null }], null);
+});
 
 test('expedition-planner: planExpedition is deterministic across seeds and computes stable combatId', () => {
     const cfg = getConfig();

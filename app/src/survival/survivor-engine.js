@@ -2,6 +2,8 @@
 // 严禁导入 visual、host、core；状态完全由回合日志重放得出，分支回退天然一致。
 
 import { isSurvivalGhostRecord } from '../data/shujuku/record-model.js';
+import { activeSquadIds } from './camp-presence.js';
+import { resolveCampResourceId } from './camp-resources.js';
 import { readMorale } from './morale.js';
 import {
     FAVOR_DROP_DAILY_MAX,
@@ -17,7 +19,7 @@ import { hasCornerstone } from './camp-orders.js';
 import { applyThreatClueOp } from './threat-intel-engine.js';
 import { resolveProtagonistStatScore, runCampSkillCheck } from './camp-skill-check.js';
 import { ensureSurvivorVitals, getSurvivorVitalTier, adjustSurvivorVitals } from './survivor-vitals.js';
-export { ensureSurvivorVitals, getSurvivorVitalTier, adjustSurvivorVitals };
+export { resolveCampResourceId, ensureSurvivorVitals, getSurvivorVitalTier, adjustSurvivorVitals };
 
 const cachedSpriteKits = new Map();
 export function getSpriteKitById(kitId = 'wasteland-v3') {
@@ -115,6 +117,8 @@ const FAVOR_WORD_DELTAS = Object.freeze({
     轻微下降: -2,
     下降: -4,
     明显下降: -8,
+    大降: -8,
+    骤降: -8,
     大幅下降: -15,
     暴跌: -25,
     仇视: -40,
@@ -847,21 +851,6 @@ export function getNextBondMilestone(surv) {
     return null;
 }
 
-export function resolveCampResourceId(camp, config, preferredIds = [], fallbackName = '') {
-    const resources = camp?.resources || {};
-    const defs = Array.isArray(config?.resources) ? config.resources : [];
-    for (const id of preferredIds) {
-        if (Object.prototype.hasOwnProperty.call(resources, id) || defs.some((d) => d.id === id)) {
-            return id;
-        }
-    }
-    if (fallbackName) {
-        const hit = defs.find((d) => d.name === fallbackName);
-        if (hit) return hit.id;
-    }
-    return preferredIds[0] || '';
-}
-
 const ABILITY_LABEL_MAP = Object.freeze({
     str: '力量',
     dex: '敏捷',
@@ -876,6 +865,12 @@ export function applySurvivorAction(state, config, op, ctx = {}) {
     const id = String(op?.survivorId || '').trim();
     const action = String(op?.action || '').trim();
     const surv = state.survivors?.byId?.[id];
+    if (action === 'chat-favor' && op.trustDelta !== undefined) {
+        if (id === 'lead' || surv?.status !== 'member' || activeSquadIds(state).has(id)) {
+            return { ok: false, reason: 'invalid-chat-member', message: '只能与在营同伴建立信任。' };
+        }
+        if (!Number.isInteger(op.trustDelta) || Math.abs(op.trustDelta) > 20) return { ok: false, reason: 'invalid-trust-delta' };
+    }
     if (!surv) return { ok: false, reason: 'survivor-not-found', message: `幸存者不存在：${id}` };
     if (surv.status === 'dead') return { ok: false, reason: 'survivor-dead', message: `${surv.name} 已死亡` };
     if (surv.status === 'hostile') return { ok: false, reason: 'survivor-hostile', message: `${surv.name} 当前处于敌对状态` };
@@ -1036,15 +1031,13 @@ export function applySurvivorAction(state, config, op, ctx = {}) {
         summary = `与 ${surv.name} 复盘防线部署并鼓舞士气（好感+3、士气+4、精力+8）`;
     } else if (action === 'chat-favor') {
         const delta = Math.max(-20, Math.min(20, Math.round(Number(op.delta) || 0)));
-        if (delta !== 0) {
-            surv.dims.好感 = clamp((Number(surv.dims.好感) || 0) + delta, -100, 100);
-            if (delta > 0) {
-                surv.dims.信任 = clamp((Number(surv.dims.信任) || 0) + Math.max(1, Math.round(delta * 0.5)), -100, 100);
-            } else {
-                surv.dims.信任 = clamp((Number(surv.dims.信任) || 0) + Math.min(-1, Math.round(delta * 0.5)), -100, 100);
-            }
-        }
-        summary = `${surv.name} 在交谈中情绪波动（好感${delta >= 0 ? `+${delta}` : delta}）`;
+        // 旧草稿没有 trustDelta，保留原本随好感联动的取整（包括负数）；显式 0 表示不联动。
+        const trustDelta = op.trustDelta ?? (delta > 0 ? Math.max(1, Math.round(delta / 2))
+            : delta < 0 ? Math.min(-1, Math.round(delta / 2)) : 0);
+        if (delta) surv.dims.好感 = clamp((Number(surv.dims.好感) || 0) + delta, -100, 100);
+        if (trustDelta) surv.dims.信任 = clamp((Number(surv.dims.信任) || 0) + trustDelta, -100, 100);
+        const changes = [delta && `好感${delta > 0 ? '+' : ''}${delta}`, trustDelta && `信任${trustDelta > 0 ? '+' : ''}${trustDelta}`];
+        summary = `${surv.name} 在交谈中情绪波动（${changes.filter(Boolean).join('、') || '无变化'}）`;
     } else if (action === 'bond-milestone') {
         const milestone = Number(op.milestone) || getNextBondMilestone(surv);
         if (!milestone || !BOND_MILESTONES.includes(milestone)) {
@@ -1170,7 +1163,7 @@ function findSurvivorByRef(state, nameOrId) {
     return null;
 }
 
-function parseFavorDelta(token) {
+export function parseFavorDelta(token) {
     const raw = String(token || '').trim();
     if (!raw) return null;
     if (/^[+-]?\d+$/.test(raw)) return Number.parseInt(raw, 10);

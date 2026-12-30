@@ -1,7 +1,7 @@
 // AI 营地小人动态台词导演（Camp Chatter Director，纯零层副 API，绝不写物理楼层）：
 // - 定期（跨时段 / 跨日 / 营地局势变化 / 定时刷新）通过副 API（secondaryLlm.request）
 //   结合当前时间、士气、物资、防务、伤员、活跃调查与（严格遵守迷雾的）逼近威胁异象，
-//   为地图上每位在营角色生成鲜活、接地气的单人自语与双人偶遇微对话；
+//   为在营角色一次生成自语、双人偶遇与打招呼三轨台词；
 // - 解析失败或离线时自动生成随营地局势实时变化的本地语境台词池，彻底告别一成不变的静态复读；
 // - 严禁导入 visual / host / core。
 
@@ -10,6 +10,8 @@ import { getWeatherForDay } from './grid-thermal-engine.js';
 import { computeGameClock24h } from './realtime-clock-engine.js';
 import { getThreatHudView } from './threat-intel-engine.js';
 import { readMorale } from './morale.js';
+import { activeSquadIds, isDetained, readCampOrder, revealsPrivateRole } from './camp-intrigue-engine.js';
+import { buildNpcPerspectivePacket, npcPostName, npcRelationship } from './npc-perspective.js';
 
 const CHATTER_STORAGE_PREFIX = 'igs_surv_roamer_chatter_v1:';
 const MAX_LINE_CHARS = 28;
@@ -18,30 +20,26 @@ const MIN_LINE_CHARS = 3;
 function cleanLine(text, day = 2) {
     let s = String(text ?? '')
         .replace(/<thought>[\s\S]*?<\/thought>/gi, '')
-        .replace(/\[(?:surv|igs)[^\]]*\]/gi, '')
+        .replace(/[\[【](?:surv|igs|clue):[^\]】]*(?:[\]】]|$)/gi, '')
         .replace(/^["'「『（(]+|["'」』）)]+$/g, '')
         .replace(/\s+/g, ' ')
         .trim();
-    if (!s || s.length < MIN_LINE_CHARS) return '';
+    if (!s || s.length < MIN_LINE_CHARS || revealsPrivateRole(s)) return '';
     if (day <= 1 && /昨晚|昨夜|昨天/.test(s)) return '';
     if (s.length > MAX_LINE_CHARS) s = `${s.slice(0, MAX_LINE_CHARS - 1)}…`;
     return s;
 }
 
-function getActiveOutIds(state) {
-    const out = new Set();
-    for (const exp of Object.values(state?.expeditions?.byId || {})) {
-        if (exp && exp.status === 'active') {
-            for (const id of exp.squad || []) out.add(id);
-        }
-    }
-    return out;
+export function pickNextGreeting(pool, survivorId, cursor = 0) {
+    const lines = pool?.greetings?.[survivorId];
+    if (!Array.isArray(lines) || !lines.length) return '';
+    return lines[Math.abs(Math.trunc(cursor) || 0) % lines.length];
 }
 
 function listPresentSurvivors(state) {
-    const outIds = getActiveOutIds(state);
+    const outIds = activeSquadIds(state);
     return Object.values(state?.survivors?.byId || {}).filter(
-        (s) => s && s.id && (s.status === 'member' || s.status === 'wild') && !outIds.has(s.id),
+        (s) => s && s.id && (s.status === 'member' || (s.status === 'wild' && !s.expelledCount)) && !outIds.has(s.id),
     );
 }
 
@@ -80,7 +78,7 @@ function extractChatterV2Context(state) {
     const rawZeit = state?.tech?.zeitgeist ?? state?.zeitgeist ?? camp.zeitgeist ?? state?.ideology ?? '';
     const zeitgeistId = String(typeof rawZeit === 'object' ? (rawZeit?.id || rawZeit?.name || '') : (rawZeit || '')).trim();
 
-    const rawOutposts = state?.outposts?.byId || state?.regional?.outposts || camp.outposts || state?.outposts || null;
+    const rawOutposts = state?.strategic?.outpostsById || state?.outposts?.byId || state?.regional?.outposts || camp.outposts || state?.outposts || null;
     const outpostList = Array.isArray(rawOutposts)
         ? rawOutposts
         : (rawOutposts && typeof rawOutposts === 'object' ? Object.values(rawOutposts) : []);
@@ -112,7 +110,7 @@ function extractChatterV2Context(state) {
 export function computeChatterStateSignature(state) {
     const day = Number(state?.clock?.day) || 1;
     const slot = Number.isInteger(state?.clock?.slot) ? state.clock.slot : (Number(state?.clock?.slotIndex) || 0);
-    const period = slot < 2 ? 'day' : 'night';
+    const period = computeGameClock24h({ slot }).phaseKey;
     const moraleVal = readMorale(state?.camp?.morale);
     const moraleTier = moraleVal >= 58 ? 'hi' : (moraleVal >= 35 ? 'mid' : 'lo');
     const res = state?.camp?.resources || {};
@@ -123,22 +121,25 @@ export function computeChatterStateSignature(state) {
     ].filter(Boolean).join('');
     const th = state?.threat?.active;
     const thKey = th ? `${th.id}:${th.status}:${th.intelLevel || 0}` : 'none';
-    const members = listPresentSurvivors(state).map((s) => `${s.id}:${(s.wounds?.length || 0) > 0 ? 1 : 0}`).sort().join(',');
+    const members = listPresentSurvivors(state).map(s => [s.id, s.wounds?.length || s.injury || 0,
+        s.dims?.好感, s.dims?.信任, state.camp?.assignments?.[s.id], isDetained(state.camp, s.id),
+        s.stamina <= 30 || s.energy <= 30, s.grudge].join(':')).sort().join(',');
     const activeQ = Object.values(state?.quests?.byId || {}).filter((q) => q && (q.status === 'active' || q.status === 'expedition_unlocked')).map((q) => q.id).join(',');
     const v2 = extractChatterV2Context(state);
     const customKey = `${v2.builtCustomNames.length}:${v2.builtCustomNames[0] || ''}`;
     const gridKey = v2.gridBlackout ? 'blk' : (v2.gridOverloaded ? 'ovl' : 'ok');
     const zeitKey = v2.zeitgeistId || 'none';
-    return `d${day}|${period}|m${moraleTier}|r${tight}|th${thKey}|q${activeQ}|u${members}|cf${customKey}|g${gridKey}|wx${v2.seasonId}|z${zeitKey}`;
+    const order = readCampOrder(state?.camp);
+    return `d${day}|${period}|m${moraleTier}|r${tight}|th${thKey}|q${activeQ}|u${members}|cf${customKey}|g${gridKey}|wx${v2.seasonId}|z${zeitKey}|o${Math.floor(order / 10)}`;
 }
 
 // 随营地实时局势变化的本地语境台词池（离线 / AI 响应前兜底，绝不死板复读同一组话）
-export function buildContextualFallbackChatterPool(state) {
+export function buildContextualFallbackChatterPool(state, config = null) {
     const day = Number(state?.clock?.day) || 1;
     const clock24 = computeGameClock24h(state?.clock || {}, 0);
     const camp = state?.camp || {};
     const res = camp.resources || {};
-    const morale = Number.isFinite(Number(camp.morale)) ? Number(camp.morale) : 60;
+    const morale = readMorale(camp.morale);
     const present = listPresentSurvivors(state);
     const threatHud = getThreatHudView(state);
     const activeQuests = Object.values(state?.quests?.byId || {}).filter(
@@ -239,53 +240,76 @@ export function buildContextualFallbackChatterPool(state) {
     else if (morale < 38) sharedSolo.push('大伙儿弦绷得太紧，怕是要出岔子…');
 
     const solo = {};
+    const greetings = {};
     for (const s of present) {
         const lines = [...sharedSolo];
         const role = String(s.roleTitle || '');
+        const post = npcPostName(state, s.id, config);
+        const guarded = s.grudge || s.dims?.好感 < 0 || s.dims?.信任 <= 25;
+        const close = !guarded && s.dims?.好感 >= 25 && s.dims?.信任 >= 50;
+        const tired = s.stamina <= 30 || s.energy <= 30;
+        const wounded = s.wounds?.length || s.injury > 0;
+        const opener = guarded ? '什么事？直说吧。' : close ? '来，坐我这边。怎么了？' : '营长，找我有事？';
+        const situation = wounded ? '让我靠着说，伤口还疼。' : tired ? '等我缓口气，你先说。'
+            : post ? `${post}那边还得盯着，你说。` : '我正好有空，你说。';
+        const timeLine = { morning: '这么早就过来，有急事？', noon: '正午了，找个背阴处谈？', dusk: '趁天没黑，说吧。', night: '还没睡？小声点。' };
+        greetings[s.id] = (isDetained(camp, s.id) ? ['你来了。能说说为什么把我留这儿吗？', '我就在这儿，你问吧。']
+            : guarded ? [opener, wounded || tired ? situation : '先说找我干什么。', timeLine[clock24.phaseKey]]
+                : [opener, situation, timeLine[clock24.phaseKey]]).map(line => cleanLine(line, day)).filter(Boolean);
         if ((Array.isArray(s.wounds) && s.wounds.length > 0) || (Number(s.injury) || 0) > 0) {
             lines.unshift('伤处一变天就隐隐发疼…');
         }
         if (/工|木|匠|修/.test(role)) lines.unshift('梁柱卯口得再楔紧两分。', '顺手的铁料真是不经用。');
         else if (/医|药|护/.test(role)) lines.unshift('草药晾得差不多了，得收进干匣。', '大伙儿别硬扛小伤，早点包扎。');
-        else if (/斥|猎|哨|兵/.test(role)) lines.unshift('刚在墙外转了一圈，风向有变。', '靴带系紧，随时能拔腿出外勤。');
+        else if (/斥|猎|哨|兵/.test(role)) lines.unshift('风向有变。', '靴带系紧，随时能拔腿出外勤。');
         else if (s.status === 'wild') lines.unshift('借贵地火塘歇口气，多谢照应。');
+        if (post) lines.unshift(`${post}这班还得盯紧点。`);
+        if (tired) lines.unshift('这腿沉得都快抬不起来了。');
         solo[s.id] = Array.from(new Set(lines.map((l) => cleanLine(l, day)).filter(Boolean))).slice(0, 8);
     }
 
     const pairs = [];
-    const npcs = present.filter((s) => s.id !== 'lead');
+    const npcs = present.filter((s) => s.id !== 'lead' && !isDetained(camp, s.id));
     if (npcs.length >= 2) {
-        const a = npcs[0];
-        const b = npcs[1];
         if (customRep && /ktv|歌厅|唱|酒馆|酒坊|酒吧/i.test(customRep)) {
             pairs.push({
-                a: a.id,
-                b: b.id,
                 lineA: /酒/i.test(customRep) ? `下工去「${shortCustom}」碰一杯？` : `「${shortCustom}」今晚别再抢麦跑调啦！`,
                 lineB: /酒/i.test(customRep) ? '走着，留点力气别喝趴下就行。' : '少废话，今儿我非把那首老歌唱顺不可！',
             });
         }
         if (v2.gridOverloaded) {
-            pairs.push({ a: a.id, b: b.id, lineA: '刚又跳闸了，电网负荷撑不住了。', lineB: '我去把冗余设备拉闸，免得烧保险丝。' });
+            pairs.push({ lineA: '刚又跳闸了，电网负荷撑不住了。', lineB: '我去把冗余设备拉闸，免得烧保险丝。' });
         }
         if (v2.hasMaster) {
-            pairs.push({ a: a.id, b: b.id, lineA: '工坊大师刚打的那批零件真扎实。', lineB: '多跟着偷师两招，咱手艺也能涨一截。' });
+            pairs.push({ lineA: '工坊大师刚打的那批零件真扎实。', lineB: '多跟着偷师两招，咱手艺也能涨一截。' });
         }
         if (v2.convoyReturning || v2.activeOutposts.length > 0) {
-            pairs.push({ a: a.id, b: b.id, lineA: '前哨补给车队这趟带回不少好货吧？', lineB: '快去大门口帮着清点入库。' });
+            pairs.push({ lineA: '前哨补给车队这趟带回不少好货吧？', lineB: '快去大门口帮着清点入库。' });
         }
         if (threatHud && threatHud.intelStage === 0) {
-            pairs.push({ a: a.id, b: b.id, lineA: '听见外头那股怪响了吗？', lineB: '听见了，得赶紧查清是什么路数。' });
+            pairs.push({ lineA: '听见外头那股怪响了吗？', lineB: '听见了，得赶紧查清是什么路数。' });
         } else if (threatHud && threatHud.archetype === 'acid_rain') {
-            pairs.push({ a: a.id, b: b.id, lineA: '井口滤网和油布都压稳没？', lineB: '压实了，就等这阵毒雨过去。' });
+            pairs.push({ lineA: '井口滤网和油布都压稳没？', lineB: '压实了，就等这阵毒雨过去。' });
         }
         if ((Number(res.food) || 0) < 12) {
-            pairs.push({ a: a.id, b: b.id, lineA: '明天的口粮怕是要省着分了。', lineB: '东坡菜畦要是能早点收就好了。' });
+            pairs.push({ lineA: '明天的口粮怕是要省着分了。', lineB: '东坡菜畦要是能早点收就好了。' });
         } else {
-            pairs.push({ a: a.id, b: b.id, lineA: `${clock24.phaseLabel}这会儿风挺大。`, lineB: '嗯，手头活儿利索点早收工。' });
+            pairs.push({ lineA: `${clock24.phaseLabel}这会儿风挺大。`, lineB: '嗯，手头活儿利索点早收工。' });
         }
-        if (day > 1) {
-            pairs.push({ a: a.id, b: b.id, lineA: '营长刚巡过防线了。', lineB: '有他在，大伙心里倒踏实些。' });
+        // 语境台词按真实组合轮换；另补一圈相邻组合，线性覆盖所有在场同伴。
+        for (const [i, pair] of pairs.entries()) {
+            pair.a = npcs[i % npcs.length].id;
+            pair.b = npcs[(i + 1) % npcs.length].id;
+        }
+        for (let i = 0; i < (npcs.length === 2 ? 1 : npcs.length); i++) {
+            const left = npcs[i];
+            const right = npcs[(i + 1) % npcs.length];
+            const bond = npcRelationship(left, right);
+            const [lineA, lineB] = bond === '宿敌' ? ['别再碰我的东西。', '你自己收好就是。']
+                : bond === '恋人' || bond === '挚友' ? ['你歇一会，我替你看着。', '行，等会儿换你歇。']
+                    : readCampOrder(camp) < 45 ? ['下一班到底谁接？', '我也没弄清，再问问吧。']
+                        : i % 2 ? ['你手上有空吗？', '等会儿，马上来。'] : ['歇口气再走？', '行，就两分钟。'];
+            pairs.push({ a: left.id, b: right.id, lineA, lineB });
         }
     }
 
@@ -296,6 +320,7 @@ export function buildContextualFallbackChatterPool(state) {
         day,
         solo,
         pairs,
+        greetings,
     };
 }
 
@@ -306,15 +331,13 @@ export function buildChatterPromptMessages({ state, config = null } = {}) {
     const res = camp.resources || {};
     const present = listPresentSurvivors(state);
     const threatHud = getThreatHudView(state);
-    const recentChrs = Array.isArray(state?.chronicles) ? state.chronicles.slice(-2) : [];
-    const activeQuests = Object.values(state?.quests?.byId || {}).filter(
-        (q) => q && (q.status === 'active' || q.status === 'expedition_unlocked'),
-    );
-
+    // 共用一次请求，只投影可公开的片段；不传个人记忆、口供、身份或全局纪要。
     const rosterLines = present.map((s) => {
-        const wounded = (Array.isArray(s.wounds) && s.wounds.length > 0) ? '，带伤' : '';
-        const post = camp.assignments?.[s.id] ? '，有值守任务' : '，营地走动中';
-        return `- id="${s.id}" 姓名:${s.name}（${s.roleTitle || '幸存者'}，${s.status === 'wild' ? '暂居访客' : '成员'}${wounded}${post}）`;
+        const p = buildNpcPerspectivePacket(state, s.id, { config, ambient: true });
+        const bonds = present.filter(b => b !== s && npcRelationship(s, b)).map(b => `${b.name}是${npcRelationship(s, b)}`);
+        const tone = p.secretSelf ? '措辞略有保留，和平常一样，不表现紧张。' : '';
+        return [`- id="${s.id}" ${p.name}（${p.roleTitle}）`, p.mood, tone, ...bonds,
+            p.whereabouts[0], ...p.publicFacts, ...p.blindSpots.slice(0, -1)].join('；');
     }).join('\n');
 
     const threatDesc = !threatHud
@@ -323,13 +346,6 @@ export function buildChatterPromptMessages({ state, config = null } = {}) {
             ? `【严格保密迷雾】营地只察觉到模糊征兆：「${threatHud.omen}」，绝对禁止说出具体敌人或天灾真名！`
             : `已察觉危机：「${threatHud.displayTitle}」（${threatHud.arrived ? '已压境' : `距抵达约 ${threatHud.timing.gameText}`}）。`);
 
-    const chrLines = recentChrs.length
-        ? recentChrs.map((c) => `- ${c.title}：${c.overview || c.summary || ''}`).join('\n')
-        : '暂无特别大事。';
-
-    const questLines = activeQuests.length
-        ? activeQuests.map((q) => `- ${q.title}（${q.summary || ''}）`).join('\n')
-        : '无。';
 
     const resSummary = (config?.resources || [])
         .map((r) => `${r.name}:${Math.round(Number(res[r.id]) || 0)}`)
@@ -350,7 +366,8 @@ export function buildChatterPromptMessages({ state, config = null } = {}) {
         '1. 只输出一个合法 JSON 对象，禁止任何多余解释或 Markdown 以外的文字；',
         '2. 每句台词必须简短自然、口语化、有废土生活感（6~22个汉字），绝对不要游戏系统术语；',
         '3. 若第 1 天，严禁提「昨晚/昨天」；若威胁处于保密迷雾阶段，绝对不可剧透真实敌人或灾害名；',
-        '4. JSON 结构：{"solo":{"角色id":["自语1","自语2","自语3"]},"pairs":[{"a":"角色id1","b":"角色id2","lineA":"前句","lineB":"回句"}]}。',
+        '4. 只谈本人岗位与眼前公开现状，不串用别人经历，不猜测动机或私事，不讲幕后身份。被看管者不参与偶遇。',
+        '5. JSON 结构：{"solo":{"角色id":["自语1","自语2"]},"pairs":[{"a":"角色id1","b":"角色id2","lineA":"前句","lineB":"回句"}],"greetings":{"角色id":["开场1","开场2"]}}。',
     ].join('\n');
 
     const userPrompt = [
@@ -358,10 +375,9 @@ export function buildChatterPromptMessages({ state, config = null } = {}) {
         `物资：${resSummary}`,
         v2BriefLine,
         `局势：${threatDesc}`,
-        `活跃调查：${questLines}`,
-        `近期纪要：\n${chrLines}`,
+        `秩序：${readCampOrder(camp) < 45 ? '混乱' : '尚能维持'}`,
         `当前在营人员：\n${rosterLines || '- id="lead" 姓名:营长'}`,
-        '请为以上每位人员生成 3~4 条贴合此刻时间与营地近况的简短自语，并为在营同伴之间生成 2~3 组双人碰面微对话（纯 JSON）。',
+        '每个人写2条贴合岗位、天气、疲惫的偶尔自语，另写2–3条营长来找他时的第一声招呼，随交情、信任、伤势和时段变化。按彼此关系、秩序和公开动静写多组真实同伴的相遇闲聊，每组一问一答，标清双方ID。',
     ].filter(Boolean).join('\n');
 
     return [
@@ -384,36 +400,37 @@ export function sanitizeChatterPayload(parsed, state) {
         return '';
     };
 
-    const solo = {};
-    let totalSolo = 0;
-    if (parsed.solo && typeof parsed.solo === 'object') {
-        for (const [k, list] of Object.entries(parsed.solo)) {
+    const cleanTrack = (track, max) => {
+        const result = {};
+        for (const [k, list] of Object.entries(track || {})) {
             const id = resolveId(k);
             if (!id || !Array.isArray(list)) continue;
-            const cleaned = Array.from(new Set(list.map((line) => cleanLine(line, day)).filter(Boolean))).slice(0, 6);
-            if (cleaned.length) {
-                solo[id] = cleaned;
-                totalSolo += cleaned.length;
-            }
+            const cleaned = Array.from(new Set(list.filter(l => typeof l === 'string').map(line => cleanLine(line, day)).filter(Boolean))).slice(0, max);
+            if (cleaned.length) result[id] = cleaned;
         }
-    }
+        return result;
+    };
+    const solo = cleanTrack(parsed.solo, 6);
+    const greetings = cleanTrack(parsed.greetings, 3);
 
     const pairs = [];
     if (Array.isArray(parsed.pairs)) {
-        for (const p of parsed.pairs.slice(0, 8)) {
+        for (const p of parsed.pairs.slice(0, Math.max(8, present.length * 2))) {
             if (!p || typeof p !== 'object') continue;
             const a = resolveId(p.a);
             const b = resolveId(p.b);
             const lineA = cleanLine(p.lineA, day);
             const lineB = cleanLine(p.lineB, day);
             if (!a || !b || a === b || !lineA || !lineB) continue;
+            if (isDetained(state.camp, a) || isDetained(state.camp, b)) continue;
             pairs.push({ a, b, lineA, lineB });
         }
     }
 
-    if (totalSolo === 0 && pairs.length === 0) return null;
+    if (!Object.keys(solo).length && !pairs.length && !Object.keys(greetings).length) return null;
     return {
         source: 'ai',
+        greetings,
         signature: computeChatterStateSignature(state),
         generatedAt: Date.now(),
         day,
@@ -476,21 +493,22 @@ export function createCampChatterDirector({
         }
     }
 
-    function getActivePool(state) {
+    function getActivePool(state, config = null) {
         ensureScopeLoaded();
-        const fallback = buildContextualFallbackChatterPool(state);
-        if (!cachedPool || cachedPool.source !== 'ai') return fallback;
-        // 合并 AI 台词与实时本地兜底，确保新入队角色也有词可说
-        const mergedSolo = { ...fallback.solo };
-        for (const [id, lines] of Object.entries(cachedPool.solo || {})) {
-            if (Array.isArray(lines) && lines.length) {
-                mergedSolo[id] = lines;
-            }
+        const fallback = buildContextualFallbackChatterPool(state, config);
+        if (cachedPool?.source !== 'ai' || cachedPool.signature !== fallback.signature) return fallback;
+        const greetings = { ...fallback.greetings };
+        for (const [id, lines] of Object.entries(cachedPool.greetings || {})) {
+            greetings[id] = lines.length >= 2 ? lines : [...new Set([...lines, ...greetings[id]])].slice(0, 3);
         }
+        const key = p => JSON.stringify([p.a, p.b].sort());
+        const pairs = cachedPool.pairs || [];
+        const aiPairs = new Set(pairs.map(key));
         return {
             ...cachedPool,
-            solo: mergedSolo,
-            pairs: Array.isArray(cachedPool.pairs) && cachedPool.pairs.length ? cachedPool.pairs : fallback.pairs,
+            solo: { ...fallback.solo, ...cachedPool.solo },
+            greetings,
+            pairs: [...pairs, ...fallback.pairs.filter(p => !aiPairs.has(key(p)))],
         };
     }
 
@@ -505,17 +523,17 @@ export function createCampChatterDirector({
         const isStaleByTime = !cachedPool || (now - (Number(cachedPool.generatedAt) || 0)) >= minRefreshMs;
 
         if (!secondaryLlm || typeof secondaryLlm.request !== 'function') {
-            const fb = buildContextualFallbackChatterPool(state);
+            const fb = buildContextualFallbackChatterPool(state, config);
             notify(fb);
             return { ok: true, source: 'contextual-fallback', pool: fb };
         }
         if (inFlight) return { ok: false, skipped: true, reason: 'in-flight' };
         if (!force) {
             if (!isStaleBySig && !isStaleByTime) {
-                return { ok: false, skipped: true, reason: 'fresh', pool: getActivePool(state) };
+                return { ok: false, skipped: true, reason: 'fresh', pool: getActivePool(state, config) };
             }
             if (lastAttemptAt > 0 && (now - lastAttemptAt) < minCooldownMs) {
-                return { ok: false, skipped: true, reason: 'cooldown', pool: getActivePool(state) };
+                return { ok: false, skipped: true, reason: 'cooldown', pool: getActivePool(state, config) };
             }
         }
 
@@ -545,7 +563,7 @@ export function createCampChatterDirector({
             }
             cachedPool = cleanPool;
             persist(sk);
-            const merged = getActivePool(state);
+            const merged = getActivePool(state, config);
             notify(merged);
             return { ok: true, source: 'ai', pool: merged };
         } catch (err) {

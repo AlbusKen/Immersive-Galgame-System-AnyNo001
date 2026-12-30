@@ -49,42 +49,43 @@ export const EXPEDITION_PLAN_CSS = `
     linear-gradient(90deg,#080b0fd6,#080b0f6b 38%,#080b0f29 64%,#080b0fdb);
 }
 .igs-exp-story, .igs-exp-sites { position: absolute; z-index: 1; top: 11.5%; bottom: 8%; overflow-y: auto; }
-.igs-exp-story { left: var(--gutter); width: min(54%,720px); color: #9ea8b2; }
-.igs-exp-kicker { color: #8c9eb0; font-size: 11.5px; letter-spacing: .32em; }
+.igs-exp-story { left: var(--gutter); width: min(54%,720px); color: rgba(236,234,228,.64); }
+.igs-exp-kicker { color: rgba(236,234,228,.64); font-size: 11.5px; letter-spacing: .32em; }
 .igs-exp-story .igs-exp-headline { color: var(--paper); font: 500 clamp(30px,min(4vw,6.7vh),54px)/1.1 var(--song); letter-spacing: .09em; margin: 14px 0 16px; text-shadow: 0 4px 26px #000; }
-.igs-exp-story .igs-exp-facts { font-size: 14.5px; letter-spacing: .13em; color: #b8c2cc; }
+.igs-exp-story .igs-exp-facts { font-size: 14.5px; letter-spacing: .13em; color: rgba(236,234,228,.64); }
 .igs-exp-story .igs-exp-blurb { margin: 20px 0; max-width: 500px; font-size: 14px; line-height: 1.85; text-shadow: 0 2px 12px #000; }
-.igs-exp-story strong { color: #e2dcd0; font-weight: 500; letter-spacing: .08em; }
+.igs-exp-story strong { color: #eceae4; font-weight: 500; letter-spacing: .08em; }
 .igs-exp-story .igs-exp-features { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 12px; font-size: 12px; }
 .igs-exp-sites { right: var(--gutter); width: 32%; text-align: right; }
-.igs-exp-sites .igs-exp-site { display: block; margin: clamp(7px,1.4vh,14px) 0 0 auto; position: relative; padding-right: 16px; text-align: right; font-size: 16px; line-height: 1.28; color: #e8e2d690; }
-.igs-exp-site small { display: block; font-size: 11.5px; font-weight: 400; letter-spacing: 1px; color: #b2bac498; }
+.igs-exp-sites .igs-exp-site { display: block; margin: clamp(7px,1.4vh,14px) 0 0 auto; position: relative; padding-right: 16px; text-align: right; font-size: 16px; line-height: 1.28; color: rgba(236,234,228,.64); }
+.igs-exp-site small { display: block; font-size: 11.5px; font-weight: 400; letter-spacing: 1px; color: rgba(236,234,228,.64); }
 .igs-exp-sites .igs-exp-site[aria-pressed="true"] { color: var(--paper); font-size: 20px; font-weight: 600; }
-.igs-exp-site[aria-pressed="true"] small { color: #9eacba; }
+.igs-exp-site[aria-pressed="true"] small { color: rgba(236,234,228,.64); }
 .igs-exp-plan :is(.igs-exp-story,[aria-pressed="true"]) .igs-exp-risk, .igs-exp-plan [data-danger="1"], .igs-exp-injury { color: var(--rust); }
 .igs-exp-site[aria-pressed="true"]::after { content: ''; position: absolute; right: 0; top: 4px; bottom: 4px; width: 2px; background: #eceae4aa; }
 .igs-exp-lower { display: grid; grid-template-columns: minmax(0,1fr) clamp(322px,27vw,388px); gap: 3vw; padding: 0 var(--gutter) 22px; }
 .igs-exp-formation { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .igs-exp-formation .igs-exp-kicker { margin-bottom: 4px; }
-.igs-exp-formation .igs-exp-kicker span { margin-left: 16px; color: #e2dcd0; font-size: 13px; letter-spacing: .1em; }
-.igs-exp-people { flex: 1; display: flex; align-items: stretch; overflow: auto; gap: min(1.8vw,26px); }
+.igs-exp-formation .igs-exp-kicker span { margin-left: 16px; color: #eceae4; font-size: 13px; letter-spacing: .1em; }
+.igs-exp-people { flex: 1; display: flex; align-items: stretch; overflow: auto; gap: 12px; }
 .igs-exp-people .igs-exp-member {
-  flex: 0 0 clamp(150px, 14vw, 200px); width: clamp(150px, 14vw, 200px); max-width: 204px; min-width: 0; overflow: hidden;
-  display: flex; flex-direction: column; text-align: left; justify-content: flex-end; padding: 0 8px 3px; position: relative;
+  flex: 1 0 150px; max-width: 204px; min-width: 0; overflow: hidden;
+  display: flex; flex-direction: column; text-align: left; justify-content: flex-end; padding: 0 5px 3px; position: relative;
   cursor: pointer; letter-spacing: .1em; text-shadow: 0 2px 12px #000; outline: none;
 }
 .igs-exp-member span { min-width: 0; max-width: 100%; }
 .igs-exp-member[aria-disabled="true"] { cursor: not-allowed; }
-.igs-exp-member[data-selected="0"]:not(:hover,:focus-within) > span:not(.igs-exp-skill) { opacity: .44; filter: saturate(.32); }
+.igs-exp-member[data-selected="0"]:not(:hover,:focus-within) > span:not(.igs-exp-skill,.igs-exp-figure) { opacity: .66; }
 :is(.igs-exp-plan,.igs-camp-shell) :is(.igs-exp-member,.igs-exp-passive-chip):focus-visible { outline: none; box-shadow: inset 0 0 12px #eceae42b; }
-.igs-exp-member .igs-exp-figure { position: relative; flex: 1; width: 100%; min-height: 75px; max-height: 235px; background: radial-gradient(ellipse 68% 64% at 50% 62%,#84adc51c,transparent 82%); }
-.igs-exp-member .igs-exp-figure img { position: absolute; width: 100%; height: 100%; object-fit: contain; object-position: center bottom; filter: saturate(.46) contrast(1.08) brightness(.95); mask-image: linear-gradient(#000 70%,transparent); }
+.igs-exp-member .igs-exp-figure { position: relative; flex: 1; width: 100%; min-height: 75px; max-height: 235px; background: radial-gradient(ellipse 68% 64% at 50% 62%,#ffffff12,transparent 82%); }
+.igs-exp-member .igs-exp-figure img { position: absolute; width: 100%; height: 100%; object-fit: contain; object-position: center bottom; filter: none; mask-image: linear-gradient(#000 70%,transparent); }
 .igs-exp-figure small { position: relative; font-size: 10.5px; letter-spacing: 2px; }
-.igs-exp-person { display: flex; align-items: baseline; justify-content: space-between; width: 100%; margin-top: -12px; position: relative; font: 500 20px/1.35 var(--song); }
+.igs-exp-person { display: flex; align-items: baseline; justify-content: space-between; width: 100%; margin-top: 0; position: relative; font: 500 20px/1.35 var(--song); }
 .igs-exp-injury { flex: none; font: 600 11.5px ${IGS_UI_FONT_SANS}; }
 .igs-exp-name, .igs-exp-role { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.igs-exp-role { font-size: 12px; color: #8693a0; }
-.igs-exp-skill { display: flex; flex: none; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.igs-exp-role { font-size: 12px; color: rgba(236,234,228,.64); }
+.igs-exp-skill { display: flex; flex: none; flex-wrap: wrap; gap: 4px; min-height: 22px; margin-top: 6px; }
+.igs-exp-member .igs-exp-skill .igs-exp-passive-chip { padding-inline: 2px; }
 :is(.igs-exp-plan,.igs-camp-shell) .igs-exp-passive-chip {
   flex: none; max-width: 100%; padding: 3px 5px; margin: 0; border: none; border-radius: 7px; cursor: pointer;
   background: rgba(255,255,255,0.065); color: #eceae4; font: 400 11.5px/1.35 ${IGS_UI_FONT_SANS};
@@ -99,12 +100,12 @@ export const EXPEDITION_PLAN_CSS = `
   font: 12px/1.55 ${IGS_UI_FONT_SANS}; letter-spacing: .03em; text-align: left;
 }
 .igs-exp-passive-tip strong { display: block; color: #eceae4; font-size: 13px; font-weight: 500; margin-bottom: 3px; }
-.igs-exp-stamina { display: flex; width: 100%; gap: 8px; align-items: center; font: 10.5px Bahnschrift,sans-serif; color: #7f8d9c; margin-top: 10px; }
+.igs-exp-stamina { display: flex; width: 100%; gap: 8px; align-items: center; font: 10.5px Bahnschrift,sans-serif; color: rgba(236,234,228,.64); margin-top: 10px; }
 .igs-exp-stamina i { flex: 1; height: 2px; background: linear-gradient(90deg,var(--fill) var(--pct),#ece6da1c var(--pct)); }
-.igs-exp-command { min-height: 0; align-self: end; max-height: 100%; overflow: auto; padding-bottom: 16px; color: #96a2ae; }
-.igs-exp-summary { display: grid; gap: 10px; padding-bottom: 18px; font-size: 12.5px; letter-spacing: .09em; }
+.igs-exp-command { min-height: 0; align-self: end; max-height: 100%; overflow: auto; padding-bottom: 16px; color: rgba(236,234,228,.64); }
+.igs-exp-summary { display: grid; gap: 10px; padding-bottom: 12px; font-size: 12.5px; letter-spacing: .09em; }
 .igs-exp-summary > div, .igs-exp-launch { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 8px; }
-.igs-exp-summary strong { color: #e2dcd0; font-weight: 500; font-size: 14px; }
+.igs-exp-summary strong { color: #eceae4; font-weight: 500; font-size: 14px; }
 .igs-exp-summary .igs-exp-chance { color: var(--cold); }
 .igs-exp-away {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 8px;
@@ -113,7 +114,14 @@ export const EXPEDITION_PLAN_CSS = `
 }
 .igs-exp-away strong { font-weight: 500; color: var(--paper); }
 .igs-exp-away span::before { content: '·'; margin-right: 8px; color: rgba(236,234,228,.38); }
-.igs-exp-launch { margin-top: 18px; }
+.igs-exp-deputy { display: flex; flex: 1 0 100%; align-items: center; justify-content: space-between; padding-top: 6px; margin-top: 3px; box-shadow: inset 0 1px rgba(255,255,255,.06); }
+.igs-exp-deputy select {
+  color-scheme: dark; color: #eceae4; font: inherit; background: rgba(255,255,255,.06); border: 0;
+  outline: none; max-width: 65%; padding: 4px 8px; border-radius: 5px; cursor: pointer;
+}
+.igs-exp-deputy select:focus-visible { box-shadow: inset 0 0 10px rgba(236,234,228,.18); }
+.igs-exp-deputy option { color: #eceae4; background: #181b21; }
+.igs-exp-launch { margin-top: 14px; }
 .igs-exp-plan .igs-exp-launch button[data-primary="1"] { font: 500 clamp(21px,2vw,27px)/1.1 var(--song); letter-spacing: .18em; min-width: min(168px,55%); text-align: right; color: var(--paper); }
 .igs-exp-plan button[data-primary="1"]::after { content: ''; display: block; height: 1px; margin-top: 9px; background: linear-gradient(270deg,#eceae498,#eceae43d 68%,transparent); }
 .igs-exp-plan .igs-exp-links, .igs-exp-plan .igs-exp-actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: baseline; justify-content: flex-end; }
@@ -123,8 +131,8 @@ export const EXPEDITION_PLAN_CSS = `
 .igs-exp-plan details[open] summary::after { content: '　收起'; }
 .igs-exp-plan .igs-exp-card { display: grid; gap: 8px; padding: 12px 0; border-bottom: 1px solid #ece6da22; }
 .igs-exp-plan .igs-exp-card-top { color: var(--paper); font: 16px var(--song); }
-.igs-exp-plan .igs-exp-meta { font: 12px ${IGS_UI_FONT_SANS}; color: #96a2ae; }
-.igs-exp-plan .igs-exp-btn { color: #e2dcd0; }
+.igs-exp-plan .igs-exp-meta { font: 12px ${IGS_UI_FONT_SANS}; color: rgba(236,234,228,.64); }
+.igs-exp-plan .igs-exp-btn { color: #eceae4; }
 .igs-exp-plan .igs-exp-alert, .igs-exp-plan .igs-exp-notice, .igs-exp-plan .igs-exp-confirm { color: var(--paper); margin-bottom: 12px; }
 @media (max-width: 720px) {
   .igs-exp-plan { grid-template-rows: 46% 54%; min-height: 750px; }
@@ -300,7 +308,7 @@ function renderMember(member, selected, away, portrait, action) {
       <span class="igs-exp-person"><span class="igs-exp-name" title="${escapeHtml(member.name)}">${escapeHtml(member.name)}</span><span class="igs-exp-injury">${injury.pct >= 60 ? '重伤' : injury.pct ? '轻伤' : vitals.tier === 'collapsed' ? '力竭' : ''}</span></span>
       <span class="igs-exp-role" title="${escapeHtml(role)}">${member.id === 'lead' ? '队长 · ' : ''}${escapeHtml(role)}</span>
       <span class="igs-exp-skill">${renderPassiveChips(member)}</span>
-      <span class="igs-exp-stamina" title="体力 ${vitals.stamina} · 精力 ${vitals.energy}"><i style="--pct:${vitals.stamina}%;--fill:${injury.pct || vitals.stamina < 40 ? '#c8504d' : '#e2dcd0'}"></i>${vitals.stamina}</span>
+      <span class="igs-exp-stamina" title="体力 ${vitals.stamina} · 精力 ${vitals.energy}"><i style="--pct:${vitals.stamina}%;--fill:${injury.pct || vitals.stamina < 40 ? '#d96b6b' : '#eceae4'}"></i>${vitals.stamina}</span>
     </div>`;
 }
 
@@ -350,21 +358,36 @@ export function expeditionSupplies(camp, squad) {
     return supplies;
 }
 
-function renderAwayRisk(state, config, squad) {
-    if (!squad.includes('lead') && !isProtagonistAway(state)) {
-        return '<div class="igs-exp-away" role="status">营长留守 · 秩序稳固</div>';
-    }
-    const risk = evaluateAwayRisk(state, config, { squad });
+function deputyCandidates(state, squad) {
+    if (!squad.includes('lead') || !state.camp || state.camp.established === false) return [];
+    const away = activeSquadIds(state);
+    if (away.has('lead')) return [];
+    return Object.values(state.survivors?.byId || {}).filter(m => m?.status === 'member'
+        && !squad.includes(m.id) && !away.has(m.id) && !isDetained(state.camp, m.id));
+}
+
+export function validExpeditionDeputy(state, squad, id) {
+    return id && deputyCandidates(state, squad).some(m => m.id === id) ? id : null;
+}
+
+function renderAwayRisk(state, config, squad, selectedDeputyId) {
+    if (!squad.includes('lead')) return '<div class="igs-exp-away" role="status">营长留守 · 秩序稳固</div>';
+    const candidates = deputyCandidates(state, squad);
+    const deputyId = candidates.some(m => m.id === selectedDeputyId) ? selectedDeputyId : null;
+    const camp = { ...state.camp, intrigue: { ...state.camp.intrigue, deputyId } };
+    const risk = evaluateAwayRisk({ ...state, camp }, config, { squad });
     const label = { low: '低', mid: '中', high: '高' }[risk.riskLevel];
-    const proxy = risk.deputyInCamp ? `代理 ${escapeHtml(risk.deputyName || risk.deputyId)}` : '无代理';
     return `<div class="igs-exp-away" role="status">
-        <strong>离营风险 ${label}</strong><span>留守 ${risk.stayingCount} 人</span>
-        <span>${proxy}</span><span>秩序 ${risk.orderDriftPerSlot}/段</span>
+        <strong>离营风险 ${label}</strong><span>留守 ${risk.stayingCount} 人</span><span>秩序 ${risk.orderDriftPerSlot}/段</span>
+        <label class="igs-exp-deputy">留守代理<select data-exp-deputy aria-label="留守代理">
+            <option value="">暂不指定</option>
+            ${candidates.map(m => `<option value="${escapeHtml(m.id)}" ${m.id === deputyId ? 'selected' : ''}>${escapeHtml(m.name || m.id)}</option>`).join('')}
+        </select></label>
     </div>`;
 }
 
 export function renderExpeditionPlan({
-    view, destinations, destinationId, selectedIds, getPortrait, getAbilityScore, bgImgSrcAttrs,
+    view, destinations, destinationId, selectedIds, selectedDeputyId = null, getPortrait, getAbilityScore, bgImgSrcAttrs,
     memberAction, siteAction, backAction, renderDispatch, status, links, filters = '', notice = '', travelTime,
     spirePlanning = view?.spirePlanning,
 }) {
@@ -400,7 +423,7 @@ export function renderExpeditionPlan({
     const phase = TIME_SLOTS[clock.slotIndex ?? clock.slot] || clock.slotName || '';
     return `<section class="igs-exp-plan" aria-label="外出探索">
       <div class="igs-exp-scene">
-        <div class="igs-exp-landscape" style="background-color: #1a1d22; background-image: linear-gradient(135deg, #25201c 0%, #15181e 100%)">${landscape}</div>
+        <div class="igs-exp-landscape" style="background-color: #1a1d22; background-image: linear-gradient(135deg, #22262e 0%, #15181e 100%)">${landscape}</div>
         <div class="igs-exp-story">
           <div class="igs-exp-kicker">${escapeHtml(phase)}探索规划 · DAY ${String(Number(clock.day) || 1).padStart(2, '0')}</div>
           ${renderSiteStory(dest, view?.config)}
@@ -415,12 +438,12 @@ export function renderExpeditionPlan({
         <div class="igs-exp-command">
           ${notice}<div class="igs-exp-links">${links}</div>
           <div class="igs-exp-summary">
-            ${carry ? `<div>带入负重<strong style="color:${carry.overloaded ? '#df867c' : '#e2dcd0'}">${carry.usedKg} / ${carry.capacityKg} kg</strong></div>` : ''}
+            ${carry ? `<div>带入负重<strong style="color:${carry.overloaded ? '#d96b6b' : '#eceae4'}">${carry.usedKg} / ${carry.capacityKg} kg</strong></div>` : ''}
             ${carry ? '' : `<div>突围把握<strong class="igs-exp-chance">${breakoutChance(preview, dest, party, getAbilityScore)}</strong></div>`}
             <div>消耗时段<strong>${dest ? escapeHtml(travelTime(dest)) : '—'}</strong></div>
             <div>小队状态<strong>${status}</strong></div>
           </div>
-          ${preview.camp && preview.camp.established !== false ? renderAwayRisk(preview, view.config, squad) : ''}
+          ${preview.camp && preview.camp.established !== false ? renderAwayRisk(preview, view.config, squad, selectedDeputyId) : ''}
           <div class="igs-exp-launch"><button type="button" ${backAction}>返回营地</button>${dest ? renderDispatch(dest) : ''}</div>
         </div>
       </div>
@@ -451,6 +474,7 @@ export function createExpeditionPanel({
     let dispatchSeq = 0;
     let destinationId = null;
     let selectedIds = ['lead'];
+    let selectedDeputyId = null;
     let offPill = null;
     let pendingRetreatExpId = null;
     let actionNotice = '';
@@ -475,10 +499,18 @@ export function createExpeditionPanel({
             root.id = EXPEDITION_PANEL_ROOT_ID;
             root.setAttribute('data-open', '0');
             root.addEventListener('click', handleClick);
+            root.addEventListener('change', handleDeputyChange);
             passives = bindPassiveChips(root);
             (d.documentElement || d.body).appendChild(root);
         }
         return root;
+    }
+
+    function handleDeputyChange(event) {
+        if (!event.target.matches('[data-exp-deputy]')) return;
+        selectedDeputyId = event.target.value || null;
+        render();
+        root.querySelector('[data-exp-deputy]')?.focus({ preventScroll: true });
     }
 
     async function dispatchExpedition(destId, { mode = 'led', squad = [] } = {}) {
@@ -487,12 +519,14 @@ export function createExpeditionPanel({
         if (!dest) return { ok: false, reason: 'destination-not-found' };
 
         const expId = `exp_${Date.now().toString(36)}_${++dispatchSeq}`;
+        const departing = mode === 'delegated' ? squad : ['lead', ...squad];
         const op = {
             v: 1,
             op: 'expedition-depart',
             expId,
             leader: mode === 'delegated' ? (squad[0] || 'm2') : 'lead',
-            squad: mode === 'delegated' ? squad : ['lead', ...squad],
+            squad: departing,
+            deputyId: mode === 'led' ? validExpeditionDeputy(lastView.preview, departing, selectedDeputyId) : null,
             destId,
         };
 
@@ -542,6 +576,7 @@ export function createExpeditionPanel({
         }
         const enqueued = await draftsStore.enqueueOp(lastView.scope, op, { source: 'expedition-panel' });
         if (!enqueued.ok) return enqueued;
+        selectedDeputyId = null;
         await refresh();
         const run = onSubmitBackgroundExpeditionTurn({ expId, departure: true });
         await refresh();
@@ -797,8 +832,9 @@ export function createExpeditionPanel({
           <button type="button" data-exp-action="read-body">${phase === 'ready-unread' ? '查看战报' : '调阅正文'}</button>
           ${activeCards ? `<details data-exp-reports ${reportsOpen ? 'open' : ''}><summary>进行中探险 · ${activeExps.length}</summary>${activeCards}</details>` : ''}
           ${led ? delegated : ''}`;
+        selectedDeputyId = validExpeditionDeputy(lastView.preview, selectedIds, selectedDeputyId);
         el.innerHTML = renderExpeditionPlan({
-            view: lastView, destinations, destinationId, selectedIds, links,
+            view: lastView, destinations, destinationId, selectedIds, selectedDeputyId, links,
             spirePlanning: Boolean(onEnterSpire),
             getPortrait: (m) => global.__IGS_SURVIVAL_SPRITE_RESOLVE__?.(m.name || m.id, '平和', { survivor: m })?.url || m.portraitUrl,
             bgImgSrcAttrs: (url) => `src="${escapeHtml(url)}"`,
@@ -813,7 +849,9 @@ export function createExpeditionPanel({
     async function refresh(opts = {}) {
         if (destroyed) return { ok: false, reason: 'destroyed' };
         if (typeof replayCampWithDrafts === 'function') {
-            lastView = await replayCampWithDrafts(opts);
+            const view = await replayCampWithDrafts(opts);
+            if (lastView?.scope?.sessionId !== view?.scope?.sessionId || lastView?.scope?.branchId !== view?.scope?.branchId) selectedDeputyId = null;
+            lastView = view;
         }
         if (isOpen && !actionBusy) render();
         return lastView;
@@ -829,6 +867,7 @@ export function createExpeditionPanel({
     }
 
     function close() {
+        selectedDeputyId = null;
         passives?.dismiss();
         isOpen = false;
         if (root) root.setAttribute('data-open', '0');
@@ -848,6 +887,7 @@ export function createExpeditionPanel({
         if (typeof offPill === 'function') { try { offPill(); } catch { /* ignore */ } }
         if (root) {
             root.removeEventListener('click', handleClick);
+            root.removeEventListener('change', handleDeputyChange);
             passives.destroy();
             root.remove();
             root = null;

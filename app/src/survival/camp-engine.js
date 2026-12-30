@@ -1,9 +1,10 @@
 // 生存版营地纯函数引擎（设计第 9 节 / 计划第 11 节）。
 // 严禁导入 visual、host、core；全部状态转换均为纯函数，结果完全由回合日志重放得出。
 
+import { applyResourceChange, getBuildingDefsMap, getResourceDefsMap, clamp, round2 } from './camp-resources.js';
 import { formatDaySettleBrief, settleDay } from './day-settle.js';
 import { readMorale } from './morale.js';
-import { activeSquadIds, checkAwayDisobedience, clearMemberIntrigue, createCampIntrigue, isDetained, isProtagonistAway, readCampOrder } from './camp-intrigue-engine.js';
+import { activeSquadIds, checkAwayDisobedience, clearMemberIntrigue, createCampIntrigue, isDetained, isProtagonistAway, readCampOrder, revealsPrivateRole } from './camp-intrigue-engine.js';
 import {
     getEdictDef,
     listPendingRaids,
@@ -19,74 +20,24 @@ import { compileInitialCampTerrain } from './region-compiler.js';
 import {
     computeLotModBonuses,
     ensureV2ResourcesOnCamp,
-    getBuildingDefV2,
     getDurabilityStatus,
     getEffectiveBuildingLevelDef,
     getFacilityModDef,
     getProductionRecipe,
-    INDUSTRY_RESOURCES_BY_ID,
     isBuildingUnlocked,
     isProductionRecipeUnlocked,
-    V2_BUILDING_CATALOG,
 } from './industry-engine.js';
 import { evaluateCampNoise, evaluatePowerGrid } from './grid-thermal-engine.js';
 
+export { applyResourceChange, getBuildingDefsMap, getResourceDefsMap };
+
 export const DEFAULT_ABILITY_SCORE = 10;
-
-function clamp(v, lo, hi) {
-    return Math.min(hi, Math.max(lo, v));
-}
-
-function round2(v) {
-    return Math.round(v * 100) / 100;
-}
 
 // IGS 六维岗位效率倍率：10 分为基准 1.00，每 ±1 分 ±5%，钳制在 0.60..1.80。
 export function abilityEfficiencyMultiplier(score) {
     const num = Number(score);
     if (!Number.isFinite(num)) return 1;
     return round2(clamp(1 + (num - DEFAULT_ABILITY_SCORE) * 0.05, 0.6, 1.8));
-}
-
-const cachedResDefsByConfig = new WeakMap();
-const cachedBldgDefsByConfig = new WeakMap();
-
-export function getResourceDefsMap(config) {
-    if (config && typeof config === 'object' && cachedResDefsByConfig.has(config)) {
-        return cachedResDefsByConfig.get(config);
-    }
-    const map = new Map();
-    for (const def of Object.values(INDUSTRY_RESOURCES_BY_ID)) {
-        map.set(def.id, def);
-    }
-    for (const def of config?.resources || []) {
-        map.set(def.id, def);
-    }
-    if (config && typeof config === 'object') cachedResDefsByConfig.set(config, map);
-    return map;
-}
-
-export function getBuildingDefsMap(config, customRegistry = null) {
-    const hasCustom = Boolean(customRegistry?.buildings && Object.keys(customRegistry.buildings).length > 0);
-    if (!hasCustom && config && typeof config === 'object' && cachedBldgDefsByConfig.has(config)) {
-        return cachedBldgDefsByConfig.get(config);
-    }
-    const map = new Map();
-    for (const def of V2_BUILDING_CATALOG) {
-        map.set(def.id, def);
-    }
-    for (const def of config?.buildings || []) {
-        const merged = getBuildingDefV2(def.id, config, customRegistry);
-        map.set(def.id, merged || def);
-    }
-    if (hasCustom) {
-        for (const [id, def] of Object.entries(customRegistry.buildings)) {
-            if (def) map.set(id, def);
-        }
-    } else if (config && typeof config === 'object') {
-        cachedBldgDefsByConfig.set(config, map);
-    }
-    return map;
 }
 
 function resolveResourceDef(config, nameOrId) {
@@ -96,19 +47,6 @@ function resolveResourceDef(config, nameOrId) {
         if (def.id === key || def.name === key) return def;
     }
     return null;
-}
-
-export function applyResourceChange(camp, config, resId, delta) {
-    const resDefs = getResourceDefsMap(config);
-    const def = resDefs.get(resId);
-    const before = Number(camp.resources[resId]) || 0;
-    const rawAfter = before + delta;
-    const min = def ? (def.allowNegative ? def.min : Math.max(0, def.min ?? 0)) : 0;
-    const max = def && Number.isFinite(def.max) ? def.max : Infinity;
-    const after = round2(clamp(rawAfter, min, max));
-    const deficit = rawAfter < min ? round2(min - rawAfter) : 0;
-    camp.resources[resId] = after;
-    return { resId, before, after, delta: round2(after - before), requested: delta, deficit };
 }
 
 export function hasEnoughResources(resources, cost) {
@@ -1214,6 +1152,10 @@ export function applyBodyIncidentTags(state, config, tags = [], ctx = {}) {
             diagnostics.push({ code: 'incident-unknown-kind', tag: tag?.raw || String(tag), message: `未知危机类型：${parts[0]}` });
             continue;
         }
+        if (revealsPrivateRole(parts.slice(1).join(' '))) {
+            diagnostics.push({ code: 'incident-invalid-description', message: '危机记录只接受现场事实。' });
+            continue;
+        }
         const actorRaw = String(parts[1] || '不明叛乱者').trim().slice(0, 48);
         const summary = String(parts[2] || `${actorRaw} 引发了${spec.title}`).trim().slice(0, 180);
         const incidentId = `inc_${ctx.ordinal || 1}_${i + 1}_${spec.kind}`;
@@ -1221,7 +1163,7 @@ export function applyBodyIncidentTags(state, config, tags = [], ctx = {}) {
         // 匹配主谋幸存者并同步怨恨 / 敌对 / 撤岗
         const byId = state.survivors?.byId || {};
         const actorSurv = byId[actorRaw] || Object.values(byId).find((s) => s && (s.name === actorRaw || s.id === actorRaw)) || null;
-        // 模型知道幕后设定，但不能借正文标签绕过禁闭或替引擎提前揭底。
+        // 模型知道幕后设定，但不能借正文标签绕过看管或替引擎提前揭底。
         if (actorSurv && (isDetained(state.camp, actorSurv.id) || state.camp.intrigue?.hiddenRoles[actorSurv.id])) {
             diagnostics.push({ code: 'incident-actor-unavailable', message: '该成员当前不能触发剧情危机。' });
             continue;
@@ -1841,6 +1783,6 @@ export function formatCampBrief(state, config, maxLen = 600) {
         parts.push(`外貌:${lookNotes.join('；')}`);
     }
 
-    const text = parts.join('；');
+    const text = parts.filter(part => !revealsPrivateRole(part)).join('；');
     return text.length > maxLen ? text.slice(0, maxLen) : text;
 }

@@ -282,9 +282,11 @@ test('2.5D camp panel UI: steady non-shaking buildings, centered worker avatar, 
         const panel = dom.window.document.getElementById(CAMP_PANEL_ROOT_ID);
         assert.ok(panel);
 
-        // 1. 2.5D 舞台、运转动画、闲逛角色存在且 0 SVG
-        assert.equal(panel.querySelectorAll('svg').length, 0, '2.5D camp panel must contain zero SVG');
-        assert.ok(panel.querySelector('.igs-camp-iso-stage'), '2.5D isometric stage renders');
+        // 只检查沙盘原画层；浮层控件与仓库使用原生矢量图标。
+        const stage = panel.querySelector('.igs-camp-iso-stage');
+        assert.ok(stage?.querySelector('.igs-iso-buildings-layer'));
+        assert.equal(stage.querySelectorAll(':scope > svg, .igs-iso-atmosphere svg, .igs-iso-buildings-layer svg').length, 0);
+        assert.equal(stage.querySelector('.igs-camp-terrain-bg')?.tagName, 'IMG');
         assert.ok(panel.querySelector('.igs-iso-fx-hearth'), 'running hearth animation renders');
         const roamers = panel.querySelectorAll('[data-camp-roamer-id]');
         assert.ok(roamers.length >= 2, `unassigned survivors & visitors roam on map, got ${roamers.length}`);
@@ -363,7 +365,9 @@ test('2.5D camp panel UI: steady non-shaking buildings, centered worker avatar, 
 
         // 4. 点击深入互动 -> 关闭面板并自动把「老陶」与「周围不远处还有：苏禾」发给正文 AI
         const deepBtn = modal.querySelector('[data-camp-action="interact-deep-start"]');
-        assert.ok(deepBtn);
+        assert.equal(deepBtn?.textContent, '剧情事件');
+        assert.equal(modal.querySelector('[data-camp-action="interact-cycle-greeting"]'), null);
+        assert.doesNotMatch(modal.textContent, /换一句|盘问|处决/);
         deepBtn.click();
         await new Promise((r) => setTimeout(r, 40));
 

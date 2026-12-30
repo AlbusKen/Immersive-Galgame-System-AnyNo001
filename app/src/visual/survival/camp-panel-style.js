@@ -1740,16 +1740,14 @@ export const CAMP_PANEL_CSS = `
 }
 /* 顶栏主时间推进按钮 & 成员检视台主按钮采用骨白实心高对比 */
 #${CAMP_PANEL_ROOT_ID} .igs-camp-header .igs-camp-btn[data-variant="primary"],
-#${CAMP_PANEL_ROOT_ID} .igs-camp-op-actions .igs-camp-btn[data-variant="primary"],
-#${CAMP_PANEL_ROOT_ID} .igs-camp-interact-body .igs-camp-btn[data-variant="primary"] {
+#${CAMP_PANEL_ROOT_ID} .igs-camp-op-actions .igs-camp-btn[data-variant="primary"] {
   
   background: ${BONE};
   color: #0d131a;
   font-weight: 400;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-header .igs-camp-btn[data-variant="primary"]:hover:not(:disabled),
-#${CAMP_PANEL_ROOT_ID} .igs-camp-op-actions .igs-camp-btn[data-variant="primary"]:hover:not(:disabled),
-#${CAMP_PANEL_ROOT_ID} .igs-camp-interact-body .igs-camp-btn[data-variant="primary"]:hover:not(:disabled) {
+#${CAMP_PANEL_ROOT_ID} .igs-camp-op-actions .igs-camp-btn[data-variant="primary"]:hover:not(:disabled) {
   background: #ffffff;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-btn[data-variant="danger"] {
@@ -2076,14 +2074,6 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-camp-favor-val { font-family: ${FONT_NUM}; font-size: 12px; font-weight: 700; color: ${BONE}; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-surv-actions { margin-top: auto; padding-top: 6px;  gap: 6px; }
 
-/* 私聊盒与纪要 */
-#${CAMP_PANEL_ROOT_ID} .igs-camp-chat-box { padding: 12px 14px;   background: rgba(10, 15, 22, 0.94); display: flex; flex-direction: column; gap: 9px; }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-chat-log { max-height: 170px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; line-height: 1.6; color: ${BONE_SUB}; }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-chat-msg { padding: 6px 10px; background: rgba(18, 25, 33, 0.78);  }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-chat-msg[data-role="npc"] {  }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-chat-input { flex: 1; height: 34px; padding: 0 10px;  border-radius: 6px; background: ${ASH_0}; color: ${BONE}; font-size: 12.5px; }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-chat-input:focus { outline: none; box-shadow: 0 0 12px rgba(206, 224, 248, 0.72);  }
-
 #${CAMP_PANEL_ROOT_ID} .igs-camp-chr-card { gap: 7px; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-chr-meta { font-size: 11px; color: ${MUTED}; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-chr-overview { display: flex; align-items: flex-start; gap: 7px; padding: 7px 10px;  background: rgba(225, 232, 241, 0.05); color: ${BONE}; font-size: 12.5px; line-height: 1.55; font-weight: 600; }
@@ -2104,13 +2094,6 @@ export const CAMP_PANEL_CSS = `
   background: rgba(5, 9, 13, 0.82); backdrop-filter: blur(8px);
   display: flex; align-items: center; justify-content: center; padding: 16px;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-interact-modal {
-  width: min(760px, 100%); max-height: min(640px, calc(100% - 16px));
-  display: flex; flex-direction: column;
-   border-radius: 6px;
-  background: ${ASH_1};
-  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.92); overflow: hidden;
-}
 #${CAMP_PANEL_ROOT_ID} .igs-camp-event-modal {
   width: min(460px, 100%);
    border-radius: 6px;
@@ -2119,23 +2102,6 @@ export const CAMP_PANEL_CSS = `
   overflow: hidden; display: flex; flex-direction: column;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-modal-head { padding: 11px 16px; background: ${ASH_0};  }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-interact-stage {
-  position: relative; display: flex; align-items: flex-end; justify-content: center; gap: 12px;
-  min-height: 254px; padding: 14px 16px 0;
-  background:
-    radial-gradient(ellipse 55% 65% at 50% 85%, rgba(117, 163, 217, 0.2), transparent 72%),
-    linear-gradient(180deg, rgba(8, 12, 18, 0.18) 0%, rgba(8, 12, 18, 0.62) 100%),
-    url("${PEDESTAL_BG}") center 72% / cover no-repeat;
-   overflow: hidden;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-interact-figure { display: flex; flex-direction: column; align-items: center; position: relative; }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-interact-portrait { height: 234px; width: auto; max-width: 224px; object-fit: contain; object-position: bottom center; filter: drop-shadow(0 12px 22px rgba(0,0,0,0.82)); }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-interact-figure[data-primary="0"] .igs-camp-interact-portrait { height: 196px; opacity: 0.94; }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-interact-body { padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 11px; overflow-y: auto; }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-greet-list { display: flex; flex-direction: column; gap: 8px; }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-greet-line { padding: 10px 13px;  background: rgba(8, 12, 18, 0.78); font-size: 13.5px; line-height: 1.6; color: ${BONE}; }
-#${CAMP_PANEL_ROOT_ID} .igs-camp-greet-line[data-tone="danger"] {  background: rgba(58, 18, 16, 0.55); }
-
 #${CAMP_PANEL_ROOT_ID} .igs-camp-toast {
   position: absolute; left: 50%; bottom: 58px; transform: translateX(-50%);
   padding: 8px 16px;  
@@ -2144,73 +2110,6 @@ export const CAMP_PANEL_CSS = `
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-toast[data-show="1"] { opacity: 1; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-toast[data-tone="bad"] {   color: #d5dce5; }
-
-/* ====== A+B 成员多选项互动菜单与羁绊亮点 ====== */
-#${CAMP_PANEL_ROOT_ID} .igs-camp-btn-bond {
-  background: linear-gradient(135deg, #7dabdf 0%, #93bdec 100%) !important;
-  
-  color: #0d1219 !important;
-  font-weight: 700;
-  box-shadow: 0 0 18px rgba(147, 189, 236, 0.35);
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-btn-dot {
-  display: inline-block; width: 6px; height: 6px; margin-left: 5px; vertical-align: middle;
-  background: ${COPPER_LIGHT}; box-shadow: 0 0 6px ${COPPER};
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-act-menu {
-  margin-top: 8px;
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
-  gap: 6px;
-  padding: 8px;
-  
-  
-  background: rgba(10, 15, 21, 0.94);
-  backdrop-filter: blur(12px);
-  box-shadow: 0 12px 26px rgba(0, 0, 0, 0.65);
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-act-opt {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  padding: 7px 9px;
-  text-align: left;
-  
-  border-radius: 6px;
-  background: rgba(19, 26, 35, 0.85);
-  color: ${BONE};
-  cursor: pointer;
-  transition: background 0.14s ease, transform 0.12s ease;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-act-opt:hover:not(:disabled) {
-  
-  background: rgba(28, 36, 48, 0.92);
-  transform: translateY(-1px);
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-act-opt[data-tone="warn"] {
-  
-  background: rgba(56, 22, 18, 0.72);
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-act-opt[data-tone="good"] {
-  
-  background: rgba(24, 48, 34, 0.68);
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-act-opt:disabled {
-  opacity: 0.42;
-  cursor: not-allowed;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-act-title {
-  font-size: 12.5px;
-  font-weight: 700;
-  color: ${BONE};
-  line-height: 1.3;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-act-meta {
-  font-size: 11px;
-  color: ${MUTED};
-  line-height: 1.35;
-}
 
 /* ====== V3 阶段指令 / 废土基石 / 战备制作 / 零等待事件卡 / 满月里程碑（0 SVG） ====== */
 #${CAMP_PANEL_ROOT_ID} .igs-camp-order-row {
@@ -3398,8 +3297,7 @@ export const CAMP_PANEL_CSS = `
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-btn[data-variant="primary"],
 #${CAMP_PANEL_ROOT_ID} .igs-camp-header .igs-camp-btn[data-variant="primary"],
-#${CAMP_PANEL_ROOT_ID} .igs-camp-op-actions .igs-camp-btn[data-variant="primary"],
-#${CAMP_PANEL_ROOT_ID} .igs-camp-interact-body .igs-camp-btn[data-variant="primary"] {
+#${CAMP_PANEL_ROOT_ID} .igs-camp-op-actions .igs-camp-btn[data-variant="primary"] {
   background: linear-gradient(180deg, #edf2f9 0%, #ccd7e6 100%);
   color: #101620;
   font-weight: 400;
@@ -3407,8 +3305,7 @@ export const CAMP_PANEL_CSS = `
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-btn[data-variant="primary"]:hover:not(:disabled),
 #${CAMP_PANEL_ROOT_ID} .igs-camp-header .igs-camp-btn[data-variant="primary"]:hover:not(:disabled),
-#${CAMP_PANEL_ROOT_ID} .igs-camp-op-actions .igs-camp-btn[data-variant="primary"]:hover:not(:disabled),
-#${CAMP_PANEL_ROOT_ID} .igs-camp-interact-body .igs-camp-btn[data-variant="primary"]:hover:not(:disabled) {
+#${CAMP_PANEL_ROOT_ID} .igs-camp-op-actions .igs-camp-btn[data-variant="primary"]:hover:not(:disabled) {
   background: linear-gradient(180deg, #f6f9fe 0%, #dce5f2 100%);
   color: #0b1018;
   box-shadow: 0 8px 22px rgba(0, 0, 0, 0.52), 0 0 14px rgba(214, 228, 246, 0.24);
@@ -4094,7 +3991,6 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-camp-op-roster-col,
 #${CAMP_PANEL_ROOT_ID} .igs-camp-warroom-col,
 #${CAMP_PANEL_ROOT_ID} .igs-camp-outcome-modal,
-#${CAMP_PANEL_ROOT_ID} .igs-camp-interact-modal,
 #${CAMP_PANEL_ROOT_ID} .igs-camp-event-modal,
 #${CAMP_PANEL_ROOT_ID} .igs-camp-cs-modal,
 #${CAMP_PANEL_ROOT_ID} .igs-story-archive-modal,
@@ -4140,8 +4036,7 @@ export const CAMP_PANEL_CSS = `
 #${CAMP_PANEL_ROOT_ID} .igs-quest-clues-box,
 #${CAMP_PANEL_ROOT_ID} .igs-quest-next-box,
 #${CAMP_PANEL_ROOT_ID} .igs-camp-quest-strip,
-#${CAMP_PANEL_ROOT_ID} .igs-daily-sec,
-#${CAMP_PANEL_ROOT_ID} .igs-camp-chat-box {
+#${CAMP_PANEL_ROOT_ID} .igs-daily-sec {
   border-radius: 4px;
   background:
     linear-gradient(164deg, rgba(24, 33, 46, 0.48) 0%, rgba(11, 16, 25, 0.64) 100%),
@@ -4532,17 +4427,13 @@ export const CAMP_PANEL_CSS = `
   font-family: ${FONT_SERIF};
 }
 
-/* 幸存者立绘冷灰去饱和显示层调色（单一 CSS 变量集中控制，改回 none 即可一键回退，不改动原图） */
-#${CAMP_PANEL_ROOT_ID} {
-  --igs-portrait-grade: saturate(0.70) contrast(1.06) brightness(0.91) hue-rotate(-5deg);
-}
 #${CAMP_PANEL_ROOT_ID} .igs-camp-op-figure {
-  filter: var(--igs-portrait-grade) drop-shadow(0 16px 28px rgba(0, 0, 0, 0.72));
+  filter: drop-shadow(0 16px 28px rgba(0, 0, 0, 0.72));
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-surv-portrait,
 #${CAMP_PANEL_ROOT_ID} .igs-oil-crew-avatar img,
 #${CAMP_PANEL_ROOT_ID} .igs-iso-roamer-avatar img {
-  filter: var(--igs-portrait-grade);
+  filter: none;
 }
 
 /* ====== 响应式 ====== */
@@ -5615,7 +5506,6 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
 #${CAMP_PANEL_ROOT_ID} .igs-camp-fullmoon-modal,
 #${CAMP_PANEL_ROOT_ID} .igs-clue-modal-card,
 #${CAMP_PANEL_ROOT_ID} .igs-camp-cs-modal,
-#${CAMP_PANEL_ROOT_ID} .igs-camp-interact-modal,
 #${CAMP_PANEL_ROOT_ID} .igs-story-archive-modal {
   position: relative;
   border-radius: 8px;
@@ -5669,27 +5559,6 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   border-radius: 6px;
   box-shadow: none;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-report-frosted .igs-camp-chat-input {
-  flex: 1 1 auto;
-  min-width: 0;
-  padding: 8px 11px;
-  border-radius: 5px;
-  background: rgba(8, 12, 18, 0.62);
-  border: 1px solid rgba(232, 214, 184, 0.16);
-  color: #eef4fc;
-  font-size: 12.5px;
-  outline: none;
-  transition: border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-report-frosted .igs-camp-chat-input::placeholder {
-  color: rgba(180, 194, 212, 0.54);
-}
-#${CAMP_PANEL_ROOT_ID} .igs-report-frosted .igs-camp-chat-input:focus {
-  border-color: rgba(232, 214, 184, 0.44);
-  background: rgba(10, 15, 22, 0.78);
-  box-shadow: 0 0 0 2px rgba(232, 214, 184, 0.10);
-}
-
 /* 报告顶部军情档案编号条（独立文档流，避免与大图右上角徽章重叠） */
 #${CAMP_PANEL_ROOT_ID} .igs-report-file-code {
   position: relative;
@@ -5782,7 +5651,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   max-width: 100%;
   object-fit: contain;
   object-position: bottom center;
-  filter: var(--igs-portrait-grade) drop-shadow(0 8px 18px rgba(0, 0, 0, 0.78));
+  filter: drop-shadow(0 8px 18px rgba(0, 0, 0, 0.78));
   opacity: 0.94;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-outcome-body {
@@ -5881,57 +5750,6 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   #${CAMP_PANEL_ROOT_ID} .igs-camp-cs-grid {
     grid-template-columns: 1fr;
   }
-}
-
-/* ====== 幸存者快速互动弹窗：磨砂玻璃底板与舞台底部羽化融合 ====== */
-#${CAMP_PANEL_ROOT_ID} .igs-camp-interact-modal.igs-report-frosted .igs-camp-interact-stage::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 44%;
-  pointer-events: none;
-  z-index: 1;
-  background: linear-gradient(
-    180deg,
-    rgba(15, 19, 25, 0) 0%,
-    rgba(15, 19, 25, 0.52) 58%,
-    rgba(14, 18, 24, 0.94) 100%
-  );
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-interact-modal.igs-report-frosted .igs-camp-interact-figure {
-  z-index: 2;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-interact-modal.igs-report-frosted .igs-camp-greet-line {
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.045);
-  border: 1px solid rgba(232, 214, 184, 0.12);
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-interact-modal.igs-report-frosted .igs-camp-greet-line[data-tone="danger"] {
-  background: rgba(86, 26, 28, 0.36);
-  border-color: rgba(224, 90, 84, 0.28);
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-interact-input-row {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-interact-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-  padding-top: 10px;
-  border-top: 1px solid rgba(232, 214, 184, 0.10);
-}
-#${CAMP_PANEL_ROOT_ID} .igs-camp-interact-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  flex-wrap: wrap;
 }
 
 /* ====== 过往剧情目录弹窗：磨砂玻璃底板与细边框章节卡片 ====== */
@@ -6871,7 +6689,12 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
 #${CAMP_PANEL_ROOT_ID} .igs-security {
   --soft: rgba(236,234,228,.64); --glass: rgba(255,255,255,.045);
   color: #eceae4; font: 13px/1.55 ${FONT_SANS}; font-variant-numeric: tabular-nums;
-  min-width: 0; overflow-wrap: anywhere; padding: 4px 0 14px; border-bottom: 1px solid rgba(255,255,255,.06);
+  min-width: 0; overflow-wrap: anywhere; padding: 4px 0 14px; box-shadow: inset 0 -1px rgba(255,255,255,.06);
+  & .igs-security-case { display: grid; gap: 7px; padding: 14px 0; color: var(--soft); line-height: 1.7; }
+  & .igs-security-case + .igs-security-case { box-shadow: inset 0 1px rgba(255,255,255,.06); }
+  & .igs-security-case strong { color: #eceae4; font-size: 14px; font-weight: 500; }
+  & .igs-case-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  & .igs-case-actions button { flex: 1 0 auto; background: rgba(255,255,255,.06); padding: 6px; }
   & h3 { margin: 0 0 12px; font: 500 19px/1.4 var(--song); letter-spacing: .12em; color: inherit; }
   & h4 { margin: 14px 0 4px; font: 500 11px/1.6 ${FONT_SANS}; letter-spacing: .16em; color: var(--soft); }
   & :is(.igs-security-meta,.igs-security-names) {
@@ -6892,31 +6715,75 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   & button:disabled { cursor: default; color: rgba(236,234,228,.3); }
   & button:enabled:hover { background: rgba(255,255,255,.12); color: #eceae4; }
 }
-#${CAMP_PANEL_ROOT_ID} [data-camp-interact-modal] { background: rgba(12,13,16,.62); backdrop-filter: blur(18px); }
+#${CAMP_PANEL_ROOT_ID} [data-camp-interact-modal] {
+  background: rgba(12,13,16,.4); backdrop-filter: blur(6px); padding: 18px 16px;
+}
 #${CAMP_PANEL_ROOT_ID} .igs-member-sheet {
-  position: relative; width: min(530px,100%); max-height: 100%; overflow-y: auto; padding: 24px 30px;
-  text-align: center; font: 13px/1.6 ${FONT_SANS}; color: rgba(236,234,228,.64);
-  backdrop-filter: blur(18px); background: rgba(14,16,20,.88); border-radius: 8px; box-shadow: 0 22px 64px rgba(0,0,0,.46);
-  & img { display: block; margin: auto; height: min(35vh,284px); max-width: 100%; object-fit: contain; mask-image: linear-gradient(#000 68%, transparent); }
-  & h3 { margin: 0 0 6px; font: 500 26px/1.3 var(--song); letter-spacing: .14em; color: #eceae4; }
-  & .igs-camp-chr-tags { margin-top: 16px; }
-  & .igs-governance { margin-top: 21px; padding-top: 16px; border-top: 1px solid rgba(255,255,255,.06); }
-  & > button { position: absolute; right: 12px; top: 10px; padding: 8px; color: inherit; border: none; background: none; font: 20px/1 ${FONT_SANS}; cursor: pointer; }
+  --soft: rgba(236,234,228,.64); --fine: rgba(255,255,255,.06);
+  position: relative; width: min(580px,calc(100vw - 32px)); height: min(610px,calc(100vh - 36px));
+  max-width: 100%; max-height: 100%; padding: 0 24px; display: grid;
+  grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(90px,auto) minmax(0,1fr) 41px 69px;
+  color: #eceae4; font: 14px/1.5 ${FONT_SANS}; font-variant-numeric: tabular-nums; letter-spacing: normal;
+  background: rgba(15,17,21,.78); backdrop-filter: blur(26px); border-radius: 14px;
+  box-shadow: inset 0 1px var(--fine),0 24px 80px #0006,0 6px 20px #0002;
+  & :is(input,button,summary) { margin: 0; padding: 0; border: none; outline: none; background: transparent; color: inherit; box-shadow: none; font: inherit; letter-spacing: inherit; }
+  & :is(button,summary) { display: flex; align-items: center; justify-content: center; gap: 7px; cursor: pointer; white-space: nowrap; transition: background .18s,color .18s; }
+  & :is(button,summary,input):focus-visible { box-shadow: inset 0 0 10px rgba(236,234,228,.16); }
+  & :is(button,input):disabled { color: rgba(236,234,228,.35); cursor: default; }
+  & svg { opacity: .85; }
+  & .igs-member-head { padding: 17px 0 12px; box-shadow: inset 0 -1px var(--fine); color: var(--soft); font-size: 13px; }
+  & .igs-member-identity { display: flex; align-items: center; gap: 11px; line-height: 26px; }
+  & .igs-member-identity :is(h3,span) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  & h3 { font: 500 18px/26px ${FONT_SANS}; letter-spacing: 1.5px; color: #eceae4; margin: 0; }
+  & .igs-member-stats { display: flex; align-items: center; flex: none; gap: 8px; word-spacing: 2px; }
+  & .igs-member-stats::before { content: ''; width: 1px; height: 12px; background: #ffffff20; margin: 0 6px 0 3px; }
+  & [data-camp-action="interact-close"] { margin-left: auto; width: 20px; font: 22px/1 ${FONT_SANS}; }
+  & [data-camp-action="interact-close"]:hover { color: #eceae4; }
+  & .igs-member-traits { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 8px; }
+  & .igs-exp-passive-chip { background: var(--fine); border-radius: 5px; padding: 0 8px; font: 12px/21px ${FONT_SANS}; color: var(--soft); max-width: 100%; white-space: normal; }
+  & .igs-exp-passive-chip:is(:hover,[data-passive-open]) { background: rgba(255,255,255,.13); color: #eceae4; }
+  & .igs-camp-chat-log { display: flex; flex-direction: column; justify-content: space-between; gap: 14px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.16) transparent; padding: 24px 0 27px; }
+  & .igs-chat-row { display: flex; flex: none; align-items: flex-start; gap: 12px; }
+  & .igs-chat-row > div { min-width: 0; }
+  & .igs-chat-bust { display: grid; place-items: center; flex: none; width: 48px; height: 62px; border-radius: 8px; color: var(--soft); background: rgba(255,255,255,.05); filter: none; object-fit: cover; object-position: 50% 8%; }
+  & [data-camp-nearby-tag] { display: block; font-size: 12px; line-height: 16px; color: var(--soft); margin: 0 0 4px 2px; }
+  & .igs-chat-row p { font: 15px/24px ${FONT_SANS}; letter-spacing: .16px; margin: 0; padding: 10px 14px; max-width: 385px; color: rgba(236,234,228,.94); background: #ffffff11; border-radius: 3px 10px 10px 10px; white-space: pre-wrap; overflow-wrap: anywhere; text-wrap: pretty; }
+  & .igs-chat-row[data-self="true"] { flex-direction: row-reverse; }
+  & .igs-chat-row[data-self="true"] p { background: #ffffff1f; border-radius: 10px 3px 10px 10px; color: #eceae4; }
+  & :is([role="status"],.igs-chat-check) { align-self: center; color: rgba(236,234,228,.49); letter-spacing: .7px; font-size: 12px; line-height: 18px; }
+  & .igs-member-input { display: flex; justify-content: center; gap: 9px; }
+  & .igs-member-input :is(input,button) { height: 41px; padding: 0 14px; border-radius: 8px; background: var(--fine); }
+  & .igs-member-input input { flex: auto; min-width: 0; padding: 0 15px; caret-color: #eceae4; }
+  & input::placeholder { color: rgba(236,234,228,.38); }
+  & [data-camp-action="send-npc-chat"]:enabled { background: #ffffff24; width: 67px; }
+  & .igs-member-actions { display: flex; justify-content: center; align-items: center; gap: 40px; margin-top: 15px; box-shadow: inset 0 1px var(--fine); color: var(--soft); font-size: 13px; }
+  & details { position: relative; }
+  & summary { list-style: none; height: 36px; }
+  & summary svg:last-child { margin-left: -4px; }
+  & details[open] summary svg:last-child { transform: rotate(180deg); }
+  & .igs-member-menu { position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%); padding: 6px; border-radius: 8px; background: rgba(12,13,16,.92); backdrop-filter: blur(18px); box-shadow: 0 10px 32px #0005; }
+  & .igs-member-menu button { width: 100%; min-width: 94px; padding: 7px; border-radius: 5px; }
+  & :is(.igs-member-actions,.igs-member-input) :is(button:enabled:hover,button[data-confirm]) { background: rgba(255,255,255,.16); color: #eceae4; }
+  & summary:hover { color: #eceae4; }
 }
-#${CAMP_PANEL_ROOT_ID} .igs-member-profile .igs-camp-chr-tags { justify-content: center; }
-#${CAMP_PANEL_ROOT_ID} .igs-governance {
-  display: flex; justify-content: center; align-items: center; gap: 6px 12px; flex-wrap: wrap;
-  margin-top: 8px; font: 12.5px/1.6 ${FONT_SANS}; color: rgba(236,234,228,.64);
-  & details { display: contents; }
-  & summary { list-style: none; cursor: pointer; }
-  & summary::after { content: ' ▾'; }
-  & details[open] summary::after { content: ' ▴'; }
-  & button { font: inherit; color: #eceae4; background: none; border: none; padding: 5px 7px; cursor: pointer; border-radius: 6px; }
-  & button[data-camp-action="camp-deputy"] { background: rgba(255,255,255,.065); padding-inline: 11px; }
-  & button:enabled:hover, & button[data-confirm] { background: rgba(255,255,255,.12); }
-  & button:disabled { cursor: default; color: rgba(236,234,228,.32); }
+#${CAMP_PANEL_ROOT_ID} [data-camp-interact-modal] ~ .igs-camp-toast {
+  bottom: 16px !important; background: rgba(12,13,16,.72); backdrop-filter: blur(18px); color: #eceae4; font-weight: 400; box-shadow: none;
 }
-#${CAMP_PANEL_ROOT_ID} :is(.igs-governance,.igs-security,.igs-member-sheet,.igs-exp-plan,.igs-camp-op-overlay,.igs-camp-surv-body,.igs-member-profile) :is(button,summary,[tabindex]):focus-visible {
+@media (max-width: 480px) {
+  #${CAMP_PANEL_ROOT_ID} .igs-member-sheet {
+    padding-inline: 14px;
+    & .igs-member-identity, & .igs-member-input { gap: 6px; }
+    & .igs-member-stats { font-size: 12px; word-spacing: normal; gap: 4px; }
+    & .igs-member-input :is(input,button) { padding-inline: 7px; width: auto; }
+    & .igs-member-input input { width: 0; }
+    & .igs-member-input svg { display: none; }
+  }
+}
+@media (max-height: 420px) {
+  #${CAMP_PANEL_ROOT_ID} .igs-member-sheet { grid-template-rows: auto minmax(72px,1fr) 41px 55px; overflow-y: auto; }
+  #${CAMP_PANEL_ROOT_ID} .igs-member-head { padding-block: 6px; }
+}
+#${CAMP_PANEL_ROOT_ID} :is(.igs-governance,.igs-security,.igs-member-sheet,.igs-exp-plan,.igs-camp-op-overlay,.igs-camp-surv-body) :is(button,summary,[tabindex]):focus-visible {
   outline: none; box-shadow: inset 0 0 10px rgba(236,234,228,.18);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-facility-management summary { padding: 8px 12px; color: var(--ice); font: 15px var(--song); }

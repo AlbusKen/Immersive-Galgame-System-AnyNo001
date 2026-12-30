@@ -269,7 +269,8 @@ test('零层严格校验，战报、维修、拆解和重铸经序列化重放�
     const damaged = { ...report, gearWear: [row] };
     const repair = { v: 1, op: 'armory-repair', instanceId: gear.instanceId };
     const dismantle = { ...repair, op: 'armory-dismantle' };
-    assert.deepEqual(ALL_SUPPORTED_OPS, [...SUPPORTED_OPS, repair.op, dismantle.op, 'camp-deputy', 'camp-intrigue-action']);
+    assert.deepEqual(ALL_SUPPORTED_OPS, [...SUPPORTED_OPS, repair.op, dismantle.op, 'camp-deputy', 'camp-intrigue-action',
+        'camp-case-discover', 'camp-case-resolve']);
     for (const op of [forge, report, damaged, repair, dismantle]) assert.ok(validateOp(op).ok);
     for (const gearWear of [null, {}, [null], [row, row], [{ ...row, extra: true }],
         ...[0, -1, 1.5, '1', Infinity].map(loss => [{ ...row, loss }])]) {

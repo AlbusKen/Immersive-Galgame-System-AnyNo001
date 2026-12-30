@@ -4,15 +4,38 @@
 // - 呈现统一非阻塞状态流：idle -> generating（生成中）-> ready-unread（有新回复，点击查看）-> read（已阅）；
 // - 不写入任何物理楼层，不占用零层主线正文。
 
-import { parseBodySurvivalTags } from './turn-journal/replay.js';
+import { dialogueTagToOp, parseBodySurvivalTags } from './turn-journal/replay.js';
+import { buildNpcPerspectivePacket, privateCasePrompt } from './npc-perspective.js';
+import { resolveDialogueSkillCheck, revealsPrivateRole } from './camp-intrigue-engine.js';
+import { stripCotBlocks } from './logical-message-view.js';
+import { parseFavorDelta } from './survivor-engine.js';
 
 const CHAT_STORAGE_PREFIX = 'igs_surv_npc_chat_v1:';
 const MAX_PERSISTED_BYTES = 56000;
 
+// 检定是消息的附注，不是角色说的话；不拼入下一轮模型输入或衔接正文的对话摘录。
+function checkAnnotation(m) {
+    const { label, detail } = m.systemCheck || {};
+    if (m.role !== 'assistant' || typeof label !== 'string' || typeof detail !== 'string'
+        || revealsPrivateRole(label + detail) || /surv:/i.test(label + detail)) return {};
+    return { systemCheck: { label: label.slice(0, 32), detail: detail.slice(0, 180) } };
+}
+
+function dialogueCheck(tags, checks, state, config, targetId, abilityScore, seed) {
+    const tag = tags.find(t => t.kind === 'check');
+    if (!tag || tag.parts.length !== 4) return null;
+    const [stat, dc, nodeId, intent] = tag.parts;
+    const candidate = checks.find(c => c.nodeId === nodeId);
+    if (!candidate || !intent || dc !== String(candidate.dc)) return null;
+    const check = resolveDialogueSkillCheck(state, config, { stat, dc: candidate.dc, nodeId, intent, targetId,
+        caseId: candidate.caseId, abilityScore, seed });
+    return check.ok ? check : null;
+}
+
 export function createCampNpcInteraction({
     secondaryLlm = null,
     getPresetName = () => '',
-    getCampSummary = () => '',
+
     storage = null,
     getScopeKey = null,
     maxHistoryPerNpc = 12,
@@ -41,6 +64,7 @@ export function createCampNpcInteraction({
                     messages: t.messages.slice(-maxHistoryPerNpc * 2).map((m) => ({
                         role: m.role === 'user' ? 'user' : 'assistant',
                         text: String(m.text || '').slice(0, 480),
+                        ...checkAnnotation(m),
                         at: Number(m.at) || 0,
                     })),
                 };
@@ -84,6 +108,7 @@ export function createCampNpcInteraction({
                         .map((m) => ({
                             role: m.role === 'user' ? 'user' : 'assistant',
                             text: String(m.text).slice(0, 480),
+                            ...checkAnnotation(m),
                             at: Number(m.at) || 0,
                         })),
                     pendingFavorTags: [],
@@ -134,7 +159,7 @@ export function createCampNpcInteraction({
         }
         return {
             ...t,
-            messages: t.messages.map((m) => ({ ...m })),
+            messages: t.messages.map((m) => ({ ...m, ...checkAnnotation(m) })),
             pendingFavorTags: t.pendingFavorTags.map((tag) => ({ ...tag })),
         };
     }
@@ -169,31 +194,34 @@ export function createCampNpcInteraction({
         return getThread(t.survivorId);
     }
 
-    function buildPrompt(thread, { playerText, survivorProfile = {}, narrativeFields = null, recalledChroniclesPrompt = '', threatCluePrompt = '' } = {}) {
-        const campBrief = typeof getCampSummary === 'function' ? String(getCampSummary() || '').trim() : '';
-        const historyLines = thread.messages.slice(-6).map((m) => `${m.role === 'user' ? '营长' : thread.survivorName}：${m.text}`).join('\n');
-        const narrativeText = narrativeFields && typeof narrativeFields === 'object'
-            ? Object.entries(narrativeFields).map(([k, v]) => `${k}: ${v}`).join('；')
-            : '';
-
-        const appearanceLine = String(survivorProfile.appearance || survivorProfile.spriteDesc || '').trim();
-        const systemLines = [
-            `你是末日避难所中的幸存者「${thread.survivorName}」，正在营地内与营长进行日常短对话。`,
-            survivorProfile.roleTitle ? `身份：${survivorProfile.roleTitle}` : '',
-            appearanceLine ? `外貌与着装：${appearanceLine}` : '',
-            Number.isFinite(survivorProfile.favor) ? `当前对营长好感：${survivorProfile.favor}` : '',
-            narrativeText ? `人物档案：${narrativeText}` : '',
-            campBrief ? `营地近况：${campBrief}` : '',
-            String(recalledChroniclesPrompt || '').trim(),
-            String(threatCluePrompt || '').trim(),
-            '要求：保持末日废土氛围，用自然简洁的中文回复（120-260字），只扮演该角色，不要推进主线探索或越权更改资源；严禁输出任何 XML 闭合标签。若情绪有明显波动，可在末尾附带一条 [surv:favor|姓名|微涨/上升/微降|简短原因]。',
+    function buildPrompt(thread, { playerText, state, config, locationLabel, acuTableData, threatCluePrompt }) {
+        // 当前输入已压入线程；旧调用方传来的全营简报、自由档案和预召回块都没有在场证明。
+        const previous = thread.messages.slice(-7, -1);
+        const p = buildNpcPerspectivePacket(state, thread.survivorId, {
+            config, locationLabel, acuTableData, queryText: playerText, recentThreads: previous.map(m => m.text),
+        });
+        const content = [
+            '【你是谁与当下心境】',
+            `你是末日避难所的${p.name}，${p.roleTitle}。正在和营长单独交谈。`, p.appearance, p.mood,
+            '【你确实知道的事】', ...p.whereabouts, ...p.publicFacts, ...p.memories,
+            p.secretSelf && `仅供你自己把握，绝不能直接说出口：${p.secretSelf}`,
+            '【你绝不知道的事】', ...p.blindSpots,
+            '被问到时可以说不清楚、没在场，或反问一句。别把营长的猜测当作事实，严禁编造。',
+            '【活人感演绎与静默事件协议】',
+            '冷峻写实，直白生活化口语。让情感驱动回应，别背职业说明书。平淡克制，把情绪藏在停顿、语速或一个具体小动作里。',
+            '禁用「眼里闪过一丝不易察觉的……」「语气带着不容置疑的……」「空气仿佛凝固」等套话。',
+            '不讨好玩家。你有自己的立场、顾虑和脾气，信任低、挨累或受冤时可以敷衍、冷淡、反呛。',
+            '只写自己的话与动作，约60–180字。不抢话，绝不代写玩家的任何一句话、动作或解说玩家内心。不推进探索、不改资源，不输出 XML。',
+            p.secretSelf && '绝不无故自爆，不演眼神慌乱。冷静圆谎、转移话题或反问试探；只有营长精准戳中实质矛盾并步步紧逼时才露出言辞破绽或情绪裂隙。',
+            '仅在实际发生时于末尾静默附相应标记，每类最多一条，只能填自己的姓名，不解释规则，也不点明任何幕后身份。',
+            '情绪变化 [surv:favor|姓名|微涨/上升/大涨/微降/下降/大降|原因]；是否信得过对方发生变化 [surv:trust|姓名|微涨/上升/大涨/微降/下降/骤降|原因]。',
+            '只有谈及外围安全且透露了下面的具体征兆才附 [clue:unlock]；没有征兆就不附。', threatCluePrompt,
+            '只有当场戳穿实质矛盾才附 [surv:intrigue-clue|strong/proof|姓名|破绽摘要]，只记可核实细节，确有实证才能用 proof。',
+            '只有彻底撕破脸或被逼入绝境并实际爆发危机才附 [surv:incident|rebellion/assassination/sabotage|主谋名|简述]。',
+            privateCasePrompt(p.privateCases),
         ].filter(Boolean).join('\n');
-
-        return [
-            { role: 'system', content: systemLines },
-            ...(historyLines ? [{ role: 'user', content: `近期营地对话：\n${historyLines}` }] : []),
-            { role: 'user', content: String(playerText || '').trim() },
-        ];
+        const messages = [{ role: 'system', content }, ...previous.map(m => ({ role: m.role, content: m.text })), { role: 'user', content: playerText }];
+        return { messages, checks: p.privateCases?.checks || [] };
     }
 
     async function send({
@@ -201,9 +229,17 @@ export function createCampNpcInteraction({
         survivorName = '',
         playerText = '',
         survivorProfile = {},
-        narrativeFields = null,
-        recalledChroniclesPrompt = '',
+        state = null,
+        config = null,
+        locationLabel = '',
+        acuTableData = null,
         threatCluePrompt = '',
+        onTrustChanged = null,
+        onDialogueCheckTriggered = null,
+        abilityScore = null,
+        seed,
+        onIntrigueClueUpgraded = null,
+        onIncidentTriggered = null,
         onThreatClueUnlocked = null,
         onChronicleRecorded = null,
         max_tokens = 2048,
@@ -216,7 +252,11 @@ export function createCampNpcInteraction({
             return { ok: false, reason: 'secondary-llm-unavailable' };
         }
 
-        const thread = ensureThread(id, survivorName || survivorProfile?.name || id);
+        const profile = state?.survivors?.byId?.[id];
+        if (state && !profile) return { ok: false, reason: 'survivor-not-found' };
+        const name = profile?.name || survivorName || survivorProfile?.name || id;
+        const view = state || { survivors: { byId: { [id]: { ...survivorProfile, name, id } } } };
+        const thread = ensureThread(id, name);
         if (thread.phase === 'generating') {
             return { ok: false, reason: 'npc-interaction-in-flight', survivorId: id };
         }
@@ -230,12 +270,19 @@ export function createCampNpcInteraction({
         thread.lastError = null;
         notify(id);
 
-        const prompt = buildPrompt(thread, { playerText: text, survivorProfile, narrativeFields, recalledChroniclesPrompt, threatCluePrompt });
+        const active = state?.threat?.active;
+        const clue = active && active.status !== 'resolved' && active.intelLevel < (active.maxIntel ?? 3)
+            ? active.clueBank?.[active.intelLevel]?.text : '';
+        // 旧入口仅提取结构化的观察内容，不透传幕后进度或全局提示。
+        const hint = state ? clue : String(threatCluePrompt || '').match(/你隐约察觉到的关键线索内容：([^\n]+)/)?.[1];
+        const scope = resolveScopeKey();
         const presetName = typeof getPresetName === 'function' ? String(getPresetName() || '').trim() : '';
 
-        let res;
+        let res, prompt;
         try {
-            res = await secondaryLlm.request({ messages: prompt }, {
+            prompt = buildPrompt(thread, { playerText: text, state: view, config, locationLabel, acuTableData,
+                threatCluePrompt: hint && !revealsPrivateRole(hint) ? `你留意到：${hint}` : '' });
+            res = await secondaryLlm.request({ messages: prompt.messages }, {
                 presetName,
                 leaseKey: `camp-npc:${id}`,
                 max_tokens,
@@ -247,6 +294,7 @@ export function createCampNpcInteraction({
             return { ok: false, reason: error?.reason || 'npc-call-threw', message: thread.lastError };
         }
 
+        if (resolveScopeKey() !== scope || threads.get(id) !== thread) return { ok: false, reason: 'scope-changed' };
         if (res && typeof res === 'object' && res.ok === false) {
             thread.phase = 'error';
             thread.lastError = res?.message || res?.reason || '副 API 未返回回复';
@@ -254,7 +302,7 @@ export function createCampNpcInteraction({
             return { ok: false, reason: res?.reason || 'npc-call-failed', message: thread.lastError };
         }
 
-        const replyText = String(typeof res === 'string' ? res : (res?.text || res?.content || '')).trim();
+        const replyText = stripCotBlocks(String(typeof res === 'string' ? res : (res?.text || res?.content || ''))).trim();
         if (!replyText) {
             thread.phase = 'error';
             thread.lastError = '模型返回空回复';
@@ -262,18 +310,37 @@ export function createCampNpcInteraction({
             return { ok: false, reason: 'npc-reply-empty', message: thread.lastError };
         }
 
-        const extractedFavor = parseBodySurvivalTags(replyText).filter((t) => t.kind === 'favor');
-        const clueTagMatched = /\[clue:unlock\]/i.test(replyText);
+        const tags = parseBodySurvivalTags(replyText);
+        const extractedFavor = tags.filter(t => t.kind === 'favor' && [id, name].includes(t.parts[0])
+            && parseFavorDelta(t.parts[1]) !== null && !revealsPrivateRole(t.raw));
+        const trust = tags.find(t => t.kind === 'trust' && dialogueTagToOp(t, id, name));
+        const contradiction = tags.some(t => t.kind === 'check') ? null
+            : tags.find(t => t.kind === 'intrigue-clue' && dialogueTagToOp(t, id, name));
+        const incident = tags.find(t => t.kind === 'incident' && ['rebellion', 'assassination', 'sabotage'].includes(t.parts[0])
+            && [id, name].includes(t.parts[1]) && t.parts[2] && !revealsPrivateRole(t.raw));
+        const clueTagMatched = /[\[【]clue:unlock[\]】]/i.test(replyText);
         const cleanReply = replyText
-            .replace(/\[clue:unlock\]/gi, '')
-            .replace(/(?:\[|【)surv:[a-z0-9_-]+(?:\||｜)[^\]】]*(?:\]|】)/gi, '')
+            .replace(/[\[【](?:clue:unlock|surv:)[^\]】]*(?:[\]】]|$)/gi, '')
+            .replace(/<\/?content\b[^>]*>/gi, '')
             .replace(/<\/?surv(?::[a-z0-9_-]+)?[^>]*>/gi, '')
             .replace(/<\/?br\s*\/?>/gi, '\n')
             .replace(/\n{3,}/g, '\n\n')
             .replace(/[ \t]{2,}/g, ' ')
             .trim();
 
-        thread.messages.push({ role: 'assistant', text: cleanReply || replyText, at: Date.now() });
+        if (!cleanReply || revealsPrivateRole(cleanReply) || prompt.checks.some(c => cleanReply.includes(c.nodeId))) {
+            thread.phase = 'error';
+            thread.lastError = '没有收到有效对白';
+            notify(id);
+            return { ok: false, reason: 'npc-reply-invalid', message: thread.lastError };
+        }
+        const check = dialogueCheck(tags, prompt.checks, view, config, id, abilityScore, seed);
+        const message = { role: 'assistant', text: cleanReply, at: Date.now() };
+        if (check) message.systemCheck = {
+            label: `${check.statLabel}检定 · ${check.passed ? '成功' : '未通过'}`,
+            detail: check.revealText || '没能问出更多。',
+        };
+        thread.messages.push(message);
         if (thread.messages.length > maxHistoryPerNpc * 2) {
             thread.messages = thread.messages.slice(-maxHistoryPerNpc * 2);
         }
@@ -286,35 +353,29 @@ export function createCampNpcInteraction({
         thread.lastError = null;
         notify(id);
 
-        if (clueTagMatched && typeof onThreatClueUnlocked === 'function') {
-            try {
-                await onThreatClueUnlocked({
-                    survivorId: id,
-                    survivorName: thread.survivorName,
-                    reply: cleanReply || replyText,
-                });
-            } catch { /* ignore */ }
-        }
-
-        if (typeof onChronicleRecorded === 'function') {
-            try {
-                await onChronicleRecorded({
-                    survivorId: id,
-                    survivorName: thread.survivorName,
-                    playerText: text,
-                    reply: cleanReply || replyText,
-                    favorTags: extractedFavor,
-                });
-            } catch { /* ignore */ }
-        }
-
-        return {
-            ok: true,
-            survivorId: id,
-            reply: cleanReply || replyText,
-            favorTags: extractedFavor,
-            thread: getThread(id),
+        const result = {
+            survivorId: id, survivorName: name, reply: cleanReply, favorTags: extractedFavor,
+            ...(check ? { dialogueCheck: check } : {}),
+            trustTags: trust ? [trust] : [], threatClueUnlocked: clueTagMatched,
+            intrigueClueTags: contradiction ? [contradiction] : [], incidentTags: incident ? [incident] : [],
         };
+        const trustOp = trust && dialogueTagToOp(trust, id, name);
+        const clueOp = contradiction && dialogueTagToOp(contradiction, id, name);
+        const callbacks = [
+            [check && onDialogueCheckTriggered, check],
+            [clueTagMatched && onThreatClueUnlocked, {}],
+            [trust && onTrustChanged, { op: trustOp, trustDelta: trustOp?.trustDelta, reason: trust?.parts[2] }],
+            [contradiction && onIntrigueClueUpgraded, { op: clueOp, severity: clueOp?.severity, summary: clueOp?.summary }],
+            [incident && onIncidentTriggered, { kind: incident?.parts[0], actorName: name, summary: incident?.parts[2] }],
+            [onChronicleRecorded, { playerText: text }],
+        ];
+        for (const [fn, payload] of callbacks) {
+            if (resolveScopeKey() !== scope) return { ok: false, reason: 'scope-changed' };
+            if (typeof fn === 'function') {
+                try { await fn({ ...result, ...payload }); } catch { /* 消费失败不丢失返回的事件 */ }
+            }
+        }
+        return { ok: true, ...result, thread: getThread(id) };
     }
 
     function subscribe(listener) {
