@@ -185105,7 +185105,7 @@ const { listActiveSpecialEvents, settleCampEventIgnore } = require("src/survival
 const { isLedExpeditionStoryEntry } = require("src/survival/turn-journal/replay.js");
 const { parseTurnBlock } = require("src/survival/turn-journal/block.js");
 const { buildEventSpawnOp } = require("src/survival/camp-event-director.js");
-const { buildCombatBridgePayload, canCraftRecipe, canForgeArmoryGear, canRepairArmoryGear, listCampRepairBays, computeArmorySalvage, computeForgeQualityOdds, FORGED_GEAR_QUALITIES, listForgedGear, collectUnlockedBlueprintIds, getArmoryForgeRecipe, listUnlockedArmoryRecipes, listUnlockedCraftRecipes, resolveRecipeCost } = require("src/survival/camp-arsenal.js");
+const { buildCombatBridgePayload, canCraftRecipe, canForgeArmoryGear, canRepairArmoryGear, computeArmoryRepairPlan, getActiveGearRepairJob, listCampRepairBays, computeArmorySalvage, computeForgeQualityOdds, FORGED_GEAR_QUALITIES, listForgedGear, collectUnlockedBlueprintIds, getArmoryForgeRecipe, listUnlockedArmoryRecipes, listUnlockedCraftRecipes, resolveRecipeCost } = require("src/survival/camp-arsenal.js");
 const { getCornerstoneDefs, hasCornerstone, listActiveOrders } = require("src/survival/camp-orders.js");
 const { deriveNpcBehaviorProfile, getEventBehaviorSpec } = require("src/survival/camp-npc-autonomy.js");
 const { getAvailableDestinations, getUnlockedRegionRings, resolveDestinationById } = require("src/survival/expedition-planner.js");
@@ -186686,6 +186686,7 @@ function createCampPanel({
     let mapViewMode = readCampViewMode(); // 默认据点实景 ('oil' | 'desk')
     let mapHeatmapLayer = 'none'; // 'none' | 'power' | 'thermal' | 'adjacency'
     let depotTab = null;
+    let depotSelection = { gear: null, stock: null };
     let blueprintProposalKind = 'custom_building';
     let blueprintProposalText = '';
     let blueprintDraftState = null; // { loading, blueprint, balanceReport, source, fallbackReason, warnings, error }
@@ -188213,6 +188214,12 @@ function createCampPanel({
             renderCurrentView();
             return;
         }
+        if (action === 'select-depot-item' && depotTab) {
+            depotSelection[depotTab] = target.dataset.forgedInstance ?? target.dataset.campRes;
+            renderCurrentView();
+            root.querySelector('.igs-depot-page:not([hidden]) [aria-pressed="true"]')?.focus({ preventScroll: true });
+            return;
+        }
         if (action !== 'armory-repair' && action !== 'armory-dismantle') depotTab = null;
         const tools = root?.querySelector?.('.igs-camp-tools[open]');
         if (tools && target.getAttribute('data-camp-action') !== 'clock-speed') tools.open = false;
@@ -188289,6 +188296,7 @@ function createCampPanel({
         }
         if (action === 'toggle-t2-resources' || action === 'open-depot-gear') {
             depotTab = 'gear';
+            depotSelection = { gear: null, stock: null };
             activeDrawer = null;
             renderCurrentView();
             return;
@@ -191894,42 +191902,88 @@ function createCampPanel({
         crit: '暴击',
     };
 
+    const ARMORY_SLOT_LABELS = {
+        weapon: '武器',
+        armor: '护甲',
+        ammo: '弹药',
+        gadget: '器具',
+        optic: '瞄具',
+        support: '支援',
+    };
+
+    function renderDepotGrid(cells, detail, qualityColor) {
+        const count = Math.max(15, Math.ceil(cells.length / 5) * 5);
+        const empty = '<span class="igs-depot-cell" aria-hidden="true"></span>';
+        return `<div class="igs-depot-body">
+            <div class="igs-depot-grid">${cells.join('')}${empty.repeat(count - cells.length)}</div>
+            <div class="igs-depot-detail" aria-live="polite"${qualityColor ? ` style="--gear:${qualityColor}"` : ''}>${detail}</div>
+        </div>`;
+    }
+
+    function renderDepotStockHtml(camp, resources, dailyNet) {
+        const selected = resources.find(r => r.id === depotSelection.stock) || resources[0];
+        const stock = r => formatStockInteger(Number(camp.resources?.[r.id]) || 0);
+        const cells = resources.map(r => `
+            <button type="button" class="igs-depot-cell" data-camp-action="select-depot-item"
+              data-camp-res="${escapeHtml(r.id)}" aria-pressed="${selected === r}">
+              <strong>${escapeHtml(r.name)}</strong><span class="igs-chip-val">${stock(r)}</span>
+            </button>`);
+        if (!selected) return renderDepotGrid(cells, '暂无物资');
+        const delta = Number(dailyNet[selected.id]) || 0;
+        return renderDepotGrid(cells, `
+            <strong>${escapeHtml(selected.name)}</strong>
+            <div>库存 ${stock(selected)}</div>
+            <small>日净 ${Math.abs(delta) < 1e-6 ? '0' : formatDailyDelta(delta)}</small>`);
+    }
+
+    function renderDurabilityTrack({ durability, maxDurability, baseMaxDurability }) {
+        return `<span class="igs-armory-track" aria-hidden="true"><i style="width:${100 * maxDurability / baseMaxDurability}%"><i style="width:${100 * durability / (maxDurability || 1)}%"></i></i></span>`;
+    }
+
     function renderDepotGearHtml(camp, config, items) {
+        const selected = items.find(g => g.instanceId === depotSelection.gear) || items[0];
+        if (!selected) return renderDepotGrid([], '暂无装备');
+        const cells = items.map(gear => {
+            const badge = getActiveGearRepairJob(camp, gear.instanceId) ? '修'
+                : computeArmoryRepairPlan(gear).reason === 'armory-gear-fatigued' ? '疲' : gear.broken ? '毁' : '';
+            return `<button type="button" class="igs-depot-cell" data-camp-action="select-depot-item"
+                data-forged-instance="${escapeHtml(gear.instanceId)}" style="--gear:${gear.qualityColor}" aria-pressed="${selected === gear}">
+                <span class="igs-depot-corners"><b>${gear.qualityLabel}</b><span>${badge}</span></span>
+                <strong>${escapeHtml(gear.name)}</strong>${renderDurabilityTrack(gear)}
+            </button>`;
+        });
         const resDefs = getResourceDefsMap(config);
         const materials = cost => Object.entries(cost).map(([id, n]) => {
             const label = { wood: '木', scrap: '铁' }[id] || resolveCampResourceLabel(id, resDefs);
             return `${label}${n}`;
         }).join(' ');
         const repairLabels = {
-            'armory-gear-repairing': '维修中', 'armory-gear-full': '完好', 'armory-gear-fatigued': '疲劳',
+            'armory-gear-full': '完好', 'armory-gear-fatigued': '疲劳',
             'armory-no-repair-facility': '无维修点', 'armory-repair-bays-full': '维修点满', 'insufficient-resources': '缺料',
         };
-        return items.map(gear => {
-            const { instanceId, durability, maxDurability, baseMaxDurability, broken } = gear;
-            const { job, ok, reason, cost, loss } = canRepairArmoryGear(camp, config, gear);
-            const refund = computeArmorySalvage(getArmoryForgeRecipe(gear.gearId));
-            const status = job ? `维修中 · ${job.buildingName} · 剩${Math.ceil(job.durationSlots - job.progressSlots)}段`
-                : reason === 'armory-gear-fatigued' ? '疲劳' : broken ? '损毁' : '';
-            const stats = Object.entries(gear.statBonus).map(([k, v]) => `${ARMORY_STAT_LABELS[k] || k}+${v}`).join(' · ');
-            const attrs = `type="button" data-instance-id="${escapeHtml(instanceId)}"`;
-            return `
-              <div class="igs-depot-gear" style="--gear:${gear.qualityColor}" data-forged-instance="${escapeHtml(instanceId)}">
-                <div class="igs-gear-summary">
-                  <b>${gear.qualityLabel}</b><strong>${escapeHtml(gear.name)}</strong>
-                  <small>${escapeHtml(stats || gear.card?.name || '')}</small>
-                  ${status ? `<span data-repair-state="${job ? 'running' : 'bad'}">${escapeHtml(status)}</span>` : ''}
-                </div>
-                <div class="igs-armory-condition">
-                  <span aria-label="耐久">${durability}/${maxDurability} · 原${baseMaxDurability}</span>
-                  <div class="igs-armory-track" aria-hidden="true"><i style="width:${100 * maxDurability / baseMaxDurability}%"><i style="width:${100 * durability / (maxDurability || 1)}%"></i></i></div>
-                </div>
-                <div class="igs-gear-actions">
-                  ${cost ? `<small>${escapeHtml(materials(cost))} · 上限-${loss}</small>` : ''}
-                  <button ${attrs} data-camp-action="armory-repair" ${ok ? '' : 'disabled'}>${repairLabels[reason] || '维修'}</button>
-                  <button ${attrs} data-camp-action="armory-dismantle" title="${refund ? `回收 ${escapeHtml(materials(refund))}` : ''}" ${refund && !job ? '' : 'disabled'}>拆解</button>
-                </div>
-              </div>`;
-        }).join('');
+        const { instanceId, durability, maxDurability, broken, slot, card } = selected;
+        const { job, ok, reason, cost, loss } = canRepairArmoryGear(camp, config, selected);
+        const refund = computeArmorySalvage(getArmoryForgeRecipe(selected.gearId));
+        const status = job ? `维修中 · ${job.buildingName} · 剩${Math.ceil(job.durationSlots - job.progressSlots)}段`
+            : reason === 'armory-gear-fatigued' ? '疲劳' : broken ? '损毁' : '';
+        const stats = Object.entries(selected.statBonus).map(([k, v]) => `${ARMORY_STAT_LABELS[k] || k}+${v}`).join(' · ');
+        const attrs = `type="button" data-instance-id="${escapeHtml(instanceId)}"`;
+        return renderDepotGrid(cells, `
+            <div class="igs-gear-summary">
+              <b>${selected.qualityLabel}</b><strong>${escapeHtml(selected.name)}</strong>
+              <small>${ARMORY_SLOT_LABELS[slot] || '装备'}</small>
+            </div>
+            ${status ? `<span data-repair-state="${job ? 'running' : 'bad'}">${escapeHtml(status)}</span>` : ''}
+            <div>${escapeHtml(stats)}</div>
+            ${card ? `<small>${escapeHtml(card.description || card.name)}</small>` : ''}
+            <div class="igs-armory-condition">
+              <span>耐久</span><span>${durability}/${maxDurability}</span>${renderDurabilityTrack(selected)}
+            </div>
+            <div class="igs-gear-actions">
+              ${cost ? `<small>${escapeHtml(materials(cost))} · 上限-${loss}</small>` : ''}
+              <button ${attrs} data-camp-action="armory-repair" ${ok ? '' : 'disabled'}>${repairLabels[reason] || '维修'}</button>
+              <button ${attrs} data-camp-action="armory-dismantle" title="${refund ? `回收 ${escapeHtml(materials(refund))}` : ''}" ${refund && !job ? '' : 'disabled'}>拆解</button>
+            </div>`, selected.qualityColor);
     }
 
     function renderCampArsenalHtml(view, forgedGear) {
@@ -191973,14 +192027,6 @@ function createCampPanel({
             `;
         }).join('');
 
-        const ARMORY_SLOT_LABELS = {
-            weapon: '武器',
-            armor: '护甲',
-            ammo: '弹药',
-            gadget: '器具',
-            optic: '瞄具',
-            support: '支援',
-        };
         const counts = new Map();
         for (const { gearId } of forgedGear) counts.set(gearId, (counts.get(gearId) || 0) + 1);
         const { odds, factors } = computeForgeQualityOdds(preview);
@@ -195550,7 +195596,7 @@ function createCampPanel({
         const campTitle = camp.name || '据点主界面';
 
         const supplyCriticals = [];
-        const renderResourceChip = (r, { isIndustrial = false } = {}) => {
+        const renderResourceChip = r => {
             const val = Number(camp.resources?.[r.id]) || 0;
             const rawDelta = Number(dailyNet[r.id]) || 0;
             const delta = Math.abs(rawDelta) < 1e-6 ? 0 : rawDelta;
@@ -195570,7 +195616,7 @@ function createCampPanel({
             const attrSuffix = netAttrs.length ? ` · 影响：${netAttrs.join('、')}` : '';
             const tip = `${r.name}：${stockText}（日净 ${deltaShort}${isCritical ? ` · ${critLabel}` : ''}${attrSuffix}）`;
             return `
-              <div class="igs-ledger-item${isIndustrial ? ' igs-camp-t2-chip' : ''}" data-camp-res="${escapeHtml(r.id)}" data-critical="${isCritical ? '1' : '0'}" title="${escapeHtml(tip)}">
+              <div class="igs-ledger-item" data-camp-res="${escapeHtml(r.id)}" data-critical="${isCritical ? '1' : '0'}" title="${escapeHtml(tip)}">
                 <span class="igs-chip-label">${escapeHtml(r.name)}</span>
                 <span class="igs-chip-val">${stockText}</span>
                 ${deltaHtml}
@@ -196095,10 +196141,8 @@ function createCampPanel({
             depotOpen,
         );
         const isZeroPowerGrid = (Number(powerGridReport.capacityKw) || 0) <= 0 && (Number(powerGridReport.loadKw) || 0) <= 0;
-        const depotChips = depotOpen ? [
-            ...resPartition.baseResources.filter((r) => !coreIds.includes(r.id)),
-            ...resPartition.industrialResources,
-        ].map((r) => renderResourceChip(r, { isIndustrial: INDUSTRIAL_TIER_RESOURCE_SET.has(r.id) })).join('') : '';
+        const depotStock = depotOpen ? renderDepotStockHtml(camp,
+            [...resPartition.baseResources, ...resPartition.industrialResources], dailyNet) : '';
         const thermalCovPct = Math.round((Number(thermalReport.overallCoverage) || 0) * 100);
         const hoursSinceDawn = ((Number(clock24.hour) || 0) + (Number(clock24.minute) || 0) / 60 + 18) % 24;
         const dayRemainHours = Math.max(1, Math.min(24, Math.round(24 - hoursSinceDawn) || remainingSlotsToday * 6));
@@ -196203,7 +196247,7 @@ function createCampPanel({
                 ${depotTab === 'gear' ? renderDepotGearHtml(camp, config, forgedGear) : ''}
               </div>
               <div class="igs-depot-page" role="tabpanel" id="igs-depot-stock" aria-labelledby="igs-depot-tab-stock" ${depotTab === 'stock' ? '' : 'hidden'}>
-                <div class="igs-depot-stock">${depotChips}</div>
+                <div class="igs-depot-stock">${depotStock}</div>
                 <div class="igs-depot-metrics">
                   <div class="igs-camp-chip" data-camp-metric="lead-vitals" data-tone="${leadVitalTier.tone}" title="营长体力 ${Math.round(leadVitals.stamina)} / 精力 ${Math.round(leadVitals.energy)}（${escapeHtml(leadVitalTier.label)}）">
                     <span class="igs-chip-label">体/精</span>
@@ -196244,7 +196288,7 @@ function createCampPanel({
             <button type="button" data-camp-action="toggle-drawer" data-drawer="tech" data-active="${activeDrawer === 'tech' ? '1' : '0'}">发展</button>
             <button type="button" class="igs-camp-tab" data-camp-action="switch-tab" data-tab="survivors" data-active="0">关系</button>
           </nav>`;
-        const depotScroll = depotOpen && el.querySelector(`#igs-depot-${depotTab}`)?.scrollTop;
+        const depotScroll = depotOpen && el.querySelector(`#igs-depot-${depotTab} .igs-depot-grid`)?.scrollTop;
         el.innerHTML = `
           <div class="igs-camp-shell" data-camp-day="${clock.day}" data-camp-slot="${slotIdx}" data-view-mode="${activeTab === 'build' ? mapViewMode : 'oil'}" data-page="${escapeHtml(activeTab)}">
             ${activeTab === 'build' ? campHud : ''}
@@ -196270,7 +196314,7 @@ function createCampPanel({
 
         if (depotOpen && activeTab === 'build') {
             el.querySelector('[data-depot-tab][aria-selected="true"]').focus({ preventScroll: true });
-            if (depotScroll) el.querySelector(`#igs-depot-${depotTab}`).scrollTop = depotScroll;
+            if (depotScroll) el.querySelector(`#igs-depot-${depotTab} .igs-depot-grid`).scrollTop = depotScroll;
         }
         if (survivalBgCache) {
             survivalBgCache.hydrateContainer(el);
@@ -206999,7 +207043,7 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   font: 13px/1.5 ${FONT_SANS}; font-variant-numeric: tabular-nums;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-depot-window {
-  width: min(700px,94vw); max-height: 78dvh; display: flex; flex-direction: column;
+  box-sizing: border-box; width: min(760px,94vw); max-height: 90dvh; display: flex; flex-direction: column;
   border: none; border-radius: 4px; background: rgba(12,14,18,.90); backdrop-filter: blur(18px);
   box-shadow: 0 20px 56px rgba(0,0,0,.46); padding: 0 18px 18px;
 }
@@ -207015,23 +207059,46 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-depot :is([aria-selected="true"],[data-camp-action="armory-repair"]:enabled) { color: #eceae4; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-depot button:disabled { color: rgba(236,234,228,.38); cursor: default; }
 #${CAMP_PANEL_ROOT_ID} .igs-depot-page { overflow-y: auto; overscroll-behavior: contain; scrollbar-color: #ffffff33 transparent; }
-#${CAMP_PANEL_ROOT_ID} .igs-depot-equipment:not([hidden]) { display: grid; grid-template-columns: repeat(auto-fill,minmax(min(230px,100%),1fr)); gap: 10px; }
-#${CAMP_PANEL_ROOT_ID} .igs-depot-gear { display: grid; align-content: space-between; gap: 10px; padding: 13px 15px 9px; background: #111317; border: none; border-radius: 3px; }
-#${CAMP_PANEL_ROOT_ID} .igs-depot-gear:hover { background: #181b21; }
-#${CAMP_PANEL_ROOT_ID} .igs-gear-summary { display: flex; gap: 5px 10px; align-items: baseline; flex-wrap: wrap; }
-#${CAMP_PANEL_ROOT_ID} .igs-gear-summary b { color: var(--gear); font: 500 12px ${FONT_SANS}; }
-#${CAMP_PANEL_ROOT_ID} .igs-gear-summary strong { font: 600 15px var(--song); letter-spacing: .06em; }
-#${CAMP_PANEL_ROOT_ID} .igs-gear-summary span { flex-basis: 100%; color: rgba(236,234,228,.78); font-size: 12px; }
-#${CAMP_PANEL_ROOT_ID} .igs-depot-gear small { color: rgba(236,234,228,.64); font-size: 12px; }
+#${CAMP_PANEL_ROOT_ID} .igs-depot-body { display: grid; grid-template-columns: minmax(0,1fr) 248px; gap: 16px; }
+#${CAMP_PANEL_ROOT_ID} .igs-depot-grid {
+  display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); align-content: start; gap: 5px;
+  max-height: min(466px,60dvh); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-depot-cell { box-sizing: border-box; width: 100%; aspect-ratio: 1; background: #111318; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-depot button.igs-depot-cell {
+  position: relative; display: flex; flex-direction: column; justify-content: center; align-items: center;
+  padding: 4px; gap: 3px; background: #171a20; border-radius: 0; color: #eceae4; min-width: 0; min-height: 62px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-depot button.igs-depot-cell:hover { background: #1b1e24; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-depot button.igs-depot-cell[aria-pressed="true"] {
+  background: #21252d; box-shadow: inset 0 0 0 1px rgba(236,234,228,.28);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-depot-corners {
+  position: absolute; inset: 5px 7px auto; display: flex; justify-content: space-between;
+  font: 11px/1.2 ${FONT_SANS}; color: rgba(236,234,228,.64);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-depot-cell strong {
+  font: 500 13px/1.3 var(--song); color: #eceae4; display: -webkit-box; -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical; overflow: hidden; white-space: normal; overflow-wrap: anywhere;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-depot-cell[data-forged-instance] strong { margin-top: 9px; }
+#${CAMP_PANEL_ROOT_ID} .igs-depot-detail {
+  padding: 20px 18px 14px; display: flex; flex-direction: column; gap: 12px; background: #12141a;
+  color: #eceae4; font: 14px/1.5 ${FONT_SANS}; text-align: left; overflow-wrap: anywhere;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-gear-summary { display: flex; gap: 6px 9px; align-items: baseline; flex-wrap: wrap; }
+#${CAMP_PANEL_ROOT_ID} :is(.igs-depot-corners,.igs-gear-summary) b { color: var(--gear); }
+#${CAMP_PANEL_ROOT_ID} .igs-gear-summary b { font: 500 12px ${FONT_SANS}; }
+#${CAMP_PANEL_ROOT_ID} .igs-depot-detail strong { font: 600 17px var(--song); letter-spacing: .04em; }
+#${CAMP_PANEL_ROOT_ID} .igs-depot-detail :is(small,[data-repair-state]) { color: rgba(236,234,228,.64); font: 12px/1.5 ${FONT_SANS}; }
 #${CAMP_PANEL_ROOT_ID} .igs-gear-summary small { margin-left: auto; }
-#${CAMP_PANEL_ROOT_ID} .igs-gear-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; align-items: center; gap: 4px 16px; }
+#${CAMP_PANEL_ROOT_ID} .igs-gear-actions { margin-top: auto; display: flex; justify-content: flex-end; flex-wrap: wrap; align-items: center; gap: 4px 18px; }
 #${CAMP_PANEL_ROOT_ID} .igs-gear-actions small { margin-right: auto; }
-#${CAMP_PANEL_ROOT_ID} .igs-armory-condition { display: flex; align-items: center; gap: 12px; font-size: 12px; color: rgba(236,234,228,.64); }
-#${CAMP_PANEL_ROOT_ID} .igs-armory-track { flex: 1; height: 3px; background: rgba(255,255,255,.07); }
-#${CAMP_PANEL_ROOT_ID} .igs-armory-track i { display: block; height: 100%; background: rgba(255,255,255,.18); }
+#${CAMP_PANEL_ROOT_ID} .igs-armory-condition { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; font-size: 12px; }
+#${CAMP_PANEL_ROOT_ID} .igs-armory-track { display: block; width: 100%; height: 3px; background: rgba(236,234,228,.07); }
+#${CAMP_PANEL_ROOT_ID} .igs-depot-cell .igs-armory-track { position: absolute; bottom: 7px; width: calc(100% - 14px); height: 2px; }
+#${CAMP_PANEL_ROOT_ID} .igs-armory-track i { display: block; height: 100%; background: rgba(236,234,228,.22); }
 #${CAMP_PANEL_ROOT_ID} .igs-armory-track i i { background: var(--gear); }
-#${CAMP_PANEL_ROOT_ID} .igs-depot-stock { display: grid; grid-template-columns: repeat(auto-fill,minmax(134px,1fr)); gap: 8px; }
-#${CAMP_PANEL_ROOT_ID} .igs-depot .igs-ledger-item { padding: 10px; background: #111317; border-radius: 3px; }
 #${CAMP_PANEL_ROOT_ID} .igs-depot-metrics { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; }
 #${CAMP_PANEL_ROOT_ID} .igs-depot-metrics .igs-camp-chip { background: transparent; padding: 4px 0; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell .igs-depot :is(.igs-chip-label,.igs-chip-delta) { color: rgba(236,234,228,.64); font-size: 12px; }
@@ -207039,7 +207106,14 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
 @media (max-width: 420px) {
   #${CAMP_PANEL_ROOT_ID} .igs-depot-window { padding: 0 10px 10px; }
   #${CAMP_PANEL_ROOT_ID} .igs-depot-head, #${CAMP_PANEL_ROOT_ID} .igs-depot-head [role="tablist"] { gap: 8px; }
-  #${CAMP_PANEL_ROOT_ID} .igs-depot-stock { grid-template-columns: repeat(2,1fr); }
+  #${CAMP_PANEL_ROOT_ID} .igs-depot-corners { inset: 3px 4px auto; font-size: 10px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-depot-cell strong { font-size: 11px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-depot-cell { min-height: 62px; }
+}
+@media (max-width: 660px) {
+  #${CAMP_PANEL_ROOT_ID} .igs-depot-body { grid-template-columns: minmax(0,1fr); gap: 10px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-depot-grid { max-height: 38dvh; }
+  #${CAMP_PANEL_ROOT_ID} .igs-depot-detail { gap: 6px; padding: 12px; }
 }
 #${CAMP_PANEL_ROOT_ID} .igs-armory-bridge-cards {
   display: flex;

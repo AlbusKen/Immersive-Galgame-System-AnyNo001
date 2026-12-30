@@ -308,11 +308,44 @@ test('零层严格校验，战报、维修、拆解和重铸经序列化重放�
     assert.notEqual(result.forgedGear[0].instanceId, gear.instanceId);
 });
 
+test('仓库五档品质色随选中装备同步至格子与详情，仅用于品质字与当前耐久段', async t => {
+    const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost/' });
+    const replay = replayWithPendingDrafts(turns([forge]), [], workConfig, scope);
+    const sample = replay.preview.camp.forgedGear[0];
+    const tiers = Object.entries(FORGED_GEAR_QUALITIES);
+    replay.preview.camp.forgedGear = tiers.map(([quality]) => ({ ...sample, quality, instanceId: `gear_${quality}` }));
+    const panel = createCampPanel({
+        global: dom.window,
+        replayCampWithDrafts: async () => ({
+            ok: true, config: workConfig, scope, pendingItems: [], pendingOps: [],
+            snapshot: { status: 'published', turns: turns([forge]) }, ...replay,
+        }),
+    });
+    t.after(() => { panel.destroy(); dom.window.close(); });
+    assert.ok((await panel.open({ lotId: 'lot-1a' })).ok);
+    const doc = dom.window.document;
+    doc.querySelector('[data-camp-action="open-depot-gear"]').click();
+    for (const [quality, { color, label }] of tiers) {
+        const selector = `[data-forged-instance="gear_${quality}"]`;
+        doc.querySelector(selector).click();
+        const cell = doc.querySelector(`${selector}[aria-pressed="true"]`);
+        const detail = doc.querySelector('#igs-depot-gear .igs-depot-detail');
+        for (const element of [cell, detail]) {
+            assert.equal(element.style.getPropertyValue('--gear'), color);
+            assert.equal(element.querySelector('b').textContent, label);
+            assert.ok(element.querySelector('.igs-armory-track > i > i'));
+        }
+    }
+    const css = doc.getElementById(CAMP_PANEL_STYLE_ID).textContent;
+    assert.match(css, /:is\(\.igs-depot-corners,\.igs-gear-summary\) b \{ color: var\(--gear\)/);
+    assert.match(css, /\.igs-armory-track i i \{ background: var\(--gear\)/);
+});
+
 test('打造恒显数量和单一动作，仓库弹窗支持双分页、三种关闭方式和原地维修拆解', async t => {
     const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost/' });
-    const ops = [forge];
+    const ops = [{ ...forge, gearId: 'makeshift_vest' }, forge];
     const preview = () => replayWithPendingDrafts(turns([]), ops, workConfig, scope);
-    const [gear] = preview().preview.camp.forgedGear;
+    const [vest, gear] = preview().preview.camp.forgedGear;
     ops.push({ ...report, gearWear: [wear(gear, 99)] });
     const panel = createCampPanel({
         global: dom.window,
@@ -351,15 +384,41 @@ test('打造恒显数量和单一动作，仓库弹窗支持双分页、三种�
     assert.ok(query('.igs-depot [role="dialog"][aria-modal="true"]'));
     assert.equal(query('[data-depot-tab="gear"]').getAttribute('aria-selected'), 'true');
     assert.equal(query('#igs-depot-stock').hidden, true);
+    const grid = '#igs-depot-gear .igs-depot-grid';
+    const detail = () => query('#igs-depot-gear .igs-depot-detail');
+    const selected = () => query(`${grid} [aria-pressed="true"]`);
+    const clubCell = `[data-forged-instance="${gear.instanceId}"]`;
+    assert.equal(query(grid).children.length, 15);
+    assert.equal(query(grid).querySelectorAll('.igs-depot-cell[aria-hidden="true"]').length, 13);
+    assert.equal(selected().dataset.forgedInstance, vest.instanceId);
+    assert.equal(detail().querySelector('strong').textContent, vest.name);
+    assert.doesNotMatch(query(grid).textContent, /维修|拆解|耐久|攻击/);
+    assert.ok(query(`${clubCell} .igs-armory-track i i`));
     await click('[data-depot-tab="stock"]');
     assert.equal(query('#igs-depot-gear').hidden, true);
     assert.ok(query('#igs-depot-stock:not([hidden]) [data-camp-res="power"]'));
     assert.equal(dom.window.document.querySelectorAll('.igs-depot-metrics [data-camp-metric]').length, 4);
+    const stock = '#igs-depot-stock';
+    assert.equal(query(`${stock} .igs-depot-grid`).children.length % 5, 0);
+    await click(`${stock} [data-camp-res="wood"]`);
+    assert.match(query(`${stock} .igs-depot-detail`).textContent, /木材[\s\S]+库存/);
+    await click(`${stock} [data-camp-res="scrap"]`);
+    assert.match(query(`${stock} .igs-depot-detail`).textContent, /废铁[\s\S]+日净/);
     await click('[data-depot-tab="gear"]');
-    assert.match(query('.igs-depot:not([hidden]) [data-forged-instance]').textContent, /损毁/);
+    await click(`${clubCell}[data-camp-action="select-depot-item"]`);
+    assert.equal(selected().dataset.forgedInstance, gear.instanceId);
+    assert.match(selected().textContent, /毁/);
+    assert.equal(detail().querySelector('strong').textContent, gear.name);
+    assert.match(detail().textContent, /损毁[\s\S]+攻击\+\d+[\s\S]+造成 \d+ 点伤害/);
+    assert.match(detail().textContent, /耐久\s*0\/\d+/);
+    assert.doesNotMatch(query('.igs-depot').textContent, /原\s*\d+/);
     assert.match(query('.igs-gear-actions').textContent, /上限-/);
     await click('[data-camp-action="armory-repair"]');
     assert.equal(ops.at(-1).op, 'armory-repair');
+    assert.equal(ops.at(-1).instanceId, gear.instanceId);
+    assert.equal(selected().dataset.forgedInstance, gear.instanceId);
+    assert.equal(selected().querySelector('.igs-depot-corners span').textContent, '修');
+    assert.match(detail().textContent, /维修中 · 废土工坊 · 剩1段/);
     assert.ok(query('[data-camp-action="armory-repair"]').disabled);
     assert.ok(query('[data-camp-action="armory-dismantle"]').disabled);
     assert.match(query('.igs-depot:not([hidden])').textContent, /维修中 · 废土工坊 · 剩1段/);
@@ -383,11 +442,17 @@ test('打造恒显数量和单一动作，仓库弹窗支持双分页、三种�
     assertForge(2);
     await click('[data-camp-action="toggle-t2-resources"]');
     assert.match(query('.igs-depot-head').textContent, /维修点 0\/1/);
-    assert.match(query('[data-forged-instance]').textContent, /原\d+/);
+    assert.equal(selected().dataset.forgedInstance, vest.instanceId);
+    await click(clubCell);
+    assert.doesNotMatch(query('.igs-depot').textContent, /原\s*\d+/);
+    const repaired = preview().preview.camp.forgedGear.find(g => g.instanceId === gear.instanceId);
+    assert.ok(repaired.maxDurability < repaired.baseMaxDurability);
+    assert.ok(detail().textContent.includes(`${repaired.durability}/${repaired.maxDurability}`));
     await click('[data-camp-action="armory-dismantle"]');
     assert.equal(query('.igs-depot').hidden, false);
     assert.equal(ops.at(-1).instanceId, gear.instanceId);
     assert.equal(query(`[data-forged-instance="${gear.instanceId}"]`), null);
+    assert.equal(selected().dataset.forgedInstance, vest.instanceId);
     assertForge(1);
     await click('[data-depot-tab="stock"]');
     await click('.igs-depot [data-camp-metric="power-grid"]');
