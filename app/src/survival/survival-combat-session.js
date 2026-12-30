@@ -88,7 +88,7 @@ function normalizeBridgeCard(raw, idx) {
     const type = VALID_BRIDGE_CARD_TYPES.has(raw.type) ? raw.type : 'skill';
     const costNum = Number(raw.cost);
     const cost = Number.isInteger(costNum) && costNum >= 0 && costNum <= 3 ? costNum : 1;
-    const rarity = ['basic', 'common', 'uncommon', 'rare', 'epic', 'mythic'].includes(raw.rarity) ? raw.rarity : 'uncommon';
+    const rarity = ['basic', 'common', 'uncommon', 'rare', 'epic', 'mythic', 'legendary'].includes(raw.rarity) ? raw.rarity : 'uncommon';
     const rawEffects = Array.isArray(raw.effects) ? raw.effects : [];
     const normalizedEffects = rawEffects.map(normalizeBridgeEffect).filter(Boolean);
     // 空效果占位卡：若无合法效果则跳过，避免无意义死牌进入战斗引擎
@@ -101,10 +101,40 @@ function normalizeBridgeCard(raw, idx) {
             type,
             cost,
             rarity,
+            ...(raw.source === 'armory_forge' ? {
+                source: raw.source, gearId: raw.gearId, sourceGearInstanceId: raw.sourceGearInstanceId,
+                quality: raw.quality, qualityLabel: raw.qualityLabel, qualityColor: raw.qualityColor,
+                description: raw.description,
+            } : {}),
             effects: normalizedEffects,
         },
         copies,
     };
+}
+
+// 引擎的 card 事件只记录牌 ID。按本场目录还原来源，不把多段伤害或回响重复计作出牌。
+export function collectArmoryWear(events, catalog, forgedGear = []) {
+    if (!forgedGear?.length) return [];
+    const uses = new Map();
+    let hits = 0;
+    let attacks = 0;
+    for (const ev of events) {
+        if (ev.type === 'damage' && ev.target === 'hero' && (ev.hpLoss > 0 || ev.blocked > 0)) hits++;
+        if (ev.type !== 'card' || ev.unitId !== 'hero') continue;
+        const card = catalog?.[ev.cardId] || ev.card;
+        if (card?.type === 'attack') attacks++;
+        const id = card?.sourceGearInstanceId || card?.gearId;
+        if (id) uses.set(id, (uses.get(id) || 0) + 1);
+    }
+    const wear = [];
+    for (const { instanceId, gearId, slot, card, broken } of forgedGear) {
+        if (broken || !instanceId) continue;
+        let loss = uses.get(instanceId) || uses.get(gearId) || 0;
+        if (slot === 'armor') loss = hits;
+        else if (!card) loss = slot === 'weapon' ? attacks : 1;
+        if (loss > 0) wear.push({ instanceId, gearId, loss });
+    }
+    return wear;
 }
 
 function resolveAutoPendingChoice(battle) {
@@ -712,6 +742,10 @@ export function buildSurvivalCombatSetup({
         combatBridge.allInjectedCards.forEach((rawCard, idx) => {
             const norm = normalizeBridgeCard(rawCard, idx);
             if (!norm) return;
+            // 同配方多实例可能品质不同，不能复用第一件的数值与磨损来源。
+            if (norm.card.sourceGearInstanceId && heroUnit.catalog[norm.card.id]) {
+                norm.card.id = `${norm.card.id}_${idx}`;
+            }
             if (!heroUnit.catalog[norm.card.id]) {
                 heroUnit.catalog[norm.card.id] = norm.card;
             }
@@ -1120,7 +1154,7 @@ export function createSurvivalCombatSession(config = {}) {
         return { campUsed, ledgerUsed, supplyUsed };
     }
 
-    function buildCombatReportOp(battleState) {
+    function buildCombatReportOp(battleState, events = current.events) {
         const rawOutcome = battleState?.outcome || 'escape';
         const outcome = rawOutcome === 'victory' ? 'victory' : (rawOutcome === 'defeat' ? 'defeat' : 'flee');
 
@@ -1135,6 +1169,7 @@ export function createSurvivalCombatSession(config = {}) {
             if (amount > 0 && Object.hasOwn(SUPPLY_ITEMS, itemId)) used.push({ itemId, amount });
         }
 
+        const gearWear = collectArmoryWear(events, battleState.catalog?.hero, config.combatBridge?.forgedGear);
         const wounds = [];
         for (const [unitId, survId] of Object.entries(built.survivorIdByUnitId)) {
             const unit = battleState?.units?.[unitId];
@@ -1164,6 +1199,7 @@ export function createSurvivalCombatSession(config = {}) {
             reportId: built.reportId,
             outcome,
             used,
+            ...(gearWear.length ? { gearWear } : {}),
             ...(Object.keys(battleState.consumedSupplies || {}).length ? { consumedSupplies: { ...battleState.consumedSupplies } } : {}),
             wounds,
             growth,
@@ -1220,7 +1256,8 @@ export function createSurvivalCombatSession(config = {}) {
         }
         const actions = [...(current.record?.actions || []), action];
         const ended = Boolean(applied.state.outcome);
-        const reportOp = ended ? buildCombatReportOp(applied.state) : null;
+        const events = [...current.events, ...applied.events];
+        const reportOp = ended ? buildCombatReportOp(applied.state, events) : null;
         const nextFlipCtx = ended && applied.state.outcome === 'victory'
             ? ensureVictoryFlipContext(applied.state)
             : null;
@@ -1229,7 +1266,7 @@ export function createSurvivalCombatSession(config = {}) {
             status: ended ? 'ended' : 'battle',
             record: { ...current.record, actions },
             battle: applied.state,
-            events: [...current.events, ...applied.events],
+            events,
             flip: nextFlipCtx ? viewOfFlip(nextFlipCtx) : current.flip,
             final: reportOp ? { ...reportOp, result: reportOp.outcome === 'victory' ? 'win' : (reportOp.outcome === 'defeat' ? 'lose' : 'escape') } : null,
         };

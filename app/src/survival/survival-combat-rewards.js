@@ -12,7 +12,7 @@ import { INSCRIPTION_LABELS } from '../combat/mechanics/inscription.js';
 import { PURGE_COST_VERSION, SURVIVAL_POINTS_ECONOMY } from '../combat/points.js';
 import { hash32 } from '../combat/random.js';
 import { reportIdFor } from '../combat/report.js';
-import { ARMORY_FORGE_RECIPES, mergeUnifiedTacticalBag, UNIFIED_TACTICAL_ITEM_DEFS } from './camp-arsenal.js';
+import { getArmoryForgeRecipe, listForgedGear, mergeUnifiedTacticalBag, UNIFIED_TACTICAL_ITEM_DEFS } from './camp-arsenal.js';
 
 const PURGE_KEYWORD_KEYS = Object.freeze(['unplayable', 'innate', 'retain', 'ethereal', 'sly', 'replay', 'radiance', 'temp', 'onDiscard']);
 
@@ -590,20 +590,15 @@ export function buildSurvivalHeroInventoryView(heroView, preview = null) {
         count: Number.isSafeInteger(g.count) ? g.count : 1,
     }));
 
-    // 兵工厂永久锻造军械：只读常驻展示于主角装备背包，不可卸下/不可分解出售
-    const forgedRaw = Array.isArray(camp?.forgedGear) ? camp.forgedGear : [];
-    for (const fg of forgedRaw) {
-        const gid = typeof fg === 'string' ? fg : (fg?.gearId || fg?.id);
-        if (!gid) continue;
-        const recipe = ARMORY_FORGE_RECIPES.find((r) => r.id === gid) || null;
-        const name = (typeof fg === 'object' && fg?.name) || recipe?.name || gid;
-        const desc = recipe?.description || recipe?.shortTag || '兵工厂永久锻造精良军械，开战自动注入专属战技与属性加成。';
+    // 背包只读；维修、拆解均由营地账本处理。
+    for (const gear of listForgedGear(camp)) {
+        const recipe = getArmoryForgeRecipe(gear.gearId);
         bagGear.push({
-            gearId: `forged_${gid}`,
-            name,
-            slot: (typeof fg === 'object' && fg?.slot) || recipe?.slot || 'weapon',
-            rarity: 'epic',
-            description: desc,
+            ...gear,
+            gearId: `forged_${gear.gearId}`,
+            rarity: gear.quality,
+            description: [gear.qualityLabel, `耐久 ${gear.durability}/${gear.maxDurability}`,
+                gear.broken ? '已损毁' : recipe?.description].filter(Boolean).join(' · '),
             count: 1,
             forged: true,
             unsellable: true,

@@ -1,0 +1,278 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { JSDOM } from 'jsdom';
+import {
+    ARMORY_FORGE_RECIPES, FORGED_GEAR_QUALITIES, applyArmoryDismantleOp, applyArmoryForgeOp,
+    applyArmoryRepairOp, applyArmoryWear, buildCombatBridgePayload, computeArmoryRepairPlan,
+    computeForgeQualityOdds, listForgedGear,
+} from '../src/survival/camp-arsenal.js';
+import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
+import { buildSurvivalHeroInventoryView } from '../src/survival/survival-combat-rewards.js';
+import { collectArmoryWear, createSurvivalCombatSession } from '../src/survival/survival-combat-session.js';
+import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
+import { ALL_SUPPORTED_OPS, SUPPORTED_OPS, validateOp } from '../src/survival/turn-journal/ops-schema.js';
+import { replayJournal, replayWithPendingDrafts } from '../src/survival/turn-journal/replay.js';
+import { createCampPanel } from '../src/visual/survival/camp-panel.js';
+
+const config = validateSurvivalConfig(buildSampleSurvivalConfig()).value;
+const scope = { sessionId: 'gear', branchId: 'main', headTurnId: 't1' };
+const start = { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'gear' };
+const turns = ops => [{
+    turnId: 't1', parentTurnId: null, ordinal: 1, body: '开局',
+    input: formatTurnBlock({ batchId: 'init', ops: [start, ...ops] }).block,
+}];
+const forge = { v: 1, op: 'armory-forge', gearId: 'wooden_club', rollSeed: 4 };
+const report = { v: 1, op: 'combat-report', combatId: 'encounter', reportId: 'r1', outcome: 'flee' };
+const wear = (gear, loss) => ({ instanceId: gear.instanceId, gearId: gear.gearId, loss });
+const fresh = () => ({ camp: { resources: { wood: 60, scrap: 60 } } });
+
+test('工匠只计在营主角和派驻成员，工坊、供电、士气和熟练度改变五档概率', () => {
+    const state = fresh();
+    const odds = () => {
+        const result = computeForgeQualityOdds(state);
+        assert.equal(Object.values(result.odds).reduce((a, b) => a + b), 100);
+        assert.ok(Object.values(result.odds).every(p => p >= 0));
+        return result;
+    };
+    const base = odds();
+    assert.ok(base.odds.common + base.odds.uncommon > 75);
+    const camp = state.camp;
+    camp.morale = 34;
+    assert.ok(odds().score < base.score);
+    camp.morale = 75;
+    let prev = base.score;
+    const improved = () => {
+        const { score } = odds();
+        assert.ok(score > prev);
+        prev = score;
+    };
+    improved();
+    camp.resources.power = 1;
+    improved();
+    const lot = { building: { buildingId: 'workshop', level: 1 }, workers: [] };
+    camp.lots = { a: lot };
+    improved();
+    lot.building.level = 2;
+    improved();
+    const smith = { status: 'member', specialties: [{ name: '机械维修' }] };
+    state.survivors = { byId: { smith } };
+    assert.equal(odds().score, prev);
+    lot.workers.push('smith');
+    improved();
+    smith.abilities = { str: 16, dex: 14, int: 18 };
+    improved();
+    state.survivors.byId.lead = { specialty: '工业' };
+    state.expeditions = { byId: { e: { status: 'active', squad: ['lead'] } } };
+    assert.equal(odds().score, prev);
+    state.expeditions.byId.e.status = 'returned';
+    improved();
+    camp.forgeCount = 10;
+    improved();
+    camp.forgeCount = 1000;
+    assert.equal(odds().score, prev);
+    for (const id of ['rare', 'epic', 'legendary']) assert.ok(odds().odds[id] > base.odds[id]);
+});
+
+test('同种子不漂移，五档颜色、属性、卡效与耐久逐级提升，配方未被污染', () => {
+    const before = structuredClone(ARMORY_FORGE_RECIPES);
+    const tiers = new Map();
+    for (let rollSeed = 0; rollSeed < 1000 && tiers.size < 5; rollSeed++) {
+        const op = { gearId: 'makeshift_vest', rollSeed };
+        const { gear } = applyArmoryForgeOp(fresh(), config, op);
+        assert.deepEqual(gear, applyArmoryForgeOp(fresh(), config, op).gear);
+        tiers.set(gear.quality, gear);
+    }
+    assert.equal(tiers.size, 5);
+    assert.deepEqual(Object.keys(FORGED_GEAR_QUALITIES), ['common', 'uncommon', 'rare', 'epic', 'legendary']);
+    const colors = ['#b8c2cc', '#6ec496', '#5ba4e5', '#b482e8', '#e8a84a'];
+    let prev = [0, 0, 0, 0];
+    for (const id of Object.keys(FORGED_GEAR_QUALITIES)) {
+        const gear = tiers.get(id);
+        assert.equal(gear.qualityColor, colors.shift());
+        assert.equal(gear.card.qualityColor, gear.qualityColor);
+        assert.equal(gear.card.quality, id);
+        assert.equal(gear.card.rarity, id);
+        assert.equal(gear.card.sourceGearInstanceId, gear.instanceId);
+        assert.ok(gear.card.description.includes(String(gear.card.effects[0].amount)));
+        const values = [gear.statBonus.def, gear.statBonus.shield, gear.card.effects[0].amount, gear.baseMaxDurability];
+        assert.ok(values.every((n, i) => n > prev[i]));
+        assert.equal(gear.durability, gear.maxDurability);
+        assert.equal(gear.maxDurability, gear.baseMaxDurability);
+        prev = values;
+    }
+    assert.deepEqual(ARMORY_FORGE_RECIPES, before);
+});
+
+test('五战出牌与格挡受击分开计损，损毁退出战斗桥，旧档补全且不覆盖已有属性', () => {
+    const camp = { forgedGear: ['wooden_club', { id: 'makeshift_vest', statBonus: { def: 7 } }] };
+    const inventory = buildSurvivalHeroInventoryView({ kind: 'deck-character' }, { camp });
+    const [club, vest] = inventory.gear.bag;
+    assert.equal(club.instanceId, 'legacy_wooden_club_0');
+    assert.deepEqual([club.durability, club.maxDurability, club.baseMaxDurability, club.repairCount], [15, 15, 15, 0]);
+    assert.deepEqual([club.quality, club.qualityLabel, club.qualityColor, club.broken], ['common', '粗制', '#b8c2cc', false]);
+    assert.equal(vest.statBonus.def, 7);
+    assert.equal(camp.forgedGear[0], 'wooden_club');
+    for (let i = 0; i < 5; i++) {
+        const bridge = buildCombatBridgePayload(camp);
+        const [weapon, armor] = bridge.forgedGear;
+        const events = [
+            ...Array(3).fill({ type: 'card', unitId: 'hero', cardId: 'strike' }),
+            { type: 'card', unitId: 'ally', cardId: 'strike' },
+            { type: 'card', unitId: 'hero', cardId: 'guard' },
+            { type: 'damage', target: 'hero', blocked: 5 },
+            { type: 'damage', target: 'hero', hpLoss: 2, blocked: 1 },
+            { type: 'damage', target: 'hero', hpLoss: 1 },
+            { type: 'damage', target: 'hero', hpLoss: 0 },
+            { type: 'damage', target: 'enemy', hpLoss: 2 },
+        ];
+        const loss = collectArmoryWear(events, { strike: weapon.card, guard: armor.card }, bridge.forgedGear);
+        assert.deepEqual(loss, [wear(weapon, 3), wear(armor, 3)]);
+        applyArmoryWear(camp, loss);
+    }
+    const bridge = buildCombatBridgePayload(camp);
+    assert.equal(bridge.statBonuses.atk, 0);
+    assert.equal(bridge.statBonuses.def, 7);
+    assert.equal(bridge.forgedCards.length, 1);
+    assert.equal(camp.forgedGear[0].broken, true);
+    assert.equal(camp.forgedGear[1].durability, 1);
+    const replacement = applyArmoryForgeOp({ camp: { ...camp, resources: { wood: 4 } } }, config, forge);
+    assert.ok(replacement.ok);
+    assert.notEqual(replacement.gear.instanceId, club.instanceId);
+    assert.ok(applyArmoryDismantleOp({ camp }, config, club).ok);
+    assert.equal(camp.forgedGear[0].instanceId, vest.instanceId);
+});
+
+test('维修 16→12→8→4，材料不足和金属疲劳无副作用，拆解只回收一次', () => {
+    const state = fresh();
+    const { camp } = state;
+    camp.forgedGear = ['spiked_mace'];
+    const [gear] = listForgedGear(camp);
+    assert.equal(computeArmoryRepairPlan(gear).ok, false);
+    for (const next of [12, 8, 4]) {
+        applyArmoryWear(camp, [wear(gear, 100)]);
+        assert.equal(buildCombatBridgePayload(camp).forgedCards.length, 0);
+        const plan = computeArmoryRepairPlan(camp.forgedGear[0]);
+        assert.deepEqual(plan.cost, { wood: 3, scrap: 2 });
+        assert.equal(plan.nextMax, next);
+        const poor = structuredClone(state);
+        poor.camp.resources.scrap = 1;
+        const before = structuredClone(poor);
+        assert.equal(applyArmoryRepairOp(poor, config, gear).ok, false);
+        assert.deepEqual(poor, before);
+        const res = applyArmoryRepairOp(state, config, gear);
+        assert.equal(res.gear.durability, next);
+        assert.equal(res.gear.maxDurability, next);
+        assert.equal(res.gear.baseMaxDurability, 16);
+        assert.equal(res.gear.repairCount, (16 - next) / 4);
+        assert.equal(buildCombatBridgePayload(camp).forgedCards.length, 1);
+    }
+    applyArmoryWear(camp, [wear(gear, 4)]);
+    assert.equal(applyArmoryRepairOp(state, config, gear).reason, 'armory-gear-fatigued');
+    assert.deepEqual(camp.resources, { wood: 51, scrap: 54 });
+    assert.ok(applyArmoryDismantleOp(state, config, gear).ok);
+    assert.equal(applyArmoryDismantleOp(state, config, gear).ok, false);
+    assert.deepEqual(camp.resources, { wood: 52, scrap: 55 });
+    assert.equal(camp.forgedGear.length, 0);
+    assert.equal(camp.forgeCount, 1);
+});
+
+test('真实战斗目录保留重复装备来源、卡效与品质，最终事件和提交战报一致', async () => {
+    const state = fresh();
+    for (const gearId of ['spiked_mace', 'spiked_mace', 'makeshift_vest']) {
+        assert.ok(applyArmoryForgeOp(state, config, { gearId, allowDuplicate: true }).ok);
+    }
+    const combatBridge = buildCombatBridgePayload(state.camp);
+    const session = createSurvivalCombatSession({
+        kind: 'expedition', combatId: 'durability', enemyThreat: 35, combatBridge,
+        protagonist: { name: 'lead', abilities: { str: 13, con: 13 } },
+    });
+    assert.ok(session.start().ok);
+    assert.ok(session.autoPlay().ok);
+    const { battle, events, final } = session.state();
+    const cards = Object.values(battle.catalog.hero).filter(c => c.sourceGearInstanceId);
+    assert.equal(new Set(cards.map(c => c.sourceGearInstanceId)).size, 3);
+    const expected = [];
+    for (const gear of combatBridge.forgedGear) {
+        const card = cards.find(c => c.sourceGearInstanceId === gear.instanceId);
+        assert.equal(card.qualityColor, gear.qualityColor);
+        assert.equal(card.effects[0].amount, gear.card.effects[0].amount);
+        const count = events.filter(e => gear.slot === 'armor'
+            ? e.type === 'damage' && e.target === 'hero' && (e.blocked || e.hpLoss)
+            : e.type === 'card' && e.unitId === 'hero' && e.cardId === card.id).length;
+        if (count) expected.push(wear(gear, count));
+    }
+    assert.ok(expected.length > 0);
+    assert.deepEqual(final.gearWear, expected);
+    const { reportOp } = await session.finish({ allowIncompleteFlip: true });
+    assert.deepEqual(reportOp.gearWear, expected);
+    assert.ok(validateOp(reportOp).ok);
+});
+
+test('零层严格校验，战报、维修、拆解和重铸经序列化重放与草稿一致', () => {
+    const run = ops => replayJournal(turns(ops), config, scope);
+    const [gear] = run([forge]).camp.forgedGear;
+    const row = wear(gear, 99);
+    const damaged = { ...report, gearWear: [row] };
+    const repair = { v: 1, op: 'armory-repair', instanceId: gear.instanceId };
+    const dismantle = { ...repair, op: 'armory-dismantle' };
+    assert.deepEqual(ALL_SUPPORTED_OPS, [...SUPPORTED_OPS, repair.op, dismantle.op]);
+    for (const op of [forge, report, damaged, repair, dismantle]) assert.ok(validateOp(op).ok);
+    for (const gearWear of [null, {}, [null], [row, row], [{ ...row, extra: true }],
+        ...[0, -1, 1.5, '1', Infinity].map(loss => [{ ...row, loss }])]) {
+        assert.equal(validateOp({ ...report, gearWear }).ok, false);
+    }
+    for (const op of [{ ...repair, instanceId: '' }, { ...dismantle, refund: 1 }, { ...forge, rollSeed: {} }]) {
+        assert.equal(validateOp(op).ok, false);
+    }
+    assert.deepEqual(run([forge, report]).camp.forgedGear, [gear]);
+    assert.equal(run([forge, damaged]).camp.forgedGear[0].broken, true);
+    assert.equal(run([forge, damaged, repair]).camp.forgedGear[0].repairCount, 1);
+    const ops = [forge, damaged, repair, dismantle, forge];
+    const result = run(ops).camp;
+    const draft = replayWithPendingDrafts(turns([]), ops, config, scope);
+    assert.deepEqual(draft.pendingRejected, []);
+    assert.deepEqual(result.forgedGear, draft.preview.camp.forgedGear);
+    assert.deepEqual(result.resources, draft.preview.camp.resources);
+    assert.equal(result.forgedGear.length, 1);
+    assert.notEqual(result.forgedGear[0].instanceId, gear.instanceId);
+});
+
+test('制作抽屉：五色概率、损毁、维修降上限、重复打造与拆解按钮实际入账', async t => {
+    const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost/' });
+    const ops = [forge];
+    const preview = () => replayWithPendingDrafts(turns([]), ops, config, scope);
+    const [gear] = preview().preview.camp.forgedGear;
+    ops.push({ ...report, gearWear: [wear(gear, 99)] });
+    const panel = createCampPanel({
+        global: dom.window,
+        draftsStore: { enqueueOp: async (_, op) => { ops.push(op); return { ok: true }; } },
+        replayCampWithDrafts: async () => ({
+            ok: true, config, scope, pendingItems: [], pendingOps: ops,
+            snapshot: { status: 'published', turns: turns([]) }, ...preview(),
+        }),
+    });
+    t.after(() => { panel.destroy(); dom.window.close(); });
+    assert.ok((await panel.open({ lotId: 'lot-1a' })).ok);
+    const query = selector => dom.window.document.querySelector(`[data-camp-armory-forge] ${selector}`);
+    const click = async selector => {
+        const btn = query(selector);
+        assert.ok(btn && !btn.disabled);
+        btn.click();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(preview().pendingRejected, []);
+    };
+    for (const [id, { label }] of Object.entries(FORGED_GEAR_QUALITIES)) {
+        assert.match(query(`[data-quality="${id}"]`).textContent, new RegExp(`${label} \\d+%`));
+    }
+    assert.match(query('[data-forged-instance]').textContent, /已损毁 · 失效/);
+    assert.match(query('[data-camp-action="armory-repair"]').title, /上限 -/);
+    await click('[data-camp-action="armory-repair"]');
+    assert.equal(ops.at(-1).op, 'armory-repair');
+    assert.ok(query('[data-camp-action="armory-repair"]').disabled);
+    assert.match(query('[data-forged-instance]').textContent, /（原 \d+）/);
+    await click('[data-camp-action="armory-forge"][data-gear-id="wooden_club"]');
+    assert.equal(ops.at(-1).allowDuplicate, true);
+    await click('[data-camp-action="armory-dismantle"]');
+    assert.equal(ops.at(-1).instanceId, gear.instanceId);
+    assert.equal(query(`[data-forged-instance="${gear.instanceId}"]`), null);
+});
