@@ -5034,10 +5034,10 @@ function bootstrapIGS(options = {}) {
         }).catch(() => {});
     };
     probeInitialSnapshotAndAutoEnter(0);
-    if (options.autoAttachExplorationPill !== false && globalObject?.document?.body) {
+    if (options.autoAttachExplorationPill === true && globalObject?.document?.body) {
         explorationStatus.mount();
     }
-    if (options.autoAttachCampLauncher !== false && globalObject?.document?.body) {
+    if (options.autoAttachCampLauncher === true && globalObject?.document?.body) {
         campPanel.mountLauncher();
     }
     const openLatestAny = publicApi.openLatestAvailable;

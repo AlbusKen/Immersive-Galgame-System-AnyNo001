@@ -886,6 +886,7 @@ test('bundled igs-survival.bundle.js defaults to wasteland-rust skin, reads logi
     });
     try {
         await igs.logicalSource.read();
+        assert.equal(win.document.getElementById(EXPLORATION_PILL_ROOT_ID), null);
 
         // 1. 默认对话皮肤为 wasteland-rust
         const settings = igs.getUnifiedSettings({});

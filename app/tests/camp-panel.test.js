@@ -215,9 +215,7 @@ test('camp-panel: ring lots, build/assign/clock drafts apply instantly and match
     try {
         await appApi.logicalSource.read({ force: true });
 
-        // 悬浮快捷入口应自动挂载
-        const launcher = dom.window.document.getElementById(CAMP_LAUNCHER_ID);
-        assert.ok(launcher, 'camp launcher button should mount');
+        assert.equal(dom.window.document.getElementById(CAMP_LAUNCHER_ID), null);
 
         // 打开面板
         const opened = await appApi.openCampPanel({ lotId: 'lot-1a' });

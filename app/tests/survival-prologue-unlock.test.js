@@ -361,9 +361,7 @@ test('UI flow: prologue auto-opens fullscreen IGS, locks camp UI, and closing do
         assert.ok(ov, 'fullscreen IGS overlay should auto-open on prologue load');
         assert.equal(ov.classList.contains('igs-mode-embedded'), false, 'prologue auto-entry must be fullscreen IGS');
 
-        const launcher = dom.window.document.getElementById(CAMP_LAUNCHER_ID);
-        assert.ok(launcher, 'launcher node exists');
-        assert.equal(launcher.style.display, 'none', 'camp launcher MUST be hidden before camp unlocks');
+        assert.equal(dom.window.document.getElementById(CAMP_LAUNCHER_ID), null);
 
         // 2. 尝试打开据点主界面应被拦截返回 camp-locked
         const blocked = await appApi.openCampMain({ redirectToReader: false });
@@ -460,8 +458,7 @@ test('UI flow: already-unlocked started chat auto-transforms ST floor 0 into emb
         assert.ok(embeddedHost && embeddedOv, 'unlocked started chat must auto-mount embedded IGS floor page on load');
         assert.equal(mesText.style.display, 'none', 'opening card must be replaced by embedded IGS floor page');
 
-        const launcher = dom.window.document.getElementById(CAMP_LAUNCHER_ID);
-        assert.equal(launcher.style.display, '', 'camp launcher MUST be visible once camp is unlocked');
+        assert.equal(dom.window.document.getElementById(CAMP_LAUNCHER_ID), null);
 
         await appApi.survivalIgsHud.refresh();
         const toolbarSlot = embeddedOv.querySelector(`#${IGS_TOOLBAR_SLOT_ID}`);
