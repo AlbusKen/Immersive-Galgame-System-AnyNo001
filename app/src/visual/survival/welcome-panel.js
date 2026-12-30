@@ -900,11 +900,15 @@ export function createSurvivalWelcomePanel({
                 return res;
             }
             if (res?.ok && res.needsReload) {
-                const disabledNote = Array.isArray(res.disabledOldNames) && res.disabledOldNames.length
-                    ? `，已停用旧版（${res.disabledOldNames.join('、')}）`
-                    : '';
+                const note = (names, label) => Array.isArray(names) && names.length ? `，已停用${label}（${names.join('、')}）` : '';
+                const disabledNote = note(res.disabledOldNames, '旧版')
+                    + note(res.disabledIncompatibleNames, '不兼容版本（缺少零层支持）')
+                    + note(res.disabledDuplicateNames, '重复项');
+                const result = res.mode === 'deduplicated'
+                    ? `已保留数据库扩展${res.installedVersion ? ` v${res.installedVersion}` : ''}`
+                    : `已启用数据库插件 v${res.installedVersion || requiredDbVersion}`;
                 uiState.dbMaskMode = silentOverlay ? 'idle' : 'needs-reload';
-                uiState.dbResultText = `已加载最新数据库插件 v${res.installedVersion || requiredDbVersion}${disabledNote}，请刷新页面生效。`;
+                uiState.dbResultText = `${result}${disabledNote}，请刷新页面生效。`;
                 syncDynamicDom();
                 return res;
             }

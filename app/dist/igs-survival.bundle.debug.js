@@ -156352,11 +156352,15 @@ function createSurvivalWelcomePanel({
                 return res;
             }
             if (res?.ok && res.needsReload) {
-                const disabledNote = Array.isArray(res.disabledOldNames) && res.disabledOldNames.length
-                    ? `，已停用旧版（${res.disabledOldNames.join('、')}）`
-                    : '';
+                const note = (names, label) => Array.isArray(names) && names.length ? `，已停用${label}（${names.join('、')}）` : '';
+                const disabledNote = note(res.disabledOldNames, '旧版')
+                    + note(res.disabledIncompatibleNames, '不兼容版本（缺少零层支持）')
+                    + note(res.disabledDuplicateNames, '重复项');
+                const result = res.mode === 'deduplicated'
+                    ? `已保留数据库扩展${res.installedVersion ? ` v${res.installedVersion}` : ''}`
+                    : `已启用数据库插件 v${res.installedVersion || requiredDbVersion}`;
                 uiState.dbMaskMode = silentOverlay ? 'idle' : 'needs-reload';
-                uiState.dbResultText = `已加载最新数据库插件 v${res.installedVersion || requiredDbVersion}${disabledNote}，请刷新页面生效。`;
+                uiState.dbResultText = `${result}${disabledNote}，请刷新页面生效。`;
                 syncDynamicDom();
                 return res;
             }
@@ -156867,9 +156871,9 @@ const ACU_SETTINGS_KEY = 'shujuku_v120_allSettings_v2';
 const DB_FOLDER_MATCH_RE = /(?:^|\/)(?:shujuku(?:[-_].*)?|acu[-_]?star[-_]?database.*|taverndb[-_]?acu.*|auto[-_]?card[-_]?updater.*)$/i;
 const DB_DISPLAY_MATCH_RE = /龙血玄黄|奶[·・.\s]*数据库|AutoCardUpdater|ACU[\s_-]*Star[\s_-]*Database/i;
 function parseSemver(raw) {
-    const m = /(\d+)\.(\d+)\.(\d+)/.exec(String(raw || ''));
+    const m = /(\d+)\.(\d+)(?:\.(\d+))?/.exec(String(raw || ''));
     if (!m) return null;
-    return [Number(m[1]), Number(m[2]), Number(m[3])];
+    return [Number(m[1]), Number(m[2]), Number(m[3] || 0)];
 }
 function compareSemver(a, b) {
     const pa = parseSemver(a);
@@ -157103,12 +157107,14 @@ async function inspectDatabasePlugin(globalObj, {
                         }
                         if (!isDatabaseExtensionCandidate(extName, manifest)) return;
                         const folderName = extName.replace(/^third-party\//i, '');
+                        const displayName = String(manifest?.display_name || manifest?.name || folderName).trim();
+                        const version = String(manifest?.version || '').trim();
                         discovered.push({
                             name: extName,
                             folderName,
                             type: item.type === 'global' ? 'global' : 'local',
-                            version: String(manifest?.version || '').trim(),
-                            displayName: String(manifest?.display_name || folderName).trim(),
+                            version: version || parseSemver(displayName)?.join('.') || '',
+                            displayName,
                             disabled: disabledSet.has(extName),
                             isBound: isBoundDbExtensionName(extName),
                         });
@@ -157122,18 +157128,19 @@ async function inspectDatabasePlugin(globalObj, {
     const enabledDbExts = discovered.filter((d) => !d.disabled);
     const bestEnabledExt = enabledDbExts.reduce((best, cur) => {
         if (!best) return cur;
-        return compareSemver(cur.version, best.version) > 0 ? cur : best;
+        const order = compareSemver(cur.version, best.version);
+        return order > 0 || (order === 0 && cur.isBound && !best.isBound) ? cur : best;
     }, null);
 
-    const detectedVersion = runtimeVersion || bestEnabledExt?.version || boundExt?.version || '';
+    // 禁用目录不是运行中的 API 来源，尤其不能覆盖无版本号的全局脚本。
+    const detectedVersion = runtimeVersion || bestEnabledExt?.version || '';
     const versionMeets = detectedVersion
         ? compareSemver(detectedVersion, requiredVersion) >= 0
         : hasCapabilities;
 
-    const oldEnabledExtensions = enabledDbExts.filter((ext) => {
-        if (ext.isBound) return false;
-        return !ext.version || compareSemver(ext.version, requiredVersion) < 0 || Boolean(boundExt);
-    });
+    const oldEnabledExtensions = enabledDbExts.length > 1
+        ? enabledDbExts.filter((ext) => ext !== bestEnabledExt)
+        : [];
 
     const boundScript = inspectBoundCharacterDbScript(globalObj);
     let status = 'ok';
@@ -157154,6 +157161,7 @@ async function inspectDatabasePlugin(globalObj, {
         hasCapabilities,
         discoverySupported,
         boundExt,
+        bestEnabledExt,
         boundScript,
         discovered,
         oldEnabledExtensions,
@@ -157181,29 +157189,55 @@ async function ensureLatestDatabasePlugin(globalObj, {
 
     const actions = [];
     const disabledOldNames = [];
+    const disabledIncompatibleNames = [];
+    const disabledDuplicateNames = [];
     const disabledListRef = stCtx?.extensionSettings?.disabledExtensions
         ?? globalObj?.extension_settings?.disabledExtensions
         ?? null;
 
-    // 路径 A（首选）：启用角色卡绑定的最新仓库版数据库脚本，并停用全部旧版酒馆扩展与旧版酒馆助手脚本
-    if (info.boundScript?.found) {
-        emit('disabling-old', '正在停用旧版数据库插件');
-        const oldExts = info.discovered.filter((ext) => {
-            if (ext.disabled) return false;
-            return !ext.version || compareSemver(ext.version, requiredVersion) < 0 || !ext.isBound;
-        });
-        if (Array.isArray(disabledListRef) && oldExts.length > 0) {
-            for (const oldExt of oldExts) {
-                if (!disabledListRef.includes(oldExt.name)) {
-                    disabledListRef.push(oldExt.name);
-                }
-                disabledOldNames.push(oldExt.displayName || oldExt.name);
-                actions.push({ type: 'disabled-old-extension', name: oldExt.name, version: oldExt.version });
-            }
+    const isOld = (version) => Boolean(parseSemver(version)) && compareSemver(version, requiredVersion) < 0;
+    const disableExtensions = (exts, type) => {
+        if (!Array.isArray(disabledListRef) || !exts.length) return;
+        emit('disabling-old', `正在停用冲突或不兼容的数据库插件（${exts.length} 项）`);
+        for (const ext of exts) {
+            if (disabledListRef.includes(ext.name)) continue;
+            disabledListRef.push(ext.name);
+            const names = isOld(ext.version) ? disabledOldNames
+                : info.oldEnabledExtensions.includes(ext) ? disabledDuplicateNames : disabledIncompatibleNames;
+            names.push(ext.displayName || ext.name);
+            actions.push({ type, name: ext.name, version: ext.version });
         }
+    };
+
+    // 旧扩展可能抢占了全局 API。先只清理重复项，刷新后再检查保留版本的能力。
+    const best = info.bestEnabledExt;
+    if (info.oldEnabledExtensions.length && (info.status === 'conflict' || compareSemver(best.version, requiredVersion) >= 0)) {
+        if (!Array.isArray(disabledListRef)) {
+            return { ok: false, needsReload: false, reason: 'settings-unavailable', message: '请手动停用重复的数据库扩展。', info, actions };
+        }
+        disableExtensions(info.oldEnabledExtensions, 'disabled-old-extension');
+        emit('saving', '正在保存扩展配置');
+        await persistExtensionSettings(globalObj, stCtx);
+        emit('needs-reload', '已清理重复数据库扩展');
+        return {
+            ok: true, needsReload: true, mode: 'deduplicated', installedVersion: best.version,
+            disabledOldNames, disabledDuplicateNames, info, actions,
+        };
+    }
+
+    const oldExts = info.discovered.filter((ext) => !ext.disabled && (
+        isOld(ext.version) || !info.hasCapabilities || info.oldEnabledExtensions.includes(ext)
+    ));
+
+    // 路径 A：启用卡内绑定脚本，替换旧版或缺少零层能力的数据库。
+    if (info.boundScript?.found) {
+        disableExtensions(oldExts, 'disabled-old-extension');
         const disabledHelperScripts = await disableOldTavernHelperDbScripts(globalObj, info.boundScript.id || BOUND_DB_SCRIPT_ID);
         for (const sName of disabledHelperScripts) {
-            disabledOldNames.push(sName);
+            const version = parseSemver(sName) ? sName : info.detectedVersion;
+            if (isOld(version)) disabledOldNames.push(sName);
+            else if (!info.hasCapabilities) disabledIncompatibleNames.push(sName);
+            else disabledDuplicateNames.push(sName);
             actions.push({ type: 'disabled-old-script', name: sName });
         }
         emit('enabling-bound', '正在启用角色卡绑定的最新仓库版数据库');
@@ -157221,6 +157255,8 @@ async function ensureLatestDatabasePlugin(globalObj, {
                 mode: 'bound-script',
                 installedVersion: `${requiredVersion}+`,
                 disabledOldNames,
+                disabledIncompatibleNames,
+                disabledDuplicateNames,
                 info,
                 actions,
             };
@@ -157242,19 +157278,8 @@ async function ensureLatestDatabasePlugin(globalObj, {
 
     const headers = resolveRequestHeaders(globalObj, stCtx);
 
-    // 1. 停用所有旧版/冲突数据库扩展，避免刷新后多版本争抢全局 API
-    const toDisable = info.discovered.filter((ext) => !ext.isBound && !ext.disabled);
-    if (toDisable.length > 0) {
-        emit('disabling-old', `正在停用旧版数据库插件（${toDisable.length} 项）`);
-        if (Array.isArray(disabledListRef)) {
-            for (const oldExt of toDisable) {
-                if (!disabledListRef.includes(oldExt.name)) {
-                    disabledListRef.push(oldExt.name);
-                }
-                actions.push({ type: 'disabled-old', name: oldExt.name, version: oldExt.version });
-            }
-        }
-    }
+    // 1. 绑定目录原位更新，其余扩展沿用路径 A 的停用条件。
+    disableExtensions(oldExts.filter((ext) => !ext.isBound), 'disabled-old');
 
     // 2. 安装或更新仓库最新版绑定数据库插件（多大陆镜像自动重试切换）
     let boundVersion = info.boundExt?.version || '';
@@ -157387,7 +157412,9 @@ async function ensureLatestDatabasePlugin(globalObj, {
         ok: true,
         needsReload: true,
         installedVersion: boundVersion || requiredVersion,
-        disabledOldNames: toDisable.map((e) => e.displayName || e.name),
+        disabledOldNames,
+        disabledIncompatibleNames,
+        disabledDuplicateNames,
         info,
         actions,
     };

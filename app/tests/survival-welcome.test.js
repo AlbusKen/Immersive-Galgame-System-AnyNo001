@@ -17,6 +17,7 @@ import {
     ensureLatestDatabasePlugin,
     inspectDatabaseApiPresetStatus,
     inspectDatabasePlugin,
+    parseSemver,
 } from '../src/survival/db-plugin-guard.js';
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
@@ -159,6 +160,92 @@ test('聊天切换同步移除旧欢迎层与监听，新聊天 replay 后独立
     assert.notEqual(root, oldRoot);
     await igs.shutdown();
     assert.equal(eventSource.listenerCount('chat-changed'), 0);
+});
+
+function databaseHost(manifests, { disabled = [], bound = true, globalScript = false, capable = true } = {}) {
+    const trees = {
+        character: bound ? [{ type: 'script', id: BOUND_DB_SCRIPT_ID, enabled: false }] : [],
+        global: globalScript ? [{ type: 'script', id: 'user-db', name: '龙血玄黄·数据库 3.0', enabled: true }] : [],
+        preset: [],
+    };
+    const writes = [];
+    const host = {
+        AutoCardUpdaterAPI: capable ? {
+            submitZeroLayerInput() {}, submitZeroLayerConcurrent() {}, registerZeroLayerPromptInputTransform() {},
+        } : { submitZeroLayerInput() {} },
+        extension_settings: { disabledExtensions: disabled },
+        saveSettings() { writes.push('settings'); },
+        TavernHelper: {
+            getScriptTrees: ({ type }) => trees[type],
+            updateScriptTreesWith(fn, { type }) { writes.push(type); trees[type] = fn(trees[type]); },
+        },
+        fetch: async (url, init) => {
+            if (init?.method === 'POST') writes.push(url);
+            if (url === '/api/extensions/discover') return Response.json(Object.keys(manifests).map(name => ({ name })));
+            const name = url.slice('/scripts/extensions/'.length, -'/manifest.json'.length);
+            return Response.json(manifests[name] || {});
+        },
+    };
+    return { host, trees, writes, disabled };
+}
+
+test('db-plugin-guard: 两段版本补零，保留三段版本', () => {
+    for (const text of ['3.0', 'v3.0', '龙血玄黄·数据库 3.0']) assert.deepEqual(parseSemver(text), [3, 0, 0]);
+    assert.deepEqual(parseSemver('3.1.0'), [3, 1, 0]);
+    assert.ok(compareSemver('3.0', '2.2.2') > 0);
+});
+
+test('db-plugin-guard: 禁用目录不干扰可用的非绑定扩展或无版本号全局脚本', async () => {
+    for (const version of ['3.0', '3.1.0', '', null]) {
+        const manifests = { 'third-party/shujuku': { version: '1.9.0' } };
+        if (version !== null) manifests['third-party/custom'] = { display_name: `龙血玄黄·数据库 ${version || '3.0'}`, version };
+        const { host, writes, disabled, trees } = databaseHost(manifests, {
+            disabled: ['third-party/shujuku'], globalScript: version === null,
+        });
+        const info = await inspectDatabasePlugin(host);
+        assert.equal(info.status, 'ok');
+        assert.equal(info.ok, true);
+        assert.equal(info.detectedVersion, version === null ? '' : version || '3.0.0');
+        const res = await ensureLatestDatabasePlugin(host);
+        assert.equal(res.ok, true);
+        assert.equal(res.needsReload, false);
+        assert.deepEqual(res.actions, []);
+        assert.deepEqual(writes, []);
+        assert.deepEqual(disabled, ['third-party/shujuku']);
+        assert.equal(trees.character[0].enabled, false);
+        if (version === null) assert.equal(trees.global[0].enabled, true);
+    }
+});
+
+test('db-plugin-guard: 有无绑定脚本均只清理重复扩展，版本相同才优先绑定目录', async () => {
+    for (const bound of [true, false]) {
+        for (const version of ['1.9.0', '3.0.0']) {
+            const { host, writes, disabled } = databaseHost({
+                'third-party/custom': { display_name: '龙血玄黄·数据库 3.0' },
+                'third-party/shujuku': { version },
+            }, { bound });
+            const res = await ensureLatestDatabasePlugin(host);
+            assert.equal(res.info.status, 'conflict');
+            assert.equal(res.needsReload, true);
+            assert.deepEqual(disabled, [version === '1.9.0' ? 'third-party/shujuku' : 'third-party/custom']);
+            assert.deepEqual(writes, ['settings']);
+            assert.equal(res.actions.length, 1);
+        }
+    }
+});
+
+test('db-plugin-guard: 缺少零层支持的高版本与真正旧版分别提示', async () => {
+    for (const version of ['1.9.0', '3.0']) {
+        const display_name = `龙血玄黄·数据库 ${version}`;
+        const { host, disabled, trees } = databaseHost({ 'third-party/custom': { display_name, version } }, { capable: false });
+        const res = await ensureLatestDatabasePlugin(host);
+        assert.equal(res.ok, true);
+        assert.equal(res.needsReload, true);
+        assert.deepEqual(disabled, ['third-party/custom']);
+        assert.equal(trees.character[0].enabled, true);
+        assert.deepEqual(res.disabledOldNames, version === '1.9.0' ? [display_name] : []);
+        assert.deepEqual(res.disabledIncompatibleNames, version === '3.0' ? [display_name] : []);
+    }
 });
 
 test('db-plugin-guard: 版本不足时自动拉取仓库最新版、停用旧版并提示刷新', async () => {
