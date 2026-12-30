@@ -287,7 +287,8 @@ test('M3-DOM smoke: camp-panel renders Chinese needs ladder, Chinese diplomacy t
     assert.ok(campPanelSource.includes('igs-vehicle-mod-head'), 'vehicle mod uses horizontal top header row');
     assert.ok(campPanelSource.includes('data-camp-wood-remedy-hint="1"'), 'wood < 6 crisis hint present');
     assert.ok(campPanelSource.includes('data-camp-caravan-remedy-hint="1"'), 'caravan emergency trade hint present');
-    assert.ok(campPanelSource.includes('尚未建成发电/供热设施（升级火塘 Lv.2 或建废土工坊解锁）'), '0kW grid toast hint present');
+    assert.match(campPanelSource, /getAttribute\('data-zero-grid'\) === '1'\) \{\s*showToast\('电网未接入', 'info'\)/, '0kW grid shows concise status');
+    assert.ok(!campPanelSource.includes('升级火塘 Lv.2 或建废土工坊解锁'), 'no tutorial copy in the grid toast');
     assert.ok(campPanelSource.includes('data-camp-panel-open'), 'camp panel toggles root attribute so top IGS banner gives way');
 });
 
