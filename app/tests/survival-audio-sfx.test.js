@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { statSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { SURVIVAL_BGM_FILES, SURVIVAL_BGM_SCENES, resolveSurvivalBgmTrack } from '../src/survival/survival-bgm-catalog.js';
 import { verifySurvivalBundleAssets } from '../scripts/build-survival.js';
@@ -14,29 +14,53 @@ import { combatWeaponSfx } from '../src/visual/igs-ui/combat-panel.js';
 const key = 'igs.survival.audio.v1';
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-test('精选曲库有真实、非空的署名音源，十个场景均可换曲，剧情响应地点天气和情绪', () => {
+test('废土配乐包含 14 首署名音源，十个场景按主备顺序循环换曲', () => {
+    const expected = {
+        welcome: ['peaceful-desolation', 'dark-times'],
+        creator: ['the-reveal', 'trio-for-piano-cello-and-clarinet'],
+        camp_day: ['windswept', 'trio-for-piano-cello-and-clarinet'],
+        camp_night: ['heartbreaking', 'measured-paces'],
+        crisis: ['industrial-cinematic', 'oppressive-gloom'],
+        expedition: ['ghostpocalypse-2-the-call', 'dark-fog'],
+        spire: ['shadowlands-5-antechamber', 'ghostpocalypse-2-the-call'],
+        combat: ['darkling', 'volatile-reaction'],
+        gameover: ['dark-times', 'heartbreaking'],
+        story: ['windswept', 'peaceful-desolation', 'measured-paces', 'trio-for-piano-cello-and-clarinet'],
+    };
+    const credits = readFileSync(new URL('../assets/bgm/CREDITS.md', import.meta.url), 'utf8');
+    const pages = new Set();
     const files = new Set(SURVIVAL_BGM_FILES);
-    assert.ok(files.size >= 12 && files.size <= 14);
+    assert.equal(files.size, 14);
     assert.equal(files.size, SURVIVAL_BGM_FILES.length);
     assert.equal(Object.keys(SURVIVAL_BGM_SCENES).length, 10);
     const used = new Set();
     for (const [scene, { tracks }] of Object.entries(SURVIVAL_BGM_SCENES)) {
-        const first = resolveSurvivalBgmTrack(scene);
-        const second = resolveSurvivalBgmTrack(scene, { skip: true, currentId: first.id });
-        assert.notEqual(first.id, second.id);
-        for (const track of tracks) {
-            assert.equal(track.credit, '魔王魂');
-            assert.equal(track.source, `https://maou.audio/bgm_${track.id}/`);
+        assert.deepEqual(tracks.map(t => t.id), expected[scene]);
+        assert.equal(resolveSurvivalBgmTrack(scene), tracks[0]);
+        for (const [i, track] of tracks.entries()) {
+            assert.equal(resolveSurvivalBgmTrack(scene, { skip: true, currentId: track.id }), tracks[(i + 1) % tracks.length]);
+            assert.equal(track.credit, 'Kevin MacLeod (CC-BY 4.0)');
+            assert.match(track.source, /^https:\/\/incompetech\.com\/music\/royalty-free\/index\.html\?isrc=USUAN\d{7}$/);
+            assert.ok(credits.includes(track.source));
+            pages.add(track.source);
+            assert.equal(track.file, `incompetech-${track.id}.mp3`);
             assert.equal(track.url, new URL(`../assets/bgm/${track.file}`, import.meta.url).href);
-            assert.ok(statSync(new URL(track.url)).size > 100000);
+            assert.ok(statSync(new URL(track.url)).size > 100 * 1024);
             used.add(track.file);
         }
     }
+    assert.equal(pages.size, 14);
     assert.deepEqual(files, used);
-    assert.equal(resolveSurvivalBgmTrack('story', { weather: '大雨' }).id, 'healing12');
-    assert.equal(resolveSurvivalBgmTrack('story', { mood: 'sad' }).id, 'piano31');
-    assert.equal(resolveSurvivalBgmTrack('story', { location: '地下遗迹' }).id, 'acoustic24');
     assert.throws(() => verifySurvivalBundleAssets('./survival-bgm/missing.mp3'), /missing\.mp3/);
+});
+
+test('旅途按天气、地点和情绪选曲，常态为荒原风息', () => {
+    const story = context => resolveSurvivalBgmTrack('story', context).id;
+    for (const weather of ['大雨', '小雪', '雷暴', 'snow']) assert.equal(story({ weather }), 'peaceful-desolation');
+    for (const mood of ['悲伤', '哀悼', 'sad']) assert.equal(story({ mood }), 'trio-for-piano-cello-and-clarinet');
+    for (const location of ['地下掩体', '废墟']) assert.equal(story({ location }), 'measured-paces');
+    assert.equal(story({ mood: '悬疑' }), 'measured-paces');
+    assert.equal(story({ weather: '晴', mood: '平静', time: '夜' }), 'windswept');
 });
 
 function setup(t, options = {}) {
@@ -92,12 +116,44 @@ test('浮控透明无底，弹泡中性磨砂，音量进度同步更新', async
     assert.equal(slider.style.getPropertyValue('--volume'), '37%');
 });
 
+test('酒馆对勾伪元素被禁用，独立滑道、标签和原生开关均能切换并保存', async t => {
+    const { window, doc, root, ctrl, panel } = setup(t);
+    panel('igs-survival-welcome');
+    await wait(0);
+    root.querySelector('.pulse').click();
+    assert.deepEqual([...root.querySelectorAll('[type=range]')].map(el => el.valueAsNumber), [16, 12, 35]);
+    const tracks = root.querySelectorAll('label > input[type=checkbox][role=switch] + span.sw[aria-hidden=true]');
+    assert.equal(tracks.length, 3);
+    // JSDOM 不计算伪元素样式，直接验证两条选择器的覆盖优先级。
+    const rules = [...doc.getElementById(`${root.id}-style`).sheet.cssRules];
+    for (const pseudo of ['before', 'after']) {
+        const selector = `#${root.id} input[type=checkbox]::${pseudo}`;
+        const rule = rules.find(r => r.selectorText?.split(/,\s*/).includes(selector));
+        for (const prop of ['content', 'display']) {
+            assert.equal(rule.style.getPropertyValue(prop), 'none');
+            assert.equal(rule.style.getPropertyPriority(prop), 'important');
+        }
+    }
+    for (const track of tracks) {
+        const input = track.previousElementSibling;
+        const style = window.getComputedStyle(track);
+        assert.deepEqual([style.width, style.height, style.borderRadius], ['26px', '14px', '7px']);
+        assert.equal(window.getComputedStyle(input).opacity, '0');
+        for (const [target, on] of [[track.closest('label'), false], [input, true], [track, false], [track, true]]) {
+            target.click();
+            assert.equal(input.checked, on);
+            assert.equal(ctrl.getState().settings[input.name], on);
+            assert.equal(JSON.parse(window.localStorage.getItem(key))[input.name], on);
+        }
+    }
+});
+
 test('极简控件独立保存三路音量与开关，外部点击和 Esc 收起；销毁后不响应旧节点与面板', async t => {
     const { window, doc, root, ctrl, panel, audio } = setup(t);
     const store = window.localStorage;
     store.setItem('igs', 'ordinary');
     assert.deepEqual(ctrl.getState().settings, {
-        bgmEnabled: true, bgmVolume: 0.45, ambientEnabled: true, ambientVolume: 0.28, sfxEnabled: true, sfxVolume: 0.65,
+        bgmEnabled: true, bgmVolume: 0.16, ambientEnabled: true, ambientVolume: 0.12, sfxEnabled: true, sfxVolume: 0.35,
     });
     assert.equal(root.hidden, true);
     const welcome = panel('igs-survival-welcome');
@@ -158,7 +214,7 @@ test('面板栈、危机和昼夜刷新；离场停播，首次手势解锁，�
     const check = async scene => { await wait(0); assert.equal(ctrl.getState().scene, scene); };
     const story = panel('igs-overlay');
     await check('story');
-    assert.equal(ctrl.getState().track.id, 'healing12');
+    assert.equal(ctrl.getState().track.id, 'peaceful-desolation');
     assert.equal(audio[0].paused, true);
     opts.blocked = false;
     doc.dispatchEvent(new window.Event('keydown'));
@@ -249,7 +305,7 @@ test('WebAudio 声部与三拍错峰真实调度；开关、音量与无总线�
     combat.remove();
     await wait(0);
     assert.equal(ctx.starts.length, 0);
-    assert.deepEqual(ctx.ramps.filter(([value]) => value === 0.45).map(([, at]) => at), [1.4, 0.32, 1.8]);
+    assert.deepEqual(ctx.ramps.filter(([value]) => value === 0.16).map(([, at]) => at), [1.4, 0.32, 1.8]);
     camp.remove();
 });
 

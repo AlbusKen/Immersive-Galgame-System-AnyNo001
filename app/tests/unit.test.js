@@ -139,6 +139,20 @@ test('gate:presets:export-group-keeps-igs-bundle-shape', () => {
     assert.equal(exported.items[0].type, 'text-format-preset');
 });
 
+test('message-source: paired exclusions precede include extraction and orphan markers never consume text', () => {
+    const sourceFilter = { ...DEFAULT_SOURCE_FILTER, textExcludeTags: 'game' };
+    for (const raw of [
+        '<game><content>不显示</content></game><content>甲</game>乙</content>',
+        '<content><game/>甲<game code="1">删<game>删</game>掉</game>乙</GAME ></content>',
+        '<content><game id="first">甲<game>删掉</game>乙</content>',
+    ]) {
+        const payload = buildIgsTextPayload({ text: raw }, { sourceFilter });
+        assert.equal(payload.sourceKind, 'tagged-content');
+        assert.equal(payload.formattedText, '甲乙');
+    }
+    assert.equal(buildIgsTextPayload({ text: '<content><game>删掉</game></content>' }, { sourceFilter }).sourceKind, 'tagged-empty');
+});
+
 test('gate:igs-ui:excluded-only-message-never-renders-from-stale-reader-fallback', () => {
     const filter = { ...DEFAULT_SOURCE_FILTER, textExcludeTags: 'thinking' };
     const host = createIgsReaderHost({ global: {} });

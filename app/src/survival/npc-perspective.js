@@ -5,6 +5,7 @@ import { recallCampMemories } from './camp-memory-recall.js';
 import { readMorale } from './morale.js';
 import { computeGameClock24h } from './realtime-clock-engine.js';
 import { classifyCouncilFactions } from './social-mastery-engine.js';
+import { normalizeSpriteGender } from './sprite/recipe.js';
 
 const presentIn = (row, s) => Array.isArray(row.participants)
     && (row.participants.includes(s.id) || (s.name && row.participants.includes(s.name)));
@@ -53,7 +54,7 @@ export function synthesizeNpcMoodAndStance(state, survivor, config) {
     ].filter(Boolean);
     const feeling = strained.join('，') || (morale >= 65 && order >= 60 ? '大伙干活有条理，你也踏实了些' : '你只想先把今天的事办完');
     const attitude = isDetained(camp, s.id) ? '正被看管，你想先问清缘由，不愿顺着营长的话认账'
-        : s.grudge ? '你对营长还记着仇，不想给他好脸色'
+        : s.grudge ? '你对营长还记着仇，不想给好脸色'
             : favor < 0 ? '你不太愿意搭理营长' : favor >= 25 ? '你愿意和营长多说两句' : '你对营长还在观望';
     const openness = trust <= 25 ? '但不信他的保证，只肯说必要的话' : trust >= 60 ? '遇到难处还是信得过他' : '要不要交底得看他怎么问';
     return [feeling, socialPressure(state, s), `${attitude}，${openness}`].filter(Boolean).join('。') + '。';
@@ -128,8 +129,11 @@ export function buildNpcPerspectivePacket(state, survivorId, {
     const clues = (intrigue.clues || []).filter(recent);
     const disturbances = unique(clues.map(visibleDisturbance));
     const refusals = (intrigue.recentDisobey || []).filter(recent).map(r => r.reason).filter(r => r && !revealsPrivateRole(r));
+    const lead = state.survivors.byId.lead;
+    const gender = normalizeSpriteGender(lead?.gender) || normalizeSpriteGender(state.protagonist?.gender) || normalizeSpriteGender(lead?.recipe?.gender);
     const publicFacts = [
         `第${day}天${state.clock?.slotName || computeGameClock24h(state.clock || {}).phaseLabel}，${camp.name || '营地'}${locationLabel ? `·${locationLabel}` : ''}`,
+        gender && `营长性别：${gender === 'fem' ? '女' : '男'}`,
         sites.length && `已建成：${sites.join('、')}`, outposts.length && `现有据点：${outposts.join('、')}`,
         missed.length && `只听说有人去过${missed.join('、')}。`, ...disturbances, ...refusals,
     ].filter(Boolean);

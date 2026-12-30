@@ -77,12 +77,14 @@ export function isSurvivalPlaceholderName(value) {
         || /^(?:姓名|角色名|角色全名|同伴姓名|同伴名|无|暂无|未知|待定|待补充|null|undefined|n\/a|\{\{user\}\})$/i.test(name);
 }
 
-export function isSurvivalGhostRecord(person, { leadName, tavernUserName, tavernUserBio } = {}) {
+export function isSurvivalGhostRecord(person, { leadName, tavernUserBio } = {}) {
     const name = String(typeof person === 'string' ? person : person?.name ?? '').trim();
     if (isSurvivalPlaceholderName(name)) return true;
     const lead = String(leadName || '').trim();
     if (!lead || name === lead) return false;
-    if (name && name === String(tavernUserName || '').trim()) return true;
+    // 酒馆用户名也可以是真实 NPC 名；只有明确的 user 身份或人设原文才是污染证据。
+    if (person?.id === 'user' || person?.uid === 'user' || (Array.isArray(person?.cells)
+        && person.cells.some(cell => cell.label === '编号' && cell.value === 'user'))) return true;
     const persona = String(tavernUserBio || '').trim();
     if (!persona || !person || typeof person === 'string') return false;
     const containsPersona = value => String(value || '').includes(persona);

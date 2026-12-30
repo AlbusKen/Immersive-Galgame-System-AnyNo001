@@ -99,16 +99,16 @@ function renderAbilityRadar(abilities) {
     });
     return `
       <svg class="igs-pc-radar" viewBox="0 0 300 224" role="img" aria-label="六维能力">
-        <g fill="none" stroke="rgba(180,205,226,.28)" stroke-width=".8">
+        <g fill="none" stroke="rgba(236,234,228,.28)" stroke-width=".8">
           ${[20, 40, 60, 80].map((r) => `<polygon points="${axes.map((a) => a.point(r)).join(' ')}"/>`).join('')}
           ${axes.map(({ point }) => `<path d="M150 112 L${point(80)}"/>`).join('')}
         </g>
         <polygon class="igs-pc-radar-profile" points="${axes.map(({ point, score }) => point(80 * Math.min(1, score / 18))).join(' ')}"
-          fill="rgba(120,184,214,.22)" stroke="#9ad2ec" stroke-width="1.4"/>
+          fill="rgba(236,234,228,.22)" stroke="#eceae4" stroke-width="1.4"/>
         ${axes.map(({ key, label, score, point }) => {
             const [x, y] = point(99);
-            return `<text data-ability="${key}" x="${x}" y="${y}" text-anchor="middle" fill="#dbe7f3" font-size="12">
-              ${label} ${score}<tspan x="${x}" dy="13" fill="#8b9bb0" font-size="10">(${formatAbilityMod(score)})</tspan>
+            return `<text data-ability="${key}" x="${x}" y="${y}" text-anchor="middle" fill="#eceae4" font-size="12">
+              ${label} ${score}<tspan x="${x}" dy="13" fill="rgba(236,234,228,.64)" font-size="10">(${formatAbilityMod(score)})</tspan>
             </text>`;
         }).join('')}
       </svg>`;
@@ -126,10 +126,10 @@ const CREATOR_CSS = `
   z-index: 2147483070;
   display: none;
   padding: clamp(14px, 4vh, 40px) 4.5vw 4.8vh 3.75vw;
-  background: radial-gradient(ellipse 52% 66% at 24% 46%, rgba(92,140,178,.13), transparent 74%),
-    radial-gradient(ellipse 46% 52% at 78% 28%, rgba(62,94,124,.06), transparent 70%), #0a0e13;
-  box-sizing: border-box; color: #e7eff6; font: 13px/1.55 ${IGS_UI_FONT_SANS}; text-shadow: none;
-  --rule: linear-gradient(90deg, rgba(168,194,220,.18), rgba(168,194,220,.03)) left bottom / 100% 1px no-repeat;
+  background: radial-gradient(ellipse 52% 66% at 24% 46%, rgba(180,180,180,.13), transparent 74%),
+    radial-gradient(ellipse 46% 52% at 78% 28%, rgba(130,130,130,.06), transparent 70%), #0c0d10;
+  box-sizing: border-box; color: #eceae4; font: 13px/1.55 ${IGS_UI_FONT_SANS}; text-shadow: none;
+  --rule: linear-gradient(90deg, rgba(236,234,228,.18), rgba(236,234,228,.03)) left bottom / 100% 1px no-repeat;
 }
 #${PROTAGONIST_CREATOR_ROOT_ID}[data-open="1"] { display: block; }
 #${PROTAGONIST_CREATOR_ROOT_ID} * { box-sizing: border-box; }
@@ -149,15 +149,15 @@ const CREATOR_CSS = `
 #${PROTAGONIST_CREATOR_ROOT_ID} :is(.igs-pc-head, .igs-pc-title-wrap, .igs-pc-preview-actions, .igs-pc-foot, .igs-pc-ap-head, .igs-pc-deck-head) {
   display: flex; align-items: center; justify-content: space-between; gap: 14px;
 }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-title { margin: 0; color: #f3f6fa; font: 500 18px ${IGS_UI_FONT_SERIF}; letter-spacing: .26em; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-step-tag { color: #718298; font: 10.5px Consolas, monospace; letter-spacing: .22em; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-title { margin: 0; color: #eceae4; font: 500 18px ${IGS_UI_FONT_SERIF}; letter-spacing: .26em; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-step-tag { color: rgba(236,234,228,.5); font: 10.5px Consolas, monospace; letter-spacing: .22em; }
 #${PROTAGONIST_CREATOR_ROOT_ID} button {
   appearance: none; border: 0; border-radius: 0; box-shadow: none; background: none; margin: 0;
-  padding: 4px 0; font: inherit; letter-spacing: .1em; color: #98a8bc; cursor: pointer;
+  padding: 4px 0; font: inherit; letter-spacing: .1em; color: rgba(236,234,228,.64); cursor: pointer;
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} button:disabled { opacity: .4; cursor: not-allowed; }
 #${PROTAGONIST_CREATOR_ROOT_ID} button:is(:hover,:focus-visible):enabled,
-#${PROTAGONIST_CREATOR_ROOT_ID} button[data-active="1"] { color: #f0ebe1; }
+#${PROTAGONIST_CREATOR_ROOT_ID} button[data-active="1"] { color: #eceae4; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-preview-actions { gap: clamp(10px, 2vw, 34px); }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-body {
   min-height: 0; display: grid; grid-template-columns: 41% minmax(0, 1fr); gap: 3.2vw;
@@ -171,7 +171,7 @@ const CREATOR_CSS = `
   mask-image: radial-gradient(ellipse 68% 72% at 46% 44%, black 18%, rgba(0,0,0,.45) 56%, transparent 88%);
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-stage {
-  position: absolute; inset: 0; background: radial-gradient(ellipse closest-side, rgba(120,184,214,.12), transparent);
+  position: absolute; inset: 0; background: radial-gradient(ellipse closest-side, rgba(236,234,228,.12), transparent);
   transition: transform .25s ease-out;
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-stage img {
@@ -181,78 +181,98 @@ const CREATOR_CSS = `
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-appearance {
   position: relative; display: grid; grid-template-columns: 1fr 1fr; gap: 12px 7%; margin: 0 4%;
-  color: #8b9bb0; text-shadow: 0 1px 5px #030608;
+  color: rgba(236,234,228,.64); text-shadow: 0 1px 5px #030608;
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-preview-meta { grid-column: 1/-1; font-size: 12px; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-preview-meta strong { color: #e7eff6; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-preview-meta strong { color: #eceae4; }
 #${PROTAGONIST_CREATOR_ROOT_ID} summary {
   display: flex; justify-content: space-between; gap: 8px; list-style: none; cursor: pointer;
   background: var(--rule); padding-bottom: 7px; letter-spacing: .12em;
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} summary::-webkit-details-marker { display: none; }
-#${PROTAGONIST_CREATOR_ROOT_ID} summary span { color: #e7eff6; }
-#${PROTAGONIST_CREATOR_ROOT_ID} :is(summary:hover, details[open] summary) { color: #9ad2ec; }
+#${PROTAGONIST_CREATOR_ROOT_ID} summary span { color: #eceae4; }
+#${PROTAGONIST_CREATOR_ROOT_ID} :is(summary:hover, details[open] summary) { color: #eceae4; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-appearance .igs-pc-section {
   position: absolute; inset: auto -4% calc(100% + 6px); max-height: 52vh; overflow: auto; padding: 14px 4%;
-  background: linear-gradient(110deg, rgba(10,14,19,.97), rgba(15,23,32,.92)); backdrop-filter: blur(12px);
+  background: rgba(16,18,22,.9); backdrop-filter: blur(12px);
 }
-/* 桌面展开选项时借用右栏，避免分组和色板遮住实时半身预览。 */
+/* 桌面展开选项时仅替换职业区，保留姓名、性别和确认操作。 */
 @media (min-width: 851px) {
-  #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-preview-col:has(details[open]) { z-index: 1; }
+  #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-appearance { position: static; }
+  #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-appearance > * { z-index: 1; }
+  #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-preview-col:has(details[open]) + .igs-pc-form-col > .igs-pc-section > :not(.igs-pc-identity) { display: none; }
   #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-appearance .igs-pc-section {
-    inset: auto auto calc(100% + 6px) calc(105% + 3.2vw);
-    width: min(140%, 50vw);
+    inset: 84px auto 68px calc(100% + 3.2vw); max-height: none;
+    width: calc(100% * 59 / 41 - 3.2vw); padding: 0 8px 0 0;
+    background: none; backdrop-filter: none;
   }
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-group-box { padding: 8px 0; background: var(--rule); }
 #${PROTAGONIST_CREATOR_ROOT_ID} :is(.igs-pc-chips, .igs-pc-swatches, .igs-pc-body-options) {
   display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px;
 }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-chip[data-active="1"] { text-decoration: underline #78b8d6; text-underline-offset: 4px; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-chip[data-active="1"] { text-decoration: underline currentColor; text-underline-offset: 4px; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-swatch { width: 18px; height: 18px; border-radius: 50%; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-swatch[data-active="1"] { outline: 1px solid #9ad2ec; outline-offset: 2px; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-swatch[data-active="1"] { box-shadow: 0 0 6px #eceae4; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-identity {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; background: var(--rule);
+}
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-identity input { flex: 1 1 140px; min-width: 0; background: none; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-gender {
+  display: flex; align-items: center; gap: 4px; color: rgba(236,234,228,.64); letter-spacing: .16em;
+}
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-gender span { margin-right: 12px; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-gender button {
+  padding: 7px 18px; font-size: 16px; color: inherit; border-radius: 4px;
+}
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-gender button[aria-pressed="true"] {
+  background: rgba(236,234,228,.14); color: #eceae4; font-weight: 600;
+}
+#${PROTAGONIST_CREATOR_ROOT_ID} :is(button,summary) { outline: none; }
+#${PROTAGONIST_CREATOR_ROOT_ID} :is(button,summary):focus-visible { text-shadow: 0 0 8px rgba(236,234,228,.7); }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-stage img:not([src]) { visibility: hidden; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-form-col { display: flex; flex-direction: column; min-height: 0; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-form-col > .igs-pc-section { overflow: auto; flex: 1; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-input {
   display: block; width: 100%; height: auto; margin: 0; border: 0; border-radius: 0; padding: 5px 0;
-  font: 13px/1.75 ${IGS_UI_FONT_SANS}; letter-spacing: .04em; color: #a5b5c8;
+  font: 13px/1.75 ${IGS_UI_FONT_SANS}; letter-spacing: .04em; color: rgba(236,234,228,.76);
   background: var(--rule); box-shadow: none; resize: vertical; user-select: text;
 }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-input:focus { outline: none; color: #f3f6fa; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-input:focus { outline: none; color: #eceae4; }
 #${PROTAGONIST_CREATOR_ROOT_ID} [data-pc-input="name"] {
-  font: 500 clamp(32px, 3.6vw, 52px)/1.15 ${IGS_UI_FONT_SERIF}; letter-spacing: .26em; color: #f6f9fc;
+  font: 500 clamp(32px, 3.6vw, 52px)/1.15 ${IGS_UI_FONT_SERIF}; letter-spacing: .26em; color: #eceae4;
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} [data-pc-input="bio"] { padding: 3px 0; line-height: 1.55; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-sec-title {
-  margin: 10px 0 7px; color: #8192a6; font-size: 11.5px; letter-spacing: .22em;
+  margin: 10px 0 7px; color: rgba(236,234,228,.64); font-size: 11.5px; letter-spacing: .22em;
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 7px 10px; margin-bottom: 7px; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-card {
-  display: grid; gap: 2px; text-align: left; padding: 9px 14px; background: rgba(210,232,255,.035);
-  font-size: 15px; line-height: 1.4; color: #cfdae6; transition: background .2s;
+  display: grid; gap: 2px; text-align: left; padding: 9px 14px; background: rgba(236,234,228,.035);
+  font-size: 15px; line-height: 1.4; color: #eceae4; transition: background .2s;
 }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-card:hover { background: rgba(172,204,236,.08); }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-card:hover { background: rgba(236,234,228,.08); }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-card[data-active="1"] {
-  background: linear-gradient(110deg, rgba(146,196,225,.22), rgba(151,181,212,.1)); color: #f0ebe1;
+  background: linear-gradient(110deg, rgba(236,234,228,.22), rgba(236,234,228,.1)); color: #eceae4;
 }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-perk { font-size: 11.5px; letter-spacing: .04em; color: #899bae; }
-#${PROTAGONIST_CREATOR_ROOT_ID} [data-active="1"] .igs-pc-occ-perk { color: #bad6e8; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-perk { font-size: 11.5px; letter-spacing: .04em; color: rgba(236,234,228,.64); }
+#${PROTAGONIST_CREATOR_ROOT_ID} [data-active="1"] .igs-pc-occ-perk { color: #eceae4; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-auto-profile { display: grid; grid-template-columns: 44% 1fr; gap: 0 4%; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-head { grid-column: 1/-1; color: #a5b5c8; margin-top: 8px; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-head { grid-column: 1/-1; color: rgba(236,234,228,.76); margin-top: 8px; }
 #${PROTAGONIST_CREATOR_ROOT_ID} :is(.igs-pc-ap-traits, .igs-pc-ap-skills, .igs-pc-deck-cards) { display: flex; flex-wrap: wrap; gap: 4px 12px; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-radar { display: block; width: 100%; max-height: clamp(174px, 22vh, 198px); }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-spec-badge { display: block; margin: 0 0 7px; font-size: 14px; line-height: 1.45; letter-spacing: .08em; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-spec-badge small { display: block; margin-top: 3px; color: #9caec2; letter-spacing: .03em; }
-#${PROTAGONIST_CREATOR_ROOT_ID} :is(.igs-pc-ap-skills, .igs-pc-deck-preview) { color: #8b9bb0; font-size: 12px; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-head { padding: 5px 0; margin: 5px 0; color: #b4c8d9; background: var(--rule); }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-card { color: #c2d4e6; }
-#${PROTAGONIST_CREATOR_ROOT_ID} :is(.igs-pc-deck-qty, .igs-pc-deck-cost) { color: #8da7bd; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-spec-badge small { display: block; margin-top: 3px; color: rgba(236,234,228,.64); letter-spacing: .03em; }
+#${PROTAGONIST_CREATOR_ROOT_ID} :is(.igs-pc-ap-skills, .igs-pc-deck-preview) { color: rgba(236,234,228,.64); font-size: 12px; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-head { padding: 5px 0; margin: 5px 0; color: #eceae4; background: var(--rule); }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-card { color: #eceae4; }
+#${PROTAGONIST_CREATOR_ROOT_ID} :is(.igs-pc-deck-qty, .igs-pc-deck-cost) { color: rgba(236,234,228,.64); }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-foot { padding-top: 10px; flex-wrap: wrap; }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-status { color: #8599af; font-size: 12px; letter-spacing: .08em; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-status { color: rgba(236,234,228,.64); font-size: 12px; letter-spacing: .08em; }
 #${PROTAGONIST_CREATOR_ROOT_ID} [data-primary="1"] {
-  margin-left: auto; font: 500 clamp(18px, 1.65vw, 26px)/1.35 ${IGS_UI_FONT_SERIF}; color: #f0ebe1;
+  margin-left: auto; font: 500 clamp(18px, 1.65vw, 26px)/1.35 ${IGS_UI_FONT_SERIF}; color: #eceae4;
   padding-bottom: 10px; letter-spacing: .16em;
-  background: linear-gradient(270deg, rgba(224,168,96,.78), rgba(236,230,218,.24) 68%, transparent) right bottom / 100% 1px no-repeat;
+  background: linear-gradient(270deg, rgba(236,234,228,.78), rgba(236,234,228,.24) 68%, transparent) right bottom / 100% 1px no-repeat;
 }
 @media (max-width: 850px) {
   #${PROTAGONIST_CREATOR_ROOT_ID} { overflow: auto; padding: 16px; }
@@ -305,9 +325,11 @@ export function createProtagonistCreatorPanel({
         kitId: activeKit.kitId,
         recipe: rollRecipe(activeKit, {
             seed: 'protagonist-init',
+            gender: activeKit.kitId === 'wasteland-v3' ? 'masc' : null,
             overrides: activeKit.kitId === 'wasteland-v3' ? { base: 'masc_young', ...OCCUPATIONS[0].preset } : {},
         }).recipe,
     };
+    form.recipe.gender ||= 'masc';
     let statusMessage = '';
     let bioManuallyEdited = false;
 
@@ -367,6 +389,13 @@ export function createProtagonistCreatorPanel({
         const others = { ...(picks || {}) };
         delete others[layerId];
         return checkPartConstraints(layerId, part, others, layerMap).ok;
+    }
+
+    function applyOccupationPreset(kit, occ) {
+        if (!kit.layers.some(l => l.id === 'base')) return;
+        const preset = form.recipe.gender === 'fem' ? occ.femPreset
+            : (kit.kitId === 'wasteland-v3' && occ.v3Preset) || occ.preset;
+        form.recipe.picks = sanitizeCreatorPicks(kit, { ...form.recipe.picks, ...preset });
     }
 
     function sanitizeCreatorPicks(kit, picks) {
@@ -464,7 +493,7 @@ export function createProtagonistCreatorPanel({
         const hairPart = kit?.layers?.find((l) => l.id === 'hair')?.parts?.find((p) => p.id === form.recipe.picks.hair);
         const gearPart = kit?.layers?.find((l) => l.id === 'gear')?.parts?.find((p) => p.id === form.recipe.picks.gear);
         return [
-            baseMeta.ageGroup,
+            /男性|女性/.test(baseMeta.ageGroup) ? baseMeta.ageGroup : baseMeta.ageGroup + (form.recipe.gender === 'fem' ? '女性' : '男性'),
             baseMeta.faceShape,
             ...(kit.style?.composeMode === 'pixel-locked' ? [] : [`身高${hLabel}`, bLabel, bustLabel]),
             hairPart?.label || '',
@@ -533,7 +562,7 @@ export function createProtagonistCreatorPanel({
             <div class="igs-pc-body">
               <div class="igs-pc-preview-col">
                 <div class="igs-pc-stage">
-                  <img data-pc-preview-img src="${escapeHtml(previewUrl)}" alt="主角立绘" />
+                  <img data-pc-preview-img ${previewUrl ? `src="${escapeHtml(previewUrl)}"` : ''} alt="主角立绘" />
                 </div>
               <div class="igs-pc-appearance">
                 <div class="igs-pc-preview-meta">
@@ -542,15 +571,6 @@ export function createProtagonistCreatorPanel({
                 <details name="igs-pc-appearance" id="igs-pc-body">
                   <summary>${isPixelLocked ? '五官 / 脸型' : '体型'}<span>${escapeHtml(baseMeta.shortLabel)}</span></summary>
                   <div class="igs-pc-section">
-                  ${genders.length ? `
-                    <div class="igs-pc-group-box">
-                      <div class="igs-pc-chips">
-                        ${genders.map(g => `
-                          <button type="button" class="igs-pc-chip" data-pc-action="pick-gender" data-gender="${g}" data-active="${gender === g ? '1' : '0'}" aria-pressed="${gender === g}">${g === 'masc' ? '男性' : '女性'}</button>
-                        `).join('')}
-                      </div>
-                    </div>
-                  ` : ''}
                   ${bases.length ? `
                     ${baseGroups.map(({ label, parts }) => `
                     <div class="igs-pc-group-box">
@@ -672,7 +692,15 @@ export function createProtagonistCreatorPanel({
 
               <div class="igs-pc-form-col">
                 <div class="igs-pc-section">
-                  <input type="text" aria-label="姓名" class="igs-pc-input" data-pc-input="name" maxlength="24" value="${escapeHtml(form.name)}" placeholder="代号或姓名" />
+                  <div class="igs-pc-identity">
+                    <input type="text" aria-label="姓名" class="igs-pc-input" data-pc-input="name" maxlength="24" value="${escapeHtml(form.name)}" placeholder="代号或姓名" />
+                    ${genders.length ? `<div class="igs-pc-gender" role="group" aria-label="性别">
+                      <span>性别</span>
+                      ${genders.map(g => `
+                        <button type="button" data-pc-action="pick-gender" data-gender="${g}" aria-pressed="${gender === g}">${g === 'masc' ? '男性' : '女性'}</button>
+                      `).join('')}
+                    </div>` : ''}
+                  </div>
                   <div class="igs-pc-sec-title">出身职业</div>
                   <div class="igs-pc-occ-grid">
                     ${OCCUPATIONS.map((occ) => `
@@ -874,11 +902,7 @@ export function createProtagonistCreatorPanel({
                 if (!bioManuallyEdited) {
                     form.bio = occ.defaultBio || occ.desc || form.bio;
                 }
-                const isFem = getCurrentBaseMeta().gender === 'fem';
-                if (kit.layers.some(l => l.id === 'base')) {
-                    const preset = isFem ? occ.femPreset : (kit.kitId === 'wasteland-v3' && occ.v3Preset) || occ.preset;
-                    form.recipe.picks = sanitizeCreatorPicks(kit, { ...form.recipe.picks, ...preset });
-                }
+                applyOccupationPreset(kit, occ);
                 render();
                 await refreshPreview();
             }
@@ -907,14 +931,15 @@ export function createProtagonistCreatorPanel({
             if (layer === 'base' || layer === 'portrait') {
                 const selected = bodyLayer.parts.find(p => p.id === part);
                 const meta = resolveBaseMetaForPart(selected);
-                form.recipe.gender = normalizeSpriteGender(resolvePartGender(selected, layer));
+                if (gender) form.recipe.gender = gender;
                 form.recipe.body = {
                     height: meta.defaultHeight,
                     build: meta.defaultBuild,
                     ...(form.recipe.gender === 'fem' ? { bust: meta.defaultBust || 'medium' } : {}),
                 };
                 if (part === 'masc_older') form.recipe.palette = { ...(form.recipe.palette || {}), hair: kit.kitId === 'wasteland-v3' ? '#a9b0ba' : '#7f8389' };
-                form.recipe.picks = sanitizeCreatorPicks(kit, form.recipe.picks);
+                if (gender) applyOccupationPreset(kit, OCCUPATIONS.find(o => o.id === form.occupation));
+                else form.recipe.picks = sanitizeCreatorPicks(kit, form.recipe.picks);
                 previewUrl = '';
             }
             render();
@@ -986,7 +1011,7 @@ export function createProtagonistCreatorPanel({
                     portraitUrl,
                     protagonist: {
                         name: cleanName,
-                        gender: baseMeta.gender === 'fem' ? '女' : '男',
+                        gender: form.recipe.gender === 'fem' ? '女' : '男',
                         ageGroup: baseMeta.ageGroup,
                         faceShape: baseMeta.faceShape,
                         height: form.recipe.body?.height || 'average',

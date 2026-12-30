@@ -8,7 +8,7 @@ import { BATTLE_SFX_PARTIALS, playBattleSfx } from '../igs-ui/fx-battle-sfx.js';
 
 const KEY = 'igs.survival.audio.v1';
 const DEFAULTS = Object.freeze({
-    bgmEnabled: true, bgmVolume: 0.45, ambientEnabled: true, ambientVolume: 0.28, sfxEnabled: true, sfxVolume: 0.65,
+    bgmEnabled: true, bgmVolume: 0.16, ambientEnabled: true, ambientVolume: 0.12, sfxEnabled: true, sfxVolume: 0.35,
 });
 const CHANNELS = { bgm: '配乐', ambient: '环境', sfx: '音效' };
 const ID = 'igs-survival-audio-ctrl';
@@ -74,10 +74,14 @@ const CSS = `
 #${ID} input[type=range]{flex:1;min-width:0;height:16px;background:linear-gradient(to right,rgba(236,234,228,.82) var(--volume),rgba(255,255,255,.16) var(--volume)) center/100% 2px no-repeat}
 #${ID} input::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:8px;height:8px;border:none;border-radius:50%;box-shadow:none;background:#eceae4}
 #${ID} input::-moz-range-thumb{width:8px;height:8px;border:none;border-radius:50%;box-shadow:none;background:#eceae4}
-#${ID} input[type=checkbox]{width:24px;height:14px;border-radius:7px;background:rgba(255,255,255,.12)}
-#${ID} input[type=checkbox]:before{content:'';display:block;margin:2px;width:10px;height:10px;border-radius:50%;background:rgba(236,234,228,.42)}
-#${ID} input[type=checkbox]:checked{background:rgba(236,234,228,.34)}
-#${ID} input[type=checkbox]:checked:before{transform:translateX(10px);background:#eceae4}
+/* 酒馆会给选中的 checkbox 注入对勾；保留原生交互，外观只绘在相邻滑道上。 */
+#${ID} input[type=checkbox]{position:absolute!important;opacity:0!important;width:0!important;height:0!important;margin:0!important;padding:0!important;pointer-events:none!important}
+#${ID} input[type=checkbox]::before,#${ID} input[type=checkbox]::after{content:none!important;display:none!important}
+#${ID} .sw{position:relative;flex:none;width:26px;height:14px;border-radius:7px;background:rgba(255,255,255,.12)}
+#${ID} .sw::before{content:'';position:absolute;left:2px;top:2px;width:10px;height:10px;border-radius:50%;background:rgba(236,234,228,.46)}
+#${ID} input[type=checkbox]:checked+.sw{background:rgba(236,234,228,.34)}
+#${ID} input[type=checkbox]:checked+.sw::before{transform:translateX(12px);background:#eceae4}
+#${ID} input[type=checkbox]:focus-visible+.sw{box-shadow:0 0 6px rgba(236,234,228,.48)}
 `;
 
 function mountControl(doc, change, skip) {
@@ -90,7 +94,7 @@ function mountControl(doc, change, skip) {
     doc.head.appendChild(style);
     root.innerHTML = `<button type="button" class="pulse" aria-label="声音" aria-expanded="false"><i></i><i></i><i></i></button>
         <section hidden><header><span></span><button type="button">换一首</button></header><a target="_blank" rel="noopener noreferrer"></a>
-        ${Object.entries(CHANNELS).map(([key, label]) => `<div><label><input type="checkbox" role="switch" name="${key}Enabled">${label}</label>
+        ${Object.entries(CHANNELS).map(([key, label]) => `<div><label><input type="checkbox" role="switch" name="${key}Enabled"><span class="sw" aria-hidden="true"></span>${label}</label>
             <input type="range" min="0" max="100" name="${key}Volume" aria-label="${label}音量"></div>`).join('')}</section>`;
     const button = root.querySelector('.pulse');
     const pop = root.querySelector('section');

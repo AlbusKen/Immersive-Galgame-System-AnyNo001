@@ -143,6 +143,36 @@ function createFakeZeroLayerApi(initialTurns = []) {
     };
 }
 
+test('首个 IGS 标签截断后只去掉前缀未闭合容器的结束标签，保留原始回合及正文', () => {
+    const text = '[igs-scene:废土公路|黄昏|阴]\n风穿过车窗。';
+    for (const [body, expected] of [
+        [`<game>${text}</game>`, text],
+        [`<output><story><GAME type="A>B">${text}\n</game></story></output>`, text],
+        [`<game>${text}<game>原样</game></game>尾声。`, `${text}<game>原样</game>尾声。`],
+        [`<game/><story>前言</story>${text}</game></story>`, `${text}</game></story>`],
+        [`<game>${text}</gameplay></game>`, `${text}</gameplay>`],
+    ]) {
+        const view = toLogicalMessageView({ turnId: 't1', ordinal: 1, body });
+        assert.equal(view.visibleText, expected);
+        assert.equal(view.body, body);
+    }
+});
+
+test('正文排除标签清理预填残壳，整楼 IGS 容器不吞正文，也不保留前置示例', () => {
+    const text = '[igs-scene:废土公路|黄昏|阴]\n风穿过车窗。';
+    const sourceFilter = { enabled: true, textExcludeTags: 'game, status' };
+    for (const body of [`${text}</game>`, `<game>${text}`, `<content><game id="1">${text}</game></content>`,
+        `<game>${text}</game><status>隐藏状态</status>`,
+        `<game>${text}</game>\n[surv:companion|周诚|机械师|灰发]`,
+        `<game>[igs-bg:错误示例]</game>${text}<status>状态</status></game>`]) {
+        const view = toLogicalMessageView({ turnId: 't1', ordinal: 1, body }, null, null, sourceFilter);
+        assert.equal(view.visibleText, text);
+        const payload = buildIgsTextPayload(view, { sourceFilter, sceneAssets: { enabled: true } });
+        assert.deepEqual(payload.textSegments, ['风穿过车窗。']);
+    }
+    assert.equal(stripThinkBlocksForReader(`${text}</game>`, sourceFilter), text);
+});
+
 test('logical-message-view strips <think>/<thinking> for reader while preserving raw body for tag scanning', () => {
     const raw = '<think>内部推理：此处检查资源和敌人状态</think>\n风沙卷过锈铁围墙。\n[igs-char:凛|警惕|东北方有动静。]';
     assert.equal(stripThinkBlocksForReader(raw), '风沙卷过锈铁围墙。\n[igs-char:凛|警惕|东北方有动静。]');
@@ -535,7 +565,7 @@ test('生存版种子主角、酒馆陈默、回放林野：档案及舞台只�
     });
     assert.equal(sprite.url, 'https://example.org/lead.png');
     assert.equal((await igs.hostAdapter.getCurrentMessage()).text, '我说：[igs-char:林野||出发。]');
-    for (const [id, expected] of [[1, '林野'], [2, '陶青山'], [3, '林野']]) {
+    for (const [id, expected] of [[1, '林野'], [2, '陶青山'], [3, '陈默']]) {
         assert.equal((await igs.openViewerFromMessage(id, 'pc', { skipTitle: true })).ok, true);
         const { content } = igs.getState().igsUi.activeReader.snapshot;
         assert.equal(content.userChar.key, '林野');
@@ -545,6 +575,58 @@ test('生存版种子主角、酒馆陈默、回放林野：档案及舞台只�
     win.document.querySelector('[data-act="relationships"]').click();
     assert.equal(win.document.querySelector('.igs-record-person-portrait img').src, sprite.url);
     assert.equal(igs.getUnifiedSettings({}).bridge.sceneAssets.characters.陶青山, undefined);
+});
+
+test('自建苏晚：酒馆同名 NPC 陈默独立入册，舞台和资料页均解析其自己的合成图', async t => {
+    const { window } = new JSDOM('<div id="chat"></div>', { url: 'http://localhost/' });
+    const input = formatTurnBlock({ batchId: 'npc-same-name', ops: [{ v: 1, op: 'start', seed: 'npc',
+        scenario: 'open_wasteland', difficulty: 'standard', prologue: true,
+        protagonist: { name: '苏晚', gender: 'fem', occupation: '医生', appearance: '白大褂',
+            recipe: { kitId: 'wasteland-v3', gender: 'fem', picks: { base: 'fem_young', outfit: 'medic', hair: 'bob' } } } }] }).block;
+    window.AutoCardUpdaterAPI = createFakeZeroLayerApi([
+        { turnId: 't-1', ordinal: 1, input, body: '[surv:companion|陈默|机械师|灰发|男]' },
+        { turnId: 't-2', ordinal: 2, parentTurnId: 't-1', input: '继续', body: '[igs-scene:旧国道废墟|清晨|灰烬阴天]\n[igs-char:陈默|平静|我一个人不敢贸然钻进去住。]' },
+    ]);
+    window.AutoCardUpdaterAPI.exportTableAsJson = () => ({
+        sheet_people: { uid: 'sheet_people', name: '重要角色表', content: [
+            [null, '编号', '姓名', '身份', '外貌特征', '人际关系'],
+            ['0', 'npc_chen', '陈默', '机械师', '灰发', '苏晚:同行'],
+        ] },
+    });
+    window.SillyTavern = { getContext: () => ({ chatId: 'npc-same-name', chat: [], name1: '陈默' }) };
+    window.localStorage.setItem('igs_bridge_config', JSON.stringify({ sceneAssets: { enabled: true, userCharacter: '陈默' } }));
+    const prevAuto = globalThis.IGS_AUTO_BOOTSTRAP;
+    globalThis.IGS_AUTO_BOOTSTRAP = false;
+    const bundle = await import(survivalBundleUrl);
+    const igs = bundle.bootstrapIGS({ global: window, autoEnterSurvivalUi: false, indexedDB: null, autoAttachMagicWand: false,
+        survivalConfig: buildSampleSurvivalConfig(), spriteCache: { get: async key => ({ source: 'composed-cache',
+            url: key.includes('fem_young') ? 'https://example.org/suwan.png' : 'https://example.org/chenmo.png' }) } });
+    t.after(async () => {
+        if (prevAuto === undefined) delete globalThis.IGS_AUTO_BOOTSTRAP;
+        else globalThis.IGS_AUTO_BOOTSTRAP = prevAuto;
+        await igs.shutdown();
+        window.close();
+    });
+    const { authoritative } = await igs.replayCampWithDrafts({ force: true });
+    const people = authoritative.survivors.byId;
+    const npc = Object.values(people).find(p => p.name === '陈默');
+    assert.equal(npc?.status, 'member');
+    const hero = await igs.spriteProvider.resolveAsync('苏晚', '平和', { survivor: people.lead });
+    const sprite = await igs.spriteProvider.resolveAsync('陈默', '平静', { survivor: npc });
+    assert.equal(sprite.url, 'https://example.org/chenmo.png');
+    assert.notEqual(sprite.url, hero.url);
+    assert.equal((await igs.openViewerFromMessage(2, 'pc', { skipTitle: true })).ok, true);
+    const { content } = igs.getState().igsUi.activeReader.snapshot;
+    assert.equal(content.userChar.key, '苏晚');
+    assert.equal(content.spriteCharacter, '陈默');
+    assert.equal(content.spriteImage, sprite.url);
+    const doc = window.document;
+    doc.querySelector('[data-act="relationships"]').click();
+    const button = [...doc.querySelectorAll('.igs-record-people-list [data-record-act="person"]')]
+        .find(el => el.querySelector('strong')?.textContent.trim() === '陈默');
+    assert.ok(button, doc.querySelector('#igs-record-panel')?.textContent);
+    button.click();
+    assert.equal(doc.querySelector('.igs-record-person-portrait img')?.src, sprite.url);
 });
 
 test('逻辑回合忽略起点前的闭标签，#0 开场仍保留指令前旁白', () => {

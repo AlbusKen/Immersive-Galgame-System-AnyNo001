@@ -35,7 +35,7 @@ const squashSpaces = (text) => String(text || '').replace(/\s+/g, ' ').trim();
 
 // 创建上下文读取函数。resolveWorldInfo 可选，用于按角色名与上文解析世界书。
 // 返回的函数参数：names 角色名、signal 中止信号、persona 是否带用户人设。
-export function createCombatStoryContext(host = globalThis, { resolveWorldInfo } = {}) {
+export function createCombatStoryContext(host = globalThis, { resolveWorldInfo, runtimeMode, getUserPersona } = {}) {
     return async function readStoryContext({ names = [], signal, persona = false } = {}) {
         const context = getSillyTavernContext(host);
         const chat = Array.isArray(context?.chat) ? context.chat : [];
@@ -63,7 +63,9 @@ export function createCombatStoryContext(host = globalThis, { resolveWorldInfo }
                 worldInfo = resolved.text.trim();
             }
         }
-        const userPersona = persona ? squashSpaces(context?.powerUserSettings?.persona_description) : '';
+        const userPersona = persona ? squashSpaces(runtimeMode === 'survival'
+            ? (typeof getUserPersona === 'function' ? getUserPersona() : '')
+            : context?.powerUserSettings?.persona_description) : '';
         return {
             ...(storyText ? { story: storyText } : {}),
             ...(worldInfo ? { worldInfo } : {}),

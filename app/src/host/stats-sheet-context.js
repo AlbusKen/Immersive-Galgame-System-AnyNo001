@@ -7,11 +7,19 @@ const text = value => String(value ?? '').trim();
 const cardText = card => [...new Set(['description', 'personality', 'scenario']
     .map(key => text(card?.[key] || card?.data?.[key])).filter(Boolean))].join('\n');
 
+export function survivalGenderLabel(lead) {
+    const gender = lead?.gender || lead?.recipe?.gender;
+    if (gender === 'masc' || gender === '男') return '男';
+    if (gender === 'fem' || gender === '女') return '女';
+    return '';
+}
+
 export function survivalStatsProfile(lead) {
     if (!lead) return '';
+    const gender = survivalGenderLabel(lead);
     const specialties = Array.isArray(lead.specialties) ? lead.specialties.map(sp =>
         typeof sp === 'string' ? sp : `${sp.name}${sp.bonusLabel ? `（${sp.bonusLabel}）` : ''}`).join('、') : '';
-    return [lead.name && `姓名：${lead.name}`, (lead.roleTitle || lead.occupation) && `身份：${lead.roleTitle || lead.occupation}`,
+    return [lead.name && `姓名：${lead.name}`, gender && `性别：${gender}`, (lead.roleTitle || lead.occupation) && `身份：${lead.roleTitle || lead.occupation}`,
         lead.appearance && `外貌：${lead.appearance}`, lead.bio && `背景：${lead.bio}`, lead.profileSummary,
         specialties && `职业擅长：${specialties}`].filter(Boolean).join('\n');
 }

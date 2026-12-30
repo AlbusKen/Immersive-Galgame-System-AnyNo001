@@ -100,6 +100,7 @@ test('被看管、逐出、流放的亲友和宿敌改变心境；体精、派�
 
 test('四段式写实口语、零萌系泄漏；拒绝外部简报、跨角色上下文，当前发言仅一次', async () => {
     const s = fixture();
+    s.protagonist = { gender: '女' };
     const calls = [];
     const chat = createCampNpcInteraction({ getCampSummary: () => '全局剧透', secondaryLlm: {
         request: ({ messages }) => { calls.push(messages); return '我们坐下说。'; },
@@ -113,6 +114,7 @@ test('四段式写实口语、零萌系泄漏；拒绝外部简报、跨角色�
     assert.match(spy, /外部间谍.*你不知道营长目前到底掌握了哪些线索或证据/s);
     assert.match(spy, /不演眼神慌乱.*冷静圆谎.*步步紧逼/);
     const prompt = calls[1][0].content;
+    assert.match(prompt, /营长性别：女/);
     assert.doesNotMatch(prompt, excluded);
     assert.doesNotMatch(prompt, privateWords);
     assert.doesNotMatch(JSON.stringify(calls), /猫神|喵|萌系|Meowssiah|小鱼干|😸/i);

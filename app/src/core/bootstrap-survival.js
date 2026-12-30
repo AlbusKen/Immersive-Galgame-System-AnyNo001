@@ -140,7 +140,7 @@ import { createCombatServices } from './combat-services.js';
 import { createSurvivalChatStore } from '../survival/survival-chat-store.js';
 import { createCombatGenerationMaterials } from '../host/combat-generation-materials.js';
 import { createCombatStoryContext } from '../host/combat-story-context.js';
-import { createStatsSheetContext, survivalStatsProfile } from '../host/stats-sheet-context.js';
+import { createStatsSheetContext, survivalGenderLabel, survivalStatsProfile } from '../host/stats-sheet-context.js';
 import { applyCombatRuleModifiers, combatExpansionEnabled, combatCooldownFloorsOf, combatGrammarEnabled, findPendingCombatReport, resolveChallengePromptSegment, resolveCombatNarrationSegment, resolveCombatPartySegment, resolveCombatPromptRule } from '../scene/combat-prompt.js';
 import { mergeCheckInputs, resolveCheckRollsSegment } from '../scene/check-rolls.js';
 
@@ -304,6 +304,11 @@ export function parseRegionClueBodyTags(bodyText, { state = null, config = null,
         if (ops.length >= 2) break;
     }
     return ops;
+}
+
+function protagonistGenderFact(state) {
+    const gender = survivalGenderLabel(state?.survivors?.byId?.lead) || survivalGenderLabel(state?.protagonist);
+    return gender ? '主角性别：' + gender : '';
 }
 
 /**
@@ -610,6 +615,13 @@ function notifyOpenFailure(globalObject, reason) {
     if (toastr && typeof toastr.warning === 'function') toastr.warning(text, 'IGS 生存版');
 }
 
+// 只保留实体的角色卡资料；主角档案由 readStoryContext 统一提供。
+export async function readSurvivalCombatLore(host, names) {
+    const lore = await host.readCharacterLore?.(names, { includeWorldInfo: false }) || [];
+    return lore.map(item => ({ ...item, text: item.text.replace(/^用户人设：[^\n]*\n?/, '') }))
+        .filter(item => item.text);
+}
+
 export function bootstrapIGS(options = {}) {
     const globalObject = options.global || globalThis.window || globalThis;
     const setTimer = (...args) => (globalObject.setTimeout || setTimeout)(...args);
@@ -711,7 +723,7 @@ export function bootstrapIGS(options = {}) {
     // 只在回放时提供排除条件，不写入卡片配置、回合或返回的配置。
     function tavernExclusion() {
         const host = resolveTavernContext();
-        return { tavernUserName: host?.name1, tavernUserBio: host?.powerUserSettings?.persona_description };
+        return { tavernUserBio: host?.powerUserSettings?.persona_description };
     }
     const replayConfig = config => ({ ...config, ...tavernExclusion() });
     const buildAutoSurvivalBrief = (snap, allOps) => {
@@ -726,7 +738,8 @@ export function bootstrapIGS(options = {}) {
                 getAbilityScore: readSurvivalAbilityScore,
             },
         );
-        return String(replayed?.preview?.brief || '');
+        const preview = replayed?.preview;
+        return [protagonistGenderFact(preview), preview?.brief].filter(Boolean).join('；');
     };
     const recoverZeroLayerSafe = async ({ abandonUnpublished = true } = {}) => {
         const api = globalObject && globalObject.AutoCardUpdaterAPI;
@@ -1197,8 +1210,8 @@ export function bootstrapIGS(options = {}) {
         if (lead) people.lead = lead;
         return people;
     }
-    function leadAliases(sceneAssets) {
-        return ['lead', '主角', '营长', '玩家', resolveTavernContext()?.name1?.trim(), sceneAssets.userCharacter].filter(Boolean);
+    function leadAliases() {
+        return ['lead', '主角', '营长', '玩家'];
     }
     function getSurvivorByRef(ref) {
         const key = String(ref || '').trim();
@@ -1208,7 +1221,7 @@ export function bootstrapIGS(options = {}) {
         const exact = Object.values(byId).find(s => s?.id === key || s?.name === key);
         if (exact) return exact;
         const lead = byId.lead;
-        if (lead && (key === '你' || key === '我' || leadAliases(getUnifiedSettingsSnapshot().bridge.sceneAssets).includes(key))) return lead;
+        if (lead && (key === '你' || key === '我' || leadAliases().includes(key))) return lead;
         return null;
     }
     const spriteProvider = options.spriteProvider || createSurvivalSpriteProvider({
@@ -1475,6 +1488,11 @@ export function bootstrapIGS(options = {}) {
                 Array.isArray(turnPrompts) ? turnPrompts : [],
                 perTurnCtx?.turnPrompts || [],
             );
+            // 独立预生成不经过 turnComposer 的营地简报；只补主角公开信息，不带入营地内情。
+            const genderFact = protagonistGenderFact(view?.preview);
+            if (genderFact && (!expedition || expedition.squad.includes('lead'))) {
+                mergedTurnPrompts.push({ id: 'igs-survival-lead-gender', position: 'depth', depth: 1, role: 'system', content: genderFact });
+            }
             // 探险与沉浸事件直接预生成，不经过 turnComposer。
             mergedTurnPrompts.push(SURVIVAL_FORMAT_INPUT_PROMPT);
             let modelInput = playerText;
@@ -3576,7 +3594,7 @@ export function bootstrapIGS(options = {}) {
             const specLine = Array.isArray(protagonist?.specialties) && protagonist.specialties.length
                 ? `｜擅长项：${protagonist.specialties.map((sp) => `${sp.name}(${sp.bonusLabel || ''})`).join('、')}`
                 : '';
-            const openingPrompt = `【开局主角档案与起始状态】姓名：${protagonist.name}｜出身：${protagonist.occupation}（${protagonist.trait || ''}）${specLine}｜外貌体态：${protagonist.appearance}${protagonist.bio ? `｜背景：${protagonist.bio}` : ''}｜开局方案：${scenNames[effectiveScenario] || effectiveScenario}（${diffNames[difficulty] || difficulty}）。\n【重要开局约束】当前只有主角「${protagonist.name}」独自 1 人携带有限随身口粮（4/4份）步入废土，尚未遇见任何同伴，也尚未建立任何据点（无固定预设营地，严禁凭空假设身边已有同伴或已有现成营地；每回合推进都会消耗随身口粮并积累饥饿感）。\n灰烬降临后的第 1 天清晨，随身求生系统已启动，我独自清点随身口粮与初始装备，在废墟与旧国道周边踏出第一步：一边搜寻其他幸存者尝试结伴同行（结伴入队时文末输出 [surv:companion|姓名|职业身份|外貌简述]），一边勘察周边地貌寻找第一处可立足建立避难所根据地的地点（选定根据地时自然描写具体地貌特征并在文末输出 [surv:camp-establish|据点名|地貌特征|初期补给]）。`;
+            const openingPrompt = `【开局主角档案与起始状态】姓名：${protagonist.name}｜性别：${protagonist.gender}｜出身：${protagonist.occupation}（${protagonist.trait || ''}）${specLine}｜外貌体态：${protagonist.appearance}${protagonist.bio ? `｜背景：${protagonist.bio}` : ''}｜开局方案：${scenNames[effectiveScenario] || effectiveScenario}（${diffNames[difficulty] || difficulty}）。\n【重要开局约束】当前只有主角「${protagonist.name}」独自 1 人携带有限随身口粮（4/4份）步入废土，尚未遇见任何同伴，也尚未建立任何据点（无固定预设营地，严禁凭空假设身边已有同伴或已有现成营地；每回合推进都会消耗随身口粮并积累饥饿感）。\n灰烬降临后的第 1 天清晨，随身求生系统已启动，我独自清点随身口粮与初始装备，在废墟与旧国道周边踏出第一步：一边搜寻其他幸存者尝试结伴同行（结伴入队时文末输出 [surv:companion|姓名|职业身份|外貌简述]），一边勘察周边地貌寻找第一处可立足建立避难所根据地的地点（选定根据地时自然描写具体地貌特征并在文末输出 [surv:camp-establish|据点名|地貌特征|初期补给]）。`;
 
             // 1. 锁存主角待生成档案，立刻亮起全屏等待舞台（展示已建立的主角缝合立绘，绝不遮挡或露出原始 <start>）
             pendingProtagonist = {
@@ -3601,9 +3619,10 @@ export function bootstrapIGS(options = {}) {
                     const characters = parseTables(api.exportTableAsJson()).find(table => table.name === '重要角色表');
                     const idColumn = characters.columns.indexOf('编号');
                     if (!characters.rows.some(row => row[idColumn] === 'lead')) {
-                        const { name, occupation, appearance, bio } = startOp.protagonist;
+                        const { name, gender, occupation, appearance, bio } = startOp.protagonist;
+                        const intro = appearance?.includes(gender + '性') ? occupation : [occupation, gender && '性别：' + gender].filter(Boolean).join('｜');
                         const row = await api.insertRow('重要角色表', {
-                            编号: 'lead', 姓名: name, 一句话介绍: occupation, 外貌特征: appearance,
+                            编号: 'lead', 姓名: name, 一句话介绍: intro, 外貌特征: appearance,
                             当前状态: '主角（在场）', 近期记忆与备注: bio,
                         });
                         if (row === -1) throw new Error('主角档案写入重要角色表失败');
@@ -3758,11 +3777,11 @@ export function bootstrapIGS(options = {}) {
         },
     });
     // 仅给本次阅读准备名字和别名，不把幸存者注册为持久化素材。
-    function getSurvivalCast(sceneAssets, snapshot) {
+    function getSurvivalCast(_sceneAssets, snapshot) {
         const byId = readSurvivors(snapshot);
         const lead = byId.lead;
         const characterAliases = Object.create(null);
-        if (lead) characterAliases[lead.name] = leadAliases(sceneAssets);
+        if (lead) characterAliases[lead.name] = leadAliases();
         for (const { id, name } of Object.values(byId)) {
             if (name && name !== lead?.name) characterAliases[name] = [id];
         }
@@ -4176,10 +4195,11 @@ export function bootstrapIGS(options = {}) {
         getUserName: resolveSurvivalCombatUserName,
         getWallet: () => (app.statsRuntime && typeof app.statsRuntime.walletMoney === 'function' ? app.statsRuntime.walletMoney() : 0),
         getCurrency: () => null,
-        readLore: (name) => (typeof illustrationMessageHost.readCharacterLore === 'function'
-            ? illustrationMessageHost.readCharacterLore(name, { includeWorldInfo: false }) : []),
+        readLore: names => readSurvivalCombatLore(illustrationMessageHost, names),
         readGenerationMaterials: createCombatGenerationMaterials(globalObject),
         readStoryContext: createCombatStoryContext(globalObject, {
+            runtimeMode: 'survival',
+            getUserPersona: () => survivalStatsProfile(getSurvivalProtagonist()),
             resolveWorldInfo: createImageWorldInfoSource(globalObject, { readExclude: readWorldInfoExclude }),
         }),
         readFloor: (id) => illustrationMessageHost.readFloor(id),
@@ -5914,6 +5934,35 @@ export function bootstrapIGS(options = {}) {
         }
     }
 
+    // 宿主已展开用户宏、移除 identifier，且可能合并相邻系统消息。保留原 chat 引用。
+    function onSurvivalPromptReady(data) {
+        if (state.destroyed || !Array.isArray(data?.chat)) return;
+        const leadName = String(getSurvivalProtagonist()?.name || '').trim();
+        if (!leadName) return;
+        const ctx = resolveTavernContext();
+        const tavernName = String(ctx?.name1 || '').trim();
+        const persona = String(ctx?.powerUserSettings?.persona_description || '').trim();
+        const survivalBlock = /【序章随身口粮|【当前已解锁废土探索区域|\[相关纪要召回|\[营地记忆召回|\[探险相关过往记忆|重要角色表|\[surv:|\[igs-/;
+        for (let i = data.chat.length - 1; i >= 0; i--) {
+            const msg = data.chat[i];
+            if (persona && String(msg?.content || '').trim() === persona) {
+                data.chat.splice(i, 1);
+                continue;
+            }
+            if (msg?.role !== 'system' || typeof msg.content !== 'string') continue;
+            if (persona && msg.content.includes(persona)) {
+                msg.content = msg.content.replaceAll(persona, '').replace(/\n(?:[ \t]*\r?\n)+/g, '\n').trim();
+                if (!msg.content) {
+                    data.chat.splice(i, 1);
+                    continue;
+                }
+            }
+            if (tavernName && tavernName !== leadName && msg.content.includes(tavernName) && !survivalBlock.test(msg.content)) {
+                msg.content = msg.content.replaceAll(tavernName, () => leadName);
+            }
+        }
+    }
+
     function attachChatChangedReinjection() {
         const context = resolveTavernContext();
         const eventSource = context && context.eventSource;
@@ -5953,6 +6002,7 @@ export function bootstrapIGS(options = {}) {
         };
         const bindings = [
             [eventTypes.CHAT_CHANGED, onChatChanged],
+            [eventTypes.CHAT_COMPLETION_PROMPT_READY, onSurvivalPromptReady],
             [eventTypes.GENERATION_STARTED, onGenerationStarted],
             [eventTypes.GENERATION_ENDED, resync],
             [eventTypes.GENERATION_STOPPED, resync],

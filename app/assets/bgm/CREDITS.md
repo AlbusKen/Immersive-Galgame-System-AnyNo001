@@ -99,3 +99,23 @@ IGS 默认曲目素材包里的音乐，按各自授权再配布。
 - "Faux Asian Song" by Spring Spring — CC-BY 3.0 — https://opengameart.org/content/faux-asian-song
 - "Orien" by Snabisch — CC0 — https://opengameart.org/content/orien
 - "Shangri River" by zerostargames — CC0 — https://opengameart.org/content/shangri-river
+
+## 生存版配乐 — Kevin MacLeod（Incompetech）
+
+以下 14 首作品均由 Kevin MacLeod（[incompetech.com](https://incompetech.com/)）创作，依照 [Creative Commons Attribution 4.0 International（CC-BY 4.0）](https://creativecommons.org/licenses/by/4.0/) 授权使用和再分发。
+生存版为曲目添加了中文显示名，并对原音频做响度归一化（目标 −16 LUFS）和 MP3 转码（128 kbps、44.1 kHz、立体声）。下列链接为各曲原作页面。
+
+- 荒原孤寂 · Peaceful Desolation — [USUAN1200017](https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1200017)
+- 灰烬纪元 · Dark Times — [USUAN1100747](https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1100747)
+- 残档 · The Reveal — [USUAN1100047](https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1100047)
+- 旧日三重奏 · Trio for Piano, Cello, and Clarinet — [USUAN1100033](https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1100033)
+- 荒原风息 · Windswept — [USUAN1100757](https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1100757)
+- 寒夜余烬 · Heartbreaking — [USUAN1100208](https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1100208)
+- 守夜潜流 · Measured Paces — [USUAN1100164](https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1100164)
+- 铁锈警报 · Industrial Cinematic — [USUAN1600047](https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1600047)
+- 寒潮压境 · Oppressive Gloom — [USUAN1100885](https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1100885)
+- 废墟回声 · Ghostpocalypse - 2 The Call — [USUAN1100667](https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1100667)
+- 冷雾荒原 · Dark Fog — [USUAN1300031](https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1300031)
+- 地下掩体 · Shadowlands 5 - Antechamber — [USUAN1700038](https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1700038)
+- 夜袭交火 · Darkling — [USUAN1700050](https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1700050)
+- 焦土死斗 · Volatile Reaction — [USUAN1400039](https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1400039)

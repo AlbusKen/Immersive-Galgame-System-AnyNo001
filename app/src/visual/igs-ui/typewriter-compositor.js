@@ -85,21 +85,32 @@ export function startCompositedReveal(target, reveal, timing) {
         || typeof target.animate !== 'function' || typeof doc.createElement !== 'function' || typeof target.getBoundingClientRect !== 'function') return null;
     if (target.offsetParent !== parent || target.scrollTop || target.scrollLeft) return null;
     const rect = target.getBoundingClientRect();
-    const width = target.offsetWidth;
-    const height = target.offsetHeight;
-    if (!(width > 0 && height > 0 && rect.width > 0 && rect.height > 0)) return null;
-    // 测量是屏幕像素；对话框缩放时换算回文字框自身的 CSS 像素。
-    const sx = width / rect.width;
-    const sy = height / rect.height;
+    if (!(rect.width > 0 && rect.height > 0)) return null;
     const bands = reveal && reveal.layout ? buildRevealBands(reveal.layout) : [{ top: 0, height: rect.height, stops: null }];
     if (!bands) return null;
 
+    // offsetWidth/Left 会取整，亚像素临界处会改变中文断行。用同一定位容器的空层
+    // 测得原点与缩放，直接还原原框的浮点边界（含内边距、边框与滚动条）。
     const overlay = doc.createElement('div');
     overlay.className = 'igs-tw-reveal';
     overlay.setAttribute('aria-hidden', 'true');
     setStyles(overlay, {
-        position: 'absolute', left: `${target.offsetLeft}px`, top: `${target.offsetTop}px`, width: `${width}px`, height: `${height}px`,
+        position: 'absolute', left: '0', top: '0', width: '64px', height: '64px',
         margin: '0', padding: '0', border: '0', 'pointer-events': 'none', visibility: 'visible',
+    });
+    parent.insertBefore(overlay, target.nextSibling);
+    const origin = overlay.getBoundingClientRect();
+    if (!(origin.width > 0 && origin.height > 0)) {
+        overlay.remove();
+        return null;
+    }
+    const sx = 64 / origin.width;
+    const sy = 64 / origin.height;
+    const width = rect.width * sx;
+    const height = rect.height * sy;
+    setStyles(overlay, {
+        left: `${(rect.left - origin.left) * sx}px`, top: `${(rect.top - origin.top) * sy}px`,
+        width: `${width}px`, height: `${height}px`,
     });
     const faces = [];
     const animations = [];
@@ -133,7 +144,6 @@ export function startCompositedReveal(target, reveal, timing) {
 
     const prevVisibility = target.style.getPropertyValue('visibility');
     const prevPriority = target.style.getPropertyPriority('visibility');
-    parent.insertBefore(overlay, target.nextSibling);
     target.style.setProperty('visibility', 'hidden', 'important');
 
     const listeners = { finish: new Set(), cancel: new Set() };

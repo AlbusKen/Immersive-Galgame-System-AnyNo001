@@ -2,7 +2,7 @@
 // 核心标准字段：ordinal（从 1 起）、turnId、input、body；读取失败绝不投影为空列表。
 
 import { findFirstIgsFormatTagIndex, hasAnyIgsFormatTag } from '../scene/directive-tags.js';
-import { parseTagList } from '../scene/message-source.js';
+import { removeTagBlocks } from '../scene/message-source.js';
 import { stripSurvTurnTags } from './turn-journal/block.js';
 
 // 单点权威思维链/隐藏控制块正则：覆盖 <think>/<thinking>/<think_nya>/<think-xxx>/<xxx_think>/<thought>/<reasoning>/<cot>/<scratchpad>/<inner_monologue>/<reflection>/<hidden> 等成对块。
@@ -20,22 +20,20 @@ const SURV_TAG_DISPLAY_RE = /(?:\[|【)(?:surv:[a-z0-9_-]+|igs-combat-start)(?:\
 const FOUR_COL_CHAR_TAG_RE = /\[igs-(char|thought):([^|\]]+)\|([^|\]]*)\|[^|\]]+\|([^\]]+)\]/gi;
 const NON_TEXT_DIRECTIVE_RE = /[\[［【]\s*igs\s*-?\s*(?:scene|bg|fx|combat|challenge|stat|check|dread|forum|reply|anke|sticker|chat-time|chat-end)\s*(?:[:：][^\]］】\n]*)?[\]］】]|<\/?\s*igs-combat\s*>/gi;
 
-function escapeRegExp(value) {
-    return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
 export function stripCustomExcludeTags(raw, sourceFilter = null) {
     const source = String(raw ?? '');
     if (!source || !sourceFilter || sourceFilter.enabled === false) return source;
-    const tags = parseTagList(sourceFilter.textExcludeTags);
-    if (!tags.length) return source;
-    let out = source;
-    for (const tag of tags) {
-        const escaped = escapeRegExp(tag);
-        const blockRe = new RegExp(`<${escaped}(?=[\\s/>])[^>]*>[\\s\\S]*?<\\/${escaped}\\s*>`, 'gi');
-        out = out.replace(blockRe, '');
-    }
-    return out;
+    return removeTagBlocks(source, sourceFilter.textExcludeTags, (block, rest, tag) => {
+        // 整楼正文可能被预设包在排除标签中。仅保留唯一的正文容器，不救回思维链或前置示例。
+        if (UNCLOSED_COT_OPEN_RE.test(`<${tag}>`) || !hasAnyIgsFormatTag(stripCotBlocks(block))) return false;
+        // 其他待排除块、结算和批注都不算正文，不能因排除列表顺序而误判。
+        const outside = stripCotBlocks(removeTagBlocks(rest, sourceFilter.textExcludeTags))
+            .replace(TAIL_META_BLOCK_RE, '')
+            .replace(WAVE_BLOCK_RE, '')
+            .replace(WAVE_CLOCK_RE, '')
+            .replace(/<!--[\s\S]*?-->/g, '');
+        return !stripDisplayTags(stripSurvTurnTags(outside)).replace(/<\/?[^<>]+>/g, '').trim();
+    });
 }
 
 export function stripCotBlocks(raw) {
@@ -61,11 +59,38 @@ function stripDisplayTags(source) {
         .trim();
 }
 
+// 只移除与被截前缀配对的闭标签；正文内同名嵌套、无关标签和自闭合标签保持原样。
+function stripPrefixClosers(prefix, body) {
+    if (!prefix.includes('<') || !body.includes('</')) return body;
+    const xml = /<(\/?)([\p{L}_:][\p{L}\p{N}_.:-]*)(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/gu;
+    const pending = new Map();
+    for (const [marker, close, name] of prefix.matchAll(xml)) {
+        if (/\/\s*>$/.test(marker)) continue;
+        const key = name.toLowerCase();
+        const count = (pending.get(key) || 0) + (close ? -1 : 1);
+        if (count > 0) pending.set(key, count);
+        else pending.delete(key);
+    }
+    if (!pending.size) return body;
+    const nested = new Map();
+    return body.replace(xml, (marker, close, name) => {
+        const key = name.toLowerCase();
+        if (!pending.get(key) || /\/\s*>$/.test(marker)) return marker;
+        const depth = nested.get(key) || 0;
+        if (close && !depth) {
+            pending.set(key, pending.get(key) - 1);
+            return '';
+        }
+        nested.set(key, depth + (close ? -1 : 1));
+        return marker;
+    }).trimEnd();
+}
+
 function sliceFromFirstIgsTag(source) {
     const firstIdx = findFirstIgsFormatTagIndex(source);
     if (firstIdx <= 0) return source;
-    const sliced = source.slice(firstIdx);
     const prefix = source.slice(0, firstIdx);
+    const sliced = stripPrefixClosers(prefix, source.slice(firstIdx));
     // 兜底保护：若首个有效 IGS 标签之后仅剩无文本标记指令（如末尾孤立 [igs-scene:...]），
     // 且前文是不含 XML/思维链标签的干净叙事，保留前文避免整楼变空屏。
     const visibleAfterTag = sliced.replace(NON_TEXT_DIRECTIVE_RE, '').trim();
@@ -89,7 +114,7 @@ export function stripThinkBlocksForReader(raw, sourceFilter = null) {
     // 若开场白正文前混入了未闭合思维链开头（如 <think_nya>）且后接有效 IGS 标签，直接从首个有效 IGS 标签起截断。
     const firstIdx = findFirstIgsFormatTagIndex(body);
     if (firstIdx > 0 && UNCLOSED_COT_OPEN_RE.test(body.slice(0, firstIdx))) {
-        body = body.slice(firstIdx);
+        body = sliceFromFirstIgsTag(body);
     }
     return stripDisplayTags(body) || stripDisplayTags(stripped) || source;
 }

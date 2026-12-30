@@ -1446,24 +1446,7 @@ export function createIgsReaderHost(options = {}) {
         return '';
     }
 
-    // 酒馆用户名也是默认主角别名。真实同伴同名时，让楼层点名和立绘解析都优先使用名册身份。
-    function survivalCastForReader(sceneAssets, userName) {
-        const cast = options.getSurvivalCast?.(sceneAssets);
-        const leadName = cast?.lead?.name;
-        if (!leadName || !userName || userName === leadName || !cast.characterAliases?.[userName]) return cast;
-        const companion = options.getSurvivalPeople?.().find(p => !p.isLead && p.name === userName);
-        if (!companion) return cast;
-        return {
-            ...cast,
-            companion,
-            characterAliases: {
-                ...cast.characterAliases,
-                [leadName]: cast.characterAliases[leadName].filter(alias => alias !== userName),
-            },
-        };
-    }
-
-    // 资料页（人际关系 / 好感总览）角色默认立绘：按当前素材库解析角色默认立绘（主角优先查「设为User立绘」）。
+    // 资料页：生存主角使用捏人配方，其余角色按独立身份查找立绘。
     function resolveRecordPersonPortrait(name) {
         const current = state.activeReader;
         const readerSettings = current && current.snapshot && current.snapshot.readerSettings;
@@ -1475,16 +1458,11 @@ export function createIgsReaderHost(options = {}) {
         const stCtx = getSillyTavernContext(options.global || globalThis);
         const userName = String(stCtx?.name1 || '').trim();
         const userChar = String(sceneAssets.userCharacter || '').trim();
-        const cast = survivalCastForReader(sceneAssets, userName);
-        const lead = cast?.lead;
+        const lead = options.getSurvivalCast?.(sceneAssets)?.lead;
         if (lead) {
             const leadName = String(lead.name || '').trim();
             if (raw === leadName || raw === '主角' || raw === 'lead' || raw === '我' || raw === '你') {
                 return concreteReaderAssetUrl(options.survivalSpriteResolve(leadName, '平和', { survivor: lead }).url, 'high');
-            }
-            if (raw === userName) {
-                if (!cast.companion) return '';
-                return concreteReaderAssetUrl(options.survivalSpriteResolve(raw, '平和', { survivor: cast.companion }).url, 'high');
             }
         }
         const isHeroTarget = lead
@@ -1513,7 +1491,8 @@ export function createIgsReaderHost(options = {}) {
         }
         if (typeof options.survivalSpriteResolve === 'function') {
             try {
-                const hit = options.survivalSpriteResolve(raw, '平和', {});
+                const companion = options.getSurvivalPeople?.().find(p => !p.isLead && p.name === raw);
+                const hit = options.survivalSpriteResolve(raw, '平和', companion ? { survivor: companion } : {});
                 if (hit && hit.url) return concreteReaderAssetUrl(hit.url, 'high');
             } catch (_) { /* ignore */ }
         }
@@ -5420,9 +5399,8 @@ ${row.key}`;
         const extracted = cached.value || buildIgsTextPayload(liveMessage, parseOptions);
         const chatId = typeof options.getCurrentChatId === 'function' ? options.getCurrentChatId() : '';
         tableData.useFloor(`${chatId}|${payload.messageId ?? ''}`);
-        const tavernName = String((getSillyTavernContext(options.global || globalThis) || {}).name1 || '');
-        const survivalCast = survivalCastForReader(readerSettings._sceneAssets, tavernName.trim());
-        const userName = survivalCast?.companion ? survivalCast.lead.name : tavernName;
+        const survivalCast = options.getSurvivalCast?.(readerSettings._sceneAssets);
+        const userName = survivalCast?.lead?.name || String(getSillyTavernContext(options.global || globalThis)?.name1 || '');
         const prepared = sourceCache.prepare(sourceSignature, [
             scene.text, scene.formattedText, scene.speaker, payload.formattedText, payload.textSegments, payload.raw,
             payload.inheritedSceneState, payload.inheritedOutfits, payload.inheritedDread,
@@ -5520,9 +5498,8 @@ ${row.key}`;
         // AI 把系统角色写成 [igs-msg] 且整段没有真人消息时，不开聊天页，按系统角色旁白显示。
         const systemOnlyChat = Boolean(chatBlock) && chatBlock.messages.every((m) => m.kind !== 'msg' || isSystemRole(m.sender, readerSettings.systemRole));
         const chatPage = Boolean(chatBlock) && chatSettings.enabled && !systemOnlyChat;
-        const chatContext = chatPage ? getSillyTavernContext(options.global || globalThis) : null;
         const chat = chatPage ? buildChatPageModel(chatBlock, chatSettings, {
-            userName: chatContext && chatContext.name1 ? String(chatContext.name1) : '',
+            userName,
             characterAliases: sceneAssets && sceneAssets.characterAliases,
             theme: resolveChatTheme(readerSettings.dialogSkin),
             systemRole: readerSettings.systemRole,
@@ -5539,11 +5516,7 @@ ${row.key}`;
             chatId,
             sceneAssets,
             survivalLead: survivalCast?.lead,
-            survivalSpriteResolve: survivalCast?.companion
-                ? (name, mood, ctx, outfit) => options.survivalSpriteResolve(name, mood,
-                    name === survivalCast.companion.name ? { ...ctx, survivor: survivalCast.companion } : ctx,
-                    outfit)
-                : options.survivalSpriteResolve,
+            survivalSpriteResolve: options.survivalSpriteResolve,
             generatedAssets: sceneAssets && sceneAssets.generated,
             imageAvailability: readerSpriteAvailability,
             strict: readerSettings._strictBackgroundMatch === true,

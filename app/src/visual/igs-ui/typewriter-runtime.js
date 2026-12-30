@@ -223,6 +223,8 @@ export function applyTypewriterEffect(target, options = {}) {
         return { animated: false, finish() {} };
     }
 
+    // 在测量与复制前就隐藏等待标记，保留 ::after 的行内占位，副本继承相同状态。
+    setRunningState(target, true);
     const classic = settings.mode === 'classic'
         ? measureClassicReveal(target, TYPEWRITER_SPEED_MS[settings.speed], { punctuationPause: settings.punctuationPause, prosody: settings.prosody, intonation: spoken, emotion })
         : null;
@@ -255,7 +257,6 @@ export function applyTypewriterEffect(target, options = {}) {
 
     const job = { animation, key, mode: settings.mode, punctuationPause: settings.punctuationPause, prosody: settings.prosody, emotion, soundEnabled: settings.sound.enabled, volume: jobVolume, voice, underwater, audio: null, bubbles: null };
     activeJobs.set(target, job);
-    setRunningState(target, true);
     if (classic && settings.sound.enabled && jobVolume > 0) {
         job.audio = scheduleTypewriterAudio(delay ? classic.events.map((event) => ({ ...event, timeMs: event.timeMs + delay })) : classic.events, {
             textType: options.textType, volume: jobVolume, audioScheduler: options.audioScheduler, phone: options.phone === true,

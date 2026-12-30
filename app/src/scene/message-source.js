@@ -816,11 +816,35 @@ function extractTagBlocks(raw, tags, keepWrapper = false) {
     return parts;
 }
 
-function removeTagBlocks(raw, tags) {
+// 成对排除时先配对再删，避免孤立开标签或自闭合标签把后面的正常正文吃掉。
+export function removeTagBlocks(raw, tags, preserveBody = null) {
     let output = String(raw || '');
     for (const tag of parseTagList(tags)) {
-        const regex = new RegExp(`<${escapeRegExp(tag)}(?=[\\s/>])[^>]*>[\\s\\S]*?<\\/${escapeRegExp(tag)}>`, 'gi');
-        output = output.replace(regex, '');
+        const marker = new RegExp(`<(\\/?)${escapeRegExp(tag)}(?=[\\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>`, 'gi');
+        const opens = [];
+        const blocks = [];
+        for (const match of output.matchAll(marker)) {
+            if (!match[1]) {
+                if (!/\/\s*>$/.test(match[0])) opens.push(match);
+            } else if (opens.length) {
+                const open = opens.pop();
+                // 外层闭合后覆盖已配对的同名子块；未闭合的外层不影响子块排除。
+                while (blocks.length && blocks.at(-1).start > open.index) blocks.pop();
+                blocks.push({ start: open.index, end: match.index + match[0].length });
+            }
+        }
+        if (blocks.length) {
+            let rest = '';
+            let cursor = 0;
+            for (const { start, end } of blocks) {
+                rest += output.slice(cursor, start);
+                cursor = end;
+            }
+            rest += output.slice(cursor);
+            if (!(blocks.length === 1 && preserveBody?.(output.slice(blocks[0].start, blocks[0].end), rest, tag))) output = rest;
+        }
+        // 包括预填在正文之外的开标签对应的孤立闭标签。
+        output = output.replace(marker, '');
     }
     return output;
 }
