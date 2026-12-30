@@ -3,7 +3,7 @@
     'use strict';
 
     const RUNTIME_REPO = 'AlbusKen/igs-survival-runtime';
-    const RUNTIME_REF = '0997cab19020b51f618a42f4ba2987fdd2f21b1a';
+    const RUNTIME_REF = '74c91aff7c4da42a6cc853eedfe9d160fb3dbb93';
     const JSD_MIRROR_HOSTS = [
         'cdn.jsdmirror.com',
         'jsd.onmicrosoft.cn',
@@ -86,7 +86,7 @@
     }
 
     function ensureHostBootOverlay(win) {
-        if (win[BOOT_UI_KEY] && win[BOOT_UI_KEY].version >= 3) {
+        if (win[BOOT_UI_KEY] && win[BOOT_UI_KEY].version >= 4) {
             return win[BOOT_UI_KEY];
         }
         if (win[BOOT_UI_KEY] && typeof win[BOOT_UI_KEY].destroy === 'function') {
@@ -99,17 +99,55 @@
         let failedMessage = '';
         let promptReload = false;
         let fadeTimer = null;
+        let noteTimer = null;
+        let frame = null;
+        const notes = [
+            '随身口粮有限。找到一名同伴，选好扎营地，就能建起据点。',
+            '工坊和岗哨需要不同的本领。驻岗前，先看看同伴的擅长项。',
+            '别漏掉探索路上的线索。攒够进度，地图上就会出现新的去处。',
+            '寒流过境前，备足木材，也别忘了加固围墙。',
+            '立绘面板里，七套骨架、五官和六档肤色都能随时调整。',
+            '狭路相逢，先试试交涉。就算开战，战后抽卡也有机会收编对方。',
+        ];
 
         const CSS_TEXT = `
 #${BOOT_OVERLAY_ID} {
   position: fixed; inset: 0; z-index: 2147483647; overflow: auto;
-  background: radial-gradient(ellipse 66% 82% at 78% 49%, #1c2631, transparent 95%), #090c10;
+  background: #090d12;
   color: #ece6da; font-family: 'PingFang SC', 'Microsoft YaHei UI', sans-serif;
   --mono: 'Cascadia Mono', Consolas, monospace; transition: opacity .36s ease;
 }
 #${BOOT_OVERLAY_ID}[data-closing="1"] { opacity: 0; pointer-events: none; }
+#${BOOT_OVERLAY_ID} .igs-boot-sky {
+  position: absolute; inset: 0; overflow: hidden; pointer-events: none;
+  background: radial-gradient(ellipse 43% 14% at 86% 65%, #d1874759, transparent),
+    radial-gradient(ellipse 62% 57% at 74% 43%, #354756, #18232e 54%, transparent 99%);
+}
+#${BOOT_OVERLAY_ID} .igs-boot-sky::before, #${BOOT_OVERLAY_ID} .igs-boot-sky::after {
+  content: ''; position: absolute; inset: -12%;
+  background: radial-gradient(ellipse 40% 14% at 65% 55%, #b7d7eb30, transparent),
+    radial-gradient(ellipse 28% 19% at 92% 43%, #95b7ce2e, transparent),
+    radial-gradient(ellipse 46% 8% at 38% 63%, #819eb926, transparent);
+  animation: igs-boot-mist 23s ease-in-out infinite alternate;
+}
+#${BOOT_OVERLAY_ID} .igs-boot-sky::after {
+  background: radial-gradient(ellipse 49% 7% at 78% 66%, #9cc6e322, transparent),
+    radial-gradient(ellipse 36% 11% at 32% 60%, #8ba5c322, transparent);
+  animation: igs-boot-mist 16s ease-in-out infinite alternate-reverse;
+}
+@keyframes igs-boot-mist { from { transform: translate(-5%,2%) rotate(-5deg); } to { transform: translate(6%,-2%); } }
+#${BOOT_OVERLAY_ID} .igs-boot-sky canvas, #${BOOT_OVERLAY_ID} .igs-boot-ridge { position: absolute; inset: 0; width: 100%; height: 100%; }
+#${BOOT_OVERLAY_ID} .igs-boot-dial {
+  position: absolute; left: 74%; top: 43%; width: min(48vw,66vh); height: auto;
+  transform: translate(-50%,-50%); opacity: .16; color: #e3edf2; font: 13px var(--mono); letter-spacing: .14em;
+}
+#${BOOT_OVERLAY_ID} .igs-boot-orbit { transform-origin: 0 0; animation: igs-boot-orbit 60s linear infinite; }
+@keyframes igs-boot-orbit { to { transform: rotate(360deg); } }
+#${BOOT_OVERLAY_ID} .igs-boot-sector {
+  position: absolute; right: 6.53vw; top: 8.15vh; color: #c8d5df99; font: 11px var(--mono); letter-spacing: .16em;
+}
 #${BOOT_OVERLAY_ID} .igs-boot-panel {
-  display: flex; flex-direction: column; box-sizing: border-box; min-height: 100%;
+  position: relative; display: flex; flex-direction: column; box-sizing: border-box; min-height: 100%;
   padding: 8.15vh 6.53vw 9.63vh; gap: 24px; text-align: left;
 }
 #${BOOT_OVERLAY_ID} .igs-boot-head { margin-bottom: auto; }
@@ -127,6 +165,26 @@
   background: linear-gradient(currentColor,currentColor) center / 100% 1px no-repeat,
     repeating-linear-gradient(90deg,currentColor 0 1px,transparent 1px 29px),
     repeating-linear-gradient(90deg,currentColor 0 1px,transparent 1px 5.8px) center / 100% 4px no-repeat;
+}
+#${BOOT_OVERLAY_ID} .igs-boot-note { display: grid; margin-bottom: 24px; color: #d3d6d6; font-size: 14px; line-height: 1.8; letter-spacing: .07em; }
+#${BOOT_OVERLAY_ID} .igs-boot-note span { grid-area: 2 / 1; visibility: hidden; }
+#${BOOT_OVERLAY_ID} .igs-boot-note span[data-current] { visibility: visible; }
+@media (prefers-reduced-motion: no-preference) {
+  #${BOOT_OVERLAY_ID} .igs-boot-note span[data-current]:not([data-first]) { animation: igs-boot-note .65s ease-out; }
+}
+@keyframes igs-boot-note { from { opacity: 0; } to { opacity: 1; } }
+#${BOOT_OVERLAY_ID} .igs-boot-note::before {
+  content: 'FIELD NOTE'; display: block; margin-bottom: 10px; color: #e09b4a;
+  font: 11px var(--mono); letter-spacing: .24em;
+  background: linear-gradient(90deg,#e09b4a80,transparent) 102px center / 92px 1px no-repeat;
+}
+@media (max-width: 660px) {
+  #${BOOT_OVERLAY_ID} .igs-boot-dial { left: 62%; top: 46%; width: min(80vw,45vh); }
+  #${BOOT_OVERLAY_ID} .igs-boot-sector { font-size: 9px; letter-spacing: .08em; }
+  #${BOOT_OVERLAY_ID} .igs-boot-note { font-size: 12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #${BOOT_OVERLAY_ID} .igs-boot-sky::before, #${BOOT_OVERLAY_ID} .igs-boot-sky::after, #${BOOT_OVERLAY_ID} .igs-boot-orbit { animation: none; }
 }
 #${BOOT_OVERLAY_ID} .igs-boot-track { height: 1px; background: rgba(236,230,218,.13); }
 #${BOOT_OVERLAY_ID} .igs-boot-fill {
@@ -146,10 +204,68 @@
 #${BOOT_OVERLAY_ID} .igs-boot-btn:hover { color: #e09b4a; }
 `;
 
+        function stopAtmosphere() {
+            if (frame !== null) win.cancelAnimationFrame(frame);
+            if (noteTimer !== null) win.clearInterval(noteTimer);
+            frame = noteTimer = null;
+        }
+
+        function startAtmosphere(el) {
+            stopAtmosphere();
+            const lines = el.querySelectorAll('.igs-boot-note span');
+            let index = 0;
+            noteTimer = win.setInterval(() => {
+                lines[index].removeAttribute('data-current');
+                lines[index].removeAttribute('data-first');
+                index = (index + 1) % lines.length;
+                lines[index].setAttribute('data-current', '');
+            }, 3600);
+
+            const canvas = el.querySelector('canvas');
+            const ctx = canvas.getContext('2d');
+            if (!ctx) return;
+            const still = win.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+            const motes = Array.from({ length: 178 }, (_, i) => ({
+                ember: i < 23, x: Math.random(), y: Math.random(), size: .6 + Math.random() ** 2 * 1.55,
+            }));
+            let last = 0;
+            function draw(now) {
+                const dt = Math.min(60, now - last) / 1000;
+                last = now;
+                const w = win.innerWidth, h = win.innerHeight;
+                const scale = Math.min(win.devicePixelRatio || 1, 2);
+                if (canvas.width !== Math.round(w * scale) || canvas.height !== Math.round(h * scale)) {
+                    canvas.width = Math.round(w * scale);
+                    canvas.height = Math.round(h * scale);
+                }
+                ctx.setTransform(scale, 0, 0, scale, 0, 0);
+                ctx.clearRect(0, 0, w, h);
+                for (const p of motes) {
+                    const speed = p.size * dt;
+                    p.x = (p.x + 1 - speed * (14 + 7 * Math.sin(now / 1700 + p.y * 8)) / w) % 1;
+                    p.y = (p.y + 1 + speed * (p.ember ? -36 : 24) / h) % 1;
+                    ctx.fillStyle = p.ember ? '#ffad58' : '#d6ecff';
+                    ctx.globalAlpha = (.42 + .14 * Math.sin(now / 670 + p.x * 130) + (p.ember ? .38 : 0)) * Math.sin(Math.PI * p.y);
+                    const x = p.x * w, y = (p.ember ? .43 + .52 * p.y : p.y) * h;
+                    ctx.beginPath();
+                    ctx.ellipse(x, y, p.size * .78, p.size * (p.ember ? 1.6 : 1), -.65, 0, Math.PI * 2);
+                    ctx.fill();
+                    if (p.ember) {
+                        ctx.globalAlpha *= .11;
+                        ctx.beginPath();
+                        ctx.arc(x, y, p.size * 4, 0, Math.PI * 2);
+                        ctx.fill();
+                    }
+                }
+                if (!still) frame = win.requestAnimationFrame(draw);
+            }
+            draw(0);
+        }
+
         function ensureMounted() {
             if (!targetDoc || (!targetDoc.body && !targetDoc.documentElement)) return null;
-            if (fadeTimer) {
-                clearTimeout(fadeTimer);
+            if (fadeTimer !== null) {
+                win.clearTimeout(fadeTimer);
                 fadeTimer = null;
             }
             if (!targetDoc.getElementById(BOOT_STYLE_ID)) {
@@ -165,6 +281,43 @@
                 el.setAttribute('role', 'status');
                 el.setAttribute('aria-live', 'polite');
                 el.innerHTML = `
+<div class="igs-boot-sky" aria-hidden="true">
+  <svg class="igs-boot-dial" viewBox="-300 -300 600 600" fill="none" stroke="currentColor" focusable="false">
+    <g class="igs-boot-orbit">
+      <circle r="258" pathLength="360" stroke-dasharray="66 3 12 9"/>
+      <circle r="250" pathLength="360" stroke-dasharray=".23 1.77" stroke-width="6"/>
+      <circle r="246" pathLength="360" stroke-dasharray=".36 9.64" stroke-width="14"/>
+      <circle r="267" pathLength="360" stroke-dasharray="23 157" stroke-width="3"/>
+    </g>
+    <circle r="217" pathLength="360" stroke-dasharray="76 14" stroke-dashoffset="-7"/>
+    <circle r="149" stroke-dasharray="2 6"/>
+    <circle r="66" pathLength="360" stroke-dasharray="65 25" stroke-dashoffset="-12.5"/>
+    <path d="M-275 0H-24M24 0H275M0-275V-24M0 24V275M-155-155L155 155M155-155L-155 155" opacity=".62"/>
+    <path d="M-225 0h34M225 0h-34M0-225v34M0 225v-34" stroke-width="2"/>
+    <g transform="rotate(23)">
+      <path d="M0-186 18 0 0 134-18 0Z M-108 0 0-13 108 0 0 13Z"/>
+      <path d="M0-186 18 0 0-13ZM0 134-18 0 0 13Z" fill="currentColor"/>
+    </g>
+    <circle r="5" fill="currentColor"/>
+    <g stroke="none" fill="currentColor" text-anchor="middle">
+      <text y="-282">N</text><text x="288" y="5">E</text><text y="293">S</text><text x="-288" y="5">W</text>
+      <text x="12" y="-187" text-anchor="start">000°</text><text x="190" y="-12">090°</text>
+      <text x="-12" y="197" text-anchor="end">180°</text><text x="-190" y="-12">270°</text>
+      <path d="M0-253 6-227H-6Z"/>
+    </g>
+  </svg>
+  <svg class="igs-boot-ridge" viewBox="0 0 1440 810" preserveAspectRatio="none" focusable="false">
+    <path fill="#0b131d" opacity=".3" d="M0 432 254 492 355 479 494 536 640 498 666 505 751 484 829 501 850 497 949 532 981 527 1057 549 1214 516 1243 520 1354 482 1440 466V810H0Z"/>
+    <path fill="#0a1119" opacity=".52" d="M0 457 287 505 327 503 519 560 583 545 726 521 770 528 851 524 1020 566 1130 552 1220 556 1262 538 1293 544 1440 506V810H0Z"/>
+    <g stroke="#10171f" stroke-width="2" fill="none" opacity=".78">
+      <path d="M1226 579 1235 474 1244 579M1218 503H1252M1225 490H1245M1230 510 1241 540 1227 568M1240 510 1229 540 1243 568M1360 556 1367 515M1352 523 1378 528"/>
+      <path stroke-width="1" d="M1218 503Q1300 547 1352 523M1252 503Q1312 544 1378 528Q1411 539 1440 532M1225 490 1198 579M1245 490 1270 575"/>
+    </g>
+    <path fill="#090d12" opacity=".82" d="M0 488 199 507 232 505 377 552 455 548 572 573 714 568 754 585 891 572 993 595 1079 584 1107 585 1227 568 1288 570 1370 541 1399 546 1440 529V810H0Z"/>
+  </svg>
+  <canvas></canvas>
+  <div class="igs-boot-sector">SECTOR 07 // 41.8°N · COLD NIGHT</div>
+</div>
 <div class="igs-boot-panel">
   <div class="igs-boot-head">
     <svg xmlns="http://www.w3.org/2000/svg" class="igs-boot-crest" width="52" height="52" viewBox="0 0 36 36" aria-hidden="true" focusable="false" fill="none">
@@ -181,6 +334,9 @@
     <div class="igs-boot-subtitle">ASHEN ERA // YEAR 03</div>
   </div>
   <div class="igs-boot-bar-wrap">
+    <div class="igs-boot-note" aria-live="off">
+      ${notes.map((line, i) => `<span${i ? '' : ' data-current data-first'}>${line}</span>`).join('')}
+    </div>
     <div class="igs-boot-track"><div class="igs-boot-fill" data-boot-fill></div></div>
     <div class="igs-boot-meta">
       <span class="igs-boot-stage" data-boot-stage></span>
@@ -195,6 +351,7 @@
                     try { win.location.reload(); } catch { /* ignore */ }
                 });
                 (targetDoc.body || targetDoc.documentElement).appendChild(el);
+                startAtmosphere(el);
             }
             delete el.dataset.closing;
             return el;
@@ -221,7 +378,7 @@
         }
 
         const api = {
-            version: 3,
+            version: 4,
             acquire(owner, stage, progress) {
                 api.update(owner, { progress, stage });
             },
@@ -246,17 +403,18 @@
                 currentStage = '正在进入灰烬纪元…';
                 promptReload = false;
                 render();
-                fadeTimer = setTimeout(() => {
+                fadeTimer = win.setTimeout(() => {
                     const el = targetDoc.getElementById(BOOT_OVERLAY_ID);
                     if (el) el.dataset.closing = '1';
-                    fadeTimer = setTimeout(() => {
+                    fadeTimer = win.setTimeout(() => {
                         api.destroy();
                     }, 360);
                 }, 180);
             },
             destroy() {
                 owners.clear();
-                if (fadeTimer) { clearTimeout(fadeTimer); fadeTimer = null; }
+                stopAtmosphere();
+                if (fadeTimer !== null) { win.clearTimeout(fadeTimer); fadeTimer = null; }
                 try { targetDoc.getElementById(BOOT_OVERLAY_ID)?.remove(); } catch { /* ignore */ }
                 try { targetDoc.getElementById(BOOT_STYLE_ID)?.remove(); } catch { /* ignore */ }
                 if (win[BOOT_UI_KEY] === api) {

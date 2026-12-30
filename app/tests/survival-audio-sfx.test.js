@@ -80,6 +80,7 @@ test('极简控件独立保存三路音量与开关，外部点击和 Esc 收起
     const welcome = panel('igs-survival-welcome');
     await wait(0);
     assert.equal(root.hidden, false);
+    assert.equal(root.dataset.scene, 'welcome');
     const button = root.querySelector('button');
     const pop = root.querySelector('section');
     button.click();

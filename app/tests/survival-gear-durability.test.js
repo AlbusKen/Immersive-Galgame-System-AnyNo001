@@ -13,6 +13,7 @@ import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
 import { ALL_SUPPORTED_OPS, SUPPORTED_OPS, validateOp } from '../src/survival/turn-journal/ops-schema.js';
 import { replayJournal, replayWithPendingDrafts } from '../src/survival/turn-journal/replay.js';
 import { createCampPanel } from '../src/visual/survival/camp-panel.js';
+import { CAMP_PANEL_STYLE_ID } from '../src/visual/survival/camp-panel-style.js';
 
 const config = validateSurvivalConfig(buildSampleSurvivalConfig()).value;
 const scope = { sessionId: 'gear', branchId: 'main', headTurnId: 't1' };
@@ -275,4 +276,7 @@ test('制作抽屉：五色概率、损毁、维修降上限、重复打造与�
     await click('[data-camp-action="armory-dismantle"]');
     assert.equal(ops.at(-1).instanceId, gear.instanceId);
     assert.equal(query(`[data-forged-instance="${gear.instanceId}"]`), null);
+    assert.ok(dom.window.document.getElementById(CAMP_PANEL_STYLE_ID));
+    panel.destroy();
+    assert.equal(dom.window.document.getElementById(CAMP_PANEL_STYLE_ID), null);
 });

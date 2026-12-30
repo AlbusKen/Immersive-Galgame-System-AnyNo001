@@ -50,7 +50,8 @@ export function resolveSurvivalAudioScene(open, preview = {}) {
 }
 
 const CSS = `
-#${ID}{position:fixed;top:calc(12px + env(safe-area-inset-top));right:calc(64px + env(safe-area-inset-right));z-index:2147483130;color:#ede2d1;font:12px/1.5 system-ui,sans-serif;--amber:#e09b4a;pointer-events:auto}
+#${ID}{position:fixed;top:calc(8px + env(safe-area-inset-top));right:calc(108px + env(safe-area-inset-right));z-index:2147483130;color:#ede2d1;font:12px/1.5 system-ui,sans-serif;--amber:#e09b4a;pointer-events:auto}
+#${ID}[data-scene="welcome"]{top:calc(5.68vh - 7px);right:4.03vw}
 #${ID}[hidden],#${ID} [hidden]{display:none!important}
 #${ID} button{border:0;background:none;color:var(--amber);font:inherit;cursor:pointer;padding:0}
 #${ID} .pulse,#${ID} section{background:rgba(27,25,23,.89);border:1px solid #b4a58e55;border-radius:10px;backdrop-filter:blur(14px);box-shadow:0 4px 14px #0003;box-sizing:border-box}
@@ -107,7 +108,8 @@ function mountControl(doc, change, skip) {
     doc.documentElement.appendChild(root);
     return {
         root,
-        render(track, settings, hidden) {
+        render(track, settings, scene, hidden) {
+            root.dataset.scene = scene || '';
             root.hidden = hidden;
             if (hidden) expand(false);
             root.dataset.muted = String(!Object.keys(CHANNELS).some(k => settings[`${k}Enabled`] && settings[`${k}Volume`]));
@@ -327,7 +329,7 @@ export function createSurvivalAudioController({ global = globalThis, getCampStat
         scene = next;
         const away = page?.away();
         const configuring = open.welcome && doc.getElementById(PANELS.welcome)?.dataset.acuConfiguring === '1';
-        ui.render(track, settings, !scene || configuring || !!doc.getElementById('igs-unified-settings'));
+        ui.render(track, settings, scene, !scene || configuring || !!doc.getElementById('igs-unified-settings'));
         const volume = settings.bgmEnabled ? settings.bgmVolume : 0;
         music.sync(track, volume, !scene || !volume ? 250 : ms, away);
         if (!scene || away || !settings.sfxEnabled || !settings.sfxVolume) stopEffects();

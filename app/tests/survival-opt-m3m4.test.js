@@ -390,12 +390,14 @@ test('统一启动：数据库要求刷新时仅外层显示刷新，已挂载�
     assert.equal(panel.getState().preloadState, 'idle');
     assert.equal(panel.getState().dbMaskMode, 'idle');
     const ui = win.__IGS_SURVIVAL_BOOT_UI__;
-    assert.equal(ui.version, 3);
+    assert.equal(ui.version, 4);
     ui.update('igs', { progress: 100, stage: result.message, needsReload: true });
     await new Promise(resolve => setTimeout(resolve, 320));
     const doc = win.document;
     assert.equal(doc.querySelector('#startBtn').disabled, true);
     assert.equal(doc.querySelector('[data-boot-pct]').textContent, '100%');
+    assert.equal(doc.querySelector('[data-boot-step]'), null);
+    assert.doesNotMatch(doc.querySelector('#igs-survival-boot-overlay').textContent, /01 运行环境|02 叙事数据库|03 核心素材/);
     assert.equal(doc.querySelector('[data-boot-stage]').textContent, result.message);
     assert.ok(doc.querySelector('[data-boot-actions][data-show="1"] [data-boot-reload]'));
     assert.equal(doc.querySelector('.igs-wlc-mask'), null);

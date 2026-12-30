@@ -111,15 +111,18 @@ test('待提交 start 草稿已进入 preview.started，即使尚无已发布回
 test('开始求生关闭欢迎层并将玩家选择的难度交给现有 creator', async (t) => {
     const { dom, calls, igs } = await fixture(t);
     const root = dom.window.document.getElementById(WELCOME_ROOT_ID);
+    assert.equal(dom.window.document.activeElement.matches('[data-difficulty]'), false);
     for (const [difficulty, label, tip] of [
         ['hard', '焦土硬核', '产出 0.9× · 消耗 1.15× · 威胁 1.2×'],
         ['relaxed', '休整模式', '产出 1.2× · 消耗 0.85× · 威胁 0.8×'],
         ['standard', '标准求生', '产出 1.0× · 消耗 1.0× · 威胁 1.0×'],
     ]) {
         igs.openWelcome();
-        root.querySelector('[data-difficulty]:not([hidden])').click();
+        const detail = difficulty === 'relaxed' ? 0 : 1;
+        root.querySelector('[data-difficulty]:not([hidden])').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, detail }));
         const visible = root.querySelectorAll('[data-difficulty]:not([hidden])');
         assert.equal(visible.length, 1);
+        assert.equal(dom.window.document.activeElement === visible[0], detail === 0, '只有键盘触发切换时才把焦点交给新按钮');
         assert.equal(visible[0].dataset.difficulty, difficulty);
         assert.equal(visible[0].textContent, `难度 · ${label}`);
         assert.equal(root.querySelector('[data-wlc-diff-desc]').textContent, tip);
@@ -547,7 +550,12 @@ test('opening-regex.html: 统一使用单层宿主风格化加载条，无后台
     const igsLoader = fs.readFileSync(new URL('../../loader/igs-survival-loader.js', import.meta.url), 'utf8');
     const dbLoader = fs.readFileSync(new URL('../../loader/shujuku-latest-loader.js', import.meta.url), 'utf8');
     assert.equal(html.includes('id="bootLoadingOverlay"'), false, '不再在 #0 内重复渲染第二层加载遮罩');
+    const overlayBody = source => source.match(/function ensureHostBootOverlay\(win\) \{[\s\S]*?return api;\s*\}/)?.[0];
+    const shared = overlayBody(igsLoader);
+    assert.match(shared, /version: 4,/);
+    assert.doesNotMatch(shared, /01 运行环境|02 叙事数据库|03 核心素材/);
     for (const [name, src] of [['opening-regex.html', html], ['igs-survival-loader.js', igsLoader], ['shujuku-latest-loader.js', dbLoader]]) {
+        assert.equal(overlayBody(src), shared, `${name} 应保持遮罩函数逐字一致`);
         assert.equal(src.includes('后台继续'), false, `${name} 不得显示「后台继续」按钮`);
         assert.equal(src.includes('data-boot-dismiss'), false, `${name} 不得包含关闭/跳过加载条按钮`);
     }

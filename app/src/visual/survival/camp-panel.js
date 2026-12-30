@@ -1537,6 +1537,7 @@ export function createCampPanel({
 } = {}) {
     let root = null;
     let launcher = null;
+    let panelStyle = null;
     let isOpen = false;
     let primaryMode = false;
     let cachedHeroInventory = null;
@@ -2331,7 +2332,7 @@ export function createCampPanel({
         const style = d.createElement('style');
         style.id = CAMP_PANEL_STYLE_ID;
         style.textContent = `${CAMP_PANEL_CSS}\n${CAMP_PANEL_M3M4_CSS}\n${EXPEDITION_PLAN_CSS}`;
-        d.head.appendChild(style);
+        panelStyle = d.head.appendChild(style);
     }
 
     function showToast(message, tone = 'info') {
@@ -11685,6 +11686,8 @@ export function createCampPanel({
             launcher.remove();
             launcher = null;
         }
+        panelStyle?.remove();
+        panelStyle = null;
     }
 
     function showEventOutcomeModal(payload) {

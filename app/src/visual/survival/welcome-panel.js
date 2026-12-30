@@ -182,7 +182,7 @@ export const WELCOME_CSS = `
   background: none; box-shadow: none; font: inherit; color: inherit; transition: color .2s, opacity .2s;
 }
 #${WELCOME_ROOT_ID} button:disabled { opacity: .48; cursor: wait; }
-#${WELCOME_ROOT_ID} button:focus-visible { outline: 1px dotted currentColor; outline-offset: 5px; }
+#${WELCOME_ROOT_ID} button:focus-visible { outline: none; color: #fff; text-shadow: 0 0 12px rgba(224,155,74,.55); }
 #${WELCOME_ROOT_ID} .igs-wlc-menu {
   margin-left: 24px; display: flex; flex-direction: column; align-items: flex-start;
   width: min(288px, calc(100% - 36px)); gap: 24px;
@@ -207,7 +207,7 @@ export const WELCOME_CSS = `
 }
 #${WELCOME_ROOT_ID} [data-wlc-api-tag][data-ready="0"] { color: #c68172; }
 #${WELCOME_ROOT_ID} .igs-wlc-preload {
-  position: absolute; top: 5.68vh; right: 4.03vw; font: 11px var(--mono); letter-spacing: .24em;
+  position: absolute; top: 5.68vh; right: calc(4.03vw + 44px); font: 11px var(--mono); letter-spacing: .24em;
   color: rgba(232,226,214,.44); text-align: right;
 }
 #${WELCOME_ROOT_ID} .igs-wlc-preload button { display: block; margin: 8px 0 0 auto; color: #e2b888; }
@@ -1203,7 +1203,7 @@ export function createSurvivalWelcomePanel({
             const index = DIFFICULTY_META.findIndex((item) => item.id === choice.dataset.difficulty);
             difficulty = choice.hidden ? choice.dataset.difficulty : DIFFICULTY_META[(index + 1) % DIFFICULTY_META.length].id;
             syncDynamicDom();
-            root.querySelector(`[data-difficulty="${difficulty}"]`).focus();
+            if (event.detail === 0) root.querySelector(`[data-difficulty="${difficulty}"]`).focus();
             return;
         }
         if (target.closest('[data-welcome-start]')) {
@@ -1322,7 +1322,6 @@ export function createSurvivalWelcomePanel({
         syncDynamicDom();
         scheduleNextSlide();
         particles?.start?.();
-        root.querySelector(`[data-difficulty="${difficulty}"]`)?.focus?.();
         if (!bootPreparation) {
             if (willRunDbGuard) void runDatabaseGuard({ force: false });
             void runCoreAssetPreload({ force: false });
