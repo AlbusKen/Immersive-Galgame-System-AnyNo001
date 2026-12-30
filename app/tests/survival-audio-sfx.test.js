@@ -1,0 +1,258 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { statSync } from 'node:fs';
+import { JSDOM } from 'jsdom';
+import { SURVIVAL_BGM_FILES, SURVIVAL_BGM_SCENES, resolveSurvivalBgmTrack } from '../src/survival/survival-bgm-catalog.js';
+import { verifySurvivalBundleAssets } from '../scripts/build-survival.js';
+import { createSurvivalAudioController } from '../src/visual/survival/survival-audio-controller.js';
+import { createSurvivalCombatHost } from '../src/visual/survival/survival-combat-host.js';
+import { getAudioBus, resetAudioBusForTest } from '../src/visual/igs-ui/audio-bus.js';
+import { playBattleSfx } from '../src/visual/igs-ui/fx-battle-sfx.js';
+import { cardStrike } from '../src/visual/igs-ui/combat-strike.js';
+import { combatWeaponSfx } from '../src/visual/igs-ui/combat-panel.js';
+
+const key = 'igs.survival.audio.v1';
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+test('精选曲库有真实、非空的署名音源，十个场景均可换曲，剧情响应地点天气和情绪', () => {
+    const files = new Set(SURVIVAL_BGM_FILES);
+    assert.ok(files.size >= 12 && files.size <= 14);
+    assert.equal(files.size, SURVIVAL_BGM_FILES.length);
+    assert.equal(Object.keys(SURVIVAL_BGM_SCENES).length, 10);
+    const used = new Set();
+    for (const [scene, { tracks }] of Object.entries(SURVIVAL_BGM_SCENES)) {
+        const first = resolveSurvivalBgmTrack(scene);
+        const second = resolveSurvivalBgmTrack(scene, { skip: true, currentId: first.id });
+        assert.notEqual(first.id, second.id);
+        for (const track of tracks) {
+            assert.equal(track.credit, '魔王魂');
+            assert.equal(track.source, `https://maou.audio/bgm_${track.id}/`);
+            assert.equal(track.url, new URL(`../assets/bgm/${track.file}`, import.meta.url).href);
+            assert.ok(statSync(new URL(track.url)).size > 100000);
+            used.add(track.file);
+        }
+    }
+    assert.deepEqual(files, used);
+    assert.equal(resolveSurvivalBgmTrack('story', { weather: '大雨' }).id, 'healing12');
+    assert.equal(resolveSurvivalBgmTrack('story', { mood: 'sad' }).id, 'piano31');
+    assert.equal(resolveSurvivalBgmTrack('story', { location: '地下遗迹' }).id, 'acoustic24');
+    assert.throws(() => verifySurvivalBundleAssets('./survival-bgm/missing.mp3'), /missing\.mp3/);
+});
+
+function setup(t, options = {}) {
+    const { window } = new JSDOM('<!doctype html>', { url: 'https://localhost/', pretendToBeVisual: true });
+    const doc = window.document;
+    window.matchMedia = () => ({ matches: false });
+    doc.hasFocus = () => true;
+    const audio = [];
+    window.Audio = class {
+        constructor(src) { this.src = src; this.paused = true; if (!src) audio.push(this); }
+        async play() {
+            if (options.blocked) throw new window.DOMException('', 'NotAllowedError');
+            this.paused = false;
+        }
+        pause() { this.paused = true; }
+        load() {}
+        removeAttribute() { this.src = ''; }
+    };
+    const panel = id => {
+        const el = doc.createElement('div');
+        el.id = id;
+        el.dataset.open = '1';
+        doc.documentElement.appendChild(el);
+        return el;
+    };
+    const preview = { clock: { slot: 1 } };
+    const ctrl = createSurvivalAudioController({ global: window, getPreview: () => preview, getStory: () => ({ weather: '暴雨' }) });
+    const root = doc.getElementById('igs-survival-audio-ctrl');
+    t.after(() => { ctrl.destroy(); window.close(); resetAudioBusForTest(); });
+    return { window, doc, root, ctrl, audio, panel, preview };
+}
+
+test('极简控件独立保存三路音量与开关，外部点击和 Esc 收起；销毁后不响应旧节点与面板', async t => {
+    const { window, doc, root, ctrl, panel, audio } = setup(t);
+    const store = window.localStorage;
+    store.setItem('igs', 'ordinary');
+    assert.deepEqual(ctrl.getState().settings, {
+        bgmEnabled: true, bgmVolume: 0.45, ambientEnabled: true, ambientVolume: 0.28, sfxEnabled: true, sfxVolume: 0.65,
+    });
+    assert.equal(root.hidden, true);
+    const welcome = panel('igs-survival-welcome');
+    await wait(0);
+    assert.equal(root.hidden, false);
+    const button = root.querySelector('button');
+    const pop = root.querySelector('section');
+    button.click();
+    assert.equal(pop.hidden, false);
+    assert.deepEqual([...pop.querySelectorAll('label')].map(el => el.textContent.trim()), ['配乐', '环境', '音效']);
+    const first = ctrl.getState().track;
+    pop.querySelector('button').click();
+    assert.notEqual(ctrl.getState().track, first);
+    for (const el of pop.querySelectorAll('[type=checkbox]')) el.click();
+    for (const el of pop.querySelectorAll('[type=range]')) {
+        el.value = '37';
+        el.dispatchEvent(new window.Event('input', { bubbles: true }));
+    }
+    assert.equal(root.dataset.muted, 'true');
+    const saved = JSON.parse(store.getItem(key));
+    assert.deepEqual(saved, { bgmEnabled: false, bgmVolume: 0.37, ambientEnabled: false, ambientVolume: 0.37, sfxEnabled: false, sfxVolume: 0.37 });
+    assert.equal(store.length, 2);
+    assert.equal(store.getItem('igs'), 'ordinary');
+    doc.body.click();
+    assert.equal(pop.hidden, true);
+    button.click();
+    doc.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    assert.equal(pop.hidden, true);
+    welcome.dataset.acuConfiguring = '1';
+    await wait(0);
+    assert.equal(root.hidden, true);
+    welcome.dataset.acuConfiguring = '0';
+    const settings = panel('igs-unified-settings');
+    await wait(0);
+    assert.equal(root.hidden, true);
+    settings.remove();
+    await wait(0);
+    assert.equal(root.hidden, false);
+    ctrl.destroy();
+    assert.equal(doc.querySelectorAll('[id^=igs-survival-audio-ctrl]').length, 0);
+    assert.ok(audio.every(a => a.paused && !a.src));
+    const count = audio.length;
+    panel('igs-survival-combat-host');
+    doc.dispatchEvent(new window.Event('pointerdown'));
+    await wait(0);
+    assert.equal(audio.length, count);
+    button.click();
+    assert.equal(pop.hidden, true);
+    const restored = createSurvivalAudioController({ global: window });
+    assert.deepEqual(restored.getState().settings, saved);
+    restored.destroy();
+});
+
+test('面板栈、危机和昼夜刷新；离场停播，首次手势解锁，隐藏后暂停并恢复', async t => {
+    const opts = { blocked: true };
+    const { window, doc, ctrl, panel, root, audio, preview } = setup(t, opts);
+    const check = async scene => { await wait(0); assert.equal(ctrl.getState().scene, scene); };
+    const story = panel('igs-overlay');
+    await check('story');
+    assert.equal(ctrl.getState().track.id, 'healing12');
+    assert.equal(audio[0].paused, true);
+    opts.blocked = false;
+    doc.dispatchEvent(new window.Event('keydown'));
+    assert.equal(audio[0].paused, false);
+    Object.defineProperty(doc, 'hidden', { configurable: true, value: true });
+    doc.dispatchEvent(new window.Event('visibilitychange'));
+    await wait(230);
+    assert.equal(audio[0].paused, true);
+    delete doc.hidden;
+    doc.dispatchEvent(new window.Event('visibilitychange'));
+    assert.equal(audio[0].paused, false);
+    const camp = panel('igs-survival-camp-panel');
+    await check('camp_day');
+    preview.clock.slot = 2;
+    camp.textContent = '黄昏';
+    await check('camp_night');
+    preview.events = { byId: { a: { status: 'active', kind: 'urgent' } } };
+    camp.textContent = '寒流';
+    await check('crisis');
+    preview.events.byId.a.status = 'resolved';
+    preview.raids = { byId: { raid: { status: 'pending' } } };
+    ctrl.refresh();
+    await check('crisis');
+    const expedition = panel('igs-survival-expedition-panel');
+    await check('expedition');
+    const spire = panel('igs-survival-spire-panel');
+    await check('spire');
+    const welcome = panel('igs-survival-welcome');
+    await check('welcome');
+    const creator = panel('igs-survival-protagonist-creator');
+    await check('creator');
+    preview.gameOver = { gameOver: true };
+    spire.textContent = '终结';
+    await check('gameover');
+    const combat = panel('igs-survival-combat-host');
+    await check('combat');
+    combat.dataset.open = '0';
+    await check('gameover');
+    for (const el of [creator, welcome, spire, expedition, camp]) el.dataset.open = '0';
+    await check('story');
+    story.remove();
+    await check('');
+    assert.equal(root.hidden, true);
+    await wait(330);
+    assert.ok(audio.every(a => a.paused));
+});
+
+function fakeContext() {
+    const starts = [];
+    const ramps = [];
+    const param = () => ({ value: 1, cancelScheduledValues() {}, setValueAtTime() {}, setTargetAtTime() {},
+        linearRampToValueAtTime(value, at) { ramps.push([value, at]); }, exponentialRampToValueAtTime() {} });
+    const node = () => ({ context: ctx, gain: param(), frequency: param(), Q: param(), connect() {}, disconnect() {},
+        start(at) { starts.push(at); }, stop() {} });
+    const ctx = {
+        state: 'running', currentTime: 0, starts, ramps, sampleRate: 8000,
+        createGain: node, createMediaElementSource: node, createOscillator: node, createBiquadFilter: node, createBufferSource: node,
+        createBuffer: () => ({ getChannelData: () => new Float32Array(8000) }),
+        createDynamicsCompressor: () => ({ ...node(), threshold: param(), knee: param(), ratio: param(), attack: param(), release: param() }),
+    };
+    return ctx;
+}
+
+test('WebAudio 声部与三拍错峰真实调度；开关、音量与无总线降级', async t => {
+    resetAudioBusForTest(() => null);
+    assert.equal(playBattleSfx('battle-gun', { enabled: true, volume: 1 }), null);
+    const ctx = fakeContext();
+    resetAudioBusForTest(() => ctx);
+    const { ctrl, panel } = setup(t);
+    ctrl.setSettings({ ambientEnabled: false });
+    const camp = panel('igs-survival-camp-panel');
+    await wait(0);
+    const combat = panel('igs-survival-combat-host');
+    await wait(0);
+    assert.equal(getAudioBus().ctx, ctx);
+    for (const [kind, count] of [['battle-gun', 4], ['battle-gun-burst', 12], ['battle-blast', 4], ['battle-explosion', 4]]) {
+        ctx.starts.length = 0;
+        ctrl.playSfx(kind);
+        await wait(0);
+        assert.equal(ctx.starts.length, count);
+        if (count === 12) assert.deepEqual([0, 4, 8].map(i => Math.round(ctx.starts[i] * 1000)), [10, 98, 186]);
+    }
+    ctrl.setSettings({ sfxEnabled: false });
+    ctx.starts.length = 0;
+    ctrl.playSfx('battle-gun');
+    ctrl.setSettings({ sfxEnabled: true, sfxVolume: 0 });
+    ctrl.playSfx('battle-gun');
+    combat.remove();
+    await wait(0);
+    assert.equal(ctx.starts.length, 0);
+    assert.deepEqual(ctx.ramps.filter(([value]) => value === 0.45).map(([, at]) => at), [1.4, 0.32, 1.8]);
+    camp.remove();
+});
+
+test('实机战斗面板：群攻枪卡和手雷道具每个动作只击发一次，非枪械不变', async t => {
+    for (const [name, kind] of [['步枪', 'battle-gun'], ['扫射', 'battle-gun-burst'], ['车载机枪', 'battle-gun-burst'],
+        ['闪光弹', 'battle-blast'], ['炮台齐射', 'battle-blast'], ['长枪', ''], ['反弹', ''], ['重击', ''], ['治疗', ''], ['斩击', '']]) {
+        assert.equal(combatWeaponSfx(cardStrike({ name }), name), kind);
+    }
+    const { window, doc, ctrl } = setup(t);
+    const sounds = [];
+    const host = createSurvivalCombatHost({ global: window, playSfx: kind => sounds.push(kind) });
+    t.after(() => host.destroy());
+    const { controller } = await host.open({
+        autoStart: true, combatId: 'audioTest', supplies: { grenade: 1 },
+        combatBridge: { allInjectedCards: Array.from({ length: 4 }, (_, i) => ({
+            id: `gun${i}`, name: '手枪', type: 'attack', copies: 3, cost: 0, effects: [{ op: 'damage', amount: 1, target: 'all-enemies' }],
+        })) },
+    });
+    const card = [...doc.querySelectorAll('[data-combat-act=card]')].find(n => n.textContent.includes('手枪'));
+    assert.ok(card);
+    controller.invoke('card', card.dataset.combatId);
+    assert.ok(controller.invoke('target', 'foe_1').ok);
+    assert.ok(controller.invoke('item', 'grenade').ok);
+    for (let n = 0; n < 60 && !sounds.includes('battle-blast'); n++) await wait(50);
+    assert.equal(ctrl.getState().scene, 'combat');
+    assert.deepEqual(sounds.filter(k => /gun|blast/.test(k)), ['battle-gun', 'battle-blast']);
+    host.close();
+    await wait(0);
+    assert.equal(ctrl.getState().scene, '');
+});

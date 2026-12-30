@@ -327,6 +327,7 @@ export function createSurvivalCombatHost({
     spriteProvider = null,
     survivalBgCache = null,
     getCombatSettings = null,
+    playSfx = null,
     onCombatSettled = null,
     getHandoffPhase = null,
 } = {}) {
@@ -461,6 +462,7 @@ export function createSurvivalCombatHost({
         if (!controller) {
             controller = createCombatPanelController(d, {
                 global,
+                playSfx,
                 getSession: () => activeSession,
                 skin: () => resolveCombatSkin(),
                 resolvePortrait: (name) => resolvePortraitUrl(name),
