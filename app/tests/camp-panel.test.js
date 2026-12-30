@@ -9,7 +9,8 @@ import { bootstrapSurvivalIGS } from '../src/core/bootstrap-survival.js';
 import { createDraftsStore } from '../src/survival/turn-journal/drafts-store.js';
 import { createCampPanel } from '../src/visual/survival/camp-panel.js';
 import { CAMP_LAUNCHER_ID, CAMP_PANEL_CSS, CAMP_PANEL_ROOT_ID } from '../src/visual/survival/camp-panel-style.js';
-import { createExpeditionPanel, EXPEDITION_PANEL_ROOT_ID } from '../src/visual/survival/expedition-panel.js';
+import { getRegionSurveyMapUrl } from '../src/visual/survival/camp-panel-icons.js';
+import { createExpeditionPanel, EXPEDITION_PANEL_ROOT_ID, EXPEDITION_PLAN_CSS } from '../src/visual/survival/expedition-panel.js';
 
 function getSampleConfig() {
     const res = validateSurvivalConfig(buildSampleSurvivalConfig());
@@ -104,6 +105,40 @@ test('expedition map filters stable pins and removes the discovery action when a
         panel.destroy();
         dom.window.close();
     }
+});
+
+test('探索规划：七种开局地形切换测绘图，旧档和未知地形保留旧砖窑底图', async t => {
+    const dom = new JSDOM('<!doctype html><body></body>');
+    const config = getSampleConfig();
+    const preview = replayJournal(makeFakeZeroLayerEnv().turns, config, { sessionId: 'survey' });
+    const panel = createExpeditionPanel({
+        global: dom.window, replayCampWithDrafts: async () => ({ ok: true, config, preview }),
+    });
+    t.after(() => { panel.destroy(); dom.window.close(); });
+    const sitesBg = () => dom.window.document.querySelector(`#${EXPEDITION_PANEL_ROOT_ID} .igs-exp-sites`)
+        .style.getPropertyValue('--igs-region-survey-bg');
+    const fallback = getRegionSurveyMapUrl();
+    assert.match(fallback, /\/survival-camp\/region-survey-map\.webp$/);
+    assert.ok(EXPEDITION_PLAN_CSS.includes(`background: var(--igs-region-survey-bg, url("${fallback}")) center / cover`));
+    delete preview.camp.initialTerrain;
+    delete preview.camp.terrainId;
+    await panel.open();
+    assert.equal(sitesBg(), `url("${fallback}")`);
+    for (const id of [null, '', 'unknown']) assert.equal(getRegionSurveyMapUrl(id), fallback);
+    const aliases = { brick_kiln: 'yard', riverbank: 'river', farmland: 'farm', scrapyard: 'scrap',
+        highway_gate: 'gate', fortress_wall: 'wall', substation: 'power' };
+    for (const [terrainId, alias] of Object.entries(aliases)) {
+        const url = getRegionSurveyMapUrl(terrainId);
+        assert.ok(url.endsWith(`/survival-camp/region-survey-${terrainId === 'brick_kiln' ? 'map' : terrainId}.webp`));
+        assert.equal(getRegionSurveyMapUrl(alias), url);
+        preview.camp.initialTerrain = { terrainId };
+        await panel.refresh();
+        assert.equal(sitesBg(), `url("${url}")`);
+    }
+    delete preview.camp.initialTerrain;
+    preview.camp.terrainId = 'riverbank';
+    await panel.refresh();
+    assert.equal(sitesBg(), `url("${getRegionSurveyMapUrl('riverbank')}")`);
 });
 
 test('camp panorama keeps five supplies, folds the depot, and limits the roster to the current zone', async () => {

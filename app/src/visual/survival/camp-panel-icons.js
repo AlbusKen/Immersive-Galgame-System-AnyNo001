@@ -1,6 +1,8 @@
 // 营地面板 2.5D/3D 等距模型与游戏美术素材表（WebP 厚涂、3D 预渲染等距模型与冷枪铁界面纹理，零 SVG 简笔画）。
 // 构建期由 build-survival.js 自动同步 app/assets/survival-camp/*.webp 至 app/dist/survival-camp/ 并改写相对路径。
 
+import { CAMP_TERRAIN_CATALOG } from '../../survival/region-compiler.js';
+
 const CAMP_ART_FILES = Object.freeze({
     // 2.5D 等距废土营地电影级厚涂底图（16:9 宽视角：昼昏主图 + 夜火光追调色图 + 7 大地形双态底图）
     isoTerrain: new URL('../../../assets/survival-camp/iso-terrain.webp', import.meta.url).href,
@@ -38,6 +40,12 @@ const CAMP_ART_FILES = Object.freeze({
     bgRaiderAmbush: new URL('../../../assets/survival-bg/bg-raider-ambush.webp', import.meta.url).href,
     bgForestRuins: new URL('../../../assets/survival-bg/bg-forest-ruins.webp', import.meta.url).href,
     bgColdNight: new URL('../../../assets/survival-bg/bg-cold-night-shelter.webp', import.meta.url).href,
+    spireMapUrbanRuin: new URL('../../../assets/survival-bg/spire-map-urban_ruin.webp', import.meta.url).href,
+    spireMapClinicRuin: new URL('../../../assets/survival-bg/spire-map-clinic_ruin.webp', import.meta.url).href,
+    spireMapIndustrial: new URL('../../../assets/survival-bg/spire-map-industrial.webp', import.meta.url).href,
+    spireMapHighway: new URL('../../../assets/survival-bg/spire-map-highway.webp', import.meta.url).href,
+    spireMapForest: new URL('../../../assets/survival-bg/spire-map-forest.webp', import.meta.url).href,
+    spireMapColdBunker: new URL('../../../assets/survival-bg/spire-map-cold_bunker.webp', import.meta.url).href,
     evtAcidRain: new URL('../../../assets/survival-bg/evt-acid-rain.webp', import.meta.url).href,
     evtZombieDefense: new URL('../../../assets/survival-bg/evt-zombie-defense.webp', import.meta.url).href,
     evtBeastHunt: new URL('../../../assets/survival-bg/evt-beast-hunt.webp', import.meta.url).href,
@@ -89,6 +97,12 @@ const CAMP_ART_FILES = Object.freeze({
     // 方案 3 融合态：营长指挥桌手绘牛皮纸布防图 + 正片叠底（multiply）炭笔建筑草图
     deskMapBg: new URL('../../../assets/survival-camp/desk-map-bg.webp', import.meta.url).href,
     regionSurveyMap: new URL('../../../assets/survival-camp/region-survey-map.webp', import.meta.url).href,
+    regionSurveyRiverbank: new URL('../../../assets/survival-camp/region-survey-riverbank.webp', import.meta.url).href,
+    regionSurveyFarmland: new URL('../../../assets/survival-camp/region-survey-farmland.webp', import.meta.url).href,
+    regionSurveyScrapyard: new URL('../../../assets/survival-camp/region-survey-scrapyard.webp', import.meta.url).href,
+    regionSurveyHighwayGate: new URL('../../../assets/survival-camp/region-survey-highway_gate.webp', import.meta.url).href,
+    regionSurveyFortressWall: new URL('../../../assets/survival-camp/region-survey-fortress_wall.webp', import.meta.url).href,
+    regionSurveySubstation: new URL('../../../assets/survival-camp/region-survey-substation.webp', import.meta.url).href,
     deskSketchHearth: new URL('../../../assets/survival-camp/desk-sketch-hearth.webp', import.meta.url).href,
     deskSketchTent: new URL('../../../assets/survival-camp/desk-sketch-tent.webp', import.meta.url).href,
     deskSketchWell: new URL('../../../assets/survival-camp/desk-sketch-well.webp', import.meta.url).href,
@@ -426,8 +440,35 @@ export function getDeskMapBgUrl() {
     return CAMP_ART_FILES.deskMapBg;
 }
 
-export function getRegionSurveyMapUrl() {
-    return CAMP_ART_FILES.regionSurveyMap;
+const SURVEY_MAPS = Object.freeze({
+    brick_kiln: CAMP_ART_FILES.regionSurveyMap,
+    riverbank: CAMP_ART_FILES.regionSurveyRiverbank,
+    farmland: CAMP_ART_FILES.regionSurveyFarmland,
+    scrapyard: CAMP_ART_FILES.regionSurveyScrapyard,
+    highway_gate: CAMP_ART_FILES.regionSurveyHighwayGate,
+    fortress_wall: CAMP_ART_FILES.regionSurveyFortressWall,
+    substation: CAMP_ART_FILES.regionSurveySubstation,
+});
+
+export function getRegionSurveyMapUrl(terrainId) {
+    const id = String(terrainId ?? '').trim().toLowerCase().replace(/-/g, '_');
+    if (Object.hasOwn(SURVEY_MAPS, id)) return SURVEY_MAPS[id];
+    // 旧档别名只匹配地形目录中的完整词，不把未知 ID 当作地貌描述猜测。
+    const terrain = Object.values(CAMP_TERRAIN_CATALOG).find(t => t.keywords.includes(id) || t.name === id);
+    return SURVEY_MAPS[terrain?.terrainId] || CAMP_ART_FILES.regionSurveyMap;
+}
+
+export function getSpireMapBgUrl(biome) {
+    switch (String(biome ?? '').trim().toLowerCase()) {
+        case 'urban_ruin': return CAMP_ART_FILES.spireMapUrbanRuin;
+        case 'clinic_ruin': return CAMP_ART_FILES.spireMapClinicRuin;
+        case 'industrial': return CAMP_ART_FILES.spireMapIndustrial;
+        case 'ambush_zone':
+        case 'highway': return CAMP_ART_FILES.spireMapHighway;
+        case 'forest': return CAMP_ART_FILES.spireMapForest;
+        case 'cold_bunker': return CAMP_ART_FILES.spireMapColdBunker;
+        default: return null;
+    }
 }
 
 // 按分区地貌与双态（oil/desk）返回专属底图 URL（7 大地形全部拥有独立油画与炭笔图纸底图）

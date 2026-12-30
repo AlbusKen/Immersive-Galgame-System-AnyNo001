@@ -5,10 +5,12 @@ import { bootstrapSurvivalIGS } from '../src/core/bootstrap-survival.js';
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
 import { replayWithPendingDrafts } from '../src/survival/turn-journal/replay.js';
 import { computeExpeditionCarryState } from '../src/survival/spire-map-engine.js';
+import { compileDynamicRegion } from '../src/survival/region-compiler.js';
 import { SEGMENT_PHASES } from '../src/survival/immersive-segment-runner.js';
 import { createSurvivalCombatHost } from '../src/visual/survival/survival-combat-host.js';
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
 import { createSpirePanel, SPIRE_PANEL_STYLE_ID } from '../src/visual/survival/spire-panel.js';
+import { getSpireMapBgUrl } from '../src/visual/survival/camp-panel-icons.js';
 import { extractPendingStoryCombat } from '../src/visual/survival/survival-igs-hud.js';
 
 const config = validateSurvivalConfig(buildSampleSurvivalConfig()).value;
@@ -25,6 +27,40 @@ async function until(fn) {
     }
     assert.fail(`未完成：${fn}`);
 }
+
+test('动态区域亲征：六群系大地图、伏击区与旧档背景回退', async t => {
+    const dom = new JSDOM('<!doctype html><body></body>');
+    let preview;
+    const panel = createSpirePanel({ global: dom.window, replayState: () => ({ preview, config }) });
+    t.after(() => { panel.destroy(); dom.window.close(); });
+    const scene = () => dom.window.document.querySelector('#igs-survival-spire-panel .scene').src;
+    for (const biome of ['urban_ruin', 'clinic_ruin', 'industrial', 'highway', 'forest', 'cold_bunker']) {
+        const region = compileDynamicRegion({ biome, name: '北部遗址' });
+        preview = replay([start, { v: 1, op: 'region-discover', region, free: true }, { ...depart, destId: region.id }]);
+        const map = preview.expeditions.byId.run.spireMap;
+        assert.equal(map.biome, biome);
+        const url = getSpireMapBgUrl(biome);
+        assert.ok(url.endsWith(`/survival-bg/spire-map-${biome}.webp`));
+        await panel.open();
+        assert.equal(scene(), url);
+        assert.ok(dom.window.document.querySelector('[data-node-id="f1_0"] .label').textContent.startsWith(map.floors[0][0].title));
+        delete map.biome;
+        await panel.refresh();
+        assert.equal(scene(), url);
+        if (biome === 'cold_bunker') {
+            map.biome = 'ambush_zone';
+            await panel.refresh();
+            assert.equal(scene(), getSpireMapBgUrl('highway'));
+            map.biome = 'unknown';
+            const discovered = preview.regions.discovered.find(d => d.id === region.id);
+            delete discovered.biome;
+            await panel.refresh();
+            assert.match(scene(), /\/survival-bg\/bg-cold-night-shelter\.webp$/);
+        }
+    }
+    assert.equal(getSpireMapBgUrl('unknown'), null);
+    assert.equal(getSpireMapBgUrl(), null);
+});
 
 test('星图、真实行囊、二击选路、急电、撤退和终局', async t => {
     const dom = new JSDOM('<!doctype html><body></body>');

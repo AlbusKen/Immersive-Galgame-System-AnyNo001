@@ -20,6 +20,52 @@ const ROOMS = {
     'story-finale': ['', '未知', '锁链落在地上，门内一片寂静。'],
 };
 
+// 每种普通房间仍只抽取一次标题；每池至少两个候选，避免 rng.int 跳过抽取而改变后续路线。
+const BIOME_ROOM_TITLES = {
+    urban_ruin: {
+        combat: ['坍塌立交', '断电街巷', '地铁检修道', '下沉广场'],
+        elite: ['封锁站厅', '街垒缺口', '警戒天桥'],
+        scavenge: ['地下商街', '快递分拣站', '旧报亭', '百货仓库'],
+        rest: ['公寓门房', '旧影院', '候车长廊'],
+        scout: ['钟楼平台', '写字楼顶'],
+    },
+    clinic_ruin: {
+        combat: ['发热门诊', '急诊大厅', '药剂走廊', '住院连廊'],
+        elite: ['隔离病区', '手术室前厅', '配电地下室'],
+        scavenge: ['药品库房', '清创室', '消毒供应室', '器械库'],
+        rest: ['护士站', '值班卧室', '候诊室'],
+        scout: ['救护车坡道', '病房天台'],
+    },
+    industrial: {
+        combat: ['焦炭栈桥', '铸造车间', '废轨岔口', '煤灰料场'],
+        elite: ['冷却塔基座', '高炉平台', '汽轮机房'],
+        scavenge: ['备件仓库', '管廊阀门间', '检修工棚', '机床库'],
+        rest: ['工人食堂', '锅炉值班室', '更衣间'],
+        scout: ['龙门吊顶', '烟囱环梯'],
+    },
+    highway: {
+        combat: ['断裂桥面', '匝道弯口', '逆行车道', '隧道入口'],
+        elite: ['防撞路障', '封锁车队', '立交桥墩'],
+        scavenge: ['收费岗亭', '翻覆货车', '维修车库', '加油岛'],
+        rest: ['紧急避车带', '服务区后院', '桥下涵洞'],
+        scout: ['跨线天桥', '指路牌架'],
+    },
+    forest: {
+        combat: ['枯松林道', '浅溪渡口', '荆棘山坳', '落木谷'],
+        elite: ['伐木营寨', '断索吊桥', '山脊关隘'],
+        scavenge: ['迷雾猎棚', '木材堆场', '林场车库', '捕兽陷坑'],
+        rest: ['树根岩洞', '溪畔营火', '背风林地'],
+        scout: ['雷达观测点', '崖顶树台'],
+    },
+    cold_bunker: {
+        combat: ['霜封通道', '结冰甬道', '气密长廊', '冻裂竖井'],
+        elite: ['防爆闸门', '警戒隔舱', '冰封哨位'],
+        scavenge: ['冷藏舱', '除冰工具间', '密封库房', '备用泵房'],
+        rest: ['供暖机房', '保温休眠舱', '避寒隔间'],
+        scout: ['通风井口', '潜望镜室'],
+    },
+};
+
 function floorKinds(floor, rng) {
     if (floor === 1) return ['combat', 'scavenge'];
     if (floor === 5) return ['story'];
@@ -44,7 +90,8 @@ export function generateSpireMap({ seed, destId, destName, biome = 'urban_ruin',
     for (let floor = 1; floor <= 10; floor++) {
         const kinds = floorKinds(floor, rng);
         const row = kinds.map((kind, i) => {
-            const [kindLabel, lootHint, flavor, titles] = ROOMS[kind];
+            const [kindLabel, lootHint, flavor, defaultTitles] = ROOMS[kind];
+            const titles = BIOME_ROOM_TITLES[biome]?.[kind] || defaultTitles;
             const title = titles ? titles[rng.int(0, titles.length - 1)] : places[floor === 5 ? 0 : 1];
             const threat = kind === 'combat' || kind === 'elite'
                 ? 8 + ring * 4 + floor * 2 + (kind === 'elite' ? 9 : 0) : 0;

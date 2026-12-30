@@ -60,7 +60,7 @@ export const EXPEDITION_PLAN_CSS = `
   padding: 6px 14px 12px; isolation: isolate; background: linear-gradient(90deg, transparent, #111317d9 28%);
 }
 .igs-exp-sites::before {
-  content: ''; position: absolute; inset: 0; z-index: -1; background: url("${getRegionSurveyMapUrl()}") center / cover;
+  content: ''; position: absolute; inset: 0; z-index: -1; background: var(--igs-region-survey-bg, url("${getRegionSurveyMapUrl()}")) center / cover;
   filter: grayscale(1); opacity: .84;
   mask-image: linear-gradient(90deg, transparent, #0005 10%, #000 30%), linear-gradient(transparent, #000 16%, #000 80%, transparent);
   mask-composite: intersect;
@@ -460,6 +460,7 @@ export function renderExpeditionPlan({
         </div></div></div></section>`;
     }
     const clock = preview.clock || {};
+    const surveyUrl = getRegionSurveyMapUrl(preview.camp?.initialTerrain?.terrainId || preview.camp?.terrainId);
     const dest = destinations.find((d) => d.id === destinationId) || destinations[0];
     const out = activeSquadIds(preview);
     const members = Object.values(preview.survivors?.byId || {}).filter(s => s?.status === 'member' && !isDetained(preview.camp, s.id));
@@ -481,7 +482,7 @@ export function renderExpeditionPlan({
           <div class="igs-exp-kicker">${escapeHtml(phase)}探索规划 · DAY ${String(Number(clock.day) || 1).padStart(2, '0')}</div>
           ${renderSiteStory(dest, view?.config)}
         </div>
-        <div class="igs-exp-sites">${filters}${renderRegionMap(destinations, dest, siteAction)}${discovery}</div>
+        <div class="igs-exp-sites" style="--igs-region-survey-bg: url(&quot;${escapeHtml(surveyUrl)}&quot;)">${filters}${renderRegionMap(destinations, dest, siteAction)}${discovery}</div>
       </div>
       <div class="igs-exp-lower">
         <div class="igs-exp-formation">

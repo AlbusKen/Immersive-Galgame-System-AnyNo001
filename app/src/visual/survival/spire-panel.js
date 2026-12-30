@@ -1,6 +1,7 @@
 import { TIME_SLOTS } from '../../survival/clock.js';
-import { activeSpire } from '../../survival/expedition-planner.js';
+import { activeSpire, resolveDestinationById } from '../../survival/expedition-planner.js';
 import { computeExpeditionCarryState, computeExtractionAmbushChance, isSpireDowned } from '../../survival/spire-map-engine.js';
+import { getSpireMapBgUrl } from './camp-panel-icons.js';
 import { describeInjuryTier, escapeHtml as esc, resolveDestinationBgSpec } from './expedition-panel.js';
 
 export const SPIRE_PANEL_STYLE_ID = 'igs-survival-spire-panel-style';
@@ -225,8 +226,13 @@ export function createSpirePanel({
     function render(focus = false) {
         const scroll = root.querySelector('.map')?.scrollTop || 0;
         const teamScroll = root.querySelector('.team')?.scrollTop || 0;
-        const dest = config?.destinations?.find(d => d.id === exp?.destId) || { id: exp?.destId, name: exp?.destName || state.gameOver?.location };
-        const scene = `<img class="scene" src="${esc(resolveDestinationBgSpec(dest).url)}" alt="">`;
+        let sceneUrl = getSpireMapBgUrl(exp?.spireMap?.biome);
+        if (!sceneUrl) {
+            const dest = resolveDestinationById(state, config, exp?.destId)
+                || { id: exp?.destId, name: exp?.destName || state.gameOver?.location };
+            sceneUrl = getSpireMapBgUrl(dest.biome) || resolveDestinationBgSpec(dest).url;
+        }
+        const scene = `<img class="scene" src="${esc(sceneUrl)}" alt="">`;
         if (state.gameOver?.gameOver) {
             root.innerHTML = scene + modal('求生终结', `<p>${esc(state.gameOver.summary)}</p>${button('load', '读取存档')}${button('new', '开启新局')}`);
             return;

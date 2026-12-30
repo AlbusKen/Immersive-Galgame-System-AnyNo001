@@ -30,6 +30,26 @@ function replay(ops, body = '', sessionId = 'spire') {
     return replayJournal([turn([start, ...ops], body)], config, { sessionId });
 }
 
+test('六大群系使用专属房间名，固定种子重放保留第 5、10 层地标', () => {
+    const cases = {
+        urban_ruin: ['地铁检修道', '快递分拣站', '街区警务站', '地铁避难所'],
+        clinic_ruin: ['药剂走廊', '药品库房', '诊所配药室', '地下冷库'],
+        industrial: ['煤灰料场', '管廊阀门间', '总控值班室', '反应炉密室'],
+        highway: ['匝道弯口', '维修车库', '高架收费站', '隧道指挥所'],
+        forest: ['落木谷', '木材堆场', '护林木屋', '深林哨塔'],
+        cold_bunker: ['霜封通道', '备用泵房', '隔离气闸', '冻土档案库'],
+    };
+    for (const [biome, titles] of Object.entries(cases)) {
+        const args = { seed: 'survey', destId: 'reg', biome };
+        const map = generateSpireMap(args);
+        assert.deepEqual(map, generateSpireMap(args));
+        const { floors } = map;
+        assert.equal(floors.length, 10);
+        assert.deepEqual([...floors[0], ...floors[4], ...floors[9]].map(n => n.title), titles, biome);
+        assert.deepEqual([floors[4][0].kind, floors[9][0].kind], ['story', 'story-finale']);
+    }
+});
+
 test('10 层地图：两次束腰、缓冲层非致死、每条边双向一致且无孤点', () => {
     for (let seed = 0; seed < 100; seed++) {
         const args = { seed, destId: 'clinic', destName: '山城诊所', biome: 'clinic_ruin', ring: 2 };
