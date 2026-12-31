@@ -1,7 +1,7 @@
 import { esc } from './reader-value-utils.js';
 import { cardTextHtml, partHtml } from './combat-card-text.js';
 export { cardTextHtml } from './combat-card-text.js';
-import { CARD_TYPE_LABELS, INSCRIPTION_TIPS, cardMoodArtUrl, describeEffects, describeKeywords, portraitSilhouetteSvg } from './combat-card-art.js';
+import { CARD_TYPE_LABELS, INSCRIPTION_TIPS, cardArtSvg, cardMoodArtUrl, describeEffects, describeKeywords, portraitSilhouetteSvg } from './combat-card-art.js';
 import { intentDamageText, intentIconsHtml, intentTip } from './combat-intent.js';
 import { KEYWORD_NAME_TIPS, isItemSelection, isSkillSelection, selectedItemView, selectedSkillView, skillSelection } from './combat-panel-model.js';
 import { LIVE_ICONS } from './danmaku-icons.js';
@@ -536,7 +536,33 @@ const lootInscribeTip = (s) => {
 };
 // 刻印槽显示名按刻印键取通用名；已落盘存档里旧槽的 name 可能是回退名「战术刻印」，键不在表内时才回落到槽自带的 name（与 combat/report.js 同写法）。
 const lootSlotName = (s) => (s.kind === 'inscribe' && INSCRIPTION_LABELS[s.inscription]) || s.name;
-function lootCardHtml(c, f, fresh, struck, pending) {
+// 生存版的杂物经常同排出现，按实物区分；只使用包内素材，不把槽内文本拼进地址。
+const LOOT_ART = Object.freeze({
+    keepsake: new URL('../../../assets/survival-camp/loot-keepsake.webp', import.meta.url).href,
+    medal: new URL('../../../assets/survival-camp/loot-medal.webp', import.meta.url).href,
+    lighter: new URL('../../../assets/survival-camp/loot-lighter.webp', import.meta.url).href,
+    camera: new URL('../../../assets/survival-camp/loot-camera.webp', import.meta.url).href,
+    gear: new URL('../../../assets/survival-camp/loot-gear.webp', import.meta.url).href,
+    weapon: new URL('../../../assets/survival-camp/loot-weapon.webp', import.meta.url).href,
+    item: new URL('../../../assets/survival-camp/loot-supply.webp', import.meta.url).href,
+    inscribe: new URL('../../../assets/survival-camp/loot-inscribe.webp', import.meta.url).href,
+});
+function survivalLootArtHtml(s) {
+    const card = s.kind === 'card' ? rewardCardChoices(s)[0] || s : null;
+    let url = LOOT_ART.item;
+    if (card) url = cardMoodArtUrl(card);
+    else if (s.kind === 'gear') url = s.gear?.slot === 'weapon' ? LOOT_ART.weapon : LOOT_ART.gear;
+    else if (s.kind === 'inscribe') url = LOOT_ART.inscribe;
+    else if (s.kind === 'keepsake') {
+        if (/徽章/.test(s.name)) url = LOOT_ART.medal;
+        else if (/打火机/.test(s.name)) url = LOOT_ART.lighter;
+        else if (/相机/.test(s.name)) url = LOOT_ART.camera;
+        else url = LOOT_ART.keepsake;
+    }
+    return `<span class="igs-combat-loot-art" aria-hidden="true" style="background-image:url('${esc(url)}')">${card ? cardArtSvg(card) : ''}</span>`;
+}
+
+function lootCardHtml(c, f, fresh, struck, pending, survival) {
     const s = c.faceUp ? c.slot : null;
     const tag = s ? [LOOT_KIND_LABELS[s.kind], LOOT_RARITY_LABELS[s.rarity]].filter(Boolean).join('·') : '';
     const pos = Number(c.position);
@@ -547,7 +573,8 @@ function lootCardHtml(c, f, fresh, struck, pending) {
     const cls = `igs-combat-loot-card${s ? ' is-face' : ''}${c.chosen ? ' is-chosen' : ''}${f.done && !c.chosen ? ' is-dim' : ''}${isFresh ? ' is-fresh' : ''}${isFresh && !c.flipped ? ' is-later' : ''}`;
     const attrs = `class="${cls}"${s?.rarity ? ` data-rarity="${esc(s.rarity)}"` : ''}${fx ? ` data-fx="${fx}"` : ''}`;
     const back = !s || isFresh ? '<span class="igs-combat-loot-back" aria-hidden="true"></span>' : '';
-    const face = s ? `<span class="igs-combat-loot-face"><span class="igs-combat-loot-tag">${esc(tag)}</span><span class="igs-combat-loot-name">${esc(lootSlotName(s))}</span>${lootInscribeTip(s)}${s.origin ? `<span class="igs-combat-loot-origin">${esc(s.origin)}</span>` : ''}</span>` : '';
+    const art = survival && s ? survivalLootArtHtml(s) : '';
+    const face = s ? `<span class="igs-combat-loot-face">${art}<span class="igs-combat-loot-tag">${esc(tag)}</span><span class="igs-combat-loot-name">${esc(lootSlotName(s))}</span>${lootInscribeTip(s)}${s.origin ? `<span class="igs-combat-loot-origin">${esc(s.origin)}</span>` : ''}</span>` : '';
     const label = s ? `${tag ? `${tag} ` : ''}${lootSlotName(s)}${c.chosen ? '（已选定）' : ''}` : `第 ${pos + 1} 张`;
     const inner = `${back}${face}${lootFxHtml(fx)}`;
     if (!act) return `<div ${attrs} role="img" aria-label="${esc(label)}">${inner}</div>`;
@@ -748,8 +775,9 @@ function lootHtml(v) {
         : '';
     const cards = f.cards.slice(0, v.rewardCount);
     const row = v.rewardCount === undefined ? f : { ...f, revealing: true };
+    const survival = v.end?.outcome === 'victory' && Boolean(f.survivalSummary);
     return `<section class="igs-combat-loot" data-n="${f.cards.length}"${pause ? ' data-pause' : ''}>${survivalVictorySummaryHtml(f)}<div class="igs-combat-loot-cap">战利品${flipRuleHint}</div>`
-        + `<div class="igs-combat-loot-row" style="--n:${f.cards.length}">${cards.map((c) => lootCardHtml(c, row, fresh, struck, pending)).join('')}</div>`
+        + `<div class="igs-combat-loot-row" style="--n:${f.cards.length}">${cards.map((c) => lootCardHtml(c, row, fresh, struck, pending, survival)).join('')}</div>`
         + (row.revealing ? '</section>' : `${traitSourceHtml(f)}${choices}${!singlePending && tools ? `<div class="igs-combat-loot-tools">${tools}</div>` : ''}</section>`);
 }
 // P54：列出尚未完成的战利品待办（翻牌 / 选卡 / 删牌 / 免费升级）；发送按钮始终可见，未完成时置为禁用并写明缺什么。

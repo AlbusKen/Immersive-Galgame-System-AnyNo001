@@ -51,6 +51,10 @@ export const combatUiCard = (selector) => `${selector}{border-radius:var(--igs-c
 const C = '#igs-combat-panel';
 const P = '#igs-overlay #igs-combat-panel';
 const SURVIVAL = `${C}[data-survival-feedback]`;
+// 宿主把 #igs-overlay 替换为自己的 ID。只在生存胜利且有牌时覆盖宿主的平铺结算样式。
+const VICTORY = `#igs-overlay ${SURVIVAL} .igs-combat-result[data-outcome="victory"]:has(>.igs-combat-loot[data-n])`;
+const LOOT = `${VICTORY} .igs-combat-loot-row:not(.igs-combat-loot-choices)`;
+const LOOT_DETAIL = `#igs-overlay ${SURVIVAL}:has(.igs-combat-result[data-outcome="victory"])>.igs-combat-loot-detail`;
 const N = IGS_UI_NIGHT_RGB;
 
 // 觉醒情绪色：怒火红焰、守护盾光、悲恸冷蓝、决意金光、羁绊光丝、极限雷光、复仇暗红、不屈白焰。按钮与特写共用 --aw。
@@ -985,6 +989,103 @@ ${COMBAT_IMPACT_FX_STYLE_TEXT}
 ${C}[data-igs-combat-reduced] .igs-combat-unit[data-side="enemy"].is-down .igs-combat-portrait{translate:none;rotate:none;scale:none;}
 /* 面板已有逐波定向震屏，关闭通用演出层叠加的第二次震动。 */
 ${C} #igs-stage-motion[data-igs-fx-battle-shake]{animation:none!important;}
+/* 战后清点：队伍、结算带与牌组共用中轴。工具仍在原节点，和返回按钮在同一行自然换行。 */
+${VICTORY}{
+ --paper:#eceae4;--ash:#b8c0c7;--space:clamp(10px,1.75cqh,20px);--card-w:clamp(181px,31cqh,320px);
+ flex-flow:row wrap;align-content:safe center;align-items:center;justify-content:center;gap:var(--space);color:var(--paper);
+}
+${VICTORY}>.igs-combat-loot{display:contents;}
+${VICTORY}>:not(.igs-combat-actions),${VICTORY}>.igs-combat-loot>:not(.igs-combat-loot-tools){flex:0 0 100%;min-width:0;box-sizing:border-box;}
+${VICTORY} .igs-combat-result-head{place-items:center;}
+${VICTORY} .igs-combat-result-title{color:var(--paper);letter-spacing:.26em;padding-left:.26em;}
+${VICTORY} .igs-combat-result-title::before,${VICTORY} .igs-combat-result-title::after{
+ content:'';display:block;position:absolute;inset:50% auto auto -23px;width:7px;height:7px;
+ transform:translateY(-50%) rotate(45deg);background:#eceae4ad;outline:1px solid #eceae459;outline-offset:3px;
+}
+${VICTORY} .igs-combat-result-title::after{left:auto;right:-23px;}
+
+${VICTORY} .igs-combat-result-figure:first-child{margin-left:auto;}
+${VICTORY} .igs-combat-result-figure:last-child{margin-right:auto;}
+${VICTORY} .igs-combat-result-figure{max-width:100%;}
+${VICTORY} .igs-combat-feats{justify-content:center;}
+${VICTORY} .igs-combat-survival-summary{
+ max-width:1030px;justify-content:center;align-items:center;gap:5px 22px;padding:12px min(9%,100px);text-align:center;
+ background:linear-gradient(90deg,transparent,#232930d9 20% 80%,transparent),url('${OIL_DARK_URL}') center/cover;
+ border-block:1px solid #bfc9d04d;mask-image:linear-gradient(90deg,transparent,#000 9% 91%,transparent);
+}
+${VICTORY} .igs-combat-survival-summary .igs-combat-label{font:600 15px ${IGS_UI_FONT_SERIF};letter-spacing:.14em;color:var(--paper);}
+${VICTORY} .igs-combat-survival-summary .igs-combat-chip{color:#d3d8dc;min-height:0;white-space:normal;overflow-wrap:anywhere;}
+${VICTORY} .igs-combat-survival-summary [data-survival-points]{color:var(--paper);font-weight:600;}
+${VICTORY} .igs-combat-loot-cap{display:flex;align-items:center;justify-content:center;margin:4px 0;gap:14px;color:var(--paper);font-size:17px;}
+${VICTORY} .igs-combat-loot-cap::before,${VICTORY} .igs-combat-loot-cap::after{content:'';width:min(16%,130px);height:1px;background:linear-gradient(90deg,transparent,#c5cbd1);}
+${VICTORY} .igs-combat-loot-cap::after{transform:scaleX(-1);}
+${VICTORY} .igs-combat-loot-rule{margin:0;font-size:13px;color:var(--ash);}
+${LOOT}{grid-template-columns:repeat(var(--n),minmax(0,var(--card-w)));justify-content:center;gap:clamp(8px,2cqw,32px);margin-bottom:6px;}
+${LOOT} .igs-combat-loot-card{
+ --rar:#a6b0ba;--edge:1px;--frame:inset 0 0 0 var(--edge) var(--rar),inset 0 0 22px #0009,0 12px 24px -10px #000;
+ display:grid;min-height:calc(var(--card-w) * 1.42);box-shadow:none;
+}
+${LOOT} .igs-combat-loot-card::before{display:none;}
+${LOOT} .igs-combat-loot-card[data-rarity="uncommon"]{--rar:#c5cdd3;}
+${LOOT} .igs-combat-loot-card[data-rarity="rare"]{--rar:#d5dbe0;--edge:2px;}
+${LOOT} .igs-combat-loot-card[data-rarity="epic"]{--rar:#e3e6e7;--edge:2px;}
+${LOOT} .igs-combat-loot-card[data-rarity="mythic"]{--rar:var(--paper);--edge:3px;}
+${LOOT} .igs-combat-loot-card.is-dim{opacity:.8;}
+${LOOT} .igs-combat-loot-card.is-chosen{transform:translateY(-5px);}
+${LOOT} button.igs-combat-loot-card:not([aria-disabled]):is(:hover,:focus-visible){transform:translateY(-5px);outline:1px solid var(--paper);outline-offset:3px;}
+/* 正反面叠在同一格，翻到侧面时没有静止的矩形底；长效果撑高整排，不截断。 */
+${LOOT} .igs-combat-loot-card :is(.igs-combat-loot-back,.igs-combat-loot-face){
+ grid-area:1/1;position:relative;height:auto;min-height:0;min-width:0;padding:0;gap:6px;overflow:hidden;
+ background:linear-gradient(#171c22a8,#11151af2),url('${OIL_CARD_URL}') center/cover;box-shadow:var(--frame);border-radius:4px;
+}
+${LOOT} .igs-combat-loot-card .igs-combat-loot-back{background:#13181d url('${CARD_BACK_URL}') center/cover;align-items:center;justify-content:flex-end;padding-bottom:12%;}
+${LOOT} .igs-combat-loot-back::before{padding:5px 12%;letter-spacing:.25em;text-indent:.25em;color:var(--paper);background:linear-gradient(90deg,transparent,#0b1017e0 22% 78%,transparent);}
+${LOOT} :is(.igs-combat-loot-back,.igs-combat-loot-face)::after{content:'';display:block;position:absolute;inset:6px;width:auto;aspect-ratio:auto;translate:none;rotate:0;background:none;border:1px solid #cdd5dc52;}
+${LOOT} [data-rarity="epic"] .igs-combat-loot-face::after,${LOOT} [data-rarity="mythic"] .igs-combat-loot-face::after{border:3px double #eceae494;}
+${LOOT} .igs-combat-loot-card .igs-combat-loot-face{justify-content:flex-start;padding:var(--edge) var(--edge) 22px;}
+${LOOT} .igs-combat-loot-art{display:grid;place-items:center;width:100%;flex:0 0 calc(var(--card-w) * .86);background:center/cover;mask-image:linear-gradient(#000 69%,transparent);}
+${LOOT} .igs-combat-loot-art:has(svg){background-color:#2b3136;background-blend-mode:luminosity;}
+${LOOT} .igs-combat-loot-art svg{width:38%;height:auto;max-height:75%;color:var(--paper);filter:drop-shadow(0 2px 5px #000);}
+${LOOT} .igs-combat-loot-face>span:not(.igs-combat-loot-art){box-sizing:border-box;padding-inline:8%;}
+${LOOT} .igs-combat-loot-tag{font-size:12px;color:var(--rar);}
+${LOOT} .igs-combat-loot-name{font-size:clamp(18px,1.65cqw,25px);color:var(--paper);text-wrap:balance;}
+${LOOT} .igs-combat-loot-face .igs-combat-loot-effect{color:#dce0e2;font-size:14px;line-height:1.55;}
+${LOOT} .igs-combat-loot-origin{font-size:12px;line-height:1.55;color:var(--ash);}
+${LOOT} .is-chosen .igs-combat-loot-face{box-shadow:var(--frame),0 0 0 2px var(--paper),0 0 26px #eceae44d;}
+${LOOT} .is-chosen .igs-combat-loot-face::before{content:'已选定';position:absolute;z-index:1;top:0;left:50%;translate:-50%;padding:5px 12px;background:var(--paper);color:#181c20;font-size:12px;letter-spacing:.12em;white-space:nowrap;}
+${VICTORY} .igs-combat-loot-tools,${VICTORY}>.igs-combat-actions{align-self:center;gap:10px;}
+${VICTORY} .igs-combat-btn,${LOOT_DETAIL} .igs-combat-btn{
+ font-size:15px;letter-spacing:.08em;min-height:44px;padding:8px 20px;color:#eceae4;background:#b1bdc215;border:1px solid #bcc5cb66;border-radius:2px;
+}
+${VICTORY} .igs-combat-btn.is-primary,${LOOT_DETAIL} .igs-combat-btn.is-primary{color:#16191c;background:#eceae4;font-weight:600;}
+${VICTORY} .igs-combat-btn:not(:disabled):hover,${LOOT_DETAIL} .igs-combat-btn:not(:disabled):hover{border-color:#eceae4;color:#eceae4;background:#373d43;}
+${LOOT_DETAIL} .igs-combat-loot-detail-tools{margin:auto;max-width:100%;gap:10px;}
+/* 沿用翻面中点、神话停顿和低画质的轻量翻转；减动沿用面板的静态正面。 */
+@media(prefers-reduced-motion:no-preference){
+ ${LOOT} .igs-combat-loot-card.is-fresh{background:none;}
+ #igs-overlay ${SURVIVAL}:not([data-igs-combat-reduced]) .igs-combat-result[data-outcome="victory"] .igs-combat-loot-card.is-fresh.is-face .igs-combat-loot-back{display:flex;}
+ #igs-overlay:not([data-igs-quality="low"]) ${SURVIVAL} .igs-combat-result[data-outcome="victory"] .igs-combat-loot-card.is-fresh .igs-combat-loot-face{animation-name:igs-loot-land;animation-duration:.46s;}
+}
+@keyframes igs-loot-land{0%{transform:perspective(850px) rotateY(-90deg) scale(1.06)}65%{transform:perspective(850px) rotateY(4deg) translateY(3px) scale(.98)}100%{transform:none}}
+@container igs-combat (max-width:680px){
+ ${VICTORY}{--card-w:31cqw;--space:14px;}
+ ${VICTORY} .igs-combat-survival-summary{mask-image:none;padding:10px 6px;gap:6px 10px;}
+ ${VICTORY} .igs-combat-survival-summary .igs-combat-chip{font-size:12px;letter-spacing:0;}
+ ${VICTORY} .igs-combat-loot-cap{font-size:16px;gap:6px;}
+ ${VICTORY} .igs-combat-loot-rule{font-size:12px;}
+ ${VICTORY} .igs-combat-loot[data-n="4"]>.igs-combat-loot-row{grid-template-columns:repeat(2,minmax(0,165px));}
+ ${LOOT} .igs-combat-loot-card{min-height:clamp(222px,32cqh,300px);}
+ ${VICTORY}:has(.igs-combat-loot[data-n="4"]){--space:10px;}
+ ${VICTORY} .igs-combat-loot[data-n="4"] .igs-combat-loot-card{min-height:clamp(190px,27cqh,260px);}
+ ${LOOT} .igs-combat-loot-card .igs-combat-loot-back{background-size:125% 100%;padding-bottom:24px;}
+ ${LOOT} .igs-combat-loot-card .igs-combat-loot-face{padding-bottom:16px;gap:5px;}
+ ${LOOT} .igs-combat-loot-art{flex-basis:28cqw;}
+ ${LOOT} .igs-combat-loot-face>.igs-combat-loot-name{font-size:clamp(14px,3.85cqw,18px);padding-inline:7%;letter-spacing:.02em;}
+ ${LOOT} .igs-combat-loot-tag{font-size:11px;letter-spacing:.02em;}
+ ${LOOT} .igs-combat-loot-origin,${LOOT} .igs-combat-loot-face .igs-combat-loot-effect{font-size:12px;line-height:1.5;}
+ ${VICTORY} .igs-combat-btn{padding-inline:14px;}
+ ${LOOT_DETAIL} .igs-combat-btn{font-size:13px;padding-inline:8px;letter-spacing:.02em;}
+}
 /* 生存版：短字幕与招式共用顶栏左槽，避开行动条、立绘、目标与手牌。 */
 ${SURVIVAL} .igs-combat-turn-banner,${SURVIVAL} .igs-combat-fx .igs-fx-battle-skill{
  position:absolute;left:6px;top:5px;width:clamp(100px,32cqw,300px);min-width:0;height:30px;box-sizing:border-box;
