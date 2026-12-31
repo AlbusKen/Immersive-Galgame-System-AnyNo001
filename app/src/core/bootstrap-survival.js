@@ -8,7 +8,7 @@ import { getSillyTavernContext } from '../survival/tavern-helper-adapter-surviva
 import { readMorale } from '../survival/morale.js';
 import { formatPrivateIntrigue } from '../survival/camp-intrigue-engine.js';
 import { createLogicalChatSource } from '../survival/logical-chat-source.js';
-import { stripCotBlocks, toLogicalChatList, toLogicalMessageView, toOpeningSeedView } from '../survival/logical-message-view.js';
+import { projectLogicalInput, stripCotBlocks, toLogicalChatList, toLogicalMessageView, toOpeningSeedView } from '../survival/logical-message-view.js';
 import { setCombatTerminologyTheme } from '../visual/igs-ui/combat-terminology.js';
 import { normalizeCombatExpansionSettings } from '../visual/igs-ui/combat-settings.js';
 import {
@@ -41,6 +41,7 @@ import {
     buildImmersiveEventOpeningPrompt,
     buildImmersiveEventSegmentPrompt,
     EVENT_COMBAT_RULE,
+    eventDisplayText,
     extractOutcomeNarrativeExcerpt,
     extractOutcomeSettlementLines,
     parsePresetEffectsSpec,
@@ -452,7 +453,7 @@ export function buildZeroLayerSubmitOptions(submitOpts = null, { includeConcurre
 }
 
 const EVENT_OPENING_STOP_CLAUSE = '把矛盾冲突推到需要营长立刻决断的悬念高潮处停下——**本轮绝不要替营长做决定，也不要提前写出结局！**';
-const EVENT_OPENING_CHOICE_TAG_LEAD = '务必在正文最末尾另起一行输出严格格式化的选择标签';
+const EVENT_OPENING_CHOICE_TAG_LEAD = '未提议检定时，务必在正文最末尾另起一行输出严格格式化的选择标签';
 
 export function splitImmersiveEventOpeningPrompt(rawPrompt, { state = null, linkedEvent = null } = {}) {
     const raw = String(rawPrompt || '').trim();
@@ -534,7 +535,7 @@ export function splitImmersiveEventSegmentPrompt(rawPrompt, { action = null, isF
     }
 
     if (isFinalSegment) {
-        reminderLines.push(`本段已达最大段数上限（第 ${segmentIndex}/${maxSegments} 段），必须输出 [surv:event-resolve|...] 完成结案，严禁再输出 [surv:event-choices]。`);
+        reminderLines.push(`本段已达最大段数上限（第 ${segmentIndex}/${maxSegments} 段），除仅提议检定的悬念段外必须输出 [surv:event-resolve|...] 完成结案，严禁再输出 [surv:event-choices]。`);
     }
 
     const turnPrompts = [];
@@ -1495,7 +1496,12 @@ export function bootstrapIGS(options = {}) {
     const segmentRunner = options.segmentRunner || createImmersiveSegmentRunner({
         storage: safeLocalStorage,
         getScopeKey: resolveSyncScopeKey,
-        submitSegment: async ({ kind, id, segmentIndex, maxSegments, isFinalSegment, playerText, turnPrompts, markerId, signal, record, action }) => {
+        getEventCheckContext: async () => {
+            const view = await publicApi.replayCampWithDrafts();
+            return { ...view, getAbilityScore: readSurvivalAbilityScore };
+        },
+        saveEventCheck: (scope, op) => draftsStore.enqueueOp(scope, op, { source: 'event-outcome' }),
+        submitSegment: async ({ kind, id, segmentIndex, maxSegments, isFinalSegment, playerText, turnPrompts, markerId, signal, record, action, checkOp }) => {
             try { syncSceneAssetsInjection('normal'); } catch { /* ignore */ }
             const api = globalObject && globalObject.AutoCardUpdaterAPI;
             if (!api || typeof api.submitZeroLayerConcurrent !== 'function') {
@@ -1574,8 +1580,11 @@ export function bootstrapIGS(options = {}) {
                 : expedition && !spire ? view.pendingOps.filter((op) => op.op === 'combat-report'
                     && (expedition.nodes.some((node) => node.combatId === op.combatId) || expedition.lastStoryCombatId === op.combatId)) : [];
             if (action?.reportId && !reports.length) return { ok: false, reason: 'combat-report-missing', message: '未找到对应的战报' };
-            if (reports.length) {
-                const composed = composeTurnInput({ playerText, ops: reports, brief: segmentBrief(kind, reports[0]) });
+            if (checkOp || reports.length) {
+                // 检定事实只通过系统提示词提供，机器块没有可读简报，零层投影只留下剧情输入。
+                const composed = checkOp
+                    ? composeTurnInput({ playerText, ops: [checkOp] })
+                    : composeTurnInput({ playerText, ops: reports, brief: segmentBrief(kind, reports[0]) });
                 if (!composed.ok) return composed;
                 modelInput = composed.input;
             }
@@ -1603,7 +1612,7 @@ export function bootstrapIGS(options = {}) {
                 branchId: previewRes.branchId || snap?.branchId || 'default',
             };
         },
-        commitSegment: async ({ kind, id, segmentIndex, input, body, markerId, expectedSessionId, expectedBranchId, reportId }) => {
+        commitSegment: async ({ kind, id, segmentIndex, input, body, markerId, expectedSessionId, expectedBranchId, reportId, checkId }) => {
             const api = globalObject && globalObject.AutoCardUpdaterAPI;
             if (!api || typeof api.commitZeroLayerPreparedTurn !== 'function') {
                 return { ok: false, code: 'commit-api-unavailable', message: '零层回写接口不可用' };
@@ -1612,14 +1621,22 @@ export function bootstrapIGS(options = {}) {
             let commitScope = null;
             const spire = id.startsWith('spire_') ? segmentRunner.getState(id)?.meta?.spire : null;
             const originScope = resolveSyncScopeKey();
-            if (kind === 'expedition' || reportId) {
+            if (kind === 'expedition' || reportId || checkId) {
                 const snap = await logicalSource.read({ force: true });
                 if (!snap.ok) return { ok: false, reason: 'expedition-snapshot-unavailable' };
                 pending = await collectPendingDraftsForSnapshot(draftsStore, snap);
                 if (!pending.ok) return pending;
                 commitScope = { sessionId: snap.sessionId, branchId: snap.branchId, headTurnId: snap.headTurnId };
-                const composed = composeTurnInput({ playerText: input, ops: compactPendingDraftOps(pending.items.map((item) => item.op)),
-                    brief: segmentBrief(kind, reportId && pending.items.find(item => item.op.reportId === reportId)?.op), batchId: pending.batchId });
+                const ops = compactPendingDraftOps(pending.items.map((item) => item.op));
+                if (checkId && !ops.some(op => op.eventCheck && op.chronicleId === checkId)) {
+                    // 等待期间宿主可能已将草稿随其他楼层发布；读取失败不冒充已发布。
+                    const view = await publicApi.replayCampWithDrafts();
+                    if (!view.ok || view.pendingReadError || !view.authoritative.eventChecks?.[checkId]) {
+                        return { ok: false, reason: 'event-outcome-missing', message: '未找到对应的剧情记录' };
+                    }
+                }
+                const composed = composeTurnInput({ playerText: input, ops,
+                    brief: checkId ? '' : segmentBrief(kind, reportId && pending.items.find(item => item.op.reportId === reportId)?.op), batchId: pending.batchId });
                 if (!composed.ok) return composed;
                 input = composed.input;
             }
@@ -1629,7 +1646,7 @@ export function bootstrapIGS(options = {}) {
                 markerId: markerId || `commit_${id}_s${segmentIndex}`,
             };
             const scopeChanged = () => ({ ok: false, code: 'scope-changed', message: '剧情存档已变化，可重试或略过继续' });
-            if (spire && (state.destroyed || originScope !== resolveSyncScopeKey() || !segmentRunner.getState(id))) return scopeChanged();
+            if ((spire || checkId) && (state.destroyed || originScope !== resolveSyncScopeKey() || !segmentRunner.getState(id))) return scopeChanged();
             let committed;
             try {
                 committed = await api.commitZeroLayerPreparedTurn({
@@ -1642,6 +1659,7 @@ export function bootstrapIGS(options = {}) {
                 committed = scopeChanged();
             }
             if (committed?.ok === false && (committed.code || committed.reason) === 'scope-changed') {
+                if (checkId) return scopeChanged();
                 if (id.startsWith('spire_')) {
                     // 只允许预取的旧期望值失效；真正切档、换节点或草稿所在楼层变更不能重投。
                     const view = await publicApi.replayCampWithDrafts({ force: true });
@@ -2631,8 +2649,10 @@ export function bootstrapIGS(options = {}) {
         }
         if (effectiveType === 'settle') {
             const preset = resolvePresetChoicePayload({
+                narrativeOnly: Boolean(rec.segments.at(-1)?.checkId),
                 event: {
                     eventId: rec.id,
+                    segmentIndex: rec.segmentIndex,
                     title: rec.title,
                     badgeLabel: rec.badgeLabel,
                     day: rec.meta?.day || preview?.clock?.day || 1,
@@ -2710,22 +2730,18 @@ export function bootstrapIGS(options = {}) {
             survivalIgsHud?.setEventStageOverlay?.(null);
 
             const chk = resolvedEv?.checkOutcome || null;
-            const chips = buildOutcomeChipsFromImpact(matchedChr?.impact, preset.effects, preset.cost);
+            const chips = buildOutcomeChipsFromImpact(eventDisplayText(matchedChr?.impact), preset.effects, preset.cost);
             const detailLines = [];
             if (chk?.clueUnlocked && chk.clueText) {
                 detailLines.push(`查获威胁线索：${chk.clueText}`);
             }
-            const outcomeText = String(resolvedEv?.outcomeText || preset.outcomeText || '').trim();
+            const outcomeText = eventDisplayText(resolvedEv?.outcomeText || preset.outcomeText);
             const art = getOutcomeIllustrationSpec({
                 kind: linkedEv?.kind || rec.meta?.kind || 'event',
                 title: `${rec.title || ''} ${linkedEv?.summary || ''} ${outcomeText}`,
             });
-            const badgeLabel = chk
-                ? chk.outcomeBadge
-                : (preset.intelAdvantage ? '先手破局' : '处置落定');
-            const badgeTone = chk
-                ? (chk.passed ? 'good' : 'bad')
-                : (chips.some((c) => c.tone === 'bad') && !chips.some((c) => c.tone === 'good') ? 'accent' : 'good');
+            const badgeLabel = preset.intelAdvantage ? '先手破局' : '处置落定';
+            const badgeTone = chips.some((c) => c.tone === 'bad') && !chips.some((c) => c.tone === 'good') ? 'accent' : 'good';
             const outcomeModal = {
                 kind: linkedEv?.kind || rec.meta?.kind || 'event',
                 title: rec.title || linkedEv?.title || '营地事件',
@@ -3292,7 +3308,7 @@ export function bootstrapIGS(options = {}) {
             rawChoices = [{ id: 'leave', type: 'settle', label: '离开', presetOutcome: extractVisibleStoryExcerpt(lastSeg?.body || '') }];
         }
         if (!rawChoices.length) return null;
-        const enrichedChoices = enrichSegmentChoicesWithLiveEvent(rawChoices, liveEv);
+        const enrichedChoices = lastSeg?.checkId ? rawChoices : enrichSegmentChoicesWithLiveEvent(rawChoices, liveEv);
         return {
             mode: 'segment',
             kind: openRec.kind,
@@ -3361,6 +3377,10 @@ export function bootstrapIGS(options = {}) {
                 return opened;
             }
             campPanel.close();
+            if (cur.lastError?.code === 'background-generation-interrupted' && cur.retrySnapshot?.action?.checkId) {
+                if (invalidated() || segmentRunner.getState(targetId)?.phase !== SEGMENT_PHASES.FAILED) return opened;
+                return followSegment(targetId, segmentRunner.retry(targetId));
+            }
             if (cur.phase === SEGMENT_PHASES.FAILED) showSegmentFailure(targetId, cur.lastError, () => retryImmersiveCampEvent(targetId));
             else if (readerEvent?.ordinal === previous.ordinal) app.igsUi.setSegmentWaiting?.(true);
             return opened;
@@ -3380,8 +3400,12 @@ export function bootstrapIGS(options = {}) {
 
         let openOrdinal = null;
         let openRec = cur;
-        if (cur.phase === SEGMENT_PHASES.SEGMENT_READY || cur.phase === SEGMENT_PHASES.FORCE_RESOLVE_PENDING) {
+        let outcomeFlight;
+        if (cur.phase === SEGMENT_PHASES.SEGMENT_READY || cur.phase === SEGMENT_PHASES.FORCE_RESOLVE_PENDING
+            || (cur.phase === SEGMENT_PHASES.VIEWING && cur.segments.at(-1)?.eventCheck)) {
             const openRes = await segmentRunner.openSegment(targetId);
+            if (openRes?.duplicate) return openRes;
+            outcomeFlight = openRes?.outcomeFlight;
             if (!openRes || openRes.ok === false) {
                 if (mode === 'next' && !invalidated()) {
                     app.igsUi.setSegmentWaiting?.(false);
@@ -3404,7 +3428,7 @@ export function bootstrapIGS(options = {}) {
             return { ok: false, reason: 'event-not-openable', phase: cur.phase, message: '当前事件暂不可进入阅读' };
         }
 
-        const liveView = await publicApi?.replayCampWithDrafts?.().catch(() => null);
+        const liveView = outcomeFlight ? null : await publicApi?.replayCampWithDrafts?.().catch(() => null);
         if (invalidated()) return { ok: false, reason: 'scope-changed' };
         const overlayPayload = buildEventStageOverlayForRecord(openRec, { openOrdinal, liveView });
         // 只有已读过的段落才跳末页；第一次进入 ready 段不因「继续观看」跳过全文。
@@ -3430,6 +3454,7 @@ export function bootstrapIGS(options = {}) {
             } catch { /* ignore */ }
         }
         try { void survivalIgsHud?.refresh?.(); } catch { /* ignore */ }
+        if (outcomeFlight && openReaderRes?.ok !== false) return followSegment(targetId, outcomeFlight);
         return openReaderRes;
     }
 
@@ -6079,7 +6104,7 @@ export function bootstrapIGS(options = {}) {
             const tail = turns.slice(-6);
             for (const t of tail) {
                 if (!t) continue;
-                if (t.input) logicalChat.push({ is_user: true, mes: String(t.input) });
+                if (t.input) logicalChat.push({ is_user: true, mes: projectLogicalInput(t.input) });
                 if (t.body) logicalChat.push({ is_user: false, mes: String(t.body) });
             }
             return { ...(base && typeof base === 'object' ? base : {}), chat: logicalChat };

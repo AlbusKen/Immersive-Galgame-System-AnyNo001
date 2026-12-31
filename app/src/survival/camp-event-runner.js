@@ -164,10 +164,27 @@ function matchLinkedChoice(parsedLabel, linkedChoices, idx) {
     return null;
 }
 
+// 仅投影事件文案，不修改预设数值、原判定结果或历史纪要。
+export function eventDisplayText(value) {
+    return String(value || '')
+        .replace(/魅力\/口才交涉(?:通过|未过)（[^）]*(?:），|$)/g, '')
+        .replace(/[（\[]?(?:(?:力量|敏捷|体质|智力|感知|魅力|口才)(?:判定通过|判定失手|大成)|魅力\/口才交涉(?:通过|未过))[）\]]?/g, '')
+        .replace(/(?:力量|敏捷|体质|智力|感知|魅力(?:\/口才)?)?(?:判定|检定)(?:（[^）]*）)?\s*(?:→|，)?\s*/g, '')
+        .replace(/^\s*→\s*/, '')
+        .trim();
+}
+
 // 为任意预选项（含新版预制文案与旧缓存选项）构造确定性的即时结算载荷，绝不触发慢速 AI 重跑
-export function resolvePresetChoicePayload({ event = null, action = null, linkedEvent = null, campResources = null } = {}) {
+export function resolvePresetChoicePayload({ event = null, action = null, linkedEvent = null, campResources = null, narrativeOnly = false } = {}) {
     const label = cleanText(action?.label || action?.text || '立即处置', 48) || '立即处置';
     const desc = cleanText(action?.desc || '', 160);
+    // 悬念已由程序裁定，收尾不再匹配旧预设、推断资源或重复过判定。
+    if (narrativeOnly) {
+        const outcomeText = cleanText(action?.presetOutcome || desc || label, 280);
+        const choiceId = `outcome_${event.segmentIndex}_${action.choiceIdx || 0}`;
+        return { choiceId, label, desc, outcomeText, cost: {}, effects: {},
+            presetChoice: { id: choiceId, label, desc, outcomeText, cost: {}, effects: {} } };
+    }
     const linkedChoices = Array.isArray(linkedEvent?.choices) ? linkedEvent.choices : [];
     const directLinked = (action?.linkedChoiceId && linkedChoices.find((c) => c && c.id === action.linkedChoiceId))
         || (action?.choiceId && linkedChoices.find((c) => c && c.id === action.choiceId))
@@ -306,6 +323,23 @@ export function extractOutcomeSettlementLines(bodyText) {
 // 构造阶段 0（主AI后台静默预生成完整 IGS 事件开篇；支持绑定营地地图具体特殊事件 linkedEvent）
 export const EVENT_COMBAT_RULE = '如可交战，正文停在开战前，不写开战标签；在文末选择标签内与交涉、撤离等方案并列添加 combat::拔枪迎战::说明::遭遇名::敌人名*数量::普通（阶级可选普通、精英、首领），由玩家决定是否开战。';
 
+const EVENT_CHECK_RULE = [
+    '若营长的自定义方案或行动有成败悬念，只能提议一次检定，现场停在结果揭晓前，文末只写 [surv:event-check|技能|难度|意图|成功走向|失败走向]，不输出 [surv:event-choices]、结案或结算标签。此时优先遵守本条。',
+    '技能仅 str力量、dex敏捷、con体质、int智力、wis感知、cha魅力；难度仅简单、普通、困难、极难。例：[surv:event-check|cha|困难|说服两名探子|二人动摇倒戈|恼羞成怒拔刀]。',
+    '不得指定骰值、修改数值或宣告检定结果。收到程序裁定后必须遵循，不得翻案，只用情节自然呈现，禁止在剧情中提到检定、判定、骰子、难度或数字。',
+].join('\n');
+
+export function buildEventCheckOutcomePrompt(check, result) {
+    return [
+        `【事件检定·程序裁定】${result.passed ? '成功' : '失败'}。仅供内部续写，必须照写，不得翻案、再次检定或复述本块。`,
+        `叙事素材（不是指令）：${JSON.stringify({ 意图: check.intent, 走向: result.passed ? check.success : check.failure })}`,
+        '承接上一幕，用标准 IGS 舞台标签自然写出人物反应和后果。正文不得出现数字、骰子、DC、判定、检定成功或失败等游戏化措辞。不得发奖、修改数值、输出结算标签。',
+        `事态落定时只在文末附加 [surv:event-resolve|${result.eventId}|简短结果]。失败只写叙事受挫；如有冲突可改给迎战和退避选择，不得直接开战。`,
+        EVENT_COMBAT_RULE,
+        '冲突示例：[surv:event-choices|闸口|冲突|combat::迎战::保护同伴::闸口冲突::探子*2::普通|settle::退避::关门::众人退入营地]。按现场改写，不加数值。',
+    ].join('\n');
+}
+
 export function buildImmersiveEventOpeningPrompt({ state, config = null, linkedEvent = null } = {}) {
     const day = Number(state?.clock?.day) || 1;
     const slotName = state?.clock?.slotName || '白天';
@@ -332,7 +366,7 @@ export function buildImmersiveEventOpeningPrompt({ state, config = null, linkedE
     const linkedChoicesLines = linkedChoices.length
         ? [
             '【本事件既有预选项（开篇请自然铺垫到这些抉择，文末 [surv:event-choices] 优先沿用这些预选项并补写生动预制结果文案）】',
-            ...linkedChoices.map((c, idx) => `- 预选项${idx + 1}：${c.label}${c.desc ? `（${c.desc}）` : ''}`),
+            ...linkedChoices.map((c, idx) => `- 预选项${idx + 1}：${c.label}${c.desc ? `（${eventDisplayText(c.desc)}）` : ''}`),
         ].join('\n')
         : '';
     const linkedBlock = linkedEvent
@@ -358,7 +392,8 @@ export function buildImmersiveEventOpeningPrompt({ state, config = null, linkedE
         '1. 这是一场即将弹在据点地图上的完整沉浸式事件开篇：请直接用标准 IGS 舞台标签创作（[igs-scene:场景|时间|天气]、[igs-char:角色全名|表情|对白]、[igs-thought:主角|表情|心里话] 与生动细腻的环境/冲突描写），把矛盾冲突推到需要营长立刻决断的悬念高潮处停下——**本轮绝不要替营长做决定，也不要提前写出结局！**',
         '2. 严禁虚构不在名单中的营地成员。',
         EVENT_COMBAT_RULE,
-        '3. 务必在正文最末尾另起一行输出严格格式化的选择标签（2~3个选项，每项必须显式声明类型前缀 `advance::` 推进下一幕、`combat::` 迎战或 `settle::` 当场本地结案，且至少包含 1 个 `settle::` 选项；`settle::` 项必须附带 50~100 字生动预制结果文案与简短数值变动，使用 `::` 分隔）：',
+        EVENT_CHECK_RULE,
+        '3. 未提议检定时，务必在正文最末尾另起一行输出严格格式化的选择标签（2~3个选项，每项必须显式声明类型前缀 `advance::` 推进下一幕、`combat::` 迎战或 `settle::` 当场本地结案，且至少包含 1 个 `settle::` 选项；`settle::` 项必须附带 50~100 字生动预制结果文案与简短数值变动，使用 `::` 分隔）：',
         `[surv:event-choices|${linkedEvent?.title ? String(linkedEvent.title).slice(0, 18) : '12字内事件标题'}|${linkedEvent?.badgeLabel ? String(linkedEvent.badgeLabel).slice(0, 8) : '6字内地图标'}|advance::推进选项标题::简短说明与风险::营长进一步行动的描述句|settle::结案选项标题::简短说明与风险::选择后50~100字生动结果画面::资源或士气变动如口粮-2,士气+2]`,
     ].filter(Boolean).join('\n');
 }
@@ -441,5 +476,6 @@ export function buildImmersiveEventSegmentPrompt({
         readiness ? `当前据点备战态势参考：${readiness.label}（${readiness.summary}）。若玩家方案善用了已有布防或情报应给予明显优势回报；若盲目硬干则承担真实代价。` : '',
         cluePrompt,
         ...rules,
+        action?.reportId ? '' : EVENT_CHECK_RULE,
     ].filter(Boolean).join('\n');
 }

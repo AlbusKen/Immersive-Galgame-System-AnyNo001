@@ -5,6 +5,7 @@
 
 import { getCampUnlockStatus, getPrologueHungerStatus } from '../../survival/camp-engine.js';
 import { compileInitialCampTerrain } from '../../survival/region-compiler.js';
+import { eventDisplayText } from '../../survival/camp-event-runner.js';
 import { extractCombatStart } from '../../scene/combat-directives.js';
 import { matchSurvivalBackground } from '../../survival/survival-bg-catalog.js';
 import { IGS_UI_FONT_SANS, IGS_UI_FONT_SERIF } from '../../styles/ui-material.js';
@@ -800,10 +801,11 @@ export function renderEventStageDockHtml(eventStageOverlay, { campResources = nu
             ? `<span class="igs-sh-choice-cost-tag" data-lack="${canAfford ? '0' : '1'}">耗 ${escapeHtml(costBits.join('·'))}</span>`
             : '';
         const btnClass = galgame ? 'igs-sh-galgame-bar igs-sh-choice-btn' : 'igs-sh-choice-btn';
+        const desc = eventStageOverlay.kind === 'expedition' ? c.desc : eventDisplayText(c.desc);
         return `
                   <button type="button" class="${btnClass}" data-sh-action="pick-event-choice" data-choice-idx="${idx}" data-choice-type="${choiceType}" data-adv="${c.intelAdvantage ? '1' : '0'}" ${canAfford ? '' : 'disabled'}>
                     <div class="igs-sh-choice-label">${escapeHtml(c.label || `方案 ${idx + 1}`)}${canAfford ? '' : ' · 物资不足'}${c.intelAdvantage ? '<span class="igs-sh-choice-adv-tag">优势</span>' : ''}${costTagHtml}</div>
-                    ${c.desc ? `<div class="igs-sh-choice-desc">${escapeHtml(c.desc)}</div>` : ''}
+                    ${desc ? `<div class="igs-sh-choice-desc">${escapeHtml(desc)}</div>` : ''}
                   </button>
                 `;
     }).join('');
