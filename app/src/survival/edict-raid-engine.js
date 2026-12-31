@@ -7,6 +7,7 @@ import { createSeededRng, hashSeed32 } from './day-settle.js';
 import { buildSurvivorSkillCharacter } from './survivor-engine.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
 import { readMorale } from './morale.js';
+import { factionPressure } from './threat-intel-engine.js';
 
 export const CAMP_EDICTS = Object.freeze({
     none: Object.freeze({
@@ -176,10 +177,15 @@ export function evaluateAwayCampRaidWarning(state, config, { seedKey, awaySlots 
     const pressure = Number(state.camp.noise?.raidPressureBonus) || 0;
     const key = `${seedKey}|away|${activeLedExp.expId}|${awaySlots}`;
     const rng = createSeededRng(key);
-    const risk = clamp(16 + awaySlots * 3 + pressure * 2 - defenders * 6 - defense, 0, 85);
-    if (rng.next() * 100 >= risk) return null;
+    // 先留住原来的风险骰，再看本次是哪一支游骑；别的队伍不承受铁锈帮的修正。
+    const roll = rng.next() * 100;
     const enemyName = ['铁锈帮游骑', '荒原劫掠队', '拾骨帮斥候'][rng.int(0, 2)];
-    const baseStrength = rng.int(12, 18) + awaySlots + pressure;
+    const modifier = enemyName === '铁锈帮游骑' ? factionPressure(state, 'raider_ambush') : null;
+    const baseRisk = clamp(16 + awaySlots * 3 + pressure * 2 - defenders * 6 - defense, 0, 85);
+    const risk = modifier ? Math.min(100, baseRisk * modifier.likelihood) : baseRisk;
+    if (roll >= risk) return null;
+    const base = rng.int(12, 18) + awaySlots + pressure;
+    const baseStrength = modifier ? Math.round(base * modifier.strength) : base;
     const mult = config?.difficulty?.[state.startConfig?.difficulty]?.dangerMult ?? 1;
     const strength = Math.max(1, Math.round(baseStrength * mult));
     return { raidId: `away_${hashSeed32(key).toString(36)}`, expId: activeLedExp.expId, etaSlots: 2,

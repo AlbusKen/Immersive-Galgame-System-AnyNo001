@@ -117,6 +117,8 @@ export function compactPendingDraftOps(rawOps = []) {
     }
 
     const slimSettledEventSpawn = (op) => {
+        // 同批忽略或结案也要重放派发时的关联与次数，不能清空选项或丢掉关联编号。
+        if (op.continuation === true) return op;
         const resInfo = op.eventId ? resolvedEvents.get(String(op.eventId)) : null;
         const isExpiredInBatch = !resInfo && maxEventDay > 0 && Number(op.day) > 0 && Number(op.day) <= maxEventDay - 3;
         if (!resInfo && !isExpiredInBatch) return op;
