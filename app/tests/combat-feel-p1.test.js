@@ -210,6 +210,21 @@ for (const mode of [{}, { fast: true }, { low: true }, { reduced: true }, { orig
                 assert.match(arc.querySelector('path').getAttribute('d'), /Q.*520,120$/);
                 assert.equal(arc.classList.contains('is-flowing'), !mode.low && !mode.reduced);
                 assert.notEqual(ghost.style.translate, '120px -360px');
+                const checkArc = (x, y, rightEdge) => {
+                    const [tx, ty] = ghost.style.translate.split(' ').map(parseFloat);
+                    const [sx, sy, qx, qy, ex, ey] = arc.querySelector('path').getAttribute('d')
+                        .match(/-?\d+(?:\.\d+)?/g).map(Number);
+                    // 原牌 (360,420)，尺寸 110×160；缩放和弧线都以朝向指针的一侧为锚点。
+                    assert.equal(ghost.style.transformOrigin, rightEdge ? '100% 50%' : '0% 50%');
+                    assert.deepEqual([sx, sy], [(rightEdge ? 470 : 360) + tx, 500 + ty]);
+                    assert.deepEqual([ex, ey], [x, y]);
+                    assert.ok(rightEdge ? sx < qx && qx <= x : sx > qx && qx >= x);
+                    assert.ok((qy - sy) * (y - qy) >= 0);
+                    return [sx, sy];
+                };
+                const start = checkArc(520, 120, true);
+                pointer(root, 'pointermove', 240, 180);
+                assert.notDeepEqual(checkArc(240, 180, false), start);
             }
             pointer(root, 'pointercancel', 520, 120);
             assert.equal(get('.igs-combat-aim,.is-flying.is-held'), null);
