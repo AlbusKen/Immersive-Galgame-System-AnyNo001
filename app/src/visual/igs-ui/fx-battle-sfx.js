@@ -1,5 +1,6 @@
 // 战斗演出的合成音效：遭遇、各类出招结果与结算；音量与开关沿用演出音效设置（fxSound）。
 import { createSynthPartial as p, playSynthPartials } from './chat-sfx.js';
+import { CREATURE_SFX_PARTIALS, CREATURE_SPECIES_SFX_PARTIALS } from './creature-battle-sfx.js';
 
 // 全部声部共用 playSynthPartials 的音频时钟、噪声缓存、sfx 子总线与 duckSceneAudio。
 function gunShot(at, level) {
@@ -18,6 +19,9 @@ const BLAST = Object.freeze([
 ]);
 
 export const BATTLE_SFX_PARTIALS = Object.freeze({
+    // 生存宿主和四路队列都按这张表取配方与时长；直接复用非人受击合成音。
+    ...Object.fromEntries(Object.entries({ ...CREATURE_SFX_PARTIALS, ...CREATURE_SPECIES_SFX_PARTIALS })
+        .filter(([key]) => key.startsWith('creature-hurt-'))),
     'battle-gun': Object.freeze(gunShot(0, 1)),
     'battle-gun-burst': Object.freeze([0, 0.088, 0.176].flatMap(at => gunShot(at, 0.78))),
     'battle-blast': BLAST,

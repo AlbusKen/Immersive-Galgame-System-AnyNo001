@@ -39,7 +39,7 @@ export function koFallBody(unitEl) {
 
 // 播放倒下姿态：unitEl 由调用方在当下取（重绘后旧节点会被换掉）。
 // 先去掉再补回 is-down 并强制一次样式计算，让「变灰变暗」的过渡从倒下前的样子开始走；位移在受击反馈放完后才起。
-export function playKoFall(unitEl, kind, { schedule = null } = {}) {
+export function playKoFall(unitEl, kind, { schedule = null, current = () => unitEl } = {}) {
     if (!unitEl?.setAttribute || !KO_FALL_KINDS.includes(kind)) return false;
     const down = unitEl.classList?.contains('is-down');
     if (down) unitEl.classList.remove('is-down');
@@ -49,21 +49,83 @@ export function playKoFall(unitEl, kind, { schedule = null } = {}) {
     const body = koFallBody(unitEl);
     if (body) {
         const start = () => {
-            if (unitEl.getAttribute('data-igs-ko-tone') === kind && unitEl.classList.contains('is-down')) unitEl.setAttribute('data-igs-ko-move', kind);
+            const el = current();
+            if (el?.getAttribute('data-igs-ko-tone') === kind && el.classList.contains('is-down')) el.setAttribute('data-igs-ko-move', kind);
         };
         if (typeof schedule === 'function') schedule(start, KO_FALL_MOTION_DELAY_MS); else start();
-        if (typeof schedule === 'function') schedule(() => { unitEl.removeAttribute('data-igs-ko-move'); }, KO_FALL_MOTION_DELAY_MS + koFallMs(kind) + 60);
+        if (typeof schedule === 'function') schedule(() => { current()?.removeAttribute('data-igs-ko-move'); }, KO_FALL_MOTION_DELAY_MS + koFallMs(kind) + 60);
     }
     return true;
+}
+
+// 灰度 WebP 本身没有透明通道。开面板时只加载一次，分档提亮/压暗后拉高对比度，
+// 以亮度作遮罩；同一档的敌人共用定义，落点只切档，不取图、不读像素。
+const THRESHOLDS = [.23, .36, .46, .54, .64, .77];
+const SVG = 'http://www.w3.org/2000/svg';
+export const KO_DISSOLVE_MS = 480;
+export function prepareKoMasks(root, url) {
+    const svg = name => root.ownerDocument.createElementNS(SVG, name);
+    const defs = svg('svg');
+    defs.classList.add('igs-ko-masks');
+    defs.setAttribute('width', '0');
+    defs.setAttribute('height', '0');
+    defs.setAttribute('aria-hidden', 'true');
+    const image = svg('image');
+    image.id = 'igs-ko-noise';
+    image.setAttribute('width', '1');
+    image.setAttribute('height', '1');
+    image.setAttribute('preserveAspectRatio', 'none');
+    image.setAttribute('href', url);
+    const sources = svg('defs');
+    sources.appendChild(image);
+    THRESHOLDS.forEach((threshold, i) => {
+        const mask = svg('mask');
+        mask.id = `igs-ko-mask-${i}`;
+        mask.setAttribute('maskContentUnits', 'objectBoundingBox');
+        const use = svg('use');
+        use.setAttribute('href', '#igs-ko-noise');
+        use.style.setProperty('--ko-brightness', String(.5 / threshold));
+        mask.appendChild(use);
+        sources.appendChild(mask);
+    });
+    defs.appendChild(sources);
+    root.appendChild(defs);
+}
+
+// 节点携带当前档位；被纹理队列挤掉时，同移除末帧一样直接隐去单位。
+export function dissolveKo(el, fade, later) {
+    const node = el.ownerDocument.createElement('span');
+    node.className = 'igs-ko-dissolve';
+    node.setAttribute('aria-hidden', 'true');
+    if (fade) node.classList.add('is-fade');
+    else THRESHOLDS.forEach((_, i) => {
+        const step = () => node.setAttribute('data-step', String(i));
+        if (i) later(step, KO_DISSOLVE_MS * i / THRESHOLDS.length);
+        else step();
+    });
+    el.appendChild(node);
+    return node;
 }
 
 const C = '#igs-combat-panel';
 const U = `${C} .igs-combat-unit[data-side="enemy"]`;
 const BODY = '.igs-combat-portrait';
+const SURVIVAL = `${C}[data-survival-feedback]`;
+const DOWN = `${SURVIVAL} .igs-combat-unit[data-side="enemy"].is-down`;
 // 终态与动画末帧一致（下沉 6%、微缩、略前倾），重绘后动画类掉了也不会弹回。
 const REST = 'translate:0 6%;scale:.97;rotate:3deg;';
 
 export const COMBAT_KO_FALL_STYLE_TEXT = `
+${SURVIVAL} .igs-ko-masks{position:absolute;pointer-events:none;}
+${SURVIVAL} mask[id^="igs-ko-mask-"] use{filter:brightness(var(--ko-brightness)) contrast(60);}
+${SURVIVAL} .igs-ko-dissolve{display:none;}
+${DOWN}:not([data-igs-ko-tone]):not(:has(>.igs-ko-dissolve)){visibility:hidden;}
+${DOWN}:has(>.igs-ko-dissolve){pointer-events:none;}
+${DOWN}:has(>.igs-ko-dissolve.is-fade){animation:igs-ko-fade ${KO_DISSOLVE_MS}ms ease-out both;}
+@keyframes igs-ko-fade{from{opacity:.4;}to{opacity:0;}}
+${THRESHOLDS.map((_, i) => `${DOWN}:has(>.igs-ko-dissolve[data-step="${i}"]){mask-image:url("#igs-ko-mask-${i}");}`).join('\n')}
+${SURVIVAL}[data-igs-combat-reduced] .igs-combat-unit[data-side="enemy"].is-down{visibility:hidden;animation:none;}
+${SURVIVAL}[data-igs-combat-reduced] .igs-combat-unit[data-side="enemy"].is-down ${BODY}{translate:none;rotate:none;scale:none;animation:none;}
 ${U}.is-down ${BODY}{${REST}transform-origin:50% 100%;filter:brightness(.72);}
 ${U}[data-igs-ko-tone]{transition:opacity 520ms ease-out,filter 520ms ease-out;}
 ${U}[data-igs-ko-tone] ${BODY}{transition:filter 520ms ease-out;}
