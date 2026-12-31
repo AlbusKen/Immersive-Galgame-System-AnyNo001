@@ -167,6 +167,14 @@ const CSS = `
   #${ROOT} .room-stock .room-list {grid-template-columns:1fr}
 }
 @media (max-width:760px), (max-height:510px) {
+  #${ROOT} :is(.back,.mobile,.retreat,.pack button) {min-width:40px; min-height:40px}
+  #${ROOT} .advance {min-height:40px}
+  #${ROOT} .vitals .meter {font-size:11px}
+  #${ROOT} .notice:empty {display:none}
+  #${ROOT} .notice {width:max-content; max-width:90%; overflow-wrap:anywhere; padding:8px 12px}
+  #${ROOT} .notice:has(+ .veil) {top:0; bottom:auto; max-width:calc(100% - 160px); left:0; transform:none; max-height:60px; overflow:auto; pointer-events:auto}
+  #${ROOT} .notice:not(:empty) + .veil {padding-top:68px; overflow:auto; justify-content:safe center}
+  #${ROOT} .notice:not(:empty) + .room .room-body {padding-top:0}
   #${ROOT} .room-body {display:flex; flex-direction:column; align-items:stretch; gap:22px; padding:68px var(--gutter) max(24px,env(safe-area-inset-bottom))}
   #${ROOT} .room-intro, #${ROOT} .room-sheet {align-self:stretch; flex:none; gap:10px; max-height:none; padding:0}
   #${ROOT} .room-intro {margin-top:auto}
@@ -175,10 +183,17 @@ const CSS = `
   #${ROOT} .room .room-choice {grid-template-columns:48px 1fr; gap:12px; padding:12px}
   #${ROOT} .room .room-link, #${ROOT} .room .room-wallet {margin:0; padding:4px 0; font-size:14px}
   #${ROOT} .room-foot {padding-top:10px}
-}
-@media (max-width:760px) and (min-height:650px) {
-  #${ROOT} .room-stock {display:grid; grid-template-columns:1fr; grid-template-rows:auto minmax(0,1fr)}
+  #${ROOT} .room-stock {display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:fit-content(45%) minmax(0,1fr)}
+  #${ROOT} .room-stock .room-intro,
   #${ROOT} .room-stock .room-list {overflow:auto}
+}
+@media (max-height:510px) and (orientation:landscape) {
+  #${ROOT} .room-stock {grid-template-columns:minmax(0,1fr) minmax(0,60%); grid-template-rows:minmax(0,1fr)}
+  #${ROOT} .room-stock .room-intro {margin-top:0; align-content:safe center}
+  #${ROOT} .team, #${ROOT} .right {margin-block:10px; gap:8px}
+  #${ROOT} .dossier {overflow:auto; padding-bottom:10px}
+  #${ROOT} .dossier .title {font-size:22px; margin:6px 0}
+  #${ROOT} .advance, #${ROOT} .retreat {flex:none}
 }
 #${ROOT} .mobile {display:none}
 @container (max-width:740px) {
@@ -212,7 +227,7 @@ const CSS = `
   #${ROOT} .load .track {margin:5px 0}
   #${ROOT} .right {flex-direction:row-reverse; padding-bottom:max(16px,env(safe-area-inset-bottom))}
   #${ROOT} .advance {font-size:21px; min-width:108px}
-  #${ROOT} .notice {bottom:145px; width:100%}
+  #${ROOT} .notice {bottom:176px}
 }
 `;
 

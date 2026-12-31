@@ -6796,23 +6796,37 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   #${CAMP_PANEL_ROOT_ID} .igs-ledger-sep { display: none; }
   #${CAMP_PANEL_ROOT_ID} .igs-ledger-item { gap: 3px; }
   #${CAMP_PANEL_ROOT_ID} .igs-ledger-item .igs-chip-val { font-size: 14px; }
-  #${CAMP_PANEL_ROOT_ID} .igs-ledger-item .igs-chip-label { font-size: 10px; letter-spacing: 0; }
-  #${CAMP_PANEL_ROOT_ID} .igs-camp-tools { top: 38px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-ledger-item .igs-chip-label { letter-spacing: 0; }
+  #${CAMP_PANEL_ROOT_ID} .igs-core-stats, #${CAMP_PANEL_ROOT_ID} .igs-core-stats button { align-items: center; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-tools { top: calc(var(--ledger-height) - 36px); }
   #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page="survivors"] .igs-camp-tools { top: 10px; }
   #${CAMP_PANEL_ROOT_ID} .igs-camp-orders { bottom: 12px; width: 96%; justify-content: space-evenly; gap: 0; }
-  #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-camp-orders button { letter-spacing: .04em; min-height: 32px; }
-  #${CAMP_PANEL_ROOT_ID} .igs-camp-shell .igs-command-desk { bottom: 58px; }
-  #${CAMP_PANEL_ROOT_ID} .igs-camp-shell .igs-camp-body .igs-camp-map-hud-row { bottom: 58px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-camp-orders button { letter-spacing: .04em; margin: 0; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] :is(.igs-core-stats,.igs-camp-orders,.igs-command-desk,.igs-zone-roster) button,
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-camp-side-pane .igs-camp-btn:is([data-camp-action="close-drawer"],[data-camp-action="building-use"]) {
+    min-width: 40px; min-height: 40px;
+  }
+  #${CAMP_PANEL_ROOT_ID} .igs-phase-track { font-size: 11px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-shell .igs-command-desk { bottom: 68px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-shell .igs-camp-body .igs-camp-map-hud-row { bottom: 68px; }
   #${CAMP_PANEL_ROOT_ID} .igs-camp-shell .igs-camp-body .igs-camp-objectives { width: 42%; font-size: 11px; }
-  #${CAMP_PANEL_ROOT_ID} .igs-zone-roster { width: 38%; top: 116px; max-height: calc(70% - 180px); }
+  #${CAMP_PANEL_ROOT_ID} .igs-zone-roster { width: 38%; top: calc(var(--ledger-height) + 44px); max-height: calc(70% - var(--ledger-height) - 120px); }
   #${CAMP_PANEL_ROOT_ID} .igs-zone-roster section { gap: 7px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-zone-person { flex: none; }
   #${CAMP_PANEL_ROOT_ID} .igs-camp-shell .igs-camp-body .igs-camp-map-hud-top { max-width: 100%; }
-  #${CAMP_PANEL_ROOT_ID} .igs-core-stock { max-width: 100%; overflow-x: auto; }
+  #${CAMP_PANEL_ROOT_ID} .igs-core-stock { max-width: 100%; flex-wrap: wrap; row-gap: 2px; }
   #${CAMP_PANEL_ROOT_ID} .igs-next-crisis { max-width: 43vw; }
 }
 @media (max-width: 740px) {
-  #${CAMP_PANEL_ROOT_ID} .igs-core-stock { align-self: flex-start; margin-left: 12px; max-width: calc(100% - 164px); }
-  #${CAMP_PANEL_ROOT_ID} .igs-core-stats { align-self: flex-start; margin-left: 12px; max-width: calc(100% - 92px); overflow-x: auto; scrollbar-width: none; padding-bottom: 4px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] { --ledger-height: 88px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-ledger { padding-inline: 12px; align-items: flex-start; }
+  #${CAMP_PANEL_ROOT_ID} :is(.igs-core-stock,.igs-core-stats) { column-gap: 6px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-core-stats { max-width: calc(100% - 48px); overflow-x: auto; scrollbar-width: none; }
+}
+@media (max-width: 860px) and (max-height: 510px) {
+  #${CAMP_PANEL_ROOT_ID} .igs-zone-roster { width: 55%; max-height: none; }
+  #${CAMP_PANEL_ROOT_ID} .igs-zone-roster > div { margin-bottom: 6px; padding-bottom: 4px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-zone-roster section { flex-direction: row; gap: 16px; }
 }
 
 /* 营长桌：点位与底图在同一坐标系；指挥卡和方针留在可视区。 */

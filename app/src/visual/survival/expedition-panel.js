@@ -160,17 +160,25 @@ export const EXPEDITION_PLAN_CSS = `
 .igs-exp-plan .igs-exp-meta { font: 12px ${IGS_UI_FONT_SANS}; color: rgba(236,234,228,.64); }
 .igs-exp-plan .igs-exp-btn { color: #eceae4; }
 .igs-exp-plan .igs-exp-alert, .igs-exp-plan .igs-exp-notice, .igs-exp-plan .igs-exp-confirm { color: var(--paper); margin-bottom: 12px; }
+@media (max-width: 860px), (max-height: 510px) {
+  .igs-exp-plan { grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(380px,1fr) auto; height: auto; min-height: 100%; }
+  .igs-exp-lower, .igs-exp-command { min-width: 0; }
+  .igs-exp-command { max-height: none; overflow: visible; overflow-wrap: anywhere; }
+  .igs-exp-people { flex: auto; overflow-x: auto; overflow-y: hidden; }
+  .igs-exp-member .igs-exp-figure { min-height: 112px; }
+  .igs-exp-plan :is(.igs-exp-ring-tab,.igs-exp-passive-chip,.igs-exp-command button,.igs-exp-deputy select) { min-width: 40px; min-height: 40px; }
+  .igs-exp-figure small, .igs-exp-stamina { font-size: 11px; }
+}
 @media (max-width: 720px) {
-  .igs-exp-plan { grid-template-rows: 60% 40%; min-height: 1120px; }
+  .igs-exp-plan { grid-template-rows: auto auto; }
   .igs-exp-plan .igs-exp-scene { display: flex; flex-direction: column; }
-  .igs-exp-story { position: relative; inset: auto; width: auto; margin: 10px var(--gutter) 16px; }
+  .igs-exp-story { position: relative; inset: auto; width: auto; margin: 10px var(--gutter) 16px; overflow: visible; overflow-wrap: anywhere; }
   .igs-exp-sites { position: relative; inset: auto; order: -1; flex: 0 0 min(100vw,340px); padding: 0 12px; background: #111317c9; }
   .igs-exp-sites:has(.igs-exp-ring-tabs) { flex-basis: min(calc(100vw + 72px),412px); }
   .igs-exp-story .igs-exp-headline { font-size: 25px; }
   .igs-exp-story .igs-exp-blurb { margin: 10px 0; font-size: 12px; }
   .igs-exp-lower { display: flex; flex-direction: column; padding-bottom: 8px; gap: 10px; }
-  .igs-exp-formation { flex: 1; }
-  .igs-exp-command { flex: 0 0 auto; max-height: 49%; width: 100%; padding-bottom: 4px; }
+  .igs-exp-command { width: 100%; padding-bottom: 4px; }
   .igs-exp-summary { gap: 3px; padding-bottom: 4px; }
   .igs-exp-launch, .igs-exp-links { margin: 6px 0; }
   .igs-exp-person { font-size: 16px; }
