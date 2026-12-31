@@ -66,7 +66,7 @@ test('旅途按天气、地点和情绪选曲，常态为荒原风息', () => {
 function setup(t, options = {}) {
     const { window } = new JSDOM('<!doctype html>', { url: 'https://localhost/', pretendToBeVisual: true });
     const doc = window.document;
-    window.matchMedia = () => ({ matches: false });
+    window.matchMedia = options.matchMedia || (() => ({ matches: false }));
     doc.hasFocus = () => true;
     const audio = [];
     window.Audio = class {
@@ -92,6 +92,29 @@ function setup(t, options = {}) {
     t.after(() => { ctrl.destroy(); window.close(); resetAudioBusForTest(); });
     return { window, doc, root, ctrl, audio, panel, preview };
 }
+
+test('手机阅读器复用声音控件，旋转至桌面或移除阅读器后归还全局宿主', async t => {
+    const media = { matches: true };
+    const { doc, panel, root, ctrl } = setup(t, { matchMedia: () => media });
+    const overlay = panel('igs-overlay');
+    overlay.className = 'igs-mode-fullscreen igs-toolbar-top';
+    overlay.innerHTML = '<div id="igs-ctrl-bar"></div>';
+    const bar = overlay.firstChild;
+    await wait(0);
+    assert.equal(root.parentNode, bar);
+    root.querySelector('.pulse').click();
+    assert.equal(root.querySelector('section').hidden, false);
+    media.matches = false;
+    ctrl.refresh();
+    assert.equal(root.parentNode, doc.documentElement);
+    media.matches = true;
+    ctrl.refresh();
+    assert.equal(root.parentNode, bar);
+    overlay.remove();
+    await wait(0);
+    assert.equal(root.parentNode, doc.documentElement);
+    assert.equal(root.hidden, true);
+});
 
 test('浮控透明无底，弹泡中性磨砂，音量进度同步更新', async t => {
     const { window, doc, root, panel } = setup(t);

@@ -58,6 +58,10 @@ const CSS = `
 #${ID} :is(button,input,a):focus{outline:none}
 #${ID} :is(button,input,a):focus-visible{filter:drop-shadow(0 0 4px rgba(236,234,228,.48))}
 #${ID} .pulse{display:flex;align-items:center;justify-content:center;gap:3px;width:30px;height:30px;background:transparent;border:none;box-shadow:none}
+#igs-ctrl-bar > #${ID}{position:relative;inset:auto;flex:none}
+#igs-ctrl-bar > #${ID} .pulse{width:40px;height:40px}
+#igs-ctrl-bar > #${ID} section{top:44px;max-height:calc(100dvh - 76px)}
+#igs-ctrl-bar > #${ID} header button{min-height:40px}
 #${ID} i{width:2px;border-radius:2px;height:12px;background:rgba(236,234,228,.72);animation:igs-survival-level .9s ease-in-out infinite alternate}
 #${ID} .pulse:hover i{background:#fff}
 #${ID} i:first-child{height:8px;animation-delay:-.6s}#${ID} i:last-child{height:10px;animation-delay:-.3s}
@@ -291,6 +295,9 @@ export function createSurvivalAudioController({ global = globalThis, getCampStat
     const ui = doc?.head && doc.defaultView && doc.createElement ? mountControl(doc, setSettings, () => refresh(true)) : null;
     const page = watchPageAway(doc, () => refresh());
     const observer = ui && global.MutationObserver ? new global.MutationObserver(() => refresh()) : null;
+    const mobile = ui && global.matchMedia?.('(max-width: 720px), (orientation: landscape) and (max-height: 430px)');
+    const onLayoutChange = () => refresh();
+    mobile?.addEventListener?.('change', onLayoutChange);
     const gestures = ['pointerdown', 'click', 'keydown', 'touchend'];
     function unlock() {
         if (destroyed || !scene || page?.away()) return;
@@ -333,6 +340,13 @@ export function createSurvivalAudioController({ global = globalThis, getCampStat
         }
         const preview = (!open.spire && camp?.lastView?.preview) || getPreview?.() || {};
         const next = resolveSurvivalAudioScene(open, preview);
+        // 复用同一浮控，离开阅读器时归还给全局宿主，避免随阅读器卸载而丢失。
+        const toolbar = next === 'story' && mobile?.matches && overlay.matches('.igs-mode-fullscreen, .igs-mode-web')
+            ? overlay.querySelector('#igs-ctrl-bar') : null;
+        const parent = toolbar || doc.documentElement;
+        if (ui.root.parentNode !== parent) parent.appendChild(ui.root);
+        if (mobile?.matches && overlay) observer?.observe(overlay, { attributeFilter: ['class', 'hidden'] });
+
         const context = next === 'story' ? (getStory?.() || {}) : AMBIENCE[next];
         const pick = resolveSurvivalBgmTrack(next, context);
         if (skip) track = resolveSurvivalBgmTrack(next, { skip: true, currentId: track?.id });
@@ -362,6 +376,7 @@ export function createSurvivalAudioController({ global = globalThis, getCampStat
         if (destroyed) return;
         destroyed = true;
         observer?.disconnect();
+        mobile?.removeEventListener?.('change', onLayoutChange);
         page?.stop();
         for (const type of gestures) doc?.removeEventListener?.(type, unlock, true);
         stopEffects();

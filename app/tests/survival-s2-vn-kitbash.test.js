@@ -179,10 +179,11 @@ test('P0-6: visible status HUD has a survival-scoped backdrop and text contrast'
         const styleEl = dom.window.document.getElementById(IGS_HUD_STYLE_ID);
         assert.ok(styleEl, 'HUD style tag must be mounted');
         const css = styleEl.textContent || '';
-        const visible = css.match(/html\.igs-survival-active #igs-overlay #igs-status-hud:not\(\[hidden\]\)\s*\{([^}]+)\}/)?.[1];
-        assert.ok(visible, 'visible HUD rule must be scoped to survival');
-        assert.match(visible, /background:\s*radial-gradient\(/);
-        assert.match(visible, /text-shadow:\s*(?!none)[^;]*#/);
+        const visible = css.match(/#igs-status-hud:not\(\[hidden\]\):not\(\.igs-hud-collapsed\)\s*\{([^}]+)\}/)?.[1];
+        assert.ok(visible, 'visible HUD rule must be mounted by the survival HUD');
+        assert.match(visible, /background:\s*rgba\([^)]*0\.72\);backdrop-filter:blur/);
+        assert.match(visible, /text-shadow:\s*0 1px 2px rgba/);
+        assert.match(css, /html\.igs-survival-active #igs-overlay[^{}]+#igs-status-hud [^{}]*\.igs-hud-emotion[^{}]*\{\s*font-size:11px/);
     } finally {
         hud.destroy();
         dom.window.close();

@@ -168,6 +168,76 @@ const HOST_WRAPPER_CSS = `
 #${SURVIVAL_COMBAT_HOST_ID} .igs-combat-side.is-enemy {
   margin-top: 8px;
 }
+@media (max-width:720px), (orientation:landscape) and (max-height:430px) {
+  ${PANEL} .igs-combat-hp-value { font-size:11px; }
+  ${PANEL} .igs-combat-turn .igs-combat-btn,
+  ${PANEL} .igs-combat-res-item { min-height:40px; min-width:40px; }
+  ${PANEL} .igs-combat-foot .igs-combat-hero { flex-wrap:wrap; justify-content:center; row-gap:2px; }
+  ${PANEL} .igs-combat-dock { gap:6px; align-self:end; }
+  ${PANEL} .igs-combat-turn-btns { gap:14px; }
+  /* 手牌保留拖动命中区，五张平铺，费用移到插画上。 */
+  ${PANEL} .igs-combat-hand { padding:4px 0; align-items:stretch; }
+  ${PANEL} .igs-combat-hand .igs-combat-card {
+    --igs-card-w:min(104px,calc((100% - 12px) / 5));
+    min-height:0; padding:4px 3px; gap:3px; transform:none;
+  }
+  ${PANEL} .igs-combat-hand .igs-combat-card + .igs-combat-card {
+    margin-left:min(3px,calc((100% - var(--fan-n,1) * var(--igs-card-w)) / max(1,var(--fan-n,2) - 1)));
+  }
+  ${PANEL} .igs-combat-hand .igs-combat-card:is(:focus-visible,.is-hover,.is-chosen,.is-selected) { transform:translateY(-8px); }
+  ${PANEL} .igs-combat-hand .igs-combat-card-hit { height:8px; }
+  ${PANEL} .igs-combat-card-name {
+    padding:0; font-size:12px; letter-spacing:0; line-height:16px; min-height:16px;
+    white-space:normal; overflow-wrap:anywhere; text-align:center;
+  }
+  ${PANEL} .igs-combat-card-cost { left:4px; top:4px; width:18px; height:18px; font-size:12px; }
+  ${PANEL} .igs-combat-card-art { order:-1; height:30px; padding-left:12px; }
+  ${PANEL} .igs-combat-card-text {
+    display:block; -webkit-line-clamp:unset; line-clamp:unset; overflow-wrap:anywhere; font-size:11px; line-height:1.3;
+  }
+}
+@media (orientation:portrait) and (max-width:720px) {
+  ${PANEL} .igs-combat-main[data-status="battle"] { padding-inline:4px; }
+  ${PANEL} .igs-combat-dock { flex-wrap:wrap; }
+  ${PANEL} .igs-combat-foot:has(.is-escape-armed) { grid-template-areas:"hero hero" "hand hand" "dock dock" "turn turn"; }
+}
+@media (orientation:landscape) and (max-height:430px) {
+  ${PANEL}:has(.igs-combat-field) .igs-combat-head { padding-block:0; min-height:40px; }
+  ${PANEL} .igs-combat-track { --dot:16px; }
+  ${PANEL} .igs-combat-main[data-status="battle"] { gap:2px; padding:0 6px 4px; }
+  ${PANEL} .igs-combat-field { padding:0; }
+  ${PANEL} .igs-combat-field .igs-combat-side { margin:0; }
+  ${PANEL} .igs-combat-field .igs-combat-unit { --u-w:112px; }
+  ${PANEL} .igs-combat-main:has(.igs-combat-side.is-ally) { --team-space:38px; --team-width:clamp(178px,32vw,290px); }
+  ${PANEL} .igs-ally-orders button { padding-block:2px; }
+  ${PANEL} .igs-combat-field .igs-combat-portrait,
+  ${PANEL} .igs-combat-field .igs-combat-portrait img { height:clamp(32px,calc(60dvh - 140px - var(--team-space,0px)),112px); }
+  ${PANEL} .igs-combat-foot:not(.is-ended) {
+    grid-template-columns:var(--team-width,min(25vw,216px)) minmax(0,1fr) auto;
+    grid-template-areas:"hero hand dock" "hero hand turn"; gap:4px; padding:0;
+  }
+  ${PANEL} .igs-combat-foot .igs-combat-hero { gap:2px 4px; }
+  ${PANEL} .igs-combat-hero > .igs-combat-side.is-ally { flex:1 1 0; gap:4px; }
+  ${PANEL} .igs-combat-hero .igs-combat-side.is-ally .igs-combat-unit { flex:1 1 0; max-width:66px; }
+  ${PANEL} .igs-combat-hero .igs-combat-unit { --u-w:clamp(52px,calc(50dvh - 100px),86px); }
+  ${PANEL} .igs-combat-hero .igs-combat-unit-name { padding-inline:3px; font-size:11px; }
+  ${PANEL} .igs-combat-hero .igs-combat-hp { margin-top:0; gap:2px; }
+  ${PANEL} .igs-combat-hero .igs-combat-unit-info { margin-top:0; }
+  ${PANEL} .igs-combat-hero-figure { margin:0; --orb:28px; }
+  ${PANEL} .igs-combat-hero-figure:has(.igs-combat-controls) { margin-left:32px; }
+  ${PANEL} .igs-combat-hero-figure:has(.igs-combat-trait-ring) { margin-right:40px; }
+  ${PANEL} .igs-combat-turn { gap:2px; }
+  ${PANEL} .igs-combat-turn-btns { display:contents; }
+  ${PANEL} .igs-combat-turn .igs-combat-btn { margin:0; }
+  ${PANEL} .igs-combat-turn [data-combat-act="escape"] { order:-1; }
+  ${PANEL} .igs-combat-card-art { height:20px; }
+  ${PANEL} .igs-combat-card-type { font-size:11px; line-height:1; }
+  ${PANEL} .igs-combat-card-emblem svg { height:18px; width:18px; }
+}
+@media (orientation:landscape) and (max-width:600px) and (max-height:340px) {
+  ${PANEL} .igs-combat-main:has(.igs-combat-side.is-ally) { --team-width:160px; }
+  ${PANEL} .igs-combat-hand .igs-combat-card { padding-inline:2px; }
+}
 ${PANEL} .igs-ally-orders {
   display:flex; flex:none; justify-content:center; align-items:center;
   background:linear-gradient(90deg,transparent,rgba(7,12,17,.72) 36% 64%,transparent);

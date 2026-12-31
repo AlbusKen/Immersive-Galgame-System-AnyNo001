@@ -29,6 +29,8 @@ const HUD_OIL_CARD = getUiOilSurfaceCardUrl();
 const HUD_OIL_LIGHT = getUiOilBrushLightUrl();
 const HUD_PEDESTAL_BG = getPbrPedestalUrl();
 const HUD_HERO_BG = getWelcomeHeroUrl();
+const READER = 'html.igs-survival-active #igs-overlay:is(.igs-mode-fullscreen, .igs-mode-web)';
+const GAL_DOCK = `${READER} #${IGS_EVENT_DOCK_SLOT_ID}[data-layout="galgame"]`;
 
 const HUD_CSS = `
 #${IGS_HUD_ROOT_ID} {
@@ -538,6 +540,63 @@ const HUD_CSS = `
   }
   #${IGS_EVENT_DOCK_SLOT_ID} :where([data-sh-galgame="1"]) .igs-sh-galgame-bar .igs-sh-choice-desc {
     font-size: 11.5px;
+  }
+}
+
+@media (max-width:720px), (orientation:landscape) and (max-height:430px) {
+  ${READER} #igs-dialog-layer { box-sizing:border-box; padding:0; }
+  ${READER} #igs-dialog { bottom:12px; }
+  ${READER} #igs-dialog[data-igs-dialog-skin="wasteland-rust"][data-igs-auto-h] {
+    max-height:min(42dvh,calc(100dvh - 142px));
+  }
+  ${READER} #igs-dialog :is(#igs-input,#igs-send-btn) { min-height:40px; }
+  ${READER} #igs-dialog-bar { flex-wrap:nowrap; overflow-x:auto; justify-content:safe center; }
+  ${READER} #igs-dialog-bar .igs-icon-btn,
+  ${READER} #igs-ctrl-bar :is(.igs-icon-btn,.igs-st-btn),
+  ${READER} #igs-status-hud :is(.igs-hud-entry-item,.igs-hud-entry-arrow,.igs-hud-toggle) {
+    min-width:40px; min-height:40px;
+  }
+  ${READER}.igs-toolbar-top #igs-toolbar-layer { inset:6px 6px auto auto; max-width:calc(100% - 136px); z-index:65; }
+  ${READER} #igs-ctrl-bar { flex-wrap:wrap; justify-content:flex-end; }
+  ${READER} #igs-bar-pinned { max-width:100%; overflow-x:auto; }
+  ${READER}.igs-toolbar-top #igs-bar-btns {
+    position:absolute; top:100%; right:0; width:calc(100vw - 16px); max-width:340px;
+    max-height:45dvh; overflow-y:auto; background:rgba(12,13,16,.72); backdrop-filter:blur(18px);
+  }
+  ${READER} #igs-status-hud { top:6px; left:6px; max-width:min(40vw,calc(100% - 226px)); }
+  ${READER} #igs-status-hud :is(.igs-hud-emotion,.igs-hud-location-label,.igs-hud-metric-label,.igs-hud-metric-value) { font-size:11px; }
+  ${READER} #igs-status-hud .igs-hud-emotion { flex-shrink:1; min-width:0; }
+  ${READER} #igs-status-hud .igs-hud-entry-menu {
+    position:absolute; top:100%; right:0; max-width:calc(100vw - 24px);
+    background:rgba(12,13,16,.72); backdrop-filter:blur(18px);
+  }
+  /* 768×960 素体眼线约在 303px、下巴约在 455px。顶对齐后为表情保留上方 36%。 */
+  ${READER}:has(> #${IGS_EVENT_DOCK_SLOT_ID}[data-layout="galgame"]) #igs-sprite:not(.igs-sprite-editing) {
+    background-size:auto 70% !important;
+    background-position:var(--sh-speaker-x,50%) 0% !important;
+  }
+  ${GAL_DOCK} {
+    --dock-bottom:calc(var(--igs-dialog-h,188px) + 20px);
+    bottom:var(--dock-bottom); max-height:calc(64% - var(--dock-bottom));
+    width:calc(100% - 24px); overscroll-behavior:contain;
+  }
+  ${GAL_DOCK} .igs-sh-galgame-choices { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; }
+  ${GAL_DOCK} .igs-sh-galgame-bar { min-height:40px; padding:5px 7px; }
+  ${GAL_DOCK} .igs-sh-galgame-bar:only-child { grid-column:1 / -1; }
+  ${GAL_DOCK} .igs-sh-choice-label { font-size:14px; letter-spacing:.03em; line-height:1.32; overflow-wrap:anywhere; }
+}
+@media (orientation:landscape) and (max-height:430px) {
+  ${READER} { --sh-speaker-x:4%; }
+  ${READER} #igs-dialog[data-igs-dialog-skin="wasteland-rust"] {
+    min-height:0; padding-block:32px 14px;
+  }
+  ${READER} #igs-dialog[data-igs-dialog-skin="wasteland-rust"][data-igs-auto-h] {
+    max-height:min(58dvh,calc(100dvh - 142px));
+  }
+  ${READER} #igs-dialog .igs-speaker { top:4px; height:24px; font-size:16px; line-height:24px; }
+  ${READER} #igs-dialog .igs-controls { padding-top:4px; }
+  ${GAL_DOCK} {
+    left:auto; right:12px; transform:none; width:68%; max-height:calc(100% - 60px - var(--dock-bottom));
   }
 }
 
