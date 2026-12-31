@@ -5,6 +5,7 @@
 import { createCombatPanelController } from '../igs-ui/combat-panel.js';
 import { COMBAT_PANEL_STYLE_TEXT } from '../igs-ui/combat-panel-style.js';
 import { COMBAT_PANEL_SKINS } from '../igs-ui/combat-settings.js';
+import { getRenderQuality } from '../igs-ui/render-quality.js';
 import { applyEnemyAtlasVars, enemyAtlasSources, enemyAtlasUrlOf, ensureEnemyAtlas, setEnemyAtlas } from '../igs-ui/combat-enemy-atlas.js';
 import { BATTLE_FX_STYLE_TEXT } from '../igs-ui/fx-battle.js';
 import { CLASH_STYLE_TEXT } from '../igs-ui/fx-clash.js';
@@ -559,6 +560,7 @@ export function createSurvivalCombatHost({
             controller = createCombatPanelController(d, {
                 global,
                 minionArt: DOG_ART,
+                survivalFeedback: true,
                 playSfx,
                 getSession: () => activeSession,
                 skin: () => resolveCombatSkin(),
@@ -854,6 +856,9 @@ export function createSurvivalCombatHost({
         if (signal.aborted) return { ok: false, reason: 'request-stale' };
 
         isOpen = true;
+        // 独立宿主不继承阅读器的画质属性，只读取已解析档位，不重设全局偏好。
+        if (getRenderQuality() === 'low') el.setAttribute('data-igs-quality', 'low');
+        else el.removeAttribute('data-igs-quality');
         el.setAttribute('data-open', '1');
         bindEscape(true);
 

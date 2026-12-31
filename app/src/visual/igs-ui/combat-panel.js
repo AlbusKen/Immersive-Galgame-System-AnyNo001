@@ -6,6 +6,8 @@ import { prefersReducedMotion } from './reduced-motion.js';
 import { peekSpriteHead, probeSpriteHead, waitSpriteHead } from './fx-anchor.js';
 import { COMBAT_AWAKEN_END, COMBAT_CUTIN_MS, buildAwakenCutin, buildOpeningCutin, buildSkillCutin, preloadCutinFonts } from './combat-cutin.js';
 import { createMinionStage } from './combat-panel-minion.js';
+import { hudFrame, paintHud, showHeldHud, stepHud } from './combat-panel-hud.js';
+import { createAimArc } from './combat-panel-aim.js';
 import { BATTLE_SFX_PARTIALS, battleSfxKind } from './fx-battle-sfx.js';
 import { KO_FALL_SFX_DELAY_MS, koFallKind, koFallSfx, playKoFall } from './combat-ko-fall.js';
 import { creatureSfxKind } from './creature-battle-model.js';
@@ -17,7 +19,7 @@ import { ensureFxLayers } from './fx-layer.js';
 import { COMBAT_HEAVY_HIT, COMBAT_HIT_REACT_ATTR, COMBAT_HIT_REACT_MS, applyHitMarks, cardRarityFx, cloneCardGhost, heavyHitRank, hpSnapshot, launchCardGhost, paintUnitHp, playedActionName, playedCardFx, reactUnit, showHeavyBurst, showHitFloats, showRarityFx, showWindupFx, windupFx } from './combat-hit-fx.js';
 import { COMBAT_IMPACT_VIGNETTE_ATTR, impactTierFor, pulseVignette, showImpactBurst, showShieldBreak, showStatusFx } from './combat-impact-fx.js';
 import { CARD_INCOMING_ATTR, COMBAT_CARD_MOTION, bumpPile, findPileEl, measureCardBox, pileAnchorRect, planCardMotions, playDiscardCards, playDrawCards, playPileTransfers, syncPileDocks } from './combat-card-motion.js';
-import { COMBAT_VOLLEY_GAP_MS, battleView, challengeLobbyView, combatCutins, combatFxSource, combatHitMarks, combatLandings, endView, isItemSelection, isSkillSelection, itemSelection, lobbyView, pendingChoice, resolveHeroSkill, resolveItem, resolvePlay, selectedItemView, selectedSkillView, selectionItemId, selectionSkillId, skillSelection, unitDetailView, unitView, volleyTargets } from './combat-panel-model.js';
+import { COMBAT_VOLLEY_GAP_MS, battleView, bindCombatBeats, challengeLobbyView, combatCutins, combatFxSource, combatHitMarks, combatLandings, endView, isItemSelection, isSkillSelection, itemSelection, lobbyView, pendingChoice, resolveHeroSkill, resolveItem, resolvePlay, selectedItemView, selectedSkillView, selectionItemId, selectionSkillId, skillSelection, unitDetailView, unitView, volleyTargets } from './combat-panel-model.js';
 import { cardTipHtml, combatReasonText, renderCombatPanelHtml, tintTriplet, traitTipHtml, unitTipHtml } from './combat-panel-render.js';
 import { actionProgress } from '../../combat/engine.js';
 import { autoTargetFor, openTargetPicker, skinPickerVars } from './combat-target-picker.js';
@@ -105,6 +107,7 @@ export function combatWeaponSfx(strike, name = '') {
 }
 
 export function createCombatPanelController(doc, options = {}) {
+    const survivalFeedback = options.survivalFeedback === true;
     let root = null;
     let stage = null;
     let fxSpeed = readFxSpeed(options.storage);
@@ -178,6 +181,9 @@ export function createCombatPanelController(doc, options = {}) {
     // 打击感：命中落下前各单位显示的暂存血量（unitId → { hp, maxHp, alive, refs }）；整块重绘后按它补画。
     // 连续出牌时多条时间轴可能同时在播：同一单位只暂存一份，各条时间轴的命中按增量落到它上面；refs 为还没播完、动到它的时间轴条数，减到 0 才放回真实值。
     const held = new Map();
+    // 与血量共用动作引用和交棒点。每次动作单独保留终帧，不能拿排在后面的终态提前落笔。
+    let heldHud = null;
+    let drawnHud = null;
     // 上次画出的各单位意图、格挡与行动条头像：鞭尸期间被击倒、还没显示倒下的单位按它补画（引擎在倒下时已清掉这些）。
     const drawnLook = new Map();
     // 补位先保留旧敌人，命中落完后退场；新敌人入场完成才能出手。
@@ -246,8 +252,9 @@ export function createCombatPanelController(doc, options = {}) {
         try { options.setBattleMusic(overlay, on); } catch (error) { /* 配乐失败不影响面板 */ }
     };
     const lowQuality = () => pageOverlay?.getAttribute?.('data-igs-quality') === 'low';
-    // 按 data-unit 找单位块，不把 id 拼进选择器。
-    const unitEl = (id) => [...(root?.querySelectorAll?.(SEL.unit) || [])].find((n) => n.getAttribute?.('data-unit') === id) || null;
+    // 每次换掉面板正文时同步单位索引，连击落点只按 ID 取节点。
+    const unitNodes = new Map();
+    const unitEl = (id) => unitNodes.get(id) || null;
     // 登记角色的战斗台词（正文 [igs-combat:lines|…]，随开战标签进 start.lines）：小台词条 + 提前预取的朗读；朗读设置由宿主 options.getTtsContext() 给出。
     const lines = createCombatLines({
         doc, getRoot: () => root, getTtsContext: options.getTtsContext, speed: () => fxSpeed, schedule: (fn, ms) => later(fn, ms),
@@ -424,7 +431,7 @@ export function createCombatPanelController(doc, options = {}) {
         b.order = b.order.filter((o) => !swaps.has(o.id));
     }
 
-    function snapshot() {
+    function snapshot(hudAction) {
         const s = session();
         const cur = s ? s.state() : { status: 'unavailable' };
         // 留档写入失败只提示、不阻断：面板自己没有提示时显示留档原因。
@@ -459,6 +466,14 @@ export function createCombatPanelController(doc, options = {}) {
         if (view.battle) view.battle.hand = view.battle.hand.map((c) => { const artUrl = cardArtFor(c.id); return artUrl ? { ...c, artUrl } : c; });
         // 道具同样只在取到物品图时追加 imageUrl。
         if (view.battle) view.battle.items = view.battle.items.map((i) => { const imageUrl = itemArtFor(i.name); return imageUrl ? { ...i, imageUrl } : i; });
+        if (view.battle && heldHud) {
+            if (hudAction) {
+                hudAction.final = hudFrame(view.battle);
+                hudAction.battle = cur.battle;
+                hudAction.challenge = mechanic || challenge;
+            }
+            if (cur.status === 'battle' || settling) showHeldHud(view.battle, heldHud.frame);
+        }
         if (view.battle && (swaps.size || entering.size)) swapView(view.battle, cur.battle);
         if (view.battle && minion.present) view.minionSlot = true;
         if (view.battle && held.size) shownHeld(view.battle);
@@ -508,12 +523,12 @@ export function createCombatPanelController(doc, options = {}) {
 
     // 整块重绘会换掉单位块：重绘前把单位块上还在播的演出（飘字、受击形态）与受击反馈收起来，重绘后挂回同一单位的新节点，
     // 并按挪动前的播放进度接上（样式动画换了位置会从头再播）；连续出牌时上一张牌的演出不被下一张的重绘清掉。
-    const UNIT_FX = '.igs-combat-float, .igs-combat-rarity-fx, .igs-combat-heavy-burst';
+    const UNIT_FX = '.igs-combat-float, .igs-combat-rarity-fx, .igs-combat-heavy-burst, .igs-minion-bite, '
+        + '.igs-impact-burst, .igs-shield-break, .igs-status-fx, .igs-combat-pulse';
     const animationsOf = (n, subtree) => { try { return (subtree ? n?.getAnimations?.({ subtree: true }) : n?.getAnimations?.()) || []; } catch (error) { return []; } };
     function liftUnitFx() {
         const out = [];
-        for (const el of root?.querySelectorAll?.(SEL.unit) || []) {
-            const id = el.getAttribute?.('data-unit');
+        for (const [id, el] of unitNodes) {
             if (!id) continue;
             const nodes = [...(el.querySelectorAll?.(UNIT_FX) || [])].filter((n) => n.parentNode === el);
             const react = el.getAttribute?.(COMBAT_HIT_REACT_ATTR) || '';
@@ -547,7 +562,7 @@ export function createCombatPanelController(doc, options = {}) {
         }
     }
 
-    function render() {
+    function render(hudAction) {
         if (!root) return;
         const body = root.querySelector?.('.igs-combat-body');
         if (!body) return;
@@ -560,7 +575,8 @@ export function createCombatPanelController(doc, options = {}) {
         if (breathing()) root.setAttribute?.('data-igs-combat-breathe', ''); else root.removeAttribute?.('data-igs-combat-breathe');
         // 减少动态效果：结算标题与光芒静态显示、不放粒子（样式层按根节点的 data-igs-combat-reduced 停动画）。
         if (reduced()) root.setAttribute?.('data-igs-combat-reduced', ''); else root.removeAttribute?.('data-igs-combat-reduced');
-        const view = snapshot();
+        const view = snapshot(hudAction);
+        drawnHud = view.battle ? hudFrame(view.battle) : null;
         // 快速结算可能跳过战斗演出收尾；手动击杀的结果横幅仍在淡出时不能清场。
         if (stage && (view.status === 'ended' || view.status === 'send-failed') && !view.settling && !live) {
             cancelBattleFx(stage);
@@ -600,6 +616,8 @@ export function createCombatPanelController(doc, options = {}) {
         // 暂存中的单位已在 snapshot 里按暂存血量写进视图：新节点首帧就是显示值，不会先按结算后的血量算一次样式再补画（那样受击前血条会先跌再回弹）。
         root.querySelector(':scope > .igs-combat-loot-detail')?.remove();
         body.innerHTML = renderCombatPanelHtml(view);
+        unitNodes.clear();
+        for (const el of body.querySelectorAll?.(SEL.unit) || []) unitNodes.set(el.getAttribute('data-unit'), el);
         if (view.minionSlot) minion.attach(body);
         enhanceCombatDom(body, view);
         // 补位状态由控制器写在单位节点上，不覆盖站位与取景。
@@ -639,7 +657,7 @@ export function createCombatPanelController(doc, options = {}) {
         (same || root)?.focus?.();
     }
 
-    function syncAllyOrders(body, view) {
+    function syncAllyOrders(body, view, receipt = false) {
         if (!view.allyPlans?.length) return;
         const foot = body.querySelector('.igs-combat-foot');
         if (!foot) return;
@@ -671,6 +689,7 @@ export function createCombatPanelController(doc, options = {}) {
             label.className = 'igs-ally-plan';
             label.textContent = plan.name;
             if (!label.parentNode) el.prepend(label);
+            if (receipt) pulse(label, 'order');
         }
     }
 
@@ -1086,8 +1105,11 @@ export function createCombatPanelController(doc, options = {}) {
     function fxSegments(events) {
         const segs = [];
         let cur = { actor: null, track: null, events: [] };
+        let ended = false;
         for (const e of events) {
-            const boundary = e.type === 'act' || (e.type === 'turn-start' && cur.actor);
+            const boundary = e.type === 'act' || (e.type === 'turn-start' && (cur.actor || ended));
+            if (e.type === 'turn-end') ended = true;
+            if (e.type === 'turn-start') ended = false;
             if (boundary && cur.events.length) { segs.push(cur); cur = { actor: null, track: null, events: [] }; }
             if (e.type === 'act') cur.actor = e.unitId;
             if ((e.type === 'act' || e.type === 'turn-start') && e.track) cur.track = e.track;
@@ -1137,9 +1159,65 @@ export function createCombatPanelController(doc, options = {}) {
         for (let i = particles.length - 1; i >= 0; i -= 1) {
             if (!particles[i].isConnected) particles.splice(i, 1);
         }
+        if (node.classList.contains('igs-combat-pulse')) particles.push(node);
         for (const child of node.children) if (particleClasses.has(child.className)) particles.push(child);
         while (particles.length > 12) particles.shift().remove();
     }
+    // 脉冲是一粒无纹理的柔光，复用粒子额度，不能挤掉同拍的碎盾。
+    function pulse(el, kind) {
+        if (!survivalFeedback || !el || reduced()) return;
+        const node = doc.createElement('i');
+        node.className = `igs-combat-pulse is-${kind}`;
+        node.setAttribute('aria-hidden', 'true');
+        el.appendChild(node);
+        trackBurst(node, false);
+        later(() => node.remove(), 260);
+    }
+
+    let turnBanner = null;
+    function showTurn(label) {
+        if (!survivalFeedback || !stage) return;
+        turnBanner?.remove();
+        const node = doc.createElement('div');
+        node.className = 'igs-combat-turn-banner';
+        if (!lowQuality()) node.classList.add(reduced() ? 'is-fade' : 'is-slide');
+        node.textContent = label;
+        node.setAttribute('role', 'status');
+        stage.appendChild(node);
+        turnBanner = node;
+        later(() => {
+            node.remove();
+            if (turnBanner === node) turnBanner = null;
+        }, 680);
+    }
+
+    function landHud(action, events, final) {
+        if (!action?.final || action.done || !heldHud) return;
+        const prev = heldHud.frame;
+        const next = final ? action.final : stepHud(prev, events, action);
+        if (final) action.done = true;
+        heldHud.frame = drawnHud = next;
+        paintHud(root?.querySelector('.igs-combat-body'), unitEl, minion, animateEnergy, pulse, action.challenge, prev, next);
+    }
+
+    // 绑定到本段已有落点；段首处理没有命中事件的变更，最后一拍用该动作的引擎终帧收口。
+    function hudBeats(action, seg, fx, landing, last) {
+        const beats = new Map();
+        if (!action) return beats;
+        for (const event of seg.events) {
+            const wave = fx.byEvent.get(event);
+            if (!beats.has(wave)) beats.set(wave, []);
+            beats.get(wave).push(event);
+        }
+        const tail = fx.waves.at(-1);
+        if (last && !beats.has(tail)) beats.set(tail, []);
+        for (const [wave, events] of beats) {
+            if (wave && !landing.times.has(wave)) continue;
+            beats.set(wave, () => landHud(action, events, last && wave === tail));
+        }
+        return beats;
+    }
+
     function rarityNodes(host, fx, phase) {
         const nodes = showRarityFx(doc, host, fx, phase, { schedule: (fn, ms) => later(() => {
             fn(); for (const node of nodes) cutinNodes.delete(node);
@@ -1197,17 +1275,17 @@ export function createCombatPanelController(doc, options = {}) {
         }
     }
 
-    // 命中停顿与定向震屏：稀有及以上的牌第一次命中时，受击立绘停在受击首帧 hold 毫秒（data-igs-combat-hold，样式只暂停受击动画）；
-    // 停顿结束后整面板朝出手方向推一下再回弹（--igs-shake-x / -y 为方向，--shake 为幅度），同时出分档冲击声。低画质不震屏，减少动态效果只保留声音。
-    function rarityImpact(fx, targetId) {
-        if (!root || !fx?.rank) return;
+    // 波内所有目标的稀有度、大伤害和命中分档取强，整面板只出一次主冲击。
+    function waveImpact({ hold, shake, rank, sound, vignette, target }, from) {
         const el = root;
-        if (fx.hold) holdPanel(el, fx.hold);
-        later(() => {
+        if (vignette) pulseVignette(el, vignette, { reduced: reduced(), low: lowQuality(), schedule: later });
+        if (hold) holdPanel(el, hold);
+        const release = () => {
             if (root !== el) return;
-            if (fx.shake) shakePanel(el, strikeDirection(fx.unitId, targetId), fx.shake, fx.rank);
-            sfx(fx.sfx);
-        }, fx.hold);
+            if (shake && !reduced() && !lowQuality()) shakePanel(el, strikeDirection(from, target), shake, rank);
+            if (sound) sfx(sound);
+        };
+        if (hold) later(release, hold); else release();
     }
     // 停顿标记按最后一次挂上的时长撤掉：稀有停顿之后再挂更长的大伤害停顿时，不被前一次的计时提前摘除。
     let holdGen = 0;
@@ -1216,21 +1294,6 @@ export function createCombatPanelController(doc, options = {}) {
         el.setAttribute('data-igs-combat-hold', '');
         later(() => { if (gen === holdGen) el.removeAttribute('data-igs-combat-hold'); }, ms);
     }
-    // 对敌大伤害（COMBAT_HEAVY_HIT）：本段第一次落下时补足停顿、震屏与冲击声；稀有命中已给出的不重复、只取更强的一项。
-    // 低画质不震屏，减少动态效果只保留声音。
-    function heavyImpact(tier, fx, targetId) {
-        if (!root || !tier) return;
-        if (reduced()) { if (!fx?.sfx) sfx(tier.sfx); return; }
-        const el = root;
-        const base = fx?.rank ? fx.hold || 0 : 0;
-        if (tier.hold > base) holdPanel(el, tier.hold);
-        later(() => {
-            if (root !== el) return;
-            if (!lowQuality() && tier.shake > (fx?.rank ? fx.shake || 0 : 0)) shakePanel(el, strikeDirection(fx?.unitId, targetId), tier.shake, Math.max(1, fx?.rank || 0));
-            if (!(fx?.rank && fx.sfx)) sfx(tier.sfx);
-        }, Math.max(tier.hold, base));
-    }
-
     // 整面板朝 dir 方向推一下再回弹（--igs-shake-x / -y 为方向，--shake 为幅度，data-igs-combat-shake 为档位，380ms 后撤掉）；稀有命中与觉醒收尾共用。
     function shakePanel(el, dir, px, rank) {
         el.removeAttribute('data-igs-combat-shake');
@@ -1239,7 +1302,8 @@ export function createCombatPanelController(doc, options = {}) {
         el.style?.setProperty?.('--shake', `${px}px`);
         void el.offsetWidth;
         el.setAttribute('data-igs-combat-shake', String(rank));
-        later(() => el.removeAttribute('data-igs-combat-shake'), 380);
+        const attr = el.getAttributeNode?.('data-igs-combat-shake');
+        later(() => { if (attr === el.getAttributeNode?.('data-igs-combat-shake')) el.removeAttribute('data-igs-combat-shake'); }, 380);
     }
 
     // 震屏方向：出手单位中心指向受击单位中心的单位向量；量不到时按受击方是敌人（在上）或我方（在下）给斜向默认值。
@@ -1259,10 +1323,17 @@ export function createCombatPanelController(doc, options = {}) {
     // 引擎事件 → 行动条推进 + fx-battle 演出。逐段串行：头像沿线前进到该段快照（出手者到达出手点）→ 暂停移动、播出手演出（至少 ACT_GAP_MS）→ 出手者回到起点 → 下一段。
     // from 为动作前的进度（结束回合时操控角色已回到起点）；fly 为出牌飞行卡的时长（第一段命中等它飞到再落下）；每段演出用递增页号作身份。
     // gen 为这次动作的身份（hitGen），ids 为这次动作暂存的单位（holdUnits 的返回值），时间轴走完时各减一次引用。
-    function playFx(events, { start = false, from = null, fly = 0, gen = hitGen, held: ids = [], beforeBattle = null } = {}) {
+    function playFx(events, { start = false, from = null, fly = 0, gen = hitGen, held: ids = [], beforeBattle = null, hud = null } = {}) {
         const cur = session()?.state();
+        const release = () => {
+            if (hud && heldHud) {
+                landHud(hud, [], true);
+                if (--heldHud.refs === 0) heldHud = null;
+            }
+            releaseHeld(ids);
+        };
         // 没有演出可播：照样收尾，并让排在后面的时间轴接着播。
-        if (!stage || !cur?.battle || !events?.length) { if (autoGen === gen) setAuto(-1); releaseHeld(ids); if (!busy) advance(); settle(gen); return; }
+        if (!stage || !cur?.battle || !events?.length) { if (autoGen === gen) setAuto(-1); release(); if (!busy) advance(); settle(gen); return; }
         const foe = cur.start?.enemies?.[0]?.name || '';
         const skin = typeof options.getFxSkin === 'function' ? options.getFxSkin() || {} : {};
         const my = token;
@@ -1304,6 +1375,7 @@ export function createCombatPanelController(doc, options = {}) {
             : null;
         segs.forEach((seg, i) => {
             const fx = combatFxSource(seg.events, cur.battle, { start: encounter && i === 0, foe, title: cur.start?.encounter || '' });
+            bindCombatBeats(seg.events, fx);
             fxSeq += 1;
             const plan = planBattleFx(fx, { settings: { enabled: true, letterbox: false }, holdScale: COMBAT_FX_HOLD_SCALE, identity: { chatId: 'igs-combat', messageId: cur.combatId || '', swipeId: 0, page: fxSeq } });
             if (seg.track && dots.size && !reduced()) {
@@ -1341,9 +1413,12 @@ export function createCombatPanelController(doc, options = {}) {
             // 单体近战没有前摇，命中直接落在受击单位上。减少动态效果与低画质没有前摇。
             const windup = windupFx(rarity);
             const before = Math.max(cuts.lead, i === 0 ? fly : 0, banner ? 300 : 0);
-            const lead = before + (windup ? windup.ms : 0);
+            // 无飞牌、无前摇时，给立即结算的出手保留半个波次；减动也不越过声音落点。
+            const instant = at === 0 && !before && !windup && seg.events.some(e => ['card', 'hero-skill', 'item', 'act'].includes(e.type));
+            const lead = instant ? COMBAT_VOLLEY_GAP_MS / 2 : before + (windup ? windup.ms : 0);
             // 各段的血量、跳字和音效共用一个时钟。
             const landing = combatLandings(fx, plan);
+            const beats = hudBeats(hud, seg, fx, landing, i === segs.length - 1);
             const lastHit = landing.last;
             const shown = combatResultBeat(plan, landing, rarity.hold || 0);
             // 停顿发生在第一次命中落下时，段长覆盖最后一次落下 + 停顿 + 命中光效。
@@ -1365,11 +1440,15 @@ export function createCombatPanelController(doc, options = {}) {
                     });
                 } catch (error) { /* 演出失败不影响结算 */ }
                 // overkill 战斗里己方出牌的击倒推迟到全部演出放完才显示（鞭尸）。
-                try { landMarks(marks, landing, my, rarity, sound, !seg.actor && cur.battle.overkill === true); } catch (error) { /* 演出失败不影响结算 */ }
+                beats.get(undefined)?.();
+                try { landMarks(marks, landing, my, rarity, sound, beats, !seg.actor && cur.battle.overkill === true); } catch (error) { /* 演出失败不影响结算 */ }
             };
             const run = () => {
                 if (my !== token || stage !== host) return;
                 try {
+                    const turn = seg.events.find(e => e.type === 'turn-start' || e.type === 'turn-end');
+                    if (turn?.type === 'turn-start') showTurn(`第 ${turn.turn} 回合`);
+                    else if (turn) showTurn(events.some(e => e.type === 'act' && e.side === 'enemy' && e.turn === turn.turn) ? '敌方行动' : '回合结束');
                     markActing(reduced() ? null : seg.actor);
                     // 己方出牌的段没有 act 事件，出招台词取该段出牌事件的出手单位。
                     const speaker = seg.actor || seg.events.find((e) => e.type === 'card')?.unitId;
@@ -1406,7 +1485,7 @@ export function createCombatPanelController(doc, options = {}) {
         const handOver = () => {
             if (handed) return;
             handed = true;
-            releaseHeld(ids);
+            release();
             busy = Math.max(0, busy - 1);
             if (!busy) advance();
         };
@@ -1540,11 +1619,12 @@ export function createCombatPanelController(doc, options = {}) {
     }
 
     // 以引擎事件对应的波次认领跳字。全额分摊即使主人没有任何标记也会落下。
-    function landMarks(marks, landing, my, rarity, sound, defer = false) {
+    function landMarks(marks, landing, my, rarity, sound, beats, defer = false) {
         const units = session()?.state()?.battle?.units || {};
         for (const [wave, at] of landing.times) {
             const land = () => {
                 if (my !== token || !root) return;
+                beats.get(wave)?.();
                 if (wave.hit) sound(wave.hit);
                 for (const e of wave.cues) {
                     if (e.type === 'minion-down' && !e.sacrificed) later(() => minion.cue(e), COMBAT_VOLLEY_GAP_MS / 2);
@@ -1558,18 +1638,21 @@ export function createCombatPanelController(doc, options = {}) {
         }
         const hitCounts = new Map();
         const statusSounded = new Set();
-        let impacted = false;
-        let heavied = false;
+        const buckets = new Map();
         for (const { unitId, marks: all } of marks) {
-            const buckets = new Map();
             for (const mark of all) {
                 const at = landing.times.get(mark.wave) || 0;
-                if (!buckets.has(at)) buckets.set(at, []);
-                buckets.get(at).push(mark);
+                if (!buckets.has(at)) buckets.set(at, new Map());
+                const targets = buckets.get(at);
+                if (!targets.has(unitId)) targets.set(unitId, []);
+                targets.get(unitId).push(mark);
             }
-            for (const [at, list] of buckets) {
-                const land = () => {
-                    if (my !== token || !root) return;
+        }
+        for (const [at, targets] of buckets) {
+            const land = () => {
+                if (my !== token || !root) return;
+                const main = { hold: 0, shake: 0, rank: 0, soundRank: 0 };
+                for (const [unitId, list] of targets) {
                     const entry = held.get(unitId);
                     const el = unitEl(unitId);
                     const hitIndex = hitCounts.get(unitId) || 0;
@@ -1585,15 +1668,26 @@ export function createCombatPanelController(doc, options = {}) {
                     if (hasHit || hasGuard || hasBreak) hitCounts.set(unitId, hitIndex + 1);
                     // 受击形态只落在出手者以外、本次被打中（掉血或全挡或破盾）的单位上：普通卡与技能画基础形态，稀有及以上另加光晕、停顿与震屏。
                     const struck = !isPoisonHit && Boolean(rarity?.rank || rarity?.strike) && unitId !== rarity.unitId && (hasHit || hasGuard || hasBreak);
-                    const stop = struck && !impacted ? rarity.hold : 0;
-                    // 对敌大伤害（heavyHitRank）：按这次落下的掉血合计与敌人最大生命定档，飘字砸落、受击重抖、爆点；本段第一次另补停顿与震屏。
+                    // 对敌大伤害：每个目标保留自己的飘字、受击形态和爆点。
                     const heavy = units[unitId]?.side === 'enemy' && !isPoisonHit ? heavyHitRank(shown, entry?.maxHp || units[unitId]?.maxHp) : 0;
                     const tier = heavy ? COMBAT_HEAVY_HIT[heavy] : null;
                     const impact = !isPoisonHit ? impactTierFor(shown, { rarity, maxHp: entry?.maxHp || units[unitId]?.maxHp, isKo, heavyRank: heavy, skin: skinOf() }) : { level: 0, hold: 0, shake: 0, vignette: '', life: 0 };
                     const waveHold = !reduced() && impact.level > 0
                         ? (hitIndex > 0 && impact.level < 2 ? Math.min(impact.hold, 28) : impact.hold)
                         : 0;
-                    const hold = Math.max(stop, tier && !heavied && !reduced() ? tier.hold : 0, waveHold);
+                    const hold = reduced() ? 0 : Math.max(struck ? rarity.hold : 0, tier?.hold || 0, waveHold);
+                    const shake = Math.max(struck ? rarity.shake : 0, tier?.shake || 0,
+                        hitIndex > 0 && impact.level === 1 ? Math.max(1.5, impact.shake * 0.7) : impact.shake);
+                    main.hold = Math.max(main.hold, hold);
+                    if (shake > main.shake) {
+                        main.shake = shake;
+                        main.rank = Math.max(impact.level, struck ? rarity.rank : 0, 1);
+                        main.target = unitId;
+                        main.vignette = impact.vignette;
+                    }
+                    const rank = Math.max(struck ? rarity.rank : 0, heavy);
+                    if (rank > main.soundRank) { main.soundRank = rank; main.sound = heavy > (struck ? rarity.rank : 0) ? tier.sfx : rarity.sfx; }
+                    if (isHeroHurt) main.hurt = true;
                     if (entry) { applyHitMarks(entry, shown); if (ko) { entry.hp = 0; entry.ko = true; } paintUnitHp(el, entry); }
                     showHitFloats(doc, el, shown, { reduced: reduced(), schedule: later, rarity, heavy, hitIndex });
                     // 停顿期间受击动画暂停，摘除受击反馈的计时顺延同样时长，动画不被截短。
@@ -1623,7 +1717,7 @@ export function createCombatPanelController(doc, options = {}) {
                             cutinNodes.add(node);
                             later(() => cutinNodes.delete(node), 700);
                         }
-                        if (!statusSounded.has(`break:${unitId}`)) { statusSounded.add(`break:${unitId}`); sfx('battle-shield-break'); }
+                        if (!main.broken) { main.broken = true; sfx('battle-shield-break'); }
                     }
                     // 增益 Buff / 减益 Debuff / 护盾 / 治疗 / 免疫 / 净化 主题光栅光效与配套音效。
                     for (const node of showStatusFx(doc, el, shown, { skin: skinOf(), reduced: reduced(), low: lowQuality(), schedule: later })) {
@@ -1644,30 +1738,14 @@ export function createCombatPanelController(doc, options = {}) {
                     // 倒下（鞭尸推迟的由 revealDowns 出）：敌方按登记与否出两类姿态与倒地声、说倒下台词；其余掉血的单位说受击台词（同单位节流）。
                     if (isKo) koFallCue(unitId);
                     else if (dmgMarks.length) unitSay(unitId, 'hit');
-                    // 卡肉顿帧、定向震屏与暗角闪震：普通命中也有轻量卡肉，重击/巨创/击倒逐级增强，并与稀有度/大伤害停顿去重取强。
-                    const vigKind = isHeroHurt ? 'hurt' : impact.vignette;
-                    if (vigKind) pulseVignette(root, vigKind, { reduced: reduced(), low: lowQuality(), schedule: later });
-                    const baseHold = Math.max(stop, tier && !heavied ? tier.hold : 0);
-                    const baseShake = Math.max(struck && !impacted ? (rarity?.shake || 0) : 0, tier && !heavied ? tier.shake : 0);
-                    if (struck) {
-                        if (!reduced()) rarityNodes(el, rarity, 'hit');
-                        if (!impacted) { impacted = true; rarityImpact(rarity, unitId); }
-                    }
-                    if (tier && !heavied) { heavied = true; heavyImpact(tier, impacted ? rarity : null, unitId); }
-                    if (!reduced() && impact.level > 0) {
-                        const panelEl = root;
-                        if (waveHold > baseHold) holdPanel(panelEl, waveHold);
-                        const waveShake = hitIndex > 0 && impact.level < 2 ? Math.max(1.5, impact.shake * 0.7) : impact.shake;
-                        if (!lowQuality() && waveShake > baseShake) {
-                            later(() => {
-                                if (root !== panelEl) return;
-                                shakePanel(panelEl, strikeDirection(rarity?.unitId, unitId), waveShake, Math.max(1, impact.level));
-                            }, Math.max(waveHold, baseHold));
-                        }
-                    }
-                };
-                if (at > 0) later(land, at); else land();
-            }
+                    if (struck && !reduced()) rarityNodes(el, rarity, 'hit');
+                    if (shown.some(m => m.kind === 'block')) pulse(el, 'block');
+                    if (shown.some(m => m.kind === 'buff' || m.kind === 'debuff')) pulse(el, 'status');
+                }
+                if (main.hurt) main.vignette = 'hurt';
+                waveImpact(main, rarity.unitId);
+            };
+            if (at > 0) later(land, at); else land();
         }
     }
 
@@ -1994,6 +2072,11 @@ export function createCombatPanelController(doc, options = {}) {
         // 减动也保留已排队的声音；有随从时需等最后一次资源变化再换结算画面。
         const ended = r.ok && s.state().status === 'ended';
         let ids = [];
+        const hud = r.ok && drawnHud ? {} : null;
+        if (hud) {
+            heldHud ||= { frame: drawnHud, refs: 0 };
+            heldHud.refs += 1;
+        }
         if (r.ok) { hitGen += 1; ids = holdUnits(prior, r.events); settling = ended && (!reduced() || minion.present); }
         if (r.ok && !reduced() && !lowQuality()) noteSwaps(r.events);
         const motion = r.ok ? planCardMotions(was, s.state().battle, action, r.events) : { discarded: [], drawn: [], drawSource: new Map(), endTurn: false };
@@ -2005,7 +2088,7 @@ export function createCombatPanelController(doc, options = {}) {
         if (r.ok && !ended && !reduced() && !lowQuality() && motion.drawn.length) {
             for (const inst of motion.drawn) incomingCards.add(inst);
         }
-        render();
+        render(hud);
         if (r.ok) {
             // 有队友或敌人出手（结束回合）：立即加演出锁；前面的演出还没播完时，行动条先停在结束回合前的进度。
             const gen = hitGen;
@@ -2040,13 +2123,14 @@ export function createCombatPanelController(doc, options = {}) {
                     go?.();
                 }, fly);
             }
+            const timeline = { from, gen, held: ids, beforeBattle: was, hud };
             const start = () => {
-                if (!queued) { playFx(r.events, { from, fly, gen, held: ids, beforeBattle: was }); return; }
-                if (landed) { playFx(r.events, { from, gen, held: ids, beforeBattle: was }); return; }
+                if (!queued) { playFx(r.events, { ...timeline, fly }); return; }
+                if (landed) { playFx(r.events, timeline); return; }
                 busy += 1;
                 onLand = () => {
                     busy = Math.max(0, busy - 1);
-                    playFx(r.events, { from, gen, held: ids, beforeBattle: was });
+                    playFx(r.events, timeline);
                 };
             };
             start.reveal = action?.type === 'end-turn' || action?.type === 'escape';
@@ -2318,7 +2402,7 @@ export function createCombatPanelController(doc, options = {}) {
                 if (pending) return { ok: false, reason: 'combat-busy' };
                 // 只更新指令与头像意图，不重建手牌、清空点选或打断演出时间轴。
                 const result = s.act({ type: 'ally-order', order: id });
-                if (result.ok) syncAllyOrders(root.querySelector('.igs-combat-body'), snapshot());
+                if (result.ok) syncAllyOrders(root.querySelector('.igs-combat-body'), snapshot(), true);
                 return result;
             }
             case 'hero-skill': disarmEscape(); return pickHeroSkill(id || undefined);
@@ -2326,7 +2410,7 @@ export function createCombatPanelController(doc, options = {}) {
             case 'items': disarmEscape(); return toggleItems();
             case 'item': disarmEscape(); return useItem(id);
             case 'target': disarmEscape(); return pickTarget(id);
-            case 'cancel': disarmEscape(); selected = null; chosen = []; notice = ''; render(); return { ok: true };
+            case 'cancel': endDrag(); disarmEscape(); selected = null; chosen = []; notice = ''; render(); return { ok: true };
             case 'escape-cancel': disarmEscape(); notice = ''; render(); return { ok: true };
             case 'choose-pick': return pendingChoice(s.state().battle) ? toggleChoice(id) : { ok: false, reason: 'no-choice-pending' };
             case 'choose-confirm': return confirmChoice();
@@ -2581,6 +2665,7 @@ export function createCombatPanelController(doc, options = {}) {
             stage.appendChild(ghost);
             drag.ghost = ghost;
             drag.k = k;
+            if (survivalFeedback && !drag.skill) drag.arc = createAimArc(doc, stage, base, drag.rect, k, reduced() || lowQuality());
         }
         root.setAttribute?.('data-igs-combat-dragging', '');
         try { root.setPointerCapture?.(event.pointerId); } catch (error) { /* 指针已抬起 */ }
@@ -2614,9 +2699,13 @@ export function createCombatPanelController(doc, options = {}) {
             if (!drag?.live) return;
         }
         event.preventDefault?.();
-        // 位移写独立的 translate 属性：它在 scale 之外生效，放大 / 瞄准缩小时影子卡中心仍贴着指针。
-        drag.ghost?.style?.setProperty?.('translate', `${Math.round(dx / drag.k)}px ${Math.round(dy / drag.k)}px`);
         const target = dropTarget(event);
+        if (drag.arc) {
+            if (target !== drag.target) drag.avoid = target ? unitEl(target)?.querySelector('.igs-combat-portrait')?.getBoundingClientRect() : null;
+            drag.arc.move(drag.ghost, event.clientX, event.clientY, drag.avoid);
+        } else {
+            drag.ghost?.style?.setProperty?.('translate', `${Math.round(dx / drag.k)}px ${Math.round(dy / drag.k)}px`);
+        }
         const loose = looseDrop(drag, event, target);
         if (target !== drag.target || loose !== drag.loose) { drag.target = target; drag.loose = loose; markDrag(); }
     }
@@ -2664,6 +2753,7 @@ export function createCombatPanelController(doc, options = {}) {
         const live = drag;
         drag = null;
         if (!live) return;
+        live.arc?.remove();
         live.ghost?.remove?.();
         if (live.live) {
             try { root?.releasePointerCapture?.(live.id); } catch (error) { /* 已释放 */ }
@@ -2707,6 +2797,7 @@ export function createCombatPanelController(doc, options = {}) {
     // 拖牌与手牌悬停的指针事件都挂在根节点。
     const pointerListeners = [['pointerdown', onPointerDown], ['pointermove', onPointerMove], ['pointerup', onPointerUp], ['pointercancel', onPointerCancel],
         ['pointerover', onPointerOver], ['pointerout', onPointerOut]];
+    if (survivalFeedback) pointerListeners.push(['lostpointercapture', e => { if (e.target === root) onPointerCancel(e); }]);
 
     function hideScaleTip() {
         scaleTip?.node?.remove?.();
@@ -2774,6 +2865,7 @@ export function createCombatPanelController(doc, options = {}) {
         root.setAttribute('aria-label', cur0.kind === 'challenge' ? '挑战' : '战斗');
         root.setAttribute('tabindex', '-1');
         root.setAttribute('data-igs-combat-skin', skinOf());
+        if (survivalFeedback) root.setAttribute('data-survival-feedback', '');
         const body = doc.createElement('div');
         body.className = 'igs-combat-body';
         stage = doc.createElement('div');
@@ -2846,6 +2938,8 @@ export function createCombatPanelController(doc, options = {}) {
         hideScaleTip();
         minion.reset();
         held.clear(); drawnLook.clear(); swaps.clear(); entering.clear();
+        unitNodes.clear();
+        heldHud = drawnHud = turnBanner = null;
         hoverInst = '';
         itemsOpen = false;
         pileOpen = '';
@@ -2892,7 +2986,7 @@ export function createCombatPanelController(doc, options = {}) {
     return {
         open, close, dispose: close, invoke, cancelSelection,
         isOpen: () => Boolean(root),
-        refresh: render,
+        refresh: () => render(),
         view: () => (root ? snapshot() : null),
     };
 }

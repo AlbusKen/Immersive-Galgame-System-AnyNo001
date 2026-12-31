@@ -271,7 +271,7 @@ function affectedIds(state, unit, effects) {
     return [...out];
 }
 
-function intentView(state, id, challenge = false) {
+export function intentView(state, id, challenge = false) {
     const intent = describeIntent(state, id);
     if (!intent) return null;
     const labels = intimateLabelsOf(challenge);
@@ -792,6 +792,21 @@ export function combatFxSource(events, state, { start = false, foe = '', title =
         battle: { foe, title }, battleStart: start === true, battleEnd,
         hits: hits.slice(-FX_HIT_LIMIT), waves, byEvent, userName: units[hero]?.name || '',
     };
+}
+
+// 附随变化沿用最近一次落点，不为扣费、格挡或意图另开波次。出手开头的变化归首击。
+export function bindCombatBeats(events, fx) {
+    let wave;
+    let pending = [];
+    for (const e of events) {
+        if (['card', 'skill', 'hero-skill', 'item', 'act', 'turn-start', 'awaken'].includes(e.type)) { wave = null; pending = []; }
+        if (fx.byEvent.has(e)) {
+            wave = fx.byEvent.get(e);
+            for (const prior of pending) fx.byEvent.set(prior, wave);
+            pending = [];
+        } else if (wave) fx.byEvent.set(e, wave);
+        else pending.push(e);
+    }
 }
 
 export const COMBAT_VOLLEY_GAP_MS = 280;
