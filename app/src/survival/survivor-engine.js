@@ -901,6 +901,9 @@ export function applySurvivorAction(state, config, op, ctx = {}) {
     if (!surv) return { ok: false, reason: 'survivor-not-found', message: `幸存者不存在：${id}` };
     if (surv.status === 'dead') return { ok: false, reason: 'survivor-dead', message: `${surv.name} 已死亡` };
     if (surv.status === 'hostile') return { ok: false, reason: 'survivor-hostile', message: `${surv.name} 当前处于敌对状态` };
+    if (state.camp?.injuryCare && action === 'treat') {
+        return { ok: false, reason: 'medical-work-required', message: '请到医疗设施清创包扎。' };
+    }
 
     const currentDay = Number(state.clock?.day) || 1;
     if (!surv.actionLog || typeof surv.actionLog !== 'object') surv.actionLog = {};
@@ -1042,7 +1045,7 @@ export function applySurvivorAction(state, config, op, ctx = {}) {
         const sGain = Math.round((hasBed ? 28 : 16) * (hasFood && hasWater ? 1 : 0.55));
         const eGain = Math.round((hasBed ? 26 : 14) * (hasFood && hasWater ? 1 : 0.55));
         const resV = adjustSurvivorVitals(surv, { staminaDelta: sGain, energyDelta: eGain });
-        if ((Number(surv.injury) || 0) > 0 && hasFood && hasWater) {
+        if (!camp?.injuryCare && (Number(surv.injury) || 0) > 0 && hasFood && hasWater) {
             surv.injury = Math.max(0, Number(surv.injury) - 6);
         }
         addFavor(2);

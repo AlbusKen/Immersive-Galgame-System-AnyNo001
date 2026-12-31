@@ -6,6 +6,7 @@
 
 import { resolveCampResourceId } from './survivor-engine.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
+import { treatmentTarget } from './injury-care.js';
 import { getBuildingSpecialtyBonus, resolveSurvivorSpecialties } from './specialty-bonuses.js';
 import { getBuildingDefV2 } from './industry-engine.js';
 import { hash32 } from '../combat/random.js';
@@ -1206,7 +1207,9 @@ export function buildCombatBridgePayload(
         ...prepCounterCards,
     ];
 
+    const patientId = treatmentTarget(safeCamp);
     return {
+        ...(patientId ? { patientId } : {}),
         isBaseDefense: isBaseDefense !== false,
         battleBuff,
         tacticalItems,

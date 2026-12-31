@@ -7,6 +7,7 @@ import { createSeededRng, hashSeed32 } from './day-settle.js';
 import { buildSurvivorSkillCharacter } from './survivor-engine.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
 import { readMorale } from './morale.js';
+import { isUnderTreatment } from './injury-care.js';
 import { factionPressure } from './threat-intel-engine.js';
 
 export const CAMP_EDICTS = Object.freeze({
@@ -138,7 +139,9 @@ export function applyWoundToMember(state, survivorId, amount, reason = 'raid', o
     const rawCap = Number(options?.maxInjuryCap);
     const hasCap = Number.isFinite(rawCap) && rawCap >= 0 && rawCap < 100;
     const clampedByProtection = hasCap && rawNext > rawCap;
-    surv.injury = clampedByProtection ? Math.min(rawCap, rawNext) : rawNext;
+    // 防秒杀上限只能减免本次损伤，不能把已有的危重伤降到上限。
+    const cap = state.camp?.injuryCare ? Math.max(before, rawCap) : rawCap;
+    surv.injury = clampedByProtection ? Math.min(cap, rawNext) : rawNext;
     const actualAdded = clampedByProtection ? Math.max(0, surv.injury - before) : add;
     const died = surv.injury >= 100;
     if (died) {
@@ -161,10 +164,14 @@ export function applyWoundToMember(state, survivorId, amount, reason = 'raid', o
     };
 }
 
+function availableDefenders(state) {
+    return Object.values(state?.survivors?.byId || {}).filter(s => s?.status === 'member' && !isUnderTreatment(state.camp, s.id));
+}
+
 function campDefenders(state) {
     const away = new Set(Object.values(state.expeditions?.byId || {})
         .filter(exp => exp.status === 'active').flatMap(exp => exp.squad));
-    return Object.values(state.survivors?.byId || {}).filter(s => s.status === 'member' && !away.has(s.id));
+    return availableDefenders(state).filter(s => !away.has(s.id));
 }
 
 // 只给出预警快照；倒计时与真实损失由时钟及原有 raid-respond 流程负责。
@@ -319,7 +326,7 @@ function recordFullMoonMilestoneIfCleared(state, raid, outcome) {
 }
 
 export function buildRaidCombatEncounter(state, raid, config) {
-    const members = Object.values(state?.survivors?.byId || {}).filter((s) => s && s.status === 'member' && s.id !== 'lead');
+    const members = availableDefenders(state).filter(s => s.id !== 'lead');
     const allies = [];
     for (const m of members) {
         const built = buildSurvivorSkillCharacter(m);
@@ -403,8 +410,7 @@ export function resolveRaidAutoDefense(state, config, raidId, { sessionId = 'def
     const { outcome, outcomeLabel, defense, strength, weaken } = previewRaidAutoDefense(state, config, raidId);
     if (state.camp && weaken > 0) state.camp.nextRaidWeaken = 0;
     const rng = createSeededRng(`${sessionId}|raid-settle|${raid.day}|${raid.id}`);
-    const members = raid.awayExpId ? campDefenders(state)
-        : Object.values(state?.survivors?.byId || {}).filter((s) => s && s.status === 'member');
+    const members = raid.awayExpId ? campDefenders(state) : availableDefenders(state);
     if (state.awayRaidWarning?.raidId === raidId) state.awayRaidWarning = null;
     const difficulty = String(state?.startConfig?.difficulty || state?.camp?.difficulty || 'standard').trim().toLowerCase();
     const isHardcore = difficulty === 'hardcore';
@@ -569,6 +575,7 @@ export function applyRaidRespondOp(state, config, op, { sessionId = 'default-ses
     }
     if (op.mode === 'fight-in-person') {
         if (raid.status === 'warning') return { ok: false, reason: 'raid-leader-away' };
+        if (isUnderTreatment(state.camp, 'lead')) return { ok: false, reason: 'under-treatment', message: '疗伤中，暂时无法迎战。' };
         raid.status = 'in-combat';
         raid.mode = 'fight-in-person';
         if (op.combatId) raid.combatId = String(op.combatId);
@@ -660,9 +667,7 @@ export function applyRaidCombatReport(state, config, op) {
         .filter(([, v]) => Number(v) !== 0)
         .map(([k, v]) => `${resNameMap[k] || k}${v > 0 ? `+${v}` : v}`);
     if (moraleDelta) deltaBits.push(`士气${moraleDelta > 0 ? `+${moraleDelta}` : moraleDelta}`);
-    const fighters = Object.values(state.survivors?.byId || {})
-        .filter((s) => s && s.status === 'member')
-        .map((s) => s.name || s.id);
+    const fighters = availableDefenders(state).map(s => s.name || s.id);
     appendChronicleEntry(state, {
         id: `chr_raid_${raid.id}`,
         kind: 'event',

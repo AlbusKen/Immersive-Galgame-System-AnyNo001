@@ -250,12 +250,13 @@ function isDynamicRegionShape(value) {
 
 const BASE_OP_SPECS = Object.freeze({
     start: {
-        allowed: ['v', 'op', 'scenario', 'difficulty', 'seed', 'protagonist', 'prologue'],
+        allowed: ['v', 'op', 'scenario', 'difficulty', 'seed', 'protagonist', 'prologue', 'injuryCare'],
         validate(raw) {
             if (!isNonEmptyString(raw.scenario, 64)) return 'scenario';
             if (!isNonEmptyString(raw.difficulty, 64)) return 'difficulty';
             if (!isNonEmptyString(String(raw.seed ?? ''), 128)) return 'seed';
             if (raw.protagonist !== undefined && !isProtagonistShape(raw.protagonist)) return 'protagonist';
+            if (raw.injuryCare !== undefined && raw.injuryCare !== true) return 'injuryCare';
             if (raw.prologue !== undefined && typeof raw.prologue !== 'boolean') return 'prologue';
             return null;
         },
@@ -1139,6 +1140,8 @@ const gearInstanceSpec = {
 };
 const OP_SPECS = Object.freeze({
     ...BASE_OP_SPECS,
+    'injury-care': { allowed: ['v', 'op'], validate: () => null },
+    'camp-work-cancel': BASE_OP_SPECS['camp-work-complete'],
     // 正文结案只允许关联同层标签，不接收模型给出的类型、方向或数值。
     'event-afterword': {
         allowed: ['v', 'op', 'eventId'],

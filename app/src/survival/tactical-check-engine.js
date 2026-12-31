@@ -10,6 +10,7 @@
 import { createSeededRng, hashSeed32 } from './day-settle.js';
 import { applyResourceChange } from './camp-engine.js';
 import { applyWoundToMember } from './edict-raid-engine.js';
+import { isUnderTreatment } from './injury-care.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
 import { readMorale } from './morale.js';
 import { resolveCampResourceId } from './survivor-engine.js';
@@ -240,7 +241,7 @@ export function rollTacticalCheck({
 export function computeThreatCheckParams(state, threat) {
     const camp = state?.camp || {};
     const readiness = evaluateThreatReadiness(threat, camp, state);
-    const members = Object.values(state?.survivors?.byId || {}).filter((s) => s && s.status === 'member');
+    const members = Object.values(state?.survivors?.byId || {}).filter(s => s?.status === 'member' && !isUnderTreatment(camp, s.id));
     const defense = Math.max(0, Number(camp.defense) || 0);
     const defenseBonus = Math.min(6, Math.floor(defense / 8));
     const baseStatBonus = Math.min(4, Math.floor(members.length / 2));

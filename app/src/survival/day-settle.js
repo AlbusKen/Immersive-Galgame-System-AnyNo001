@@ -14,6 +14,7 @@ import { hasCornerstone } from './camp-orders.js';
 import { getBuildingSpecialtyBonus } from './specialty-bonuses.js';
 import { getBiomeResourceMultiplier, getZoneBiomeRule } from './zone-biome-rules.js';
 import { ensureSurvivorVitals, adjustSurvivorVitals } from './survivor-vitals.js';
+import { isUnderTreatment, settleLightInjury } from './injury-care.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
 import { readMorale } from './morale.js';
 import { activeSquadIds, computeOrderEfficiencyMult, isDetained, isProtagonistAway, releaseCampDuty, settleCampOrderAndIntrigue } from './camp-intrigue-engine.js';
@@ -367,6 +368,7 @@ function defaultSettleVitalsAndBurnout(state, shortages, nextDay, {
             && (Number(member.injury) || 0) < 70
             && !activeExpMembers.has(member.id)
             && !isDetained(camp, member.id)
+            && !isUnderTreatment(camp, member.id)
         ) {
             const rawReturnPost = String(member.autoRestReturnPost || '').trim();
             let resolvedPost = '';
@@ -535,7 +537,8 @@ function defaultSettleInjury(state, config, bDefs, shortages, rng, nextDay = 1) 
     const worsened = [];
     const deaths = [];
     let healPower = 0;
-    for (const lot of Object.values(state.camp?.lots || {})) {
+    // 仅历史日结按设施治疗力自动恢复；新规则不再遍历设施。
+    for (const lot of state.camp.injuryCare ? [] : Object.values(state.camp.lots)) {
         if (!lot?.building) continue;
         const bDef = bDefs.get(lot.building.buildingId);
         const lvDef = bDef?.levels?.[(lot.building.level || 1) - 1];
@@ -580,6 +583,11 @@ function defaultSettleInjury(state, config, bDefs, shortages, rng, nextDay = 1) 
     for (const member of members) {
         const wound = Number(member.injury || 0);
         const woundList = Array.isArray(member.wounds) ? member.wounds : [];
+        if (state.camp.injuryCare) {
+            const recovery = settleLightInjury(member, hasSevereShortage);
+            if (recovery) healed.push(recovery);
+            if (!hasSevereShortage) continue;
+        }
         if ((wound > 0 || woundList.length > 0) && healPower > 0 && !hasSevereShortage) {
             let recover = 0;
             if (wound > 0) {
