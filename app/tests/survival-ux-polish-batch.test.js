@@ -80,7 +80,8 @@ test('UX-Batch 1: arsenal translates all English slot/stat keys, status bar omit
         engaged: true,
     });
     assert.doesNotMatch(statusHtml, /第\s*1\/6\s*段/, 'status bar must not show 第 1/6 段');
-    assert.match(statusHtml, /继续观看/);
+    assert.match(statusHtml, /<strong>苏瑾拉你去看刚翻出的旧物件<\/strong>\s*<em>进行中<\/em>/);
+    assert.match(statusHtml, /data-camp-action="open-immersive-event"[^>]*>前往<\/button>/);
 
     // Arsenal Chinese labels check (Item 7)
     const dom = new JSDOM('<!doctype html><html><body></body></html>');

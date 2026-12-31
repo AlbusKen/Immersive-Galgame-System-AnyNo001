@@ -32,6 +32,8 @@ const HUD_PEDESTAL_BG = getPbrPedestalUrl();
 const HUD_HERO_BG = getWelcomeHeroUrl();
 const READER = 'html.igs-survival-active #igs-overlay:is(.igs-mode-fullscreen, .igs-mode-web)';
 const GAL_DOCK = `${READER} #${IGS_EVENT_DOCK_SLOT_ID}[data-layout="galgame"]`;
+// 独立战斗宿主也会挂档案类名，但不属于阅读器子页，不能卸掉下方的事件决策。
+const READER_SUBPAGE = '.igs-turn-index-open, .igs-record-screen-open:not(#igs-survival-combat-host)';
 
 const HUD_CSS = `
 #${IGS_HUD_ROOT_ID} {
@@ -777,9 +779,19 @@ export function getSurvivalHudCss() {
     return HUD_CSS;
 }
 
+export function renderEventTransitionHtml(label) {
+    return `<div role="status" data-event-transition="1" style="margin:auto;padding:18px 36px;
+        background:rgba(28,28,28,.96);color:#eceae4;font:500 16px/1.5 ${escapeHtml(IGS_UI_FONT_SERIF)};
+        letter-spacing:.16em;text-align:center;box-shadow:0 12px 36px rgba(0,0,0,.4)">${escapeHtml(label)}</div>`;
+}
+
 export function renderEventStageDockHtml(eventStageOverlay, { campResources = null } = {}) {
     if (!eventStageOverlay || typeof eventStageOverlay !== 'object') return '';
     const mode = String(eventStageOverlay.mode || '');
+    if (mode === 'waiting') {
+        return eventStageOverlay.label
+            ? `<div class="igs-sh-cinema">${renderEventTransitionHtml(eventStageOverlay.label)}</div>` : '';
+    }
     const maxSeg = Number.isInteger(eventStageOverlay.maxSegments) ? eventStageOverlay.maxSegments : null;
 
     const hasCampRes = Boolean(campResources && typeof campResources === 'object');
@@ -1358,7 +1370,7 @@ export function createSurvivalIgsHud({
                 || doc()?.getElementById?.('igs-toc-panel')
                 || ov?.classList?.contains?.('igs-turn-index-open')
                 || ov?.classList?.contains?.('igs-record-screen-open')
-                || doc()?.querySelector?.('.igs-turn-index-open, .igs-record-screen-open'),
+                || doc()?.querySelector?.(READER_SUBPAGE),
             );
             const subModalOpen = Boolean(
                 readerSubModalOpen
@@ -1408,6 +1420,9 @@ export function createSurvivalIgsHud({
                 dockHtml = renderEventStageDockHtml(eventStageOverlay, {
                     campResources: auth?.camp?.resources && typeof auth.camp.resources === 'object' ? auth.camp.resources : null,
                 });
+                if (eventStageOverlay.combatError) {
+                    dockHtml = `<div role="alert" style="color:#eceae4;text-align:center;background:rgba(28,28,28,.96);padding:8px">${escapeHtml(eventStageOverlay.combatError)}</div>${dockHtml}`;
+                }
                 if (eventStageOverlay.mode === 'opening' || eventStageOverlay.mode === 'segment') {
                     dockLayout = 'galgame';
                 }
@@ -1782,12 +1797,7 @@ export function createSurvivalIgsHud({
             const choice = prevOverlay?.choices?.[idx] || null;
             const fn = prevOverlay?.onSubmitAction;
             if (choice && typeof fn === 'function') {
-                // 战斗只盖在剧情上，未结算关闭时仍停在当前页与同一组决策。
-                if (choice.type !== 'combat') {
-                    eventStageOverlay = null;
-                    render();
-                }
-                const res = await fn({
+                const payload = {
                     kind: 'choice',
                     type: choice.type || 'settle',
                     ...(choice.type === 'combat' || choice.type === 'recruit' ? { segmentIndex: prevOverlay.segmentIndex } : {}),
@@ -1804,7 +1814,29 @@ export function createSurvivalIgsHud({
                     check: choice.check || null,
                     intelAdvantage: Boolean(choice.intelAdvantage),
                     text: choice.actionText || choice.label,
-                });
+                };
+                if (choice.type === 'combat') {
+                    // 等待态没有可提交的选项，战斗打开后恢复原页，未结算退出仍能选择。
+                    const waiting = { mode: 'waiting', targetOrdinal: prevOverlay.targetOrdinal, eventId: prevOverlay.eventId, label: '整备中…' };
+                    eventStageOverlay = waiting;
+                    render();
+                    let combatError = '';
+                    try {
+                        const result = await fn(payload);
+                        if (!result?.ok) combatError = result?.message || '战斗整备失败，请稍后重试';
+                    } catch (error) {
+                        combatError = `战斗整备失败：${error?.message || '请稍后重试'}`;
+                    } finally {
+                        if (eventStageOverlay === waiting) {
+                            eventStageOverlay = { ...prevOverlay, combatError };
+                            render();
+                        }
+                    }
+                    return;
+                }
+                eventStageOverlay = null;
+                render();
+                const res = await fn(payload);
                 if (res && res.ok === false && !eventStageOverlay) {
                     eventStageOverlay = prevOverlay;
                     render();
@@ -1977,7 +2009,7 @@ export function createSurvivalIgsHud({
                 || d.getElementById('igs-toc-panel')
                 || activeOv?.classList?.contains?.('igs-turn-index-open')
                 || activeOv?.classList?.contains?.('igs-record-screen-open')
-                || d.querySelector?.('.igs-turn-index-open, .igs-record-screen-open'),
+                || d.querySelector?.(READER_SUBPAGE),
             );
             const locLabelText = activeOv?.querySelector?.('#igs-status-hud .igs-hud-location-label')?.textContent || '';
             const authForLoc = lastView?.preview || lastView?.authoritative || null;

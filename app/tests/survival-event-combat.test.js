@@ -172,14 +172,42 @@ test('生成中由营地重进停在当前段，等到下一段 ready 自动进�
     assert.equal(reader().querySelector('[data-sh-event-dock]'), null);
 });
 
+test('事件迎战同步显示整备，失败保留原选项且不会自动重发', async t => {
+    const { api, doc, decision } = await runtime(t, `探子举枪。${oldTag}${choices}`);
+    await until(() => decision('combat'));
+    const flight = Promise.withResolvers();
+    const open = t.mock.method(api.survivalCombatHost, 'open', () => flight.promise);
+    const fight = decision('combat');
+    fight.click();
+    assert.equal(doc.querySelector('[data-event-transition]').textContent, '整备中…');
+    assert.equal(decision('combat'), null);
+    fight.click();
+    await until(() => open.mock.callCount() > 0);
+    await api.survivalIgsHud.refresh();
+    assert.equal(doc.querySelector('[data-event-transition]').textContent, '整备中…');
+    flight.resolve({ ok: false, message: '战场暂不可用' });
+    await until(() => decision('combat'));
+    assert.equal(doc.querySelector('[data-event-transition]'), null);
+    assert.match(doc.querySelector('[data-survival-event-dock-slot] [role="alert"]').textContent, /战场暂不可用/);
+    assert.equal(open.mock.callCount(), 1);
+    open.mock.mockImplementation(async () => { throw new Error('装填中断'); });
+    decision('combat').click();
+    await until(() => decision('combat'));
+    assert.equal(doc.querySelector('[data-event-transition]'), null);
+    assert.match(doc.querySelector('[data-survival-event-dock-slot] [role="alert"]').textContent, /装填中断/);
+    assert.equal(open.mock.callCount(), 2);
+});
+
 for (const outcome of ['victory', 'defeat']) {
     test(`营地事件战斗 ${outcome}，战报只注入一次，结局自动接上`, async t => {
-        const { api, current, decision, requests, record } = await runtime(t,
+        const { api, doc, current, decision, requests, record } = await runtime(t,
             '探子举枪。[surv:event-choices|闸口|勒索|combat::拔枪迎战::掩护门卫::闸口激战::探子*1::普通|settle::撤离::退守::关门]');
         const host = api.survivalCombatHost;
         await until(() => decision('combat'));
         decision('combat').click();
+        assert.equal(doc.querySelector('[data-event-transition]').textContent, '整备中…');
         await until(() => host.getState().open);
+        assert.equal(doc.querySelector('[data-event-transition]'), null);
         const session = host.getSession();
         assert.equal(session.start().ok, true);
         if (outcome === 'victory') assert.ok(session.autoPlay().ok);
