@@ -568,7 +568,18 @@ export function takeEventRecruits(body, checkOp, state) {
     return { body: body.replace(pattern, ''), meets };
 }
 
-// 仅预生成的新正文改写旧招募指令，既有楼层仍按原协议解释。
+// 新正文提交前才查询营地。没有旧招募指令的普通回合无需读取存档。
+const COMPANION_REQUEST = /[\[【]surv:(?:recruit|companion)[|｜]/i;
+export async function prepareCompanionsForCommit(body, readView) {
+    if (!COMPANION_REQUEST.test(body)) return body;
+    const view = await readView();
+    if (!view?.ok || view.pendingReadError || !view.preview?.camp) {
+        throw new Error('营地记录读取失败');
+    }
+    return prepareGeneratedCompanions(body, view.preview, view.config);
+}
+
+// 三种指令由 applyBodyCompanionTags 按相同位置读取姓名、身份、外貌、性别和简介。
 export function prepareGeneratedCompanions(body, state, config) {
     if (!state?.camp?.established) return body;
     let members = Number(state.camp.memberCount) || 1;
@@ -1438,11 +1449,13 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             }
             const res = applySurvivorRecruit(state, config, op, ctx);
             if (res.ok) {
-                if (res.survivor.eventCheck) {
-                    // 事件访客只采用入营指令中的结果，不能再走普通成员的随机间谍分配。
-                    const intrigue = state.camp.intrigue ??= createCampIntrigue();
-                    if (res.survivor.isMole) intrigue.hiddenRoles[op.survivorId] = 'spy';
-                } else registerCampRecruits(state, [res.survivor]);
+                // 登记函数会给尚无身份的新成员随机分配间谍。事件访客已有定论，
+                // 先占住身份，让登记函数只做入营序号等簿记，普通访客不留隐藏身份。
+                const member = res.survivor;
+                const roles = member.eventCheck ? (state.camp.intrigue ??= createCampIntrigue()).hiddenRoles : null;
+                if (roles) roles[member.id] = member.isMole ? 'spy' : 'visitor';
+                registerCampRecruits(state, [member]);
+                if (roles && !member.isMole) delete roles[member.id];
                 const pendingEst = tryCompletePendingCampEstablishment(state, config);
                 if (pendingEst.completed) {
                     rollDailySpecialEvent(state, config, { sessionId, day: state.clock.day });
@@ -2456,7 +2469,8 @@ export function replayWithPendingDrafts(lineageOrTurns, pendingOps = [], config 
         const op = raw && raw.op ? raw : (raw?.op?.op ? raw.op : null);
         if (!op) continue;
         if (op.op === 'camp-deputy' || op.op === 'camp-intrigue-action'
-            || (op.op === 'chronicle-add' && op.eventCheck) || (op.op === 'survivor-meet' && op.eventCheck) || op.op === 'recruit'
+            || (op.op === 'chronicle-add' && op.eventCheck)
+            || ((op.op === 'survivor-meet' || op.op === 'recruit') && op.eventCheck !== undefined)
             || op.op === 'camp-case-discover' || op.op === 'camp-case-resolve' || op.op === 'expedition-depart'
             || (op.op === 'survivor-action' && op.action === 'chat-favor')) {
             const check = validateOp(op);

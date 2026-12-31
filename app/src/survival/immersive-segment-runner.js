@@ -10,7 +10,7 @@
 //   - 使用全新键名 igs.survival.segmentRunner.v1:<sessionId>|<branchId>（旧营地运行器仅做数据迁移）
 //   - 存储 JSON 损坏时返回结构化可诊断错误，不静默伪装为空状态，也不隐式覆盖损坏数据。
 
-import { parseBodySurvivalTags, parseEventChoicesTag, prepareGeneratedCompanions, takeEventRecruits } from './turn-journal/replay.js';
+import { parseBodySurvivalTags, parseEventChoicesTag, prepareCompanionsForCommit, takeEventRecruits } from './turn-journal/replay.js';
 import { recruitCampGate, visitorRecruitOp } from './survivor-engine.js';
 import { eventCheckId } from './turn-journal/ops-schema.js';
 import { runEventCheck } from './camp-skill-check.js';
@@ -846,7 +846,7 @@ export function createImmersiveSegmentRunner({
                 kind: rec.kind, id: rec.id, title: rec.title,
                 allowCheck: !checkOp && !requestSpec.action?.reportId,
             });
-            const body = outcome.check ? eventStoryBody(story) : prepareGeneratedCompanions(story, res?.campContext, res?.campConfig);
+            const body = outcome.check ? eventStoryBody(story) : story;
             if (!res || res.ok === false || !body.trim()) {
                 const code = String(res?.code || res?.reason || (body.trim() ? 'segment-generation-failed' : 'segment-body-empty'));
                 const message = normalizeText(res?.message || (body.trim() ? '段落生成失败' : '模型返回正文为空'), 240);
@@ -1242,6 +1242,9 @@ export function createImmersiveSegmentRunner({
                     if (!saved?.ok) throw new Error('访客记录保存失败');
                 }
             }
+            // 预生成后可能跨日、建床或失去床位；只按玩家接入此段时的预览改写待提交副本。
+            const body = await prepareCompanionsForCommit(seg.body, getEventCheckContext);
+            if (isInvalidated() || scope.scopeKey !== resolveScope().scopeKey) return discardedResult();
             commitRes = await commitSegment({
                 kind: rec.kind,
                 id: rec.id,
@@ -1249,7 +1252,7 @@ export function createImmersiveSegmentRunner({
                 reportId: seg.reportId,
                 checkId: seg.checkId,
                 input: opts.input != null ? String(opts.input) : seg.input,
-                body: seg.body,
+                body,
                 markerId: opts.markerId || seg.markerId,
                 expectedSessionId: opts.expectedSessionId ?? seg.sessionId,
                 expectedBranchId: opts.expectedBranchId ?? seg.branchId,

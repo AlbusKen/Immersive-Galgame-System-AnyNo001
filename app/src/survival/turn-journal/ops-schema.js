@@ -349,8 +349,11 @@ const BASE_OP_SPECS = Object.freeze({
         },
     },
     recruit: {
-        allowed: ['v', 'op', 'survivorId', 'eventCheck', 'isMole', 'eventInvite'],
+        allowed: ['v', 'op', 'survivorId', 'eventCheck', 'isMole', 'eventInvite', 'extraOffer', 'offerBonus'],
         validate(raw) {
+            // 只扩展事件访客日后的常规游说；既有楼层的非法字段仍按原规则拒收。
+            if (raw.extraOffer !== undefined && (raw.eventInvite !== false || !isResourceMap(raw.extraOffer))) return 'extraOffer';
+            if (raw.offerBonus !== undefined && (raw.eventInvite !== false || !isPosInt(raw.offerBonus, 0))) return 'offerBonus';
             if (raw.eventCheck !== undefined || raw.isMole !== undefined || raw.eventInvite !== undefined) {
                 if (!validVisitorRef(raw)) return 'eventCheck';
                 if (typeof raw.eventInvite !== 'boolean') return 'eventInvite';
