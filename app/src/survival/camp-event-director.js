@@ -12,6 +12,7 @@
 import { extractAcuChroniclesFromTables, recallCampMemories } from './camp-chronicles.js';
 import { getWeatherForDay } from './grid-thermal-engine.js';
 import { activeSquadIds, formatPrivateIntrigue, isDetained } from './camp-intrigue-engine.js';
+import { buildCallbackEvent, planEventCallback } from './camp-events.js';
 
 const DIRECTOR_STORAGE_PREFIX = 'igs_surv_event_director_v1:';
 const DIRECTOR_ENABLED_KEY = 'igs_surv_event_director_enabled_v1';
@@ -38,6 +39,10 @@ const ANCHOR_PRESETS = Object.freeze({
     perimeter: { anchorType: 'map', anchorId: null, xPct: 58, yPct: 24 },
     gate: { anchorType: 'map', anchorId: null, xPct: 48, yPct: 76 },
 });
+
+function narrativeText(value) {
+    return String(value ?? '').replace(/伏笔|回调|权重|震慑值|seed|echo:[\w:-]+/gi, '');
+}
 
 function cleanText(text, maxLen = 280) {
     return String(text ?? '')
@@ -275,6 +280,14 @@ export function evaluateDirectorEventPreconditions(ev, state) {
     if (!ev || !state || !state.camp) return { ok: false, reason: 'invalid-state', drop: true };
     const currentDay = Number(state.clock?.day) || 1;
     const pre = ev.preconditions || {};
+    if (ev.continuationType) {
+        if (ev.generatedDay > currentDay) return { ok: false, reason: 'not-due', drop: false };
+        const plan = planEventCallback(state, currentDay, { refine: true });
+        if (!plan || plan.id !== ev.memoryHook || plan.type !== ev.continuationType || ev.generatedDay !== currentDay
+            || ev.visitorName !== plan.visitorName || ev.originEventId !== plan.eventId || ev.originSummary !== plan.summary) {
+            return { ok: false, reason: 'expired', drop: true };
+        }
+    }
     if (Number.isFinite(Number(pre.maxDay)) && currentDay > Number(pre.maxDay)) {
         return { ok: false, reason: 'expired', drop: true };
     }
@@ -426,6 +439,50 @@ function buildDirectorV2ContextLines(state, day) {
     return lines;
 }
 
+// 只给出既定事实，不把内部编号与调度条件交给模型。
+function callbackMaterial(plan) {
+    if (!plan) return '';
+    const context = [plan.participants.join('、'), plan.factionName, plan.disposition].filter(Boolean).join('；');
+    return narrativeText([
+        `第${plan.day}天「${plan.title}」${context}：${plan.summary}`,
+        `本场只写${plan.type}${plan.type === '报复' ? '（对方已被激怒）' : ''}，不可逆转缘由、改换人物或复活死者。`,
+        plan.visitorName ? `仅让${plan.visitorName}的口供露出一点破绽，不揭底，不替营长下结论。` : '',
+    ].filter(Boolean).join('\n'));
+}
+
+// 静态气泡和未命中预取的续篇也由主导演展开；仅在生成开篇时召回，不进重放或每回合提示。
+export function buildCallbackOpeningContext(state, event, config) {
+    if (!event?.continuationType) return '';
+    const source = state?.eventCallbacks?.find(h => h.id === event.memoryHook);
+    if (!source) return '';
+    const plan = { ...source, type: event.continuationType, visitorName: event.visitorName };
+    const material = callbackMaterial(plan);
+    const recalled = recallCampMemories({
+        mode: 'event', state, config, limit: 6, queryText: `当初 ${material}`,
+        ...callbackQuery(plan),
+    });
+    return narrativeText([material, recalled.promptBlock].filter(Boolean).join('\n'));
+}
+
+function currentPlan(state) {
+    return planEventCallback(state, state?.clock?.day || 1, { refine: true });
+}
+
+// 搭既有预取批次提前准备，绝不为续篇多发请求。当日落地时还要按最新状态复核。
+function prefetchPlan(state) {
+    const day = state?.clock?.day || 1;
+    return currentPlan(state) || planEventCallback(state, day + 1) || planEventCallback(state, day + 2);
+}
+
+function callbackQuery(plan) {
+    if (!plan) return {};
+    return {
+        sourceChronicleId: plan.chronicleId,
+        target: { name: plan.visitorName || plan.participants[0] },
+        nearby: plan.participants.map(name => ({ name })),
+    };
+}
+
 // 构造后台静默预生成提示词（结合当前营地态 + 混合记忆召回高显著度纪要）
 export function buildDirectorPromptMessages({
     state,
@@ -433,6 +490,7 @@ export function buildDirectorPromptMessages({
     acuTableData = null,
     recentTitles = [],
     count = 2,
+    plan = currentPlan(state),
 } = {}) {
     const day = Number(state?.clock?.day) || 1;
     const slotName = state?.clock?.slotName || '清晨';
@@ -469,9 +527,11 @@ export function buildDirectorPromptMessages({
     const raidLine = nextRaid ? `下波来袭：第${nextRaid.day}天「${nextRaid.title}」(威胁${nextRaid.effectiveStrength || nextRaid.strength || 18})` : '暂无近期来袭';
     const v2ContextLines = buildDirectorV2ContextLines(state, day);
 
+    const material = callbackMaterial(plan);
     const recalled = recallCampMemories({
         mode: 'event',
-        queryText: '伏笔 线索 约定 心愿 伤势 失火 水源 铁锈帮 来袭 探险 信号 零件 菜种 蓝图 自创 电网 停电 过载 酸雨 极寒 聚落 商队 前哨 议会 思潮 奇迹',
+        queryText: material ? `当初 ${material}` : '线索 约定 心愿 伤势 失火 水源 铁锈帮 来袭 探险 信号 零件 菜种 蓝图 自创 电网 停电 过载 酸雨 极寒 聚落 商队 前哨 议会 思潮 奇迹',
+        ...callbackQuery(plan),
         state,
         config,
         stateChronicles: state?.chronicles || [],
@@ -482,9 +542,9 @@ export function buildDirectorPromptMessages({
     const systemPrompt = [
         '你是末日生存策略游戏《末日求生卡》的幕后「事件导演」。',
         formatPrivateIntrigue(state),
-        '任务：根据当前据点状况与过往纪要伏笔，一次性提前编写 2~3 个将在未来 1~4 天内发生的具体营地突发/奇遇/同伴互动事件，使玩家点击地图气泡时能立刻游玩、无需等待。',
+        '任务：根据当前据点状况与过往纪要，一次性编写 2~3 个具体营地突发/奇遇/同伴互动事件。仅在明确指定时续写一件旧事，其余事件不得另起旧事续篇。',
         '强硬规则：',
-        '1. 必须高度承接给定过往纪要里的真实人物、伏笔、伤势、承诺或物资短板，写出画面感与角色台词，拒绝空洞泛泛模板；若据点已建成玩家自创设施（如 KTV/酒坊/澡堂等）、面临电网过载/极端气候/高噪音，或已接入聚落商队、工种大师、前哨补给线与奇迹工程，应优先围绕这些真实元素自然取材（如设施烧保险丝、噪音引怪、商队密约或奇迹施工难题）。',
+        '1. 参考纪要里的真实人物、伤势、承诺或物资短板，写出画面感与角色台词，拒绝空洞泛泛模板；若据点已建成玩家自创设施（如 KTV/酒坊/澡堂等）、面临电网过载/极端气候/高噪音，或已接入聚落商队、工种大师、前哨补给线与奇迹工程，应优先围绕这些真实元素自然取材（如设施烧保险丝、噪音引怪、商队密约或奇迹施工难题）。',
         '2. 严禁虚构不在「当前在营同伴」名单里的营地成员；若事件涉及具体在营同伴，npcName 必须与名单姓名完全一致，否则留空串。',
         '3. 每个事件必须提供 2~3 个有明显策略取舍的选项（choices），且至少 1 个选项 cost 为空对象 {}（零资源消耗兜底）；可为其中 1 个涉及察言观色/套话/拆检/追查的选项附加 check 字段（如 {"stat":"wis","dc":12,"grantsThreatClue":true,"failOutcomeText":"失手后的简短叙事","failEffects":{"morale":-1}}，stat 限 str/dex/con/int/wis/cha），让部分线索与高回报需要过判定获得。',
         '4. 资源 key 只能使用 wood / food / water / scrap / medicine / power / fuel / ration / alloy / component / chemical / core_cell / scrip；单项 cost 为 1~5，单项 effects.resources 为 -4~+6，morale 为 -5~+6，favorDelta 为 -8~+10，raidWeaken 为 0~4，craftItem 只能为空串或 frag_grenade / caltrops / stim_shot / smoke_bomb。storyLead 与 outcomeText 只写沉浸式画面与角色对白，严禁夹带“（药品+2）”“承接第X天”等系统注释或数值括号。',
@@ -502,7 +562,8 @@ export function buildDirectorPromptMessages({
         `当前在营同伴（仅限从此名单选用 npcName）：\n${npcLines.length ? npcLines.join('\n') : '（当前无留守同伴，所有事件 npcName 必须为空串）'}`,
         recalled.promptBlock ? `\n${recalled.promptBlock}` : '\n[近期尚无历史纪要，请结合当前资源短板与据点初期生存压力创作]',
         recentTitles.length ? `\n近期已用事件标题（严禁重复雷同）：${recentTitles.slice(-10).join('、')}` : '',
-        `\n请生成 ${clampInt(count, 2, 3, 2)} 个风格与侧重各不相同的预备事件 JSON（优先至少 1 个承接上述过往纪要或同伴伏笔）。`,
+        material ? `【仅第一场必须续写以下旧事，memoryHook 留空】\n${material}` : '',
+        `\n请生成 ${clampInt(count, 2, 3, 2)} 个风格与侧重各不相同的预备事件 JSON。`,
     ].filter(Boolean).join('\n');
 
     return [
@@ -526,6 +587,7 @@ export function buildEventSpawnOp(ev, targetDay) {
         summary: ev.summary,
         storyLead: ev.storyLead || ev.summary,
         memoryHook: ev.memoryHook || '',
+        ...(ev.continuationType ? { continuation: true } : {}),
         anchorType: ev.anchorType || 'map',
         anchorId: ev.anchorId || null,
         npcId: ev.npcId || null,
@@ -602,7 +664,8 @@ export function createCampEventDirector({
                 v: 1,
                 lastGeneratedDay,
                 usedTitles: usedTitles.slice(-24),
-                pool: pool.slice(0, 6),
+                // 续篇只存在当前预览与正式日志，避免在回退后从本地缓冲读出另一条分支的故事。
+                pool: pool.filter(e => !e.continuationType).slice(0, 6),
             };
             let raw = JSON.stringify(payload);
             if (raw.length > MAX_PERSISTED_BYTES) {
@@ -714,7 +777,9 @@ export function createCampEventDirector({
         if (!gate.ok) return { ok: false, skipped: true, reason: gate.reason, status: getStatus(state) };
 
         const currentDay = Number(state.clock?.day) || 1;
+        const plan = prefetchPlan(state);
         const messages = buildDirectorPromptMessages({
+            plan,
             state,
             config,
             acuTableData,
@@ -754,6 +819,21 @@ export function createCampEventDirector({
                 const cleanEv = sanitizeDirectorEvent(rawEvents[i], state, { generatedDay: currentDay, index: i });
                 if (!cleanEv) continue;
                 if (existingTitles.has(cleanEv.title)) continue;
+                if (i === 0 && plan) {
+                    const basis = buildCallbackEvent(plan);
+                    cleanEv.id = `ev_ai_echo_d${plan.dayDue}`;
+                    cleanEv.generatedDay = plan.dayDue;
+                    cleanEv.memoryHook = plan.id;
+                    // 同一分支回退后，哪怕编号重用也不能沿用旧选择的正文；这两个字段不落盘。
+                    cleanEv.originEventId = plan.eventId;
+                    cleanEv.originSummary = plan.summary;
+                    cleanEv.continuationType = plan.type;
+                    if (plan.visitorName) cleanEv.visitorName = plan.visitorName;
+                    cleanEv.kind = basis.kind;
+                    cleanEv.onIgnore = basis.onIgnore;
+                    cleanEv.summary = `${basis.summary} ${cleanEv.summary}`.slice(0, 200);
+                    cleanEv.preconditions.maxDay = plan.dayDue;
+                }
                 existingTitles.add(cleanEv.title);
                 accepted.push(cleanEv);
             }
@@ -762,7 +842,7 @@ export function createCampEventDirector({
                 return { ok: false, reason: 'parse-empty', message: lastError };
             }
 
-            pool = [...pool, ...accepted].slice(0, 6);
+            pool = (plan ? [...accepted, ...pool] : [...pool, ...accepted]).slice(0, 6);
             lastGeneratedDay = currentDay;
             lastError = '';
             persistScope(scopeKey);
@@ -798,6 +878,18 @@ export function createCampEventDirector({
         const scopeKey = ensureScopeLoaded();
         if (!enabled || !state || !pool.length) return null;
         pruneInvalidPool(state);
+        const plan = currentPlan(state);
+        if (plan) {
+            const idx = pool.findIndex(e => e.continuationType && evaluateDirectorEventPreconditions(e, state).ok);
+            if (idx >= 0) {
+                const [prepared] = pool.splice(idx, 1);
+                return prepared;
+            }
+            // 没有匹配的预写正文时保留同日静态故事；当日未刷气泡则使用同一套确定性素材。
+            if (plan.replace || inFlight) return null;
+            const fallback = buildCallbackEvent(plan);
+            return { ...fallback, id: `ev_ai_echo_d${plan.dayDue}`, aiGenerated: true, generatedDay: plan.dayDue, visitorName: plan.visitorName };
+        }
         let pickedIdx = -1;
         for (let i = 0; i < pool.length; i += 1) {
             const ev = pool[i];

@@ -4,6 +4,8 @@
 // - 支持 4 季极端气候供需波动（严寒燃料暴涨、酸雨/沙暴净水与药品涨价、瘟疫期医疗品翻倍）与跨聚落套利；
 // - 支持商队造访、双向委托合同、互通情报、赠礼、借兵协防、宣战与和解，全部重放严格确定。
 
+import { factionPressure } from './threat-intel-engine.js';
+
 export const BASE_RESOURCE_VALUES = Object.freeze({
     food_raw: 2,
     water: 2,
@@ -736,13 +738,14 @@ export function settleDiplomacyDaily(state, { day = 1, weather = 'normal', rng =
         if (!rec) continue;
 
         if (rec.hostile) {
-            if (rand() < 0.35) {
+            const modifier = factionPressure(state, def.id, day);
+            if (rand() < 0.35 * (modifier?.likelihood ?? 1)) {
                 const alert = {
                     id: `hostile_${def.id}_d${day}`,
                     settlementId: def.id,
                     settlementName: def.name,
                     day,
-                    threatDelta: 8,
+                    threatDelta: Math.round(8 * (modifier?.strength ?? 1)),
                     message: `敌对势力「${def.name}」的游骑兵在营地外围频繁活动，需严防报复袭击！`,
                 };
                 hostileAlerts.push(alert);

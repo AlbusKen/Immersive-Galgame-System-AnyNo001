@@ -6,6 +6,7 @@ import { stripCotBlocks } from './logical-message-view.js';
 import { getThreatHudView } from './threat-intel-engine.js';
 import { evaluateThreatReadiness } from './tactical-check-engine.js';
 import { SETTLEMENT_IDS } from './faction-diplomacy-engine.js';
+import { buildCallbackOpeningContext } from './camp-event-director.js';
 
 function cleanText(raw, maxLen = 160) {
     let s = stripCotBlocks(raw == null ? '' : raw)
@@ -356,7 +357,7 @@ export function buildImmersiveEventOpeningPrompt({ state, config = null, linkedE
     const threatHud = getThreatHudView(state);
     const activeThreat = state?.threat?.active;
     const clueHook = (activeThreat && activeThreat.status !== 'resolved' && activeThreat.intelLevel < (activeThreat.maxIntel || 3))
-        ? `【暗藏威胁伏笔（切勿直接剧透真名，仅作为环境异象或人物只言片语自然埋入事件中）】异象：${activeThreat.omen}；潜在可挖线索：${activeThreat.clueBank?.[activeThreat.intelLevel]?.text || activeThreat.targetLabel}`
+        ? `【暗藏威胁（切勿直接剧透真名，仅作为环境异象或人物只言片语自然埋入事件中）】异象：${activeThreat.omen}；潜在可挖线索：${activeThreat.clueBank?.[activeThreat.intelLevel]?.text || activeThreat.targetLabel}`
         : '';
     const advantageHint = threatHud && threatHud.intelStage >= 2
         ? `【情报/布防优势】营地已掌握威胁线索「${threatHud.displayTitle}」且已部署 ${threatHud.matchedCount} 项反制工事，可在选项中设计 1 个体现【情报/备战优势】的高收益选项。`
@@ -382,7 +383,8 @@ export function buildImmersiveEventOpeningPrompt({ state, config = null, linkedE
             linkedEvent.npcName ? `主要牵涉同伴：${linkedEvent.npcName}` : '',
             linkedEvent.summary ? `事由概要：${linkedEvent.summary}` : '',
             linkedEvent.storyLead && linkedEvent.storyLead !== linkedEvent.summary ? `现场起势：${linkedEvent.storyLead}` : '',
-            linkedEvent.memoryHook ? `关联前文伏笔：${linkedEvent.memoryHook}` : '',
+            linkedEvent.continuationType ? buildCallbackOpeningContext(state, linkedEvent, config)
+                : linkedEvent.memoryHook ? `关联前文：${linkedEvent.memoryHook}` : '',
             linkedChoicesLines,
         ].filter(Boolean).join('\n')
         : '';

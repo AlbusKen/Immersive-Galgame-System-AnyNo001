@@ -12,6 +12,9 @@ import { activeSquadIds, isDetained, isProtagonistAway, registerCampRecruits } f
 import { applyAutonomousEventResolution, evaluateAutonomousEventHandling } from './camp-npc-autonomy.js';
 import { applyThreatClueOp } from './threat-intel-engine.js';
 import { resolveProtagonistStatScore, runCampSkillCheck } from './camp-skill-check.js';
+import { createSeededRng } from './seeded-rng.js';
+import { SETTLEMENT_IDS, WASTELAND_SETTLEMENTS } from './faction-diplomacy-engine.js';
+import { eventCheckId, eventVisitorId } from './turn-journal/ops-schema.js';
 
 function hashFnv1a(str) {
     let h = 2166136261 >>> 0;
@@ -770,6 +773,159 @@ export function listActiveSpecialEvents(state) {
     return Object.values(state?.events?.byId || {}).filter((ev) => ev && ev.status === 'active');
 }
 
+// 仅处理成功结案的新楼层。旧日志没有结案回执，绝不根据已有纪要补造往事。
+const MEMORY_DAYS = 20;
+const MEMORY_LIMIT = 64;
+
+function dispositionOf(text) {
+    if (/放走|放过|放行|释放|饶命|饶过|网开一面|不杀|^放$/.test(text)) return '放';
+    if (/处决|击杀|斩杀|杀死|杀掉|枪毙|灭口|^杀$/.test(text)) return '杀';
+    if (/羞辱|示众|侮辱|游街|掌掴/.test(text)) return '羞辱';
+    if (/收编|招降|收留|投诚|招募|正式入营/.test(text)) return '收编';
+    if (/驱离|赶走|逐出|缴械|击退/.test(text)) return '驱离';
+    if (/救助|救治|施救|救下|援助|赠粮/.test(text)) return '救助';
+    return '';
+}
+
+function eventFaction(state, ev, visitors) {
+    if (ev.visitorName) return '';
+    const source = ev.factionId || ev.settlementId || visitors.find(s => s.hostileSource)?.hostileSource;
+    if (SETTLEMENT_IDS.includes(source)) return source;
+    if (ev.code === 'raider_scout_extort' || source === 'raider_scout_extort' || source === 'raider_ambush'
+        || (ev.threatId && state.threat?.active?.id === ev.threatId && state.threat.active.archetype === 'raider_ambush')) return 'raider_ambush';
+    const text = `${ev.title} ${ev.summary}`;
+    if (text.includes('铁锈帮')) return 'raider_ambush';
+    return SETTLEMENT_IDS.find(id => text.includes(WASTELAND_SETTLEMENTS[id].name)) || '';
+}
+
+function conflictDirection(state, factionId, disposition, failed, prior, rng) {
+    const settlement = state.diplomacy?.settlements?.[factionId];
+    const hostile = factionId === 'raider_ambush' || settlement?.hostile || settlement?.tier === 'hostile';
+    if (!factionId || (!hostile && !['杀', '羞辱', '驱离'].includes(disposition))) return '';
+    // 聚落可出借的兵力作为战力基准；流寇参考同源危机规模。只回看有界的近期冲突。
+    const power = WASTELAND_SETTLEMENTS[factionId]?.troopAidDefense
+        ?? (state.threat?.active?.archetype === factionId ? state.threat.active.severity : 20);
+    const conflicts = prior.filter(h => h.factionId === factionId && h.direction).length
+        + (state.threat?.history || []).slice(-8).filter(h => h.archetype === factionId).length
+        + (state.diplomacy?.hostileEvents || []).slice(-8).filter(h => h.settlementId === factionId).length;
+    const pressure = Math.min(0.2, conflicts * 0.05) + ((Number(power) || 20) - 18) / 100;
+    const defense = Math.min(0.22, (Number(state.camp.defense) || 0) / 180)
+        + Math.min(0.14, (Number(state.camp.memberCount) || 1) * 0.015);
+    const bias = { 杀: 0.28, 羞辱: 0.32, 放: -0.27, 收编: -0.22, 救助: -0.28, 驱离: 0.06 }[disposition] || 0;
+    const anger = 0.49 + bias + pressure - defense + (failed ? 0.1 : 0);
+    return rng.next() < Math.min(0.94, Math.max(0.06, anger)) ? '激怒' : '震慑';
+}
+
+function rememberEnding(state, ev, { choice, visitor, failed, chronicleId } = {}) {
+    const day = Number(state.clock?.day || ev.day) || 1;
+    const prior = (state.eventCallbacks || []).filter(h => day - h.day <= MEMORY_DAYS);
+    const visitors = visitor ? [visitor] : [];
+    // 通常六段内结束，按段号直取检定及对应的两位访客，不扫描幸存者或纪要。
+    let check;
+    if (state.eventChecks) {
+        for (let i = 1; i <= 6; i++) {
+            const key = eventCheckId(ev.id, i);
+            if (state.eventChecks[key]?.eventId !== ev.id) continue;
+            check = state.eventChecks[key];
+            for (const slot of [1, 2]) {
+                const person = state.survivors?.byId?.[eventVisitorId(key, slot)];
+                if (person?.eventCheck === key) visitors.push(person);
+            }
+        }
+    }
+    const factionId = eventFaction(state, ev, visitors);
+    const participants = [...new Set([ev.npcName || state.survivors?.byId?.[ev.npcId]?.name, ...visitors.map(v => v.name)].filter(Boolean))];
+    const summary = String(ev.outcomeText || ev.resolution || ev.summary || ev.title).slice(0, 80);
+    const missed = failed || (!ev.checkOutcome && check?.passed === false);
+    const disposition = visitors.some(v => v.status === 'member') ? '收编'
+        : missed ? '失手' : dispositionOf(choice?.label || '') || dispositionOf(summary);
+    const rng = createSeededRng(`${state.startConfig?.seed || 'default'}|${day}|${ev.id}|ending`);
+    const direction = conflictDirection(state, factionId, disposition, missed, prior, rng);
+    const type = direction === '激怒' ? '报复' : direction === '震慑' ? '震慑'
+        : ['救助', '放'].includes(disposition) ? '报恩' : participants.length && !missed ? '再遇' : '后果';
+    const factionName = WASTELAND_SETTLEMENTS[factionId]?.name || (factionId ? '铁锈帮' : '');
+    const serial = (prior.at(-1)?.serial || 0) + 1;
+    const record = {
+        id: `echo:${day}:${serial}`,
+        serial, day, eventId: ev.id, title: ev.title,
+        participants, summary, type, factionId, factionName, disposition, direction,
+        expiresDay: direction ? day + rng.int(7, 14) : null, count: 0,
+        chronicleId: chronicleId?.slice(0, 96),
+        visitorIds: visitors.filter(v => v.eventCheck).map(v => v.id),
+    };
+    state.eventCallbacks = [...prior, record].slice(-MEMORY_LIMIT);
+    if (direction === '震慑') {
+        (state.pendingBriefLines ??= []).push(`哨兵捎来口信：${factionName}的探子收起了旗子，绕开咱们的围墙走了。`);
+    }
+}
+
+// 预取、投放和重放共用此处；只读预览，不消费次数。已经投放的静态占位允许同日原位润色。
+export function planEventCallback(state, day = state?.clock?.day || 1, { refine = false } = {}) {
+    const all = state?.eventCallbacks;
+    if (!all?.length) return null;
+    if (state.lastCallbackDay === day) {
+        if (!refine) return null;
+        const existing = state.events?.byId?.[`ev_echo_d${day}`];
+        if (existing?.status !== 'active' || existing.aiGenerated) return null;
+        const source = all.find(h => h.id === existing.memoryHook);
+        return source ? { ...source, dayDue: day, type: existing.continuationType,
+            direction: existing.visitorName ? '' : source.direction,
+            visitorName: existing.visitorName, replace: true } : null;
+    }
+    const rng = createSeededRng(`${state.startConfig?.seed || 'default'}|${day}|callback`);
+    if (rng.next() >= 0.30) return null;
+    const eligible = all.filter(h => h.type !== '震慑' && h.count < 2 && day - h.day >= 3 && day - h.day <= MEMORY_DAYS);
+    const picked = rng.pickWeighted(eligible, h =>
+        (h.type === '报复' ? 8 : h.type === '报恩' ? 3 : 1) / (1 + h.count));
+    // 入营可能晚于结案。仅借仍在营且未被识破的访客写出一点异状，不替玩家调查。
+    if (rng.next() < 0.09) {
+        let away;
+        for (const h of eligible) {
+            if (!h.visitorIds?.length) continue;
+            const id = h.visitorIds.find(key => state.survivors?.byId?.[key]?.isMole
+                && state.survivors.byId[key].status === 'member' && state.camp?.intrigue?.hiddenRoles?.[key] === 'spy'
+                && !isDetained(state.camp, key) && !(away ??= activeSquadIds(state)).has(key));
+            if (id) return { ...h, direction: '', type: '后果', visitorName: state.survivors.byId[id].name, dayDue: day };
+        }
+    }
+    return picked ? { ...picked, dayDue: day } : null;
+}
+
+function redeemCallback(state, plan, event) {
+    const source = state.eventCallbacks.find(h => h.id === plan.id);
+    if (!plan.replace) source.count++;
+    state.lastCallbackDay = source.lastDay = event.day;
+    event.memoryHook = source.id;
+    event.continuationType = plan.type;
+    if (plan.visitorName) event.visitorName = plan.visitorName;
+    // 访客的口供疑点并非与其原势力再次交手。
+    if (source.factionId && !plan.visitorName) event.factionId = source.factionId;
+}
+
+export function buildCallbackEvent(plan) {
+    const enemy = plan.type === '报复';
+    const kind = enemy ? 'urgent' : 'anomaly';
+    const [title, lead] = {
+        报复: ['铁网外的旧账', `${plan.factionName}的人堵住了取水的小路，扬言要讨回旧账。`],
+        报恩: ['门槛上的谢礼', '门外搁着一个包袱，来人说是特地来还人情的。'],
+        再遇: ['旧识的口信', '有人从路口带来了老相识的口信，约咱们去门外说话。'],
+        后果: ['夜里的异响', '旧事又有了动静。巡夜的人在墙根发现了新鲜的脚印。'],
+    }[plan.type];
+    const detail = plan.visitorName ? `${plan.visitorName}换岗时留下了一张涂改过的路条。` : lead;
+    const summary = `那回「${plan.title}」之后，${detail}`.slice(0, 180);
+    return {
+        memoryHook: plan.id, continuationType: plan.type,
+        id: `ev_echo_d${plan.dayDue}`, day: plan.dayDue, expiresDay: plan.dayDue,
+        kind, autoPopup: shouldEventAutoPopup(kind), code: 'echo', badgeLabel: title, title, summary,
+        anchorType: 'map', anchorId: null, xPct: 58, yPct: 24, status: 'active',
+        choices: [
+            { id: 'watch', label: '守住门口，先看动静', cost: {}, effects: {}, outcomeText: '大伙守在门内，直到外头重新安静下来。' },
+            { id: 'talk', label: '带上口粮出门交涉', cost: { food: 1 }, effects: { morale: 2 }, outcomeText: '一袋口粮换来几句实话，值守的人终于松了口气。' },
+        ],
+        onIgnore: { morale: enemy ? -2 : 0, note: '脚步声渐渐远去。' },
+    };
+}
+
 // 每日按确定性概率刷新 0~1 个特殊地图气泡事件（共享跨日冷却与 onceOnly 去重校验）
 export function rollDailySpecialEvent(state, config, { sessionId = 'default', day = 1, force = false } = {}) {
     if (!state || !state.camp || state.camp.established === false) return null;
@@ -828,6 +984,15 @@ export function rollDailySpecialEvent(state, config, { sessionId = 'default', da
         };
         state.events.earlyRecruitTriggered = true;
         state.events.byId[eventId] = record;
+        recordEventTriggeredHistory(state, record, targetDay);
+        return record;
+    }
+
+    const plan = planEventCallback(state, targetDay);
+    if (plan) {
+        const record = buildCallbackEvent(plan);
+        state.events.byId[record.id] = record;
+        redeemCallback(state, plan, record);
         recordEventTriggeredHistory(state, record, targetDay);
         return record;
     }
@@ -1347,6 +1512,9 @@ export function applyEventResolveOp(state, config, op, ctx = {}) {
         tags: ['即时决策', ...(checkOutcome ? [checkOutcome.outcomeBadge] : []), ev.kind === 'urgent' ? '突发险情' : (ev.kind === 'npc_visit' ? '同伴往来' : '营地事件')],
         source: ev.aiGenerated ? 'ai-director-event' : 'special-event',
     });
+    if (op.remember === true) rememberEnding(state, ev, {
+        choice, visitor: spawnedVisitor, failed: isCheckFailOutcome, chronicleId: `chr_ev_res_${ev.id}_${choice.id}`,
+    });
 
     return {
         ok: true,
@@ -1372,10 +1540,17 @@ export function applyEventSpawnOp(state, op, ctx = {}) {
         return { ok: true, event: state.events.byId[op.eventId], alreadySpawned: true };
     }
 
+    const plan = op.continuation === true ? planEventCallback(state, targetDay, { refine: true }) : null;
+    if (op.continuation === true && (targetDay !== state.clock?.day || !plan || plan.id !== op.memoryHook
+        || op.kind !== (plan.type === '报复' ? 'urgent' : 'anomaly') || op.aiGenerated === false)) {
+        return { ok: false, reason: 'event-stale', message: '局势已有变化。' };
+    }
+
     // 若当日刚刚随出过一条未触碰的静态模板事件，先回撤其同日占位记录，再执行跨日冷却去重校验
     const replacedStaticIds = [];
     for (const [existingId, existingEv] of Object.entries(state.events.byId)) {
         if (existingEv && !existingEv.aiGenerated && existingEv.status === 'active' && Number(existingEv.day) === targetDay) {
+            if (existingEv.continuationType && !plan?.replace) return { ok: false, reason: 'event-stale', message: '已有要事待办。' };
             replacedStaticIds.push({ id: existingId, ev: existingEv });
         }
     }
@@ -1454,6 +1629,7 @@ export function applyEventSpawnOp(state, op, ctx = {}) {
     };
 
     state.events.byId[op.eventId] = record;
+    if (plan) redeemCallback(state, plan, record);
     recordEventTriggeredHistory(state, record, targetDay);
     state.events.ops.push({ v: 1, op: 'event-spawn', eventId: op.eventId, day: targetDay, turnId: ctx.turnId, ordinal: ctx.ordinal });
     return { ok: true, event: record };
@@ -1550,6 +1726,9 @@ export function settleLeadAwayAutonomousEvents(state, config, { sessionId = 'def
 // 跨日结算：未理会的过期特殊事件先经 NPC 自主行为算法判定（特质匹配的留守同伴可能主动出手），若无人出手再结算过期变动后果
 export function settleExpiredSpecialEvents(state, config, { currentDay = 1, sessionId = 'default', getAbilityScore = null } = {}) {
     if (!state?.events?.byId) return [];
+    if (state.eventCallbacks?.length && currentDay - state.eventCallbacks[0].day > MEMORY_DAYS) {
+        state.eventCallbacks = state.eventCallbacks.filter(h => currentDay - h.day <= MEMORY_DAYS);
+    }
     const settled = [];
     const leadAway = isProtagonistAway(state);
     for (const ev of Object.values(state.events.byId)) {
@@ -1810,7 +1989,7 @@ export async function settleCampEventIgnore({
     }
 }
 
-export function applyBodyEventResolveTags(state, tags) {
+export function applyBodyEventResolveTags(state, tags, { afterwords, chronicleId } = {}) {
     if (!state?.events?.byId) return { resolved: [], diagnostics: [] };
     const resolved = [];
     const diagnostics = [];
@@ -1834,6 +2013,7 @@ export function applyBodyEventResolveTags(state, tags) {
         }
         ev.status = 'resolved';
         ev.resolution = note || '正文已处理';
+        if (afterwords?.has(eventId)) rememberEnding(state, ev, { chronicleId });
         resolved.push(ev.id);
     }
     return { resolved, diagnostics };
@@ -1860,7 +2040,7 @@ export function buildSpecialEventPrompt({
         `事件编号：${event?.id || ''}`,
         `事件摘要：${event?.summary || event?.title || ''}`,
         event?.storyLead && event.storyLead !== event.summary ? `现场起势（承接展开）：${event.storyLead}` : '',
-        event?.memoryHook ? `关联前文伏笔：${event.memoryHook}` : '',
+        event?.memoryHook && !event.continuationType ? `关联前文：${event.memoryHook}` : '',
         `营地士气：${camp?.morale ?? 60}/100`,
         targetNpc ? `关联角色：${targetNpc.name}（${targetNpc.roleTitle || '幸存者'}，好感 ${targetNpc.dims?.好感 ?? 0}${targetNpc.appearance ? `；外貌着装：${targetNpc.appearance}` : ''}）` : '',
         nearbyList.length ? `周围不远处还有其他人在场：${nearbyList.map((s) => `${s.name}（${s.roleTitle || '幸存者'}${s.appearance ? `，${s.appearance.slice(0, 42)}` : ''}）`).join('、')}，若有动静可能自然凑过来搭话或帮忙。` : '',

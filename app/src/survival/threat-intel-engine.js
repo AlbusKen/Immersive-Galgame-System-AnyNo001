@@ -483,15 +483,35 @@ export function computeIntelStage(intelLevel, maxIntel = 3) {
     return { stage, intelLevel: cur, maxIntel: maxN, ratio: Number(ratio.toFixed(3)) };
 }
 
+// 只在排期时读取最新一条仍有效的同源冲突，不叠乘，也不追溯改动已生成的敌情。
+export function factionPressure(state, factionId, day = state?.clock?.day || 1) {
+    if (!factionId || !state?.eventCallbacks?.length) return null;
+    const conflict = state.eventCallbacks.findLast(h => h.factionId === factionId && h.direction
+        && day >= h.day && day < h.expiresDay);
+    if (!conflict) return null;
+    return conflict.direction === '激怒'
+        ? { likelihood: 1.6, strength: 1.2 }
+        : { likelihood: 0.5, strength: 0.8 };
+}
+
+function adjustThreatSeverity(base, pressure) {
+    return pressure ? Math.max(10, Math.min(60, Math.round(base * pressure.strength))) : base;
+}
+
 export function generateFallbackThreatPlan(state, { sessionId = 'default' } = {}) {
     const day = Math.max(1, Number(state?.clock?.day) || 1);
     const completedCount = Array.isArray(state?.threat?.history) ? state.threat.history.length : 0;
     const rng = createSeededRng(hashSeed32(`${sessionId}|threat_seed|d${day}|c${completedCount}`));
     const lastArchetype = state?.threat?.history?.[completedCount - 1]?.archetype || '';
     const candidates = FALLBACK_THREAT_SEEDS.filter((t) => t.archetype !== lastArchetype);
-    const pick = candidates[Math.floor(rng.next() * candidates.length)] || FALLBACK_THREAT_SEEDS[0];
+    const pressure = factionPressure(state, 'raider_ambush', day);
+    // 没有修正沿用原来的取样与随机序列，仍排除刚结束的同类危机。
+    const pick = pressure
+        ? rng.pickWeighted(candidates, t => t.archetype === 'raider_ambush' ? pressure.likelihood : 1)
+        : candidates[Math.floor(rng.next() * candidates.length)] || FALLBACK_THREAT_SEEDS[0];
     const arch = THREAT_ARCHETYPES[pick.archetype] || THREAT_ARCHETYPES.mutant_beasts;
-    const severity = Math.min(54, Math.round(pick.severity + Math.max(0, day - 4) * 0.85 + Math.floor(rng.next() * 7) - 3));
+    const base = Math.min(54, Math.round(pick.severity + Math.max(0, day - 4) * 0.85 + Math.floor(rng.next() * 7) - 3));
+    const severity = adjustThreatSeverity(base, arch.id === 'raider_ambush' ? pressure : null);
     const maxIntel = clampMaxIntel(null, severity);
     const countdownSlots = Math.max(4, Math.min(16, 4 + maxIntel + Math.floor(rng.next() * 3)));
     const builtLotIds = Object.values(state?.camp?.lots || {})
@@ -853,11 +873,13 @@ export function evaluateSilentThreatPerception(state, options = {}) {
     return result || miss('no-watch');
 }
 
-export function applyThreatPlanOp(state, op) {
+export function applyThreatPlanOp(state, op, { fromFallback = false } = {}) {
     if (!state || typeof state !== 'object') return { ok: false, reason: 'state-missing' };
     if (!state.threat || typeof state.threat !== 'object') state.threat = createInitialThreatState();
     const arch = THREAT_ARCHETYPES[op?.archetype] || THREAT_ARCHETYPES.mutant_beasts;
-    const severity = Math.max(10, Math.min(60, Math.round(Number(op?.severity) || 22)));
+    const base = Math.max(10, Math.min(60, Math.round(Number(op?.severity) || 22)));
+    const severity = adjustThreatSeverity(base, !fromFallback && arch.id === 'raider_ambush'
+        ? factionPressure(state, arch.id) : null);
     const maxIntel = clampMaxIntel(op?.maxIntel, severity);
     const totalSlots = Math.max(2, Math.min(20, Math.round(Number(op?.countdownSlots) || (4 + maxIntel))));
     const counterIds = (Array.isArray(op?.counterIds) ? op.counterIds : arch.defaultCounters)
@@ -917,7 +939,7 @@ export function ensureActiveThreat(state, { sessionId = 'default' } = {}) {
         isCombatThreat: plan.isCombatThreat,
         clueBank: plan.clueBank,
         aiGenerated: false,
-    });
+    }, { fromFallback: true });
     return state.threat.active;
 }
 

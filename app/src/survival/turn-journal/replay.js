@@ -557,6 +557,7 @@ export function takeEventRecruits(body, checkOp, state) {
             const faction = event?.factionId || event?.settlementId || factionId;
             const settlement = state?.diplomacy?.settlements?.[faction];
             const hostileSource = event?.code === 'raider_scout_extort' ? event.code
+                : event?.continuationType === '报复' && faction === 'raider_ambush' ? faction
                 : event?.threatId && state?.threat?.active?.id === event.threatId && state.threat.active.archetype === 'raider_ambush'
                     ? 'raider_ambush' : settlement?.hostile || settlement?.tier === 'hostile' ? faction : null;
             const survivorId = eventVisitorId(checkOp.chronicleId, meets.length + 1);
@@ -2196,7 +2197,10 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
             }
             let resolvedEventIds = [];
             if (turnEventResolveTags.length) {
-                const evResolveOutcome = applyBodyEventResolveTags(state, turnEventResolveTags);
+                const afterwords = new Set(effectiveValidOps.filter(o => o.op === 'event-afterword').map(o => o.eventId));
+                const evResolveOutcome = applyBodyEventResolveTags(state, turnEventResolveTags, {
+                    afterwords, chronicleId: turnChronicleTags.length ? `chr_tag_${entry.turnId}_${turnChronicleTags[0].index}` : `chr_turn_${entry.turnId}`,
+                });
                 resolvedEventIds = Array.isArray(evResolveOutcome?.resolved) ? evResolveOutcome.resolved : [];
                 state.diagnostics.push(...evResolveOutcome.diagnostics);
             }
@@ -2469,6 +2473,8 @@ export function replayWithPendingDrafts(lineageOrTurns, pendingOps = [], config 
         const op = raw && raw.op ? raw : (raw?.op?.op ? raw.op : null);
         if (!op) continue;
         if (op.op === 'camp-deputy' || op.op === 'camp-intrigue-action'
+            || op.op === 'event-afterword' || (op.op === 'event-resolve' && op.remember !== undefined)
+            || (op.op === 'event-spawn' && op.continuation !== undefined)
             || (op.op === 'chronicle-add' && op.eventCheck)
             || ((op.op === 'survivor-meet' || op.op === 'recruit') && op.eventCheck !== undefined)
             || op.op === 'camp-case-discover' || op.op === 'camp-case-resolve' || op.op === 'expedition-depart'
