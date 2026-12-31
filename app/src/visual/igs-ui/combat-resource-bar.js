@@ -28,8 +28,9 @@ const orbHtml = (o) => (o
     : '<svg class="cx-orb" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/></svg>');
 
 // r 为面板视图的 res（combat-panel-model.js 的 resourceView）；没有可显示资源时返回空串。
-export function resourceBarHtml(r, { row = 'igs-combat-res', item = 'igs-combat-res-item' } = {}) {
-    if (!r) return '';
+export function resourceBarHtml(r, { row = 'igs-combat-res', item = 'igs-combat-res-item', minionSlot = false } = {}) {
+    if (!r && !minionSlot) return '';
+    r = r || {};
     const cell = (key, label, body, attrs = '', tips = [RESOURCE_TIPS[key]]) => {
         const text = localizeCombatText([label, ...tips.filter(Boolean)].join('\n'));
         return `<span class="${item} cx-res" data-res="${key}"${attrs} role="img" tabindex="0" aria-label="${esc(text)}" data-scale-tip="${esc(text)}">${body}</span>`;
@@ -51,9 +52,22 @@ export function resourceBarHtml(r, { row = 'igs-combat-res', item = 'igs-combat-
     }
     if (r.radiance !== undefined) parts.push(cell('radiance', `圣辉 ${r.radiance}`, `${icon('radiance')}<b>${esc(r.radiance)}</b>`));
     if (r.forge !== undefined) parts.push(cell('forge', `锻造 ${r.forge}`, `${icon('forge')}<b>${esc(r.forge)}</b>`));
-    if (r.minion) {
+    if (minionSlot) {
+        parts.push('<span class="igs-minion-slot"></span>');
+    } else if (r.minion) {
         const pct = Math.round((r.minion.hp / r.minion.maxHp) * 100);
         parts.push(cell('minion', `随从 ${r.minion.hp}/${r.minion.maxHp}`, `${icon('minion')}<span class="cx-res-hp" style="--p:${pct}%"><i></i></span><b>${esc(r.minion.hp)}</b>`));
     }
     return parts.length ? `<div class="${row} cx-res-row" role="group" aria-label="资源">${parts.join('')}</div>` : '';
+}
+
+// 使用独立资源锚点，不带 data-unit，不参与目标选择、行动条和主人的血量暂存。
+export function minionCellHtml(minion, art, pose = 'idle', low = false) {
+    const { hp, maxHp } = minion;
+    const label = localizeCombatText(`${art ? '机犬' : '随从'} ${hp}/${maxHp}\n${RESOURCE_TIPS.minion}`);
+    const image = url => url ? `<img alt="" draggable="false" src="${esc(url)}">` : icon('minion');
+    const body = image(art?.[pose]);
+    const mark = art && !low ? image(art.mark) : '';
+    return `<span class="igs-combat-res-item cx-res" data-res="minion" role="img" tabindex="0" aria-label="${esc(label)}" data-scale-tip="${esc(label)}">`
+        + `<span class="igs-minion-body">${body}</span>${mark}<span class="cx-res-hp" style="--p:${Math.round(100 * hp / maxHp)}%"><i></i></span><b>${esc(hp)}</b></span>`;
 }

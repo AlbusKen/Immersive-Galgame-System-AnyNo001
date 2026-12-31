@@ -341,6 +341,30 @@ ${C} .igs-combat-res-item b{color:var(--igs-cb-ink);font-weight:700;}
 ${C} .igs-combat-res-item[data-res="radiance"]{color:var(--igs-cb-warm);}
 ${C} .igs-combat-res-item[data-res="forge"]{color:var(--igs-cb-attack);}
 ${C} .igs-combat-res-item[data-res="minion"]{color:var(--igs-cb-life);}
+${C} .igs-minion-slot{position:relative;display:flex;align-items:center;width:116px;height:26px;z-index:3;}
+${C} .igs-minion-slot [data-res="minion"]{padding:0 4px;gap:2px;}
+${C} .igs-minion-slot .cx-res-hp{width:26px;}
+${C} .igs-minion-slot img{width:16px;height:16px;object-fit:contain;pointer-events:none;}
+${C} .igs-minion-body{display:grid;place-items:center;width:46px;height:36px;pointer-events:none;}
+${C} .igs-minion-body :is(img,svg){width:100%;height:100%;}
+${C} .igs-minion-body svg{max-width:30px;}
+${C} .igs-minion-exit{display:flex;align-items:center;pointer-events:none;}
+${C} .igs-minion-slot .igs-minion-offline{width:24px;height:24px;}
+${C} .igs-minion-value{position:absolute;bottom:100%;left:10%;font-size:14px;font-weight:700;line-height:18px;text-shadow:0 1px 4px #111;white-space:nowrap;pointer-events:none;}
+${C} .igs-minion-value+.igs-minion-value{bottom:calc(100% + 18px);}
+${C} .igs-minion-value+.igs-minion-value+.igs-minion-value{bottom:calc(100% + 36px);}
+${C} .igs-minion-slot .is-dim{opacity:.72;}
+${C} .igs-minion-slot .is-idle .igs-minion-body{animation:igs-minion-enter .24s ease-out;}
+${C} .igs-minion-slot .is-pounce .igs-minion-body{animation:igs-minion-pounce .26s ease-out;}
+${C} .igs-minion-slot .is-guard .igs-minion-body{animation:igs-minion-guard .22s ease-out;}
+${C} .igs-minion-slot .is-shutdown{animation:igs-minion-enter .14s reverse both;}
+${C} .igs-minion-bite{position:absolute;inset:15% 10%;width:80%;height:70%;object-fit:contain;pointer-events:none;z-index:2;animation:igs-minion-bite .26s ease-out both;}
+@keyframes igs-minion-enter{from{opacity:0;transform:translateY(6px)}}
+@keyframes igs-minion-pounce{42%{transform:translate(26px,-16px) scale(1.35)}}
+@keyframes igs-minion-guard{36%{transform:translate(-6px,-4px) scale(1.15)}}
+@keyframes igs-minion-bite{from{transform:scaleY(1.4)}to{transform:scaleY(.8);opacity:0}}
+
+${C}[data-igs-combat-reduced] :is(.igs-combat-foot,.igs-combat-side,.igs-combat-fx,.igs-combat-track) *{animation:none!important;transition:none!important;}
 ${C} .igs-combat-res-item[data-stance="calm"]{color:var(--igs-cb-skill);}
 ${C} .igs-combat-res-item[data-stance="wrath"]{color:var(--igs-cb-attack);}
 ${C} .igs-combat-res-item[data-stance="divinity"]{color:var(--igs-cb-warm);}

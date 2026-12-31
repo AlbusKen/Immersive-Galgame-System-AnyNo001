@@ -23,6 +23,16 @@ export const SURVIVAL_COMBAT_HOST_ID = 'igs-survival-combat-host';
 export const SURVIVAL_COMBAT_HOST_STYLE_ID = 'igs-survival-combat-host-style';
 export const SURVIVAL_COMBAT_CORE_STYLE_ID = 'igs-survival-combat-core-style';
 
+// 仅由生存宿主注入，原版面板不引用废土素材。
+const DOG_ART = Object.freeze({
+    idle: new URL('../../../assets/survival-camp/dog-idle.webp', import.meta.url).href,
+    guard: new URL('../../../assets/survival-camp/dog-guard.webp', import.meta.url).href,
+    pounce: new URL('../../../assets/survival-camp/dog-pounce.webp', import.meta.url).href,
+    mark: new URL('../../../assets/survival-camp/mark-dog.webp', import.meta.url).href,
+    offline: new URL('../../../assets/survival-camp/mark-dog-offline.webp', import.meta.url).href,
+    bite: new URL('../../../assets/survival-camp/bite-scar.webp', import.meta.url).href,
+});
+
 const MONSTER_ENEMY_ART_KEYS = new Set([
     'beast', 'undead', 'demon', 'giant', 'golem', 'swarm', 'dragon', 'wyvern', 'serpent', 'basilisk',
     'goblin', 'slime', 'ghost', 'orc', 'lizardfolk', 'werewolf', 'mimic', 'gargoyle',
@@ -548,6 +558,7 @@ export function createSurvivalCombatHost({
         if (!controller) {
             controller = createCombatPanelController(d, {
                 global,
+                minionArt: DOG_ART,
                 playSfx,
                 getSession: () => activeSession,
                 skin: () => resolveCombatSkin(),

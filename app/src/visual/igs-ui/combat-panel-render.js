@@ -481,7 +481,8 @@ function battleHtml(v) {
     const heroCore = `<div class="igs-combat-hero-core"><div class="igs-combat-hero-figure">${energy}${hero ? unitHtml(hero, { targetable: pickable(hero), portrait: pics[hero.name] || '', size: 'lg' }) + skillHtml : ''}${controls}</div></div>`;
     // --n 是我方人数（纯数字）：竖向面板按它均分我方一排的立绘宽度。
     // 主战者资源条是我方一排的最后一项，样式层让它独占一行，不压缩立绘宽度。
-    const heroZone = `<div class="igs-combat-hero" style="--n:${b.allies.length || 1}">${heroCore}${matesHtml}${ended ? '' : resourceBarHtml(hero?.res)}</div>`;
+    const resources = ended && !v.settling ? '' : resourceBarHtml(hero?.res, { minionSlot: v.minionSlot });
+    const heroZone = `<div class="igs-combat-hero" style="--n:${b.allies.length || 1}">${heroCore}${matesHtml}${resources}</div>`;
     // 右下角回合操作组：撤退（透明底，只在允许撤退时出现）或选目标期间的取消、抽牌 / 弃牌数量、结束回合；作为底栏网格区，不压手牌。
     // 横向面板样式层竖排为撤退 / 取消、牌堆数量、结束回合；竖向 / 窄面板牌堆数量在上，撤退与结束回合同排。
     const escapeHtml = v.escapeArmed
