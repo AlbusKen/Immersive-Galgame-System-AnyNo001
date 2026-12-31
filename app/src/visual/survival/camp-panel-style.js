@@ -6812,6 +6812,8 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   #${CAMP_PANEL_ROOT_ID} .igs-camp-shell .igs-camp-body .igs-camp-objectives { width: 42%; font-size: 11px; }
   #${CAMP_PANEL_ROOT_ID} .igs-zone-roster { width: 38%; top: calc(var(--ledger-height) + 44px); max-height: calc(70% - var(--ledger-height) - 120px); }
   #${CAMP_PANEL_ROOT_ID} .igs-zone-roster section { gap: 7px; }
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-shell .igs-camp-body .igs-iso-exp-hud { pointer-events: none; }
+  #${CAMP_PANEL_ROOT_ID} .igs-iso-exp-hud button { pointer-events: auto; }
   #${CAMP_PANEL_ROOT_ID} .igs-zone-person { flex: none; }
   #${CAMP_PANEL_ROOT_ID} .igs-camp-shell .igs-camp-body .igs-camp-map-hud-top { max-width: 100%; }
   #${CAMP_PANEL_ROOT_ID} .igs-core-stock { max-width: 100%; flex-wrap: wrap; row-gap: 2px; }

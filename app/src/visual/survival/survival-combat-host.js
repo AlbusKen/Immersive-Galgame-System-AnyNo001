@@ -209,7 +209,7 @@ const HOST_WRAPPER_CSS = `
   ${PANEL} .igs-combat-field .igs-combat-side { margin:0; }
   ${PANEL} .igs-combat-field .igs-combat-unit { --u-w:112px; }
   ${PANEL} .igs-combat-main:has(.igs-combat-side.is-ally) { --team-space:38px; --team-width:clamp(178px,32vw,290px); }
-  ${PANEL} .igs-ally-orders button { padding-block:2px; }
+  ${PANEL} .igs-ally-orders button[data-combat-act] { min-width:40px; min-height:40px; padding-block:2px; }
   ${PANEL} .igs-combat-field .igs-combat-portrait,
   ${PANEL} .igs-combat-field .igs-combat-portrait img { height:clamp(32px,calc(60dvh - 140px - var(--team-space,0px)),112px); }
   ${PANEL} .igs-combat-foot:not(.is-ended) {
@@ -237,6 +237,8 @@ const HOST_WRAPPER_CSS = `
 @media (orientation:landscape) and (max-width:600px) and (max-height:340px) {
   ${PANEL} .igs-combat-main:has(.igs-combat-side.is-ally) { --team-width:160px; }
   ${PANEL} .igs-combat-hand .igs-combat-card { padding-inline:2px; }
+  ${PANEL} .igs-combat-main:has(.igs-ally-orders) .igs-combat-field .igs-combat-unit-info { line-height:1.25; }
+  ${PANEL} .igs-combat-main:has(.igs-ally-orders) .igs-combat-field .igs-combat-hp { margin-top:0; }
 }
 ${PANEL} .igs-ally-orders {
   display:flex; flex:none; justify-content:center; align-items:center;
