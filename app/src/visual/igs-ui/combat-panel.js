@@ -70,7 +70,9 @@ export function combatResultBeat(plan, landing, hold = 0) {
     const hits = events.some((e) => e.type === 'hit');
     const next = events.map((e, j) => {
         if (j !== i) return e;
-        const at = hits ? Math.round(landing.last + (Number(hold) || 0) + COMBAT_RESULT_BEAT_MS) : e.at;
+        // 普通攻击仍不晚于原计划；随从停机和重召可能在招式条结束后才落下。
+        const beat = Math.round(Math.max(0, Number(landing?.last) || 0) + (Number(hold) || 0) + COMBAT_RESULT_BEAT_MS);
+        const at = landing?.hasMinion ? beat : hits ? Math.min(e.at, beat) : e.at;
         return { ...e, at, life: Math.min(e.life, COMBAT_RESULT_LIFE_MS) };
     });
     return { ...plan, events: next, totalMs: Math.max(0, ...next.map((e) => e.at + e.life)) };
@@ -963,6 +965,7 @@ export function createCombatPanelController(doc, options = {}) {
         cutinTimers.clear();
         voices = 0; backlog.length = 0;
         bursts.length = 0;
+        particles.length = 0;
         live = 0;
         busy = 0;
         waiting.length = 0;
@@ -1121,19 +1124,30 @@ export function createCombatPanelController(doc, options = {}) {
         root?.querySelector?.(`${SEL.trackDot}[data-unit="${actor}"]`)?.classList?.add('is-acting');
     }
 
-    // 只保留最近两个光栅爆点，粒子额度由最新爆点独占（最高档 12 粒）。
+    // 纹理与粒子分开计数。只查新节点的直接子项，不扫描舞台；超限时从最早一粒起裁。
     const bursts = [];
-    function trackBurst(node) {
-        if (bursts.length === 2) bursts.shift().remove();
-        const prev = bursts[0];
-        if (prev) prev.classList.add('is-spent');
-        bursts.push(node);
+    const particles = [];
+    const particleClasses = new Set(['vfx-mote', 'sb-glint', 'st-dust', 'igs-combat-heavy-spark', 'igs-combat-rarity-spark', 'igs-fx-battle-spark']);
+    function trackBurst(node, texture = true) {
+        if (!node) return;
+        if (texture) {
+            if (bursts.length === 2) bursts.shift().remove();
+            bursts.push(node);
+        }
+        for (let i = particles.length - 1; i >= 0; i -= 1) {
+            if (!particles[i].isConnected) particles.splice(i, 1);
+        }
+        for (const child of node.children) if (particleClasses.has(child.className)) particles.push(child);
+        while (particles.length > 12) particles.shift().remove();
     }
     function rarityNodes(host, fx, phase) {
         const nodes = showRarityFx(doc, host, fx, phase, { schedule: (fn, ms) => later(() => {
             fn(); for (const node of nodes) cutinNodes.delete(node);
         }, ms) });
-        for (const node of nodes) cutinNodes.add(node);
+        for (const node of nodes) {
+            if (fx.particles) trackBurst(node, false);
+            cutinNodes.add(node);
+        }
     }
 
     // 前摇节点挂在演出前层中间，由面板登记清理。
@@ -1318,7 +1332,7 @@ export function createCombatPanelController(doc, options = {}) {
                 }
             }
             const rarity = playedCardFx(seg.events, cur.battle, fxOptions);
-            rarity.particles = false;
+
             if (rarity.reduced && rarity.rank) rarity.sfx = cardRarityFx(rarity.rarity).sfx;
             // 本段有命中演出时招式条（顶部卡名）已报出卡名，只给它按稀有度上色，不在画面中间重复横幅；没有命中（格挡、强化等）才用中间横幅。
             const caption = (plan.events || []).some(e => e.type === 'hit');
@@ -1342,7 +1356,14 @@ export function createCombatPanelController(doc, options = {}) {
                 if (my !== token || stage !== host) return;
                 const salvo = seg.events.some(e => e.type === 'passive' && e.passiveId?.startsWith('turret_salvo_'));
                 sfx(salvo ? 'battle-blast' : combatWeaponSfx(rarity.strike, rarity.name || playedActionName(seg.events, cur.battle)));
-                try { applyBattleFxToDom(stage, shown, { ...skin, reducedMotion: reduced(), schedule: fxSchedule, clear: options.clear, onEvent: event => { if (event.type !== 'hit') sound(event); } }); } catch (error) { /* 演出失败不影响结算 */ }
+                try {
+                    applyBattleFxToDom(stage, shown, { ...skin, reducedMotion: reduced(), schedule: fxSchedule, clear: options.clear,
+                        onEvent: (event, node) => {
+                            if (event.type !== 'hit') sound(event);
+                            else if (event.result === 'heal') trackBurst(node.querySelector('.igs-fx-battle-impact'), false);
+                        },
+                    });
+                } catch (error) { /* 演出失败不影响结算 */ }
                 // overkill 战斗里己方出牌的击倒推迟到全部演出放完才显示（鞭尸）。
                 try { landMarks(marks, landing, my, rarity, sound, !seg.actor && cur.battle.overkill === true); } catch (error) { /* 演出失败不影响结算 */ }
             };
@@ -1615,7 +1636,8 @@ export function createCombatPanelController(doc, options = {}) {
                     else if (shown.some((m) => m.kind === 'debuff' && m.status === 'poison') && !statusSounded.has('poison')) { statusSounded.add('poison'); sfx('battle-poison'); }
                     else if (shown.some((m) => m.kind === 'debuff') && !statusSounded.has('debuff')) { statusSounded.add('debuff'); sfx('battle-debuff'); }
                     else if (shown.some((m) => m.kind === 'buff' || m.kind === 'cleanse') && !statusSounded.has('buff')) { statusSounded.add('buff'); sfx('battle-buff'); }
-                    if (heavy) for (const node of showHeavyBurst(doc, el, heavy, { reduced: reduced(), low: true, schedule: later })) {
+                    if (heavy) for (const node of showHeavyBurst(doc, el, heavy, { reduced: reduced(), low: lowQuality(), schedule: later })) {
+                        trackBurst(node, false);
                         cutinNodes.add(node);
                         later(() => cutinNodes.delete(node), tier.life);
                     }

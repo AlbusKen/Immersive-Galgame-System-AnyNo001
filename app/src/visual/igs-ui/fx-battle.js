@@ -487,7 +487,7 @@ export function applyBattleFxToDom(root, plan, options = {}) {
                 else if (event.targetKind === 'cast') reactSprite(state, castElOf(motion, event.targetChar), event.result, dashAt);
             }
         }
-        if (onEvent) { try { onEvent(event); } catch (error) { /* 音效失败不影响演出 */ } }
+        if (onEvent) { try { onEvent(event, node); } catch (error) { /* 音效失败不影响演出 */ } }
     };
     // 点击快进：收掉进行中的出招与遭遇，立绘停在最终姿态，直接亮出结算（没有结算就只收场）。
     const skip = el(doc, 'div', 'igs-fx-battle-skip igs-fx-transient');

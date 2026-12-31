@@ -363,7 +363,7 @@ ${C} .igs-minion-bite{position:absolute;inset:15% 10%;width:80%;height:70%;objec
 @keyframes igs-minion-pounce{42%{transform:translate(26px,-16px) scale(1.35)}}
 @keyframes igs-minion-guard{36%{transform:translate(-6px,-4px) scale(1.15)}}
 @keyframes igs-minion-bite{from{transform:scaleY(1.4)}to{transform:scaleY(.8);opacity:0}}
-${C} .is-spent :is(.vfx-mote,.sb-glint,.st-dust),${C} .igs-fx-battle-spark{display:none!important;}
+
 ${C}[data-igs-combat-reduced] :is(.igs-combat-foot,.igs-combat-side,.igs-combat-fx,.igs-combat-track) *{animation:none!important;transition:none!important;}
 ${C} .igs-combat-res-item[data-stance="calm"]{color:var(--igs-cb-skill);}
 ${C} .igs-combat-res-item[data-stance="wrath"]{color:var(--igs-cb-attack);}

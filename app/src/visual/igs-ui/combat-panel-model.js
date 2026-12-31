@@ -811,7 +811,7 @@ export function combatLandings(fx, plan, gap = COMBAT_VOLLEY_GAP_MS) {
         last = at + (wave.cues.some(c => c.type === 'minion-down' && !c.sacrificed) ? gap / 2 : 0);
         next = at + gap;
     }
-    return { times, last };
+    return { times, last, hasMinion: fx.waves.some(w => w.cues.length > 0) };
 }
 
 // 同一波的多目标弹道同时抵达；被随从完全吸收也保留弹道。

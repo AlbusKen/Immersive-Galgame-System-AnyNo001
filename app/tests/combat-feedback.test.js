@@ -21,7 +21,7 @@ import { emptyPick, flipCard, flipOrder, flipView, lootOf, normalizePick, pickCa
 import { updatePowerStatuses } from '../src/combat/power-state.js';
 import { activePowers, battleView, combatFxSource, combatHitMarks, unitDetailView } from '../src/visual/igs-ui/combat-panel-model.js';
 import { renderCombatPanelHtml } from '../src/visual/igs-ui/combat-panel-render.js';
-import { createCombatPanelController } from '../src/visual/igs-ui/combat-panel.js';
+import { combatResultBeat, createCombatPanelController } from '../src/visual/igs-ui/combat-panel.js';
 import { applyHitMarks, COMBAT_HIT_REACT_ATTR, reactUnit, showHitFloats } from '../src/visual/igs-ui/combat-hit-fx.js';
 import { COMBAT_IMPACT_FX_STYLE_TEXT, COMBAT_IMPACT_VIGNETTE_ATTR, impactTierFor, pulseVignette, showImpactBurst, showShieldBreak, showStatusFx } from '../src/visual/igs-ui/combat-impact-fx.js';
 import { COMBAT_VFX_THEMES, resolveVfxTheme, vfxTextureUrl } from '../src/visual/igs-ui/combat-vfx-themes.js';
@@ -2939,7 +2939,7 @@ test('抽卡与弃卡动画：面板集成回合末弃牌后接敌方行动再�
 });
 
 // 按面板调度的绝对时刻推进，事件、卡费与快照均由引擎生成。
-async function minionCombat(t, { reduced = false, low = false, fast = false, survival = false, summon = true } = {}) {
+async function minionCombat(t, { reduced = false, low = false, fast = false, survival = false, summon = true, card } = {}) {
     const { JSDOM } = await import('jsdom');
     const dom = new JSDOM('<div id="igs-overlay"></div>', { pretendToBeVisual: true });
     const doc = dom.window.document;
@@ -2947,7 +2947,7 @@ async function minionCombat(t, { reduced = false, low = false, fast = false, sur
     if (low) overlay.dataset.igsQuality = 'low';
     const bite = { id: 'bite', name: '机犬扑咬', cost: 1, type: 'attack', rarity: 'common',
         effects: Array.from({ length: 2 }, () => ({ op: 'minion-strike', amount: 3, target: 'enemy' })) };
-    const input = setup(7, { cards: [bite], passives: summon ? [{ id: 'patrol', name: '巡防', trigger: 'turn-start',
+    const input = setup(7, { cards: [card || bite], passives: summon ? [{ id: 'patrol', name: '巡防', trigger: 'turn-start',
         effects: [{ op: 'summon', amount: 6 }, { op: 'block', amount: 4 }] }] : [] });
     input.units[1].skills[0].effects = [{ op: 'damage', hits: 3, amount: 4, target: 'enemy' }];
     const initial = createBattle(input, 11);
@@ -2978,6 +2978,9 @@ async function minionCombat(t, { reduced = false, low = false, fast = false, sur
     function capture() {
         const slot = doc.querySelector('.igs-minion-slot');
         frames.push({ time, hp: slot?.querySelector('b')?.textContent, exit: Boolean(slot?.querySelector('.igs-minion-exit')),
+            sparks: doc.querySelectorAll('.vfx-mote,.sb-glint,.st-dust,.igs-combat-heavy-spark,.igs-combat-rarity-spark,.igs-fx-battle-spark').length,
+            rare: doc.querySelectorAll('.igs-combat-rarity-spark').length, heavy: doc.querySelectorAll('.igs-combat-heavy-spark').length,
+            textures: doc.querySelectorAll('.igs-impact-burst,.igs-shield-break,.igs-status-fx,.igs-minion-bite').length,
             text: slot?.textContent, html: slot?.innerHTML, bite: Boolean(doc.querySelector('.igs-minion-bite')),
             motion: Boolean(doc.querySelector('[data-igs-combat-react],[data-igs-combat-shake],[data-igs-combat-hold],.igs-impact-burst,.is-flying,.is-pounce,.is-guard.igs-combat-res-item,.is-shutdown,.igs-card-motion-ghost')) });
     }
@@ -2999,6 +3002,24 @@ async function minionCombat(t, { reduced = false, low = false, fast = false, sur
     }
     return { panel, session, sounds, frames, play, flush, doc };
 }
+
+test('正常画质多段重击保留神话粒子和重击火花，按时钟裁掉最早的超额粒子和纹理', async t => {
+    const card = { ...strike, rarity: 'mythic', effects: [{ op: 'damage', amount: 24, hits: 3, target: 'enemy' }] };
+    const { play, flush, frames } = await minionCombat(t, { summon: false, card });
+    assert.equal(play().ok, true);
+    flush();
+    assert.ok(frames.some(f => f.rare === 8 && f.heavy === 4 && f.sparks === 12));
+    assert.ok(frames.some(f => f.textures === 2));
+    assert.ok(frames.every(f => f.sparks <= 12 && f.textures <= 2));
+});
+
+test('结算横幅：普通攻击保留原计划上限，随从停机才允许晚于原上限', () => {
+    const plan = { events: [{ type: 'hit', at: 0, life: 300 }, { type: 'result', at: 1000, life: 2000 }] };
+    const at = landing => combatResultBeat(plan, landing).events[1].at;
+    assert.equal(at({ last: 0 }), 600);
+    assert.equal(at({ last: 840 }), 1000);
+    assert.equal(at({ last: 980, hasMinion: true }), 1580);
+});
 
 for (const mode of [{}, { fast: true }, { low: true }, { reduced: true }]) {
     test(`机犬：全挡、纯代挡、溢伤、停机、重召同一时钟 ${JSON.stringify(mode)}`, async t => {
