@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
 import { collectPendingDraftsForSnapshot, composeTurnInput } from '../src/survival/turn-composer.js';
 import { parseTurnBlock } from '../src/survival/turn-journal/block.js';
+import { createDraftsStore } from '../src/survival/turn-journal/drafts-store.js';
 import { validateOp } from '../src/survival/turn-journal/ops-schema.js';
 import { replayJournal, replayWithPendingDrafts } from '../src/survival/turn-journal/replay.js';
 import { applyBuildingUseWorkStart, getBuildingUseView, completeTimedBuildingUseJob } from '../src/survival/building-use-engine.js';
@@ -36,7 +37,8 @@ test('旧存档重放与 f8bf781a 深度相等；升级仅在本次提交起生�
     const { survivors, camp, chronicles } = replayJournal(legacy.turns, config);
     assert.deepEqual({ survivors, camp, chronicles }, legacy.expected);
     assert.equal(survivors.byId.lead.injury, 60);
-    const collect = async history => (await collectPendingDraftsForSnapshot({ listScopes: async () => [] }, {
+    const store = createDraftsStore({ indexedDB: null });
+    const collect = async history => (await collectPendingDraftsForSnapshot(store, {
         ok: true, turns: history,
     })).items.map(item => item.op);
     const marker = await collect(legacy.turns);

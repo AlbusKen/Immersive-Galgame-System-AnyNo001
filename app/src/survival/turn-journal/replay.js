@@ -1107,7 +1107,6 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             const scen = config.scenarios?.[op.scenario];
             state.clock = createInitialClock(scen?.startingDay ?? 1, 0);
             state.camp = createInitialCampState(config, { scenarioId: op.scenario, difficultyId: op.difficulty });
-            if (op.injuryCare) state.camp.injuryCare = true;
             if (op.prologue === true) {
                 state.camp.established = false;
                 state.camp.baseFound = false;
@@ -1123,9 +1122,9 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
         }
     }
 
-    if (op.op === 'injury-care') {
+    if (op.op === 'injury-care' || op.injuryCare === true) {
         state.camp.injuryCare = true;
-        return { ok: true };
+        if (op.op === 'injury-care') return { ok: true };
     }
 
     if (onOp) {
