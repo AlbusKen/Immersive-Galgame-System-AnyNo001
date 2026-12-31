@@ -10,7 +10,8 @@
 //   - 使用全新键名 igs.survival.segmentRunner.v1:<sessionId>|<branchId>（旧营地运行器仅做数据迁移）
 //   - 存储 JSON 损坏时返回结构化可诊断错误，不静默伪装为空状态，也不隐式覆盖损坏数据。
 
-import { parseBodySurvivalTags, parseEventChoicesTag } from './turn-journal/replay.js';
+import { parseBodySurvivalTags, parseEventChoicesTag, prepareGeneratedCompanions, takeEventRecruits } from './turn-journal/replay.js';
+import { recruitCampGate, visitorRecruitOp } from './survivor-engine.js';
 import { eventCheckId } from './turn-journal/ops-schema.js';
 import { runEventCheck } from './camp-skill-check.js';
 import { buildEventCheckOutcomePrompt } from './camp-event-runner.js';
@@ -113,11 +114,11 @@ function withLegacyCombat(choices, body) {
 }
 
 // 悬念段和回执段都不能由模型直接结算。只在新生成的正文接入前收口，不改写历史楼层。
-function eventStoryBody(body, outcomeEventId) {
+function eventStoryBody(body, outcomeEventId, deferResolution = false) {
     return body.replace(/(?:\[|【)(surv:[\w-]+|igs-fx:item|igs-combat:start)[|｜]([^\]】]*)(?:\]|】)/gi, (raw, name, args) => {
         const tag = name.toLowerCase();
         if (outcomeEventId && tag === 'surv:event-choices') return raw;
-        if (outcomeEventId && tag === 'surv:event-resolve' && args.split(/[|｜]/)[0].trim() === outcomeEventId) return raw;
+        if (!deferResolution && outcomeEventId && tag === 'surv:event-resolve' && args.split(/[|｜]/)[0].trim() === outcomeEventId) return raw;
         return '';
     });
 }
@@ -722,7 +723,7 @@ export function createImmersiveSegmentRunner({
             if (!enqueued?.ok) throw new Error(enqueued?.message || '剧情记录保存失败');
         }
         if (stale()) throw new Error('剧情存档已变化');
-        return op;
+        return { op, preview: context.preview };
     }
 
     async function executeGeneration({ scope, originRecords, rec, requestSpec, externalSignal = null, expectedEpoch = null }) {
@@ -765,9 +766,10 @@ export function createImmersiveSegmentRunner({
         try {
             let res;
             let checkOp;
+            let preview;
             try {
                 if (requestSpec.action?.checkId) {
-                    checkOp = await prepareEventCheck(scope, rec, requestSpec, isInvalidated);
+                    ({ op: checkOp, preview } = await prepareEventCheck(scope, rec, requestSpec, isInvalidated));
                     if (isInvalidated()) return discardedResult();
                 }
                 res = await submitSegment({
@@ -836,14 +838,15 @@ export function createImmersiveSegmentRunner({
                 };
             }
 
-            const rawBody = typeof res?.body === 'string' ? res.body : '';
+            const { body: rawBody, meets } = takeEventRecruits(typeof res?.body === 'string' ? res.body : '', checkOp, preview);
             const eventId = rec.meta?.linkedEventId || rec.id;
-            const story = checkOp ? eventStoryBody(rawBody, eventId) : rawBody;
+            // 有人待邀时延后收尾，即使模型误附结案也不能在玩家选择前自动结案。
+            const story = checkOp ? eventStoryBody(rawBody, eventId, meets.length > 0) : rawBody;
             const outcome = parseSegmentOutcome(story, {
                 kind: rec.kind, id: rec.id, title: rec.title,
                 allowCheck: !checkOp && !requestSpec.action?.reportId,
             });
-            const body = outcome.check ? eventStoryBody(story) : story;
+            const body = outcome.check ? eventStoryBody(story) : prepareGeneratedCompanions(story, res?.campContext, res?.campConfig);
             if (!res || res.ok === false || !body.trim()) {
                 const code = String(res?.code || res?.reason || (body.trim() ? 'segment-generation-failed' : 'segment-body-empty'));
                 const message = normalizeText(res?.message || (body.trim() ? '段落生成失败' : '模型返回正文为空'), 240);
@@ -871,6 +874,7 @@ export function createImmersiveSegmentRunner({
                 ...(requestSpec.action?.reportId ? { reportId: requestSpec.action.reportId } : {}),
                 ...(outcome.check ? { eventCheck: outcome.check } : {}),
                 ...(checkOp ? { checkId: checkOp.chronicleId } : {}),
+                ...(meets.length ? { meets } : {}),
                 markerId: requestSpec.markerId,
                 input: String(res.input ?? requestSpec.input ?? requestSpec.playerText ?? ''),
                 playerText: String(requestSpec.playerText ?? ''),
@@ -937,6 +941,14 @@ export function createImmersiveSegmentRunner({
                 rec.choices = checkOp && rec.isFinalSegment
                     ? outcome.choices.filter(choice => choice.type !== 'advance')
                     : outcome.choices;
+                if (meets.length) {
+                    if (!rec.choices.some(c => c.type === 'settle')) {
+                        rec.choices.push({ id: 'leave', type: 'settle', label: '告辞' });
+                    }
+                    for (const { survivorId, name, description } of meets) {
+                        rec.choices.push({ id: survivorId, survivorId, type: 'recruit', label: `招募 ${name}`, desc: description });
+                    }
+                }
                 rec.forceResolveRequired = false;
                 rec.forceResolveDiagnostic = null;
             }
@@ -1216,6 +1228,20 @@ export function createImmersiveSegmentRunner({
         const isInvalidated = () => getFlightEpoch(flightKey) !== myEpoch || originRecords[rec.id] !== rec;
         let commitRes;
         try {
+            // 段落及提议已一起持久化。中途断开后重开同一段，按日志与草稿预览只补缺失的人。
+            if (seg.meets?.length) {
+                const view = await getEventCheckContext();
+                const stale = () => isInvalidated() || scope.scopeKey !== resolveScope().scopeKey;
+                if (stale()) return discardedResult();
+                if (!view?.preview || view.ok === false || view.pendingReadError
+                    || view.preview.eventChecks?.[seg.checkId]?.passed !== true) throw new Error('营地记录读取失败');
+                for (const meet of seg.meets) {
+                    if (view.preview.survivors?.byId?.[meet.survivorId]) continue;
+                    const saved = await saveEventCheck(view.scope, meet);
+                    if (stale()) return discardedResult();
+                    if (!saved?.ok) throw new Error('访客记录保存失败');
+                }
+            }
             commitRes = await commitSegment({
                 kind: rec.kind,
                 id: rec.id,
@@ -1521,6 +1547,30 @@ export function createImmersiveSegmentRunner({
             return { ok: false, reason: 'choice-not-found', message: '未找到匹配的选项' };
         }
 
+        if (option.type === 'recruit') {
+            const segment = rec.segments.at(-1);
+            const meet = segment?.meets?.find(m => m.survivorId === option.id);
+            if (!meet || !segment.committed || rec.phase !== SEGMENT_PHASES.VIEWING || openingChecks.has(segment)) {
+                return { ok: false, reason: 'visitor-unavailable' };
+            }
+            openingChecks.add(segment);
+            try {
+                const view = await getEventCheckContext();
+                if (scope.scopeKey !== resolveScope().scopeKey || records[rec.id] !== rec || segment !== rec.segments.at(-1)
+                    || rec.phase !== SEGMENT_PHASES.VIEWING) return discardedResult();
+                if (!view?.preview || view.ok === false || view.pendingReadError) return { ok: false, reason: 'camp-read-failed' };
+                const survivor = view.preview.survivors?.byId?.[meet.survivorId];
+                if (survivor?.status !== 'wild' || survivor.recruitedDay || survivor.eventCheck !== segment.checkId
+                    || view.preview.eventChecks?.[segment.checkId]?.passed !== true) return { ok: false, reason: 'visitor-unavailable' };
+                const gate = recruitCampGate(view.preview.camp, view.config);
+                if (!gate.ok) return gate;
+                const saved = await saveEventCheck(view.scope, visitorRecruitOp(survivor, true));
+                if (!saved?.ok) return { ok: false, reason: 'recruit-write-failed' };
+                return { ok: true, mode: 'recruit', survivorId: survivor.id };
+            } finally {
+                openingChecks.delete(segment);
+            }
+        }
         if (option.type === 'combat') {
             return { ok: true, mode: 'combat', encounter: structuredClone(option.encounter), phase: rec.phase };
         }

@@ -64,6 +64,7 @@ import { resolveDestinationById, activeSpire, applySpireLlmCardNames, planDepart
 import { computeExpeditionCarryState, computeSpireTeamFingerprint, isSpireDowned } from '../survival/spire-map-engine.js';
 import { listUnlockedQuestDestinations } from '../survival/quest-chain-engine.js';
 import { inferGenderFromText, normalizeSpriteGender } from '../survival/sprite/recipe.js';
+import { recruitCampGate, visitorRecruitOp } from '../survival/survivor-engine.js';
 import { createSpriteCache } from '../survival/sprite/cache.js';
 import { createSurvivalSpriteProvider } from '../survival/sprite/provider.js';
 import { createSpriteKitRegistry, isLegacyWastelandKit } from '../survival/sprite/kit-loader.js';
@@ -1607,6 +1608,7 @@ export function bootstrapIGS(options = {}) {
             return {
                 ok: true,
                 body: String(previewRes.body),
+                campContext: view?.preview, campConfig: view?.config,
                 input: playerText,
                 sessionId: previewRes.sessionId || snap?.sessionId || 'default',
                 branchId: previewRes.branchId || snap?.branchId || 'default',
@@ -2561,6 +2563,19 @@ export function bootstrapIGS(options = {}) {
         const originScope = resolveSyncScopeKey();
         const rec = targetId ? segmentRunner.getState(targetId) : null;
         if (!rec) return { ok: false, reason: 'record-not-found' };
+        if (action.type === 'recruit') {
+            if (action.segmentIndex !== rec.segmentIndex || !rec.choices.some(c => c.type === 'recruit' && c.id === action.choiceId)) {
+                return { ok: false, reason: 'event-segment-changed' };
+            }
+            // 招募不消耗剧情选项；按最新营地重建停靠栏，允许继续邀请另一位或收尾。
+            const result = await segmentRunner.chooseOption(rec.id, action.choiceId);
+            const liveView = await publicApi.replayCampWithDrafts();
+            const current = segmentRunner.getState(rec.id);
+            if (originScope !== resolveSyncScopeKey() || current?.segmentIndex !== rec.segmentIndex
+                || current.phase !== SEGMENT_PHASES.VIEWING) return { ok: false, reason: 'scope-changed' };
+            survivalIgsHud?.setEventStageOverlay?.(buildEventStageOverlayForRecord(current, { liveView }));
+            return result;
+        }
 
         const view = publicApi && typeof publicApi.replayCampWithDrafts === 'function'
             ? await publicApi.replayCampWithDrafts()
@@ -3308,7 +3323,15 @@ export function bootstrapIGS(options = {}) {
             rawChoices = [{ id: 'leave', type: 'settle', label: '离开', presetOutcome: extractVisibleStoryExcerpt(lastSeg?.body || '') }];
         }
         if (!rawChoices.length) return null;
-        const enrichedChoices = lastSeg?.checkId ? rawChoices : enrichSegmentChoicesWithLiveEvent(rawChoices, liveEv);
+        const enrichedChoices = lastSeg?.checkId ? rawChoices.map(choice => {
+            if (choice.type !== 'recruit') return choice;
+            const visitor = liveView?.preview?.survivors?.byId?.[choice.survivorId];
+            const disabledReason = liveView?.pendingReadError || !visitor ? '暂不可用'
+                : visitor.status === 'member' ? '已入营'
+                : visitor.status !== 'wild' || visitor.recruitedDay ? '已离开'
+                : recruitCampGate(liveView.preview.camp, liveView.config).short;
+            return { ...choice, disabledReason };
+        }) : enrichSegmentChoicesWithLiveEvent(rawChoices, liveEv);
         return {
             mode: 'segment',
             kind: openRec.kind,
@@ -3606,6 +3629,10 @@ export function bootstrapIGS(options = {}) {
     const expeditionDrafts = {
         ...draftsStore,
         async enqueueOp(scope, op, meta) {
+            if (op.op === 'recruit' && draftScopeKey(scope) === draftScopeKey(cachedHudScope)) {
+                const visitor = cachedHudPreview?.survivors?.byId?.[op.survivorId];
+                if (visitor?.eventCheck) op = visitorRecruitOp(visitor);
+            }
             if (op.op === 'expedition-depart' && op.leader === 'lead') {
                 const epoch = welcomeChatEpoch;
                 const key = draftScopeKey(scope);

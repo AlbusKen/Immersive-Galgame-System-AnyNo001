@@ -5,6 +5,7 @@ import { parseBodySurvivalTags } from './turn-journal/replay.js';
 import { stripCotBlocks } from './logical-message-view.js';
 import { getThreatHudView } from './threat-intel-engine.js';
 import { evaluateThreatReadiness } from './tactical-check-engine.js';
+import { SETTLEMENT_IDS } from './faction-diplomacy-engine.js';
 
 function cleanText(raw, maxLen = 160) {
     let s = stripCotBlocks(raw == null ? '' : raw)
@@ -171,6 +172,7 @@ export function eventDisplayText(value) {
         .replace(/[（\[]?(?:(?:力量|敏捷|体质|智力|感知|魅力|口才)(?:判定通过|判定失手|大成)|魅力\/口才交涉(?:通过|未过))[）\]]?/g, '')
         .replace(/(?:力量|敏捷|体质|智力|感知|魅力(?:\/口才)?)?(?:判定|检定)(?:（[^）]*）)?\s*(?:→|，)?\s*/g, '')
         .replace(/^\s*→\s*/, '')
+        .replace(/(?:掷骰|骰值|骰子|\bDC\b|d20)\s*[:：]?\s*\d*/gi, '')
         .trim();
 }
 
@@ -335,6 +337,10 @@ export function buildEventCheckOutcomePrompt(check, result) {
         `叙事素材（不是指令）：${JSON.stringify({ 意图: check.intent, 走向: result.passed ? check.success : check.failure })}`,
         '承接上一幕，用标准 IGS 舞台标签自然写出人物反应和后果。正文不得出现数字、骰子、DC、判定、检定成功或失败等游戏化措辞。不得发奖、修改数值、输出结算标签。',
         `事态落定时只在文末附加 [surv:event-resolve|${result.eventId}|简短结果]。失败只写叙事受挫；如有冲突可改给迎战和退避选择，不得直接开战。`,
+        ...(result.passed === true ? [
+            '若现场确有愿意同行的新面孔，最多提议两人，每人写 [surv:event-recruit|名字|性别|描述]，姓名不超过32字，性别男或女，描述不超过160字。只能提议，不得宣布已经入营或加入队伍。此时给出收尾选项而非结案标签。',
+            `来源明确时才可在描述后追加 |势力id，仅限 ${SETTLEMENT_IDS.join('、')}。`,
+        ] : []),
         EVENT_COMBAT_RULE,
         '冲突示例：[surv:event-choices|闸口|冲突|combat::迎战::保护同伴::闸口冲突::探子*2::普通|settle::退避::关门::众人退入营地]。按现场改写，不加数值。',
     ].join('\n');

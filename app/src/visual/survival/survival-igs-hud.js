@@ -787,8 +787,8 @@ export function renderEventStageDockHtml(eventStageOverlay, { campResources = nu
     const RES_LABELS = { wood: '木材', food: '口粮', water: '净水', scrap: '废铁', medicine: '药品', meds: '药品', power: '电力' };
 
     const renderChoicesHtml = (choices = [], { galgame = false } = {}) => (Array.isArray(choices) ? choices : []).map((c, idx) => {
-        const choiceType = c?.type === 'combat' ? 'combat' : c?.type === 'advance' ? 'advance' : 'settle';
-        let canAfford = true;
+        const choiceType = ['combat', 'advance', 'recruit'].includes(c?.type) ? c.type : 'settle';
+        let canAfford = !c.disabledReason;
         const costBits = [];
         for (const [rk, rawNeed] of Object.entries(c?.cost || {})) {
             const need = Number(rawNeed) || 0;
@@ -804,7 +804,7 @@ export function renderEventStageDockHtml(eventStageOverlay, { campResources = nu
         const desc = eventStageOverlay.kind === 'expedition' ? c.desc : eventDisplayText(c.desc);
         return `
                   <button type="button" class="${btnClass}" data-sh-action="pick-event-choice" data-choice-idx="${idx}" data-choice-type="${choiceType}" data-adv="${c.intelAdvantage ? '1' : '0'}" ${canAfford ? '' : 'disabled'}>
-                    <div class="igs-sh-choice-label">${escapeHtml(c.label || `方案 ${idx + 1}`)}${canAfford ? '' : ' · 物资不足'}${c.intelAdvantage ? '<span class="igs-sh-choice-adv-tag">优势</span>' : ''}${costTagHtml}</div>
+                    <div class="igs-sh-choice-label">${escapeHtml(c.label || `方案 ${idx + 1}`)}${canAfford ? '' : ` · ${escapeHtml(c.disabledReason || '物资不足')}`}${c.intelAdvantage ? '<span class="igs-sh-choice-adv-tag">优势</span>' : ''}${costTagHtml}</div>
                     ${desc ? `<div class="igs-sh-choice-desc">${escapeHtml(desc)}</div>` : ''}
                   </button>
                 `;
@@ -1790,7 +1790,7 @@ export function createSurvivalIgsHud({
                 const res = await fn({
                     kind: 'choice',
                     type: choice.type || 'settle',
-                    ...(choice.type === 'combat' ? { segmentIndex: prevOverlay.segmentIndex } : {}),
+                    ...(choice.type === 'combat' || choice.type === 'recruit' ? { segmentIndex: prevOverlay.segmentIndex } : {}),
                     choiceIdx: idx,
                     choiceId: choice.id,
                     linkedChoiceId: choice.linkedChoiceId || null,

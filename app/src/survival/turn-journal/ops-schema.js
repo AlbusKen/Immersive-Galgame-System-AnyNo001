@@ -4,6 +4,9 @@
 import { validSpireStories } from '../spire-events.js';
 import { SKILL_STAT_LABELS, passedCampSkillCheck } from '../camp-skill-check.js';
 import { normalizeSpriteGender } from '../sprite/recipe.js';
+import { SETTLEMENT_IDS } from '../faction-diplomacy-engine.js';
+import { hashSeed32 } from '../seeded-rng.js';
+import { isSurvivalPlaceholderName } from '../../data/shujuku/record-model.js';
 import { SUPPORTED_CRAFT_IDS } from '../camp-arsenal.js';
 import { CASE_RESOLUTIONS, INTRIGUE_ACTIONS, validChatClue } from '../camp-intrigue-engine.js';
 import {
@@ -61,6 +64,27 @@ function validEventCheckResult(result) {
 
 export function eventCheckId(eventId, segmentIndex) {
     return `check_${segmentIndex}_${eventId}`;
+}
+
+// 回执标识已包含事件与段号。长标识复用既有种子函数，保证人员编号符合 64 字限制。
+export function eventVisitorId(checkId, slot) {
+    const key = checkId.length <= 52 ? checkId : hashSeed32(checkId).toString(36);
+    return `visitor_${key}_${slot}`;
+}
+
+export function parseEventRecruitParts(parts) {
+    if (parts.length !== 3 && parts.length !== 4) return null;
+    const [name, rawGender, description, factionId] = parts;
+    if (!isNonEmptyString(name, 32) || !isNonEmptyString(description, 160)
+        || isSurvivalPlaceholderName(name) || /^(?:lead|我|你|主角|玩家|营长)$/.test(name)
+        || parts.some(s => /[\r\n<>\[【]|检定|判定|骰值|掷骰|骰子|\bDC\s*\d*\b/i.test(s))) return null;
+    const gender = normalizeSpriteGender(rawGender);
+    if (!gender || (parts.length === 4 && !SETTLEMENT_IDS.includes(factionId))) return null;
+    return { name, gender, description, factionId };
+}
+
+function validVisitorRef(raw) {
+    return isNonEmptyString(raw.eventCheck, 128) && [1, 2].some(slot => raw.survivorId === eventVisitorId(raw.eventCheck, slot));
 }
 
 function isOptionalString(value, maxLen = 512) {
@@ -309,18 +333,29 @@ const BASE_OP_SPECS = Object.freeze({
         },
     },
     'survivor-meet': {
-        allowed: ['v', 'op', 'survivorId', 'name', 'gender', 'recipe'],
+        allowed: ['v', 'op', 'survivorId', 'name', 'gender', 'recipe', 'eventCheck', 'description', 'hostileSource'],
         validate(raw) {
             if (!isNonEmptyString(raw.survivorId, 64)) return 'survivorId';
             if (!isNonEmptyString(raw.name, 64)) return 'name';
             if (raw.gender !== undefined && !isSpriteGender(raw.gender)) return 'gender';
+            if (raw.eventCheck !== undefined || raw.description !== undefined || raw.hostileSource !== undefined) {
+                if (!validVisitorRef(raw)) return 'eventCheck';
+                if (!parseEventRecruitParts([raw.name, raw.gender, raw.description])) return 'description';
+                if (raw.hostileSource !== undefined && !['raider_scout_extort', 'raider_ambush', ...SETTLEMENT_IDS].includes(raw.hostileSource)) return 'hostileSource';
+                return raw.recipe === undefined ? null : 'recipe';
+            }
             if (!isRecipeShape(raw.recipe)) return 'recipe';
             return null;
         },
     },
     recruit: {
-        allowed: ['v', 'op', 'survivorId'],
+        allowed: ['v', 'op', 'survivorId', 'eventCheck', 'isMole', 'eventInvite'],
         validate(raw) {
+            if (raw.eventCheck !== undefined || raw.isMole !== undefined || raw.eventInvite !== undefined) {
+                if (!validVisitorRef(raw)) return 'eventCheck';
+                if (typeof raw.eventInvite !== 'boolean') return 'eventInvite';
+                if (raw.isMole !== undefined && typeof raw.isMole !== 'boolean') return 'isMole';
+            }
             if (!isNonEmptyString(raw.survivorId, 64)) return 'survivorId';
             return null;
         },
