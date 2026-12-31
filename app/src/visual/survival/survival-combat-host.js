@@ -9,7 +9,9 @@ import { applyEnemyAtlasVars, enemyAtlasSources, enemyAtlasUrlOf, ensureEnemyAtl
 import { BATTLE_FX_STYLE_TEXT } from '../igs-ui/fx-battle.js';
 import { CLASH_STYLE_TEXT } from '../igs-ui/fx-clash.js';
 import { RESULT_FX_STYLE_TEXT } from '../igs-ui/fx-result.js';
-import { createSurvivalCombatSession } from '../../survival/survival-combat-session.js';
+import { SURVIVAL_ENEMY_PORTRAIT_IDS, resolveSurvivalEnemyPortrait, survivalEnemySpriteOptions,
+    survivalEnemySpriteRecipe } from '../../survival/survival-enemy-assets.js';
+import { createSurvivalCombatSession, planSurvivalEnemies } from '../../survival/survival-combat-session.js';
 import { validateOp } from '../../survival/turn-journal/ops-schema.js';
 import { matchSurvivalBackground } from '../../survival/survival-bg-catalog.js';
 import { enemyArtKeyFor } from '../../combat/enemy-art.js';
@@ -54,7 +56,10 @@ export function isMonsterEnemyArtKey(artKey) {
     return MONSTER_ENEMY_ART_KEYS.has(String(artKey || '').trim());
 }
 
-export function buildWastelandRaiderRecipe(name, foe = null, kit = null) {
+export function buildWastelandRaiderRecipe(name, foe = null, kit = null, { seed = name, slotIndex = 0, usedBases } = {}) {
+    if (kit?.kitId === 'wasteland-v3') {
+        return survivalEnemySpriteRecipe({ sprite: foe?.sprite, seed, slotIndex, usedBases, kit });
+    }
     const clean = String(name || '废土暴徒').trim() || '废土暴徒';
     const artKey = enemyArtKeyFor({ art: foe?.art, name: clean, tier: foe?.tier });
     const isFemale = artKey.endsWith('-f');
@@ -78,26 +83,56 @@ export function buildWastelandRaiderRecipe(name, foe = null, kit = null) {
         gear: preset.gear,
         ...(preset.hair === 'wolf_cut' ? { hair_back: 'wolf_cut_back' } : {}),
     };
-    // 保留旧版独立调用契约；仅在宿主启用 v3 时切换为同骨架自带装备的部件。
-    const useV3 = kit?.kitId === 'wasteland-v3';
-    if (useV3) {
-        delete picks.gear;
-        if (picks.base === 'masc_older') {
-            picks.outfit = 'mo_officer';
-            picks.hair = 'mo_messy';
-        } else if (picks.base === 'masc_raider' || picks.base === 'masc_broad') {
-            picks.outfit = { engineer: 'mb_engineer_goggles', trench_coat: 'mb_trench_scarf' }[picks.outfit] || `mb_${picks.outfit}`;
-            picks.hair = { masc_spiky: 'mb_spiky', older_short: 'mb_buzz' }[picks.hair] || `mb_${picks.hair}`;
-        }
-    }
     return {
-        kitId: useV3 ? kit.kitId : 'wasteland-v2',
-        kitVersion: useV3 ? kit.kitVersion : '1.1.1',
+        kitId: 'wasteland-v2',
+        kitVersion: '1.1.1',
         seed: `raider:${clean}`,
         gender: isFemale ? 'fem' : 'masc',
         picks,
         palette: { hair: preset.hairColor },
     };
+}
+
+function survivorFor(name, survivors) {
+    return survivors.find(s => s?.name && (s.name === name || name?.startsWith(`${s.name}（`)));
+}
+
+export async function requestSurvivalEnemies({ llm, plan, encounterTitle, kit, signal, timeoutMs = 6000 }) {
+    if (!llm || signal?.aborted) return null;
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    signal?.addEventListener('abort', cancel, { once: true });
+    const timer = setTimeout(cancel, timeoutMs);
+    try {
+        const { ring, biome, slots, pools, roster } = plan;
+        const templates = Object.fromEntries(Object.entries(pools).map(([tier, items]) =>
+            [tier, items.map(({ code, text }) => [code, text])]));
+        const prompt = {
+            system: '按槽位顺序编组硬核诡异废土敌人，结合地貌、事件和本环名册，人数不变、名称不重复。只输出严格JSON：'
+                + '{"enemies":[{"name":"兵种名","templateCode":"同tier编码","artMode":"portrait或sprite","portraitId":"专属ID","sprite":{"gender":"masc或fem","base":"","outfit":"","hair":"","hairColor":""}}]}。'
+                + '野兽、异常体、机兵和专属兵种用portrait；普通人类用sprite，部件须同组且各用不同素体。省略未用的外观字段。',
+            user: JSON.stringify({ ring, biome, encounterTitle, count: slots.length, slots: slots.map(({ name, tier }) => ({ name, tier })),
+                roster, templates, portraits: SURVIVAL_ENEMY_PORTRAIT_IDS, sprite: survivalEnemySpriteOptions(kit) }),
+        };
+        const opts = { signal: controller.signal, shouldStart: () => !controller.signal.aborted, leaseKey: 'survival-enemies', max_tokens: 900 };
+        const aborted = new Promise(resolve => controller.signal.addEventListener('abort', () => resolve(null), { once: true }));
+        const raw = await Promise.race([aborted, typeof llm === 'function' ? llm(prompt, opts) : llm.request(prompt, opts)]);
+        if (!raw || controller.signal.aborted || raw.length > 8000) return null;
+        const { enemies } = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        if (!Array.isArray(enemies) || enemies.length !== slots.length || !enemies.every(e =>
+            typeof e?.name === 'string' && e.name.trim() && e.name.length <= 24 && ['portrait', 'sprite'].includes(e.artMode))) return null;
+        return enemies.map(({ name, templateCode, artMode, portraitId, sprite }, i) => ({
+            name: name.trim(), artMode,
+            templateCode: pools[slots[i].tier].find(item => item.code === templateCode)?.code,
+            portraitId: SURVIVAL_ENEMY_PORTRAIT_IDS.includes(portraitId) ? portraitId : undefined,
+            sprite: sprite && Object.fromEntries(['gender', 'base', 'outfit', 'hair', 'hairColor']
+                .filter(key => typeof sprite[key] === 'string').map(key => [key, sprite[key]])),
+        }));
+    } catch { return null; }
+    finally {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', cancel);
+    }
 }
 
 const PANEL = `#${SURVIVAL_COMBAT_HOST_ID} #igs-combat-panel`;
@@ -341,6 +376,7 @@ export function createSurvivalCombatHost({
     let backdropEl = null;
     let controller = null;
     let activeSession = null;
+    let opening = null;
     let activeMeta = null;
     let currentBackdropUrl = '';
     let isOpen = false;
@@ -500,7 +536,7 @@ export function createSurvivalCombatHost({
         return hostEl;
     }
 
-    async function prewarmPortraits({ protagonist, allies = [], foeUnits = [], survivorsById = null } = {}) {
+    async function prewarmPortraits({ protagonist, allies, foeUnits, survivors, kit, seed, signal }) {
         knownPortraitNames.clear();
         enemyRecipeMap.clear();
         const tasks = [];
@@ -512,7 +548,7 @@ export function createSurvivalCombatHost({
             tasks.push(
                 Promise.resolve(spriteProvider.resolveAsync(key, emotion, ctx))
                     .then((res) => {
-                        if (res?.url) portraitMap.set(key, res.url);
+                        if (!signal.aborted && res?.url) portraitMap.set(key, res.url);
                     })
                     .catch(() => {}),
             );
@@ -522,23 +558,23 @@ export function createSurvivalCombatHost({
         for (const ally of Array.isArray(allies) ? allies : []) {
             if (ally?.name) resolveOne(ally.name, '紧张', { survivor: ally });
         }
-        // 敌方立绘分流：
-        // 1) 营地已登记具名幸存者（如叛乱/暗杀事件）使用其档案缝合立绘；
-        // 2) 非怪物类通用废土人类匪徒，若 spriteProvider 可用，以确定性废土匪徒多层配方实时缝合，告别都市西装特工/迷彩兵；
-        // 3) 野兽/丧尸/变异体等怪物槽位继续走 IGS 怪物图集。
-        const allSurvs = survivorsById ? Object.values(survivorsById) : [];
-        for (const foe of Array.isArray(foeUnits) ? foeUnits : []) {
-            const name = String(foe?.name || '').trim();
-            if (!name) continue;
-            const matched = allSurvs.find((s) => s && s.name && (s.name === name || name.startsWith(`${s.name}（`)));
+        const usedBases = new Set();
+        for (const [slotIndex, foe] of foeUnits.entries()) {
+            const name = foe.name;
+            const matched = survivorFor(name, survivors);
             if (matched) {
                 resolveOne(name, '愤怒', { survivor: matched });
                 continue;
             }
-            const artKey = enemyArtKeyFor({ art: foe?.art, name, tier: foe?.tier });
-            if (isMonsterEnemyArtKey(artKey)) continue;
+            const portrait = resolveSurvivalEnemyPortrait(foe);
+            if (portrait) {
+                knownPortraitNames.add(name);
+                portraitMap.set(name, portrait);
+                continue;
+            }
+            if (foe.artMode !== 'sprite' && isMonsterEnemyArtKey(foe.art)) continue;
             if (spriteProvider && typeof spriteProvider.resolveAsync === 'function') {
-                const recipe = buildWastelandRaiderRecipe(name, foe, spriteProvider.getKit?.(spriteProvider.getDefaultKitId?.()));
+                const recipe = buildWastelandRaiderRecipe(name, foe, kit, { seed, slotIndex, usedBases });
                 enemyRecipeMap.set(name, recipe);
                 resolveOne(name, '愤怒', { recipe, gender: recipe.gender, ignoreManual: true });
             }
@@ -554,6 +590,7 @@ export function createSurvivalCombatHost({
         enemyName = '废土暴徒',
         enemyThreat = 18,
         enemyList = null,
+        llm, ring, biome, resolveRewardCards,
         defenseBonus = 0,
         campDefense = null,
         battleBuff = null,
@@ -589,6 +626,9 @@ export function createSurvivalCombatHost({
             activeSession = null;
         }
         portraitMap.clear();
+        opening?.abort();
+        opening = new AbortController();
+        const { signal } = opening;
 
         const protagonist = playerSurvivor && typeof playerSurvivor === 'object'
             ? { ...playerSurvivor, name: playerSurvivor.name || playerName }
@@ -607,7 +647,17 @@ export function createSurvivalCombatHost({
             }
         }
 
+        const survivors = Object.values(survivorsById || {});
+        const fixedSurvivor = Boolean(survivorFor(enemyName, survivors) || enemyList?.some(e => survivorFor(e?.name, survivors)));
+        const activeKit = spriteProvider?.getKit?.('wasteland-v3');
+        const kit = activeKit?.kitId === 'wasteland-v3' ? activeKit : undefined;
+        const generate = !fixedSurvivor && Boolean(llm);
+        const enemyPlan = planSurvivalEnemies({ kind, combatId, enemyName, enemyThreat, enemyList, tacticalPackage,
+            ring, biome, fixedSurvivor, generate });
+        const llmEnemies = generate ? await requestSurvivalEnemies({ llm, plan: enemyPlan, encounterTitle, kit, signal }) : null;
+        if (signal.aborted) return { ok: false, reason: 'request-stale' };
         const session = createSurvivalCombatSession({
+            enemyPlan, llmEnemies, resolveRewardCards,
             kind,
             difficulty,
             combatId,
@@ -743,7 +793,8 @@ export function createSurvivalCombatHost({
         };
 
         const foeUnits = (meta.setup?.units || []).filter((u) => u.side === 'enemy');
-        await prewarmPortraits({ protagonist, allies, foeUnits, survivorsById });
+        await prewarmPortraits({ protagonist, allies, foeUnits, survivors, kit, seed: combatId, signal });
+        if (signal.aborted) return { ok: false, reason: 'request-stale' };
 
         isOpen = true;
         el.setAttribute('data-open', '1');
@@ -786,6 +837,7 @@ export function createSurvivalCombatHost({
     }
 
     function close() {
+        opening?.abort();
         if (controller && controller.isOpen()) {
             controller.close();
         }

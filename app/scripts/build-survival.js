@@ -13,7 +13,7 @@ const entryFile = path.join(srcRoot, 'index-survival.js');
 const stampFile = path.join(appRoot, '.cache', 'build-stamps.json');
 const packageJson = JSON.parse(fs.readFileSync(path.join(appRoot, 'package.json'), 'utf8'));
 const survivalVersion = `${packageJson.version}-survival`;
-const SURVIVAL_BUNDLE_ASSET_RE = /\/((?:survival-camp|survival-bg|survival-cards)\/[\w.-]+\.webp|survival-bgm\/[\w.-]+\.mp3)/g;
+const SURVIVAL_BUNDLE_ASSET_RE = /\/((?:survival-camp|survival-bg|survival-cards|survival-enemies)\/[\w.-]+\.webp|survival-bgm\/[\w.-]+\.mp3)/g;
 const RELEASE_STICKER_SETS = [STICKER_SETS.daimao, STICKER_SETS.nga];
 
 export function verifySurvivalBundleAssets(bundleText, targetDistRoot = distRoot, release = false) {
@@ -177,7 +177,9 @@ const withSurvivalBg = withSurvivalSpriteV3.replace(SURVIVAL_BG_ASSET_RE, (_matc
 
 const SURVIVAL_CARDS_ASSET_RE = /(?:\.\.?\/)+assets\/survival-cards\/([\w.-]+\.webp)/g;
 const withSurvivalCards = withSurvivalBg.replace(SURVIVAL_CARDS_ASSET_RE, (_match, file) => `${assetBase}survival-cards/${file}`);
-const withSurvivalBgm = withSurvivalCards.replace(/(?:\.\.?\/)+assets\/bgm\/([\w.-]+\.mp3)/g,
+const SURVIVAL_ENEMIES_ASSET_RE = /(?:\.\.?\/)+assets\/survival-enemies\/([\w.-]+\.webp)/g;
+const withSurvivalEnemies = withSurvivalCards.replace(SURVIVAL_ENEMIES_ASSET_RE, (_match, file) => `${assetBase}survival-enemies/${file}`);
+const withSurvivalBgm = withSurvivalEnemies.replace(/(?:\.\.?\/)+assets\/bgm\/([\w.-]+\.mp3)/g,
     (_match, file) => `${assetBase}survival-bgm/${file}`);
 const bgmDir = path.join(assetRoot, 'survival-bgm');
 fs.mkdirSync(bgmDir, { recursive: true });
@@ -185,7 +187,7 @@ for (const file of SURVIVAL_BGM_FILES) {
     fs.copyFileSync(path.join(appRoot, 'assets', 'bgm', file), path.join(bgmDir, file));
 }
 
-for (const folder of ['survival-camp', 'survival-sprite', 'survival-bg', 'survival-cards']) {
+for (const folder of ['survival-camp', 'survival-sprite', 'survival-bg', 'survival-cards', 'survival-enemies']) {
     const srcDir = path.join(appRoot, 'assets', folder);
     const dstDir = path.join(assetRoot, folder);
     if (fs.existsSync(srcDir)) {
