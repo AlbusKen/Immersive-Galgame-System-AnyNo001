@@ -6,8 +6,8 @@ import { createIgsReaderHost } from '../src/visual/igs-ui/reader-host.js';
 import { createSurvivalCombatSession } from '../src/survival/survival-combat-session.js';
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
-import { parseEventChoicesTag } from '../src/survival/turn-journal/replay.js';
-import { projectSurvivalPromptInput } from '../src/survival/turn-composer.js';
+import { parseEventChoicesTag, replayJournal } from '../src/survival/turn-journal/replay.js';
+import { composeTurnInput, projectSurvivalPromptInput } from '../src/survival/turn-composer.js';
 
 const id = 'raider_scout_extort';
 const title = '铁锈帮斥候在闸口叫嚣索粮';
@@ -196,9 +196,14 @@ test('场景名单经迎战入口带进战斗，按出场次序最多两名', as
 test('外出、疗伤、非成员、阵亡与敌对不能参战；开战前再核查名单', t => {
     const byId = Object.fromEntries(['出', '医', '客', '亡', '敌', '甲', '乙', '丙'].map((name, i) =>
         [name, { id: name, name, status: ['member', 'member', 'wild', 'dead', 'hostile'][i] || 'member' }]));
+    const { input } = composeTurnInput({ batchId: 'event-care', ops: [
+        { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'gate' },
+    ] });
+    const { camp } = replayJournal([{ turnId: 't1', parentTurnId: null, ordinal: 1, input, body: '' }],
+        validateSurvivalConfig(buildSampleSurvivalConfig()).value);
+    camp.workQueue = [{ status: 'running', kind: 'building-use', actionId: 'treat_wounded', targetSurvivorId: '医' }];
     const preview = {
-        survivors: { byId }, expeditions: { byId: { run: { status: 'active', leader: '出', squad: [] } } },
-        camp: { injuryCare: true, workQueue: [{ status: 'running', kind: 'building-use', actionId: 'treat_wounded', targetSurvivorId: '医' }] },
+        camp, survivors: { byId }, expeditions: { byId: { run: { status: 'active', leader: '出', squad: [] } } },
     };
     const session = createSurvivalCombatSession({ kind: 'incident', allies: Object.values(byId), getEventCamp: () => preview });
     t.after(() => session.dispose());

@@ -204,8 +204,13 @@ ${WASTELAND_PANEL} .igs-event-allies {
 }
 ${WASTELAND_PANEL} .igs-event-allies strong { padding-inline:6px; font-size:14px; }
 @media (max-width:480px) {
-  ${WASTELAND_PANEL} .igs-event-allies { justify-content:flex-start; }
-  ${WASTELAND_PANEL} .igs-event-allies button { flex:1 1 auto; }
+  ${WASTELAND_PANEL} .igs-event-allies {
+    flex-wrap:nowrap; justify-content:flex-start; overflow-x:auto; overflow-y:hidden;
+    white-space:nowrap; gap:4px; padding:6px 4px; scrollbar-width:thin;
+  }
+  ${WASTELAND_PANEL} .igs-event-allies > * { flex:none; }
+  ${WASTELAND_PANEL} .igs-event-allies > strong { padding-inline:2px; }
+  ${WASTELAND_PANEL} .igs-event-allies > button[data-event-ally] { padding-inline:3px; max-width:none; }
 }
 ${WASTELAND_PANEL} .igs-event-allies button {
   min-height:40px; max-width:100%; overflow-wrap:anywhere; padding:5px 10px;
