@@ -6,6 +6,7 @@ import { createIgsReaderHost } from '../src/visual/igs-ui/reader-host.js';
 import { createSurvivalCombatSession } from '../src/survival/survival-combat-session.js';
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
+import { parseEventChoicesTag } from '../src/survival/turn-journal/replay.js';
 import { projectSurvivalPromptInput } from '../src/survival/turn-composer.js';
 
 const id = 'raider_scout_extort';
@@ -54,13 +55,14 @@ for (const [runtimeMode, segment, auto] of [['', true, true], ['survival', false
     });
 }
 
-async function runtime(t, opening = `探子盯着大门。${choices}`) {
+async function runtime(t, opening = `探子盯着大门。${choices}`, members = []) {
     const win = setupDom(t);
     const input = formatTurnBlock({ batchId: 'gate-start', ops: [
         { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'gate', protagonist: { name: '林野', occupation: '退役工兵' } },
         { v: 1, op: 'camp-establish', campName: '旧砖窑营地' },
     ] }).block;
-    const turns = [{ turnId: 't1', ordinal: 1, parentTurnId: null, input, body: '刚刚踏入废土。' }];
+    const companions = members.map(name => `[surv:companion|${name}|哨兵|短发]`).join('');
+    const turns = [{ turnId: 't1', ordinal: 1, parentTurnId: null, input, body: `刚刚踏入废土。${companions}` }];
     const requests = [];
     win.AutoCardUpdaterAPI = {
         async submitZeroLayerConcurrent(input, opts) {
@@ -170,6 +172,61 @@ test('生成中由营地重进停在当前段，等到下一段 ready 自动进�
     assert.equal(content.currentIndex, 0);
     assert.ok(content.segments.length > 1);
     assert.equal(reader().querySelector('[data-sh-event-dock]'), null);
+});
+
+const fightTag = '[surv:event-choices|闸口|冲突|combat::迎战::掩护门卫::闸口激战::探子*1::普通]';
+
+test('迎战只取本幕在场名单，缺省取本幕说话人，不带敌人、隐藏内容或旁白提及者', () => {
+    const names = body => parseEventChoicesTag(body + fightTag).choices[0].encounter.allies;
+    assert.deepEqual(names('[igs-char:老陶|平静|留守。][igs-scene:闸口|晨|晴||苏禾、探子][igs-char:阿林|急|开门！]'), ['苏禾']);
+    assert.deepEqual(names('[igs-char:老陶|平静|留守。][igs-scene:闸口|晨|晴][igs-char:阿林|急|跟我走！][igs-char:阿林|急|快！]'), ['阿林']);
+    assert.deepEqual(names('<think>[igs-char:阿林|急|冲！]</think>老陶在远处。'), []);
+});
+
+test('场景名单经迎战入口带进战斗，按出场次序最多两名', async t => {
+    const { api, decision } = await runtime(t, `[igs-scene:闸口|晨|晴||林野、苏禾、老陶、阿林]探子举枪。${fightTag}`, ['苏禾']);
+    await until(() => decision('combat'));
+    decision('combat').click();
+    await until(() => api.survivalCombatHost.getState().open);
+    const session = api.survivalCombatHost.getSession();
+    assert.equal(session.start().ok, true);
+    assert.deepEqual(Object.values(session.state().battle.units).filter(u => u.side === 'ally').map(u => u.name), ['林野', '苏禾', '老陶']);
+});
+
+test('外出、疗伤、非成员、阵亡与敌对不能参战；开战前再核查名单', t => {
+    const byId = Object.fromEntries(['出', '医', '客', '亡', '敌', '甲', '乙', '丙'].map((name, i) =>
+        [name, { id: name, name, status: ['member', 'member', 'wild', 'dead', 'hostile'][i] || 'member' }]));
+    const preview = {
+        survivors: { byId }, expeditions: { byId: { run: { status: 'active', leader: '出', squad: [] } } },
+        camp: { injuryCare: true, workQueue: [{ status: 'running', kind: 'building-use', actionId: 'treat_wounded', targetSurvivorId: '医' }] },
+    };
+    const session = createSurvivalCombatSession({ kind: 'incident', allies: Object.values(byId), getEventCamp: () => preview });
+    t.after(() => session.dispose());
+    assert.deepEqual(session.state().lobby.accompaniment.candidates.map(c => c.reason), ['外出中', '疗伤中', '非营地成员', '已阵亡', '敌对', '', '', '']);
+    assert.deepEqual(session.state().start.allies, ['甲', '乙']);
+    assert.equal(session.toggleEventAlly('丙').reason, 'combat-ally-full');
+    preview.expeditions.byId.run.squad.push('甲');
+    assert.equal(session.start().ok, true);
+    assert.deepEqual(session.state().start.allies, ['乙']);
+    assert.equal(session.toggleEventAlly('乙').ok, false);
+});
+
+test('旧迎战友军可在大厅移除、补位，开战沿用新阵容与原战斗编号', async t => {
+    const { api, decision, doc } = await runtime(t, '探子举枪。[igs-combat:start|闸口激战|探子*1|老陶|普通]', ['苏禾']);
+    await until(() => decision('combat'));
+    decision('combat').click();
+    await until(() => api.survivalCombatHost.getState().open);
+    const session = api.survivalCombatHost.getSession();
+    const { combatId } = session.state();
+    const button = name => [...doc.querySelectorAll('[data-event-ally]')].find(b => b.textContent.includes(name));
+    assert.equal(button('老陶').getAttribute('aria-pressed'), 'true');
+    button('老陶').click();
+    assert.deepEqual(session.state().start.allies, []);
+    button('苏禾').click();
+    assert.equal(button('苏禾').getAttribute('aria-pressed'), 'true');
+    doc.querySelector('#igs-survival-combat-host [data-combat-act="start"]').click();
+    assert.equal(session.state().combatId, combatId);
+    assert.deepEqual(Object.values(session.state().battle.units).filter(u => u.side === 'ally').map(u => u.name), ['林野', '苏禾']);
 });
 
 test('事件迎战同步显示整备，失败保留原选项且不会自动重发', async t => {

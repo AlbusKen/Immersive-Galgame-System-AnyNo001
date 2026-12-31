@@ -78,6 +78,7 @@ import { createProtagonistCreatorPanel } from '../visual/survival/protagonist-cr
 import { createSurvivalWelcomePanel } from '../visual/survival/welcome-panel.js';
 import { buildStoryCombatEncounter, createSurvivalIgsHud, deriveActiveSystemQuest, extractPendingStoryCombat, IGS_HUD_STYLE_ID } from '../visual/survival/survival-igs-hud.js';
 import { createSurvivalCombatHost, SURVIVAL_COMBAT_HOST_ID } from '../visual/survival/survival-combat-host.js';
+import { activeSquadIds } from '../survival/camp-presence.js';
 import { createSurvivalAudioController } from '../visual/survival/survival-audio-controller.js';
 import { resolveSpriteAsset } from '../scene/asset-match.js';
 import { createTurnInputBar } from '../visual/survival/turn-input-bar.js';
@@ -1971,12 +1972,7 @@ export function bootstrapIGS(options = {}) {
         const lead = byId.lead || null;
 
         // 自动带入与主角同行的真实幸存者队友（远征小队成员 / 营地迎战留守成员）
-        const activeOutIds = new Set();
-        for (const e of Object.values(preview?.expeditions?.byId || {})) {
-            if (e && e.status === 'active') {
-                for (const id of Array.isArray(e.squad) ? e.squad : []) activeOutIds.add(id);
-            }
-        }
+        let getEventCamp = null;
         let controlledSurvivor = lead;
         let allies = [];
         const expSquad = Array.isArray(encounter?.squad) && encounter.squad.length > 0
@@ -2004,12 +2000,20 @@ export function bootstrapIGS(options = {}) {
                     allies = validSquad.filter((s) => s.id !== controlledSurvivor.id);
                 }
             }
+        } else if (effectiveKind === 'incident' && encounter.eventSegment) {
+            const byName = new Map(Object.values(byId).filter(Boolean).map(s => [s.name, s]));
+            const names = Array.isArray(encounter.allies) ? encounter.allies : [];
+            allies = names.map(name => byName.get(name) || byId[name]).filter(s => s?.id);
+            // 整备期间只取同一分支的内存预览，不为换人或开战重读存档。
+            const scopeKey = draftScopeKey(view?.scope);
+            getEventCamp = () => cachedHudPreview && draftScopeKey(cachedHudScope) === scopeKey ? cachedHudPreview : preview;
         } else if (Array.isArray(encounter?.squad) && encounter.squad.length > 0) {
             allies = encounter.squad
                 .filter((id) => id !== 'lead')
                 .map((id) => byId[id])
                 .filter((s) => s && s.status === 'member');
         } else if (effectiveKind === 'raid') {
+            const activeOutIds = activeSquadIds(preview);
             allies = Object.values(byId)
                 .filter((s) => s && s.id !== 'lead' && s.status === 'member' && !activeOutIds.has(s.id))
                 .slice(0, 2);
@@ -2089,6 +2093,7 @@ export function bootstrapIGS(options = {}) {
             playerSurvivor: controlledSurvivor || lead,
             heroLedgerView: (!controlledSurvivor || controlledSurvivor.id === 'lead') ? heroLedgerView : null,
             allies,
+            getEventCamp,
             survivorsById: byId,
             destName: encounter?.destName || '',
             medsAvailable: Math.min(carried ? carried.medicine || carried.meds || 0 : Infinity, Math.max(0, Number(preview?.camp?.resources?.medicine ?? preview?.camp?.resources?.meds) || 0)),

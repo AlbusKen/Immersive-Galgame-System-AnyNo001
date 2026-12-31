@@ -96,6 +96,8 @@ import {
 } from '../expedition-planner.js';
 import { applyRadioRespondOp, finishExpeditionRadio, tickCampRadioCalls, tickSpireRadioCalls } from '../radio-engine.js';
 import { extractGainDirectives, parseStartFields } from '../../scene/combat-directives.js';
+import { canonicalizeIgsDirectives } from '../../scene/directive-tags.js';
+import { extractSceneDirectives } from '../../scene/scene-directives.js';
 import { buildProtagonistProfile } from '../protagonist-profile.js';
 import {
     advanceAwayCampRaid,
@@ -491,10 +493,19 @@ export function parseEventChoicesParts(parts = []) {
     return { title, badgeLabel, choices };
 }
 
+// 只取迎战前最后一幕，显式在场名单优先；没有名单时只认本幕发言人，不猜测旁白里提到的人。
+function eventSceneNames(body) {
+    const { directives } = extractSceneDirectives(canonicalizeIgsDirectives(body));
+    const scene = directives.findLastIndex(d => d.type === 'scene');
+    const present = directives[scene]?.present;
+    if (present?.length) return present;
+    return [...new Set(directives.slice(scene + 1).filter(d => d.type === 'char').map(d => d.character))];
+}
+
 export function parseEventChoicesTag(bodyOrTag) {
     if (bodyOrTag && typeof bodyOrTag === 'object') {
         if (bodyOrTag.kind !== 'event-choices') return null;
-        return parseEventChoicesParts(bodyOrTag.parts);
+        return bodyOrTag.parsed ? structuredClone(bodyOrTag.parsed) : parseEventChoicesParts(bodyOrTag.parts);
     }
     const tags = parseBodySurvivalTags(bodyOrTag).filter((t) => t.kind === 'event-choices');
     if (!tags.length) return null;
@@ -614,6 +625,14 @@ export function parseBodySurvivalTags(body) {
             if (!tag.parsed) continue;
         } else if (kind === 'event-choices') {
             tag.parsed = parseEventChoicesParts(parts);
+            let present;
+            for (const choice of tag.parsed.choices) {
+                if (choice.type !== 'combat') continue;
+                // 选择标签不扩栏。先保留在场顺序，装填排除不合格者后再截取陪同。
+                present ??= eventSceneNames(text.slice(0, match.index));
+                const enemies = choice.encounter.enemies;
+                choice.encounter.allies = present.filter(name => !enemies.some(e => e.name === name));
+            }
         }
         tags.push(tag);
     }
