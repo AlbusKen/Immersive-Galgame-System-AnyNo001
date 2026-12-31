@@ -396,6 +396,7 @@ test('仅拦截抽象占位名，保留真实姓名及访客池旧存档 ID', ()
 });
 
 const persona = '三十岁短发男性，深色工装夹克，眉骨带旧疤';
+const expanded = '三十岁短发男性，深灰色褪色工装夹克，右侧眉骨带一道发白旧疤';
 const emptyNames = ['...', '…', '—', '暂无', '--', '·', '/', '无', '未知', '待定', '待补充', 'null', 'undefined', 'N/A'];
 const ghostNames = ['{{user}}', ...emptyNames];
 const lead = { id: 'lead', isLead: true, name: '林野', bio: '北线工兵', appearance: '高马尾' };
@@ -466,6 +467,7 @@ test('自建林野：回放拒绝完整人设与占位标签；正常机械师�
             body: [
                 '[igs-scene:旧国道废墟|清晨|灰烬阴天]',
                 '[igs-char:周诚|平和|我来修车。]',
+                `[surv:companion|陈默|流浪机械师|${expanded}]`,
                 `[surv:companion|陈默|流浪机械师|${persona}]`,
                 `[surv:companion|借名者|流浪机械师|外貌：${persona}]`,
                 ...emptyNames.map(name => `[surv:companion|${name}|拾荒者|戴着护目镜]`),
@@ -529,6 +531,7 @@ test('自建林野：回放拒绝完整人设与占位标签；正常机械师�
     assert.equal(authoritative.camp.memberCount, 2);
     assert.ok(zhou.recipe?.picks?.base);
     assert.ok(authoritative.chronicles.some(c => c.title.includes('周诚')));
+    assert.ok(!authoritative.chronicles.some(c => c.title.includes('陈默')));
     const lead = authoritative.survivors.byId.lead;
     const leadSprite = await igs.spriteProvider.resolveAsync(lead.name, '平和', { survivor: lead });
     const zhouSprite = await igs.spriteProvider.resolveAsync(zhou.name, '平和', { survivor: zhou });
@@ -721,4 +724,67 @@ test('stats runtime：实际建档请求拦截宿主身份及污染的补充信�
             }
         } finally { rt.destroy(); }
     }
+});
+
+
+test('合并 system：预设与召回逐段隔离，同名机械师的表格、纪要和台词不改名', () => {
+    const history = '重要角色表\n|npc|陈默|机械师|\n[相关纪要召回]\n1. 陈默修好了机车。\n[igs-char:陈默|微笑|别担心]';
+    for (const intro of ['', `[Persona: ${persona}]\n`]) {
+        const clean = sanitizeSurvivalPromptChat([{ role: 'system', content: `主角：陈默\n${intro}${history}\n玩家：陈默` }], identity);
+        assert.equal(clean[0].content, `主角：林野\n${history}\n玩家：林野`);
+    }
+    assert.equal(isPromptExampleGhostSurvivor({ name: '陈默', appearance: '修理工，穿着深色工装夹克' }, identity), false);
+    assert.equal(isPromptExampleGhostSurvivor({ name: '周诚', appearance: expanded }, identity), false);
+});
+
+test('宿主切聊立刻隔离旧快照、召回和在途提交；空开局不得读取全局纪要', async t => {
+    const { window } = new JSDOM('<div id="chat"></div>', { url: 'http://localhost/' });
+    const eventSource = new EventEmitter();
+    const ctx = { chatId: 'old', name1: '陈默', chat: [], eventSource,
+        eventTypes: { CHAT_CHANGED: 'switch', CHAT_COMPLETION_PROMPT_READY: 'ready' }, powerUserSettings: { persona_description: persona } };
+    window.SillyTavern = { getContext: () => ctx };
+    const input = formatTurnBlock({ batchId: 'b-isolation', ops: [{ v: 1, op: 'start', seed: 'isolation',
+        scenario: 'open_wasteland', difficulty: 'standard', prologue: true,
+        protagonist: { name: '林野', gender: 'fem', occupation: '医生', appearance: '白大褂' } }] }).block;
+    const api = createFakeZeroLayerApi([{ turnId: 't-1', ordinal: 1, input,
+        body: `[surv:companion|陈默|流浪机械师|${expanded}]\n[surv:chronicle|陈默加入|陈默，${expanded}]` }]);
+    window.AutoCardUpdaterAPI = api;
+    const table = rows => ({ sheet_log: { name: '纪要表', content: [[null, '纪要'], ...rows.map((r,i) => [i, r])] } });
+    const submissions = [];
+    api.exportTableAsJson = () => table(['净水井串台的全局纪要']);
+    api.zeroLayer.readTable = async ({ snapshotToken }) => ({ ok: true, value: { ...(await api.zeroLayer.getSnapshot()).value,
+        tableData: table([`陈默，${expanded}`, '净水井滤网曾在北门修好']) } });
+    api.submitZeroLayerInput = async (text, opts) => { submissions.push(opts); return { ok: true, body: '好' }; };
+    const igs = bootstrapSurvivalIGS({ global: window, indexedDB: null, autoEnterSurvivalUi: false, autoAttachMagicWand: false,
+        survivalConfig: buildSampleSurvivalConfig(), startupDelayMs: 0 });
+    t.after(async () => { await igs.shutdown(); window.close(); });
+    const send = () => igs.turnComposer.submitTurn({ playerText: '上次净水井滤网和陈默的情况？', previewOnly: true });
+    await igs.logicalSource.read();
+    await send();
+    assert.match(igs.getLastMemoryRecall().promptBlock, /北门修好/);
+    assert.doesNotMatch(igs.getLastMemoryRecall().promptBlock, /串台|陈默/);
+    const wait = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    const old = api.zeroLayer.getSnapshot;
+    api.zeroLayer.getSnapshot = async () => { started.resolve(); await wait.promise; return old(); };
+    const late = send();
+    await started.promise;
+    ctx.chatId = 'new';
+    const fresh = createFakeZeroLayerApi([]);
+    fresh.exportTableAsJson = api.exportTableAsJson;
+    fresh.submitZeroLayerInput = api.submitZeroLayerInput;
+    window.AutoCardUpdaterAPI = fresh;
+    eventSource.emit('switch');
+    assert.equal(igs.logicalSource.getCached(), null);
+    assert.equal(igs.getLastMemoryRecall(), null);
+    const chat = [{ role: 'system', content: '主角：陈默' }];
+    eventSource.emit('ready', { chat });
+    assert.equal(chat[0].content, '主角：陈默');
+    await igs.logicalSource.read();
+    wait.resolve();
+    assert.equal((await late).ok, false);
+    assert.equal(submissions.length, 1);
+    await send();
+    assert.equal(submissions.length, 2);
+    assert.doesNotMatch(JSON.stringify(submissions[1].turnPrompts), /串台|北门修好|流浪机械师/);
 });

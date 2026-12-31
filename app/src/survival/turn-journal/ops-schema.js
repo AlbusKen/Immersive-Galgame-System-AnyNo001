@@ -1,6 +1,7 @@
 // 回合日志 ops v1 判别联合 schema 校验。
 // 覆盖设计 7.2 节全部 op；严格校验 v === 1，未知高版本 fail-closed，未知字段一律拒收。
 
+import { validSpireStories } from '../spire-events.js';
 import { normalizeSpriteGender } from '../sprite/recipe.js';
 import { SUPPORTED_CRAFT_IDS } from '../camp-arsenal.js';
 import { CASE_RESOLUTIONS, INTRIGUE_ACTIONS, validChatClue } from '../camp-intrigue-engine.js';
@@ -310,7 +311,7 @@ const BASE_OP_SPECS = Object.freeze({
         },
     },
     'expedition-depart': {
-        allowed: ['v', 'op', 'expId', 'leader', 'squad', 'destId', 'spire', 'carriedSupplies', 'deputyId'],
+        allowed: ['v', 'op', 'expId', 'leader', 'squad', 'destId', 'spire', 'spireStories', 'carriedSupplies', 'deputyId'],
         validate(raw) {
             if (!isNonEmptyString(raw.expId, 64)) return 'expId';
             if (!isNonEmptyString(raw.leader, 64)) return 'leader';
@@ -318,6 +319,7 @@ const BASE_OP_SPECS = Object.freeze({
             if (!isStringArray(raw.squad, { min: 0, max: 12 })) return 'squad';
             if (!isNonEmptyString(raw.destId, 64)) return 'destId';
             if (raw.spire !== undefined && typeof raw.spire !== 'boolean') return 'spire';
+            if (raw.spireStories !== undefined && (!raw.spire || raw.leader !== 'lead' || !validSpireStories(raw.spireStories))) return 'spireStories';
             if (raw.carriedSupplies !== undefined && !isSpireBundle(raw.carriedSupplies)) return 'carriedSupplies';
             return null;
         },

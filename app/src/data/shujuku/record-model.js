@@ -77,17 +77,36 @@ export function isSurvivalPlaceholderName(value) {
         || /^(?:姓名|角色名|角色全名|同伴姓名|同伴名|无|暂无|未知|待定|待补充|null|undefined|n\/a|\{\{user\}\})$/i.test(name);
 }
 
-export function isSurvivalGhostRecord(person, { leadName, tavernUserBio } = {}) {
+// 只有同名且至少两段独立、较长的外貌特征重合，才视为被模型扩写的人设。
+// 单个特征、职业或姓名都不能据此排除 NPC。
+function matchesExpandedPersona(text, persona) {
+    const clauses = persona.split(/[\p{P}\s]+/u).filter(part => part.length >= 4);
+    let matched = 0;
+    for (const clause of clauses) {
+        for (let i = 0; i <= clause.length - 4; i++) {
+            const fragment = clause.slice(i, i + 4);
+            if (!text.includes(fragment)) continue;
+            if (++matched >= 2) return true;
+            text = text.replaceAll(fragment, ' ');
+            break;
+        }
+    }
+    return false;
+}
+
+export function isSurvivalGhostRecord(person, { leadName, tavernUserName, tavernUserBio } = {}) {
     const name = String(typeof person === 'string' ? person : person?.name ?? '').trim();
     if (isSurvivalPlaceholderName(name)) return true;
     const lead = String(leadName || '').trim();
     if (!lead || name === lead) return false;
-    // 酒馆用户名也可以是真实 NPC 名；只有明确的 user 身份或人设原文才是污染证据。
+    // 酒馆用户名也可以是真实 NPC 名；只有明确的 user 身份或人设证据才能排除。
     if (person?.id === 'user' || person?.uid === 'user' || (Array.isArray(person?.cells)
         && person.cells.some(cell => cell.label === '编号' && cell.value === 'user'))) return true;
     const persona = String(tavernUserBio || '').trim();
     if (!persona || !person || typeof person === 'string') return false;
-    const containsPersona = value => String(value || '').includes(persona);
+    const sameUser = name && name === String(tavernUserName || '').trim();
+    const containsPersona = value => typeof value === 'string' && (value.includes(persona)
+        || (sameUser && value.length >= 8 && matchesExpandedPersona(value, persona)));
     return [person.appearance, person.narrativeAppearance, person.rawAppearance, person.spriteAppearance,
         person.spriteDesc, person.bio, person.description, person.profileSummary, person.summary].some(containsPersona)
         || (Array.isArray(person.profile) && person.profile.some(field => containsPersona(field.value)))

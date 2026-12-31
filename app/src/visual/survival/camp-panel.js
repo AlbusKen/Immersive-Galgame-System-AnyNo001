@@ -1550,6 +1550,7 @@ export function createCampPanel({
     eventPregenDelayMs = 1800,
     turnComposer = null,
     readAcuTables = null,
+    getRecallIdentity = null,
     getRecentMainTurns = null,
     onRecordMemoryRecall = null,
     delegatedSlotMs = null,
@@ -2063,8 +2064,7 @@ export function createCampPanel({
 
     function readSafeAcuTables() {
         try {
-            if (typeof readAcuTables === 'function') return readAcuTables();
-            return global?.AutoCardUpdaterAPI?.exportTableAsJson?.() || null;
+            return readAcuTables?.(lastView?.snapshot) ?? null;
         } catch {
             return null;
         }
@@ -4682,7 +4682,7 @@ export function createCampPanel({
             const planRes = await eventDirector.generateDynamicThreatPlan({
                 state: lastView?.preview,
                 config: lastView?.config,
-                acuTableData: typeof readAcuTables === 'function' ? readAcuTables() : null,
+                acuTableData: readSafeAcuTables(),
             });
             if (planRes?.ok && planRes.op) {
                 await enqueueCampOp(planRes.op, '外围风向异动已更新');
@@ -5086,6 +5086,7 @@ export function createCampPanel({
             const recentMain = typeof getRecentMainTurns === 'function' ? (getRecentMainTurns() || []) : [];
             const recalled = recallChroniclesForNpc({
                 mode: 'npc',
+                identity: getRecallIdentity?.(),
                 queryText: String(interactState.customTopic || '').trim(),
                 recentTurns: [...recentMain.slice(-1), ...recentChat].slice(-2),
                 target: targetSurv,
@@ -5883,6 +5884,7 @@ export function createCampPanel({
             const recentMain = typeof getRecentMainTurns === 'function' ? (getRecentMainTurns() || []) : [];
             const recalled = recallChroniclesForNpc({
                 mode: 'npc',
+                identity: getRecallIdentity?.(),
                 queryText: text,
                 recentTurns: [...recentMain.slice(-1), ...recentChat].slice(-2),
                 target: surv,

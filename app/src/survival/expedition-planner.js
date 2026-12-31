@@ -1072,6 +1072,10 @@ export function applyExpeditionDepart(state, config, op, ctx = {}) {
             currentFloor: 0, currentNodeId: null, currentNodeIndex: -1, bagLoot: {}, bagItems: [],
             pendingStory: null, pendingAmbush: null, pendingRoom: null, spireRewards: [],
         });
+        if (op.spireStories) {
+            const rooms = record.spireMap.floors.flat().filter(n => n.kind === 'event');
+            op.spireStories.slice(0, rooms.length).forEach((story, i) => { rooms[i].story = story; });
+        }
     }
 
     // 若为主角亲征且首节点是 enemy，立即准备本地遭遇战上下文（附带助战成员 skill-character）
@@ -1237,7 +1241,10 @@ function moveSpire(state, config, exp, op, advanceSlot) {
             exp.spireRewards.push({ id: node.id, points: room.points });
         } else if (node.kind === 'merchant') {
             room.stock = structuredClone(node.stock);
-        } else if (node.kind === 'event') room.eventId = node.eventId;
+        } else if (node.kind === 'event') {
+            room.eventId = node.eventId;
+            if (node.story) room.story = node.story;
+        }
     }
     return { ok: true, node };
 }
@@ -1387,7 +1394,7 @@ function chooseSpireRoom(state, config, exp, { nodeId, optionId }, advanceSlot) 
         const effect = room.kind === 'scout'
             ? action === 'cache' && { resources: { food: 1 }, points: 18, text: '暗格里还剩一份口粮。' }
             : action === 'avoid' ? { text: '你沿原路绕过了这里。' }
-                : action === 'event' && resolveSpireEvent(state, party, room.eventId, index, seed);
+                : action === 'event' && resolveSpireEvent(state, party, room.eventId, index, seed, room.story);
         if (!effect) return invalid;
         const lead = state.survivors.byId.lead;
         if ((lead.stamina ?? 100) < effect.stamina || 100 - (lead.injury || 0) <= effect.hp) {
@@ -1403,6 +1410,14 @@ function chooseSpireRoom(state, config, exp, { nodeId, optionId }, advanceSlot) 
         if (effect.stamina) adjustSurvivorVitals(lead, { staminaDelta: -effect.stamina });
         if (effect.points || slot?.kind === 'card') reward({ points: effect.points, slot: item ? null : slot });
         room.result = [effect.text, slot?.name, effect.points && `生存积分 +${effect.points}`].filter(Boolean).join(' · ');
+        if (effect.rescue) {
+            const wild = Object.values(state.survivors.byId).filter(s => s.status === 'wild').length;
+            const visitor = wild < 2 && spawnWastelandVisitor(state, config, {
+                seed: `spire-rescue|${seed}`, sourceNote: `「${exp.destName}」第${node.floor}层营救`, initialFavor: 16,
+            });
+            if (visitor) exp._visitorMet = true;
+            room.result += visitor ? ` · ${visitor.name}（${visitor.roleTitle}）抵达营地外围` : ' · 对方已脱险，另寻落脚点';
+        }
         room.gains = effect.resources;
         return { ok: true };
     } else if (action !== 'leave') return invalid;

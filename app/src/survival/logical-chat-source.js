@@ -226,7 +226,7 @@ export function createLogicalChatSource(apiOrGetter, options = {}) {
                 if (destroyed || listeners.size === 0) return;
                 if (result.ok) {
                     // 防止较早启动的订阅刷新覆盖已提交的更新快照（例如状态已切回 published）
-                    if (cached && (
+                    if (!cached || (
                         cached.sessionId !== result.sessionId
                         || cached.branchId !== result.branchId
                         || cached.revision > result.revision
@@ -396,44 +396,31 @@ export function createLogicalChatSource(apiOrGetter, options = {}) {
                 cached = null;
             }
 
-            // 快照无变化或仅状态/revision 前进但已发布 head 未变，直接复用缓存血统
+            // 空开局和相同 head 不必读取历史。表格可独立回填，按 revision 失效。
+            const commit = async turns => {
+                if (isStale()) return staleFailure();
+                let tableData = sameScope && cached?.revision === revision && cached.headTurnId === headTurnId
+                    ? cached.tableData : null;
+                if (options.includeTable && turns.length && !tableData && snapshotToken && typeof zl.readTable === 'function') {
+                    try {
+                        const res = await zl.readTable({ version: ZERO_LAYER_PROTOCOL_VERSION, snapshotToken });
+                        const table = res?.ok && res.value;
+                        if (table && table.snapshotToken === snapshotToken && table.sessionId === sessionId
+                            && table.branchId === branchId && table.headTurnId === headTurnId && table.revision === revision) {
+                            tableData = table.tableData;
+                        }
+                    } catch { /* 表不可用时只召回本分支账本，不回退到宿主全局表。 */ }
+                }
+                if (isStale()) return staleFailure();
+                cached = { sessionId, branchId, revision, headTurnId, status, pendingTableBackfillCount,
+                    currentBody, currentPublicState, snapshotToken, turns, tableData };
+                latestCommittedSeq = reqSeq;
+                if (listeners.size > 0) ensureUpstreamSubscription();
+                return cloneSnapshotResult(cached);
+            };
+            if (!headTurnId) return commit([]);
             if (baseCache && baseCache.headTurnId === headTurnId && revision >= baseCache.revision) {
-                if (isStale()) return staleFailure();
-                cached = {
-                    sessionId,
-                    branchId,
-                    revision,
-                    headTurnId,
-                    status,
-                    pendingTableBackfillCount,
-                    currentBody,
-                    currentPublicState,
-                    snapshotToken,
-                    turns: baseCache.turns,
-                };
-                latestCommittedSeq = Math.max(latestCommittedSeq, reqSeq);
-                if (listeners.size > 0) ensureUpstreamSubscription();
-                return cloneSnapshotResult(cached);
-            }
-
-            // 0 个已发布回合（开局尚未提交任何逻辑回合）
-            if (headTurnId === null) {
-                if (isStale()) return staleFailure();
-                cached = {
-                    sessionId,
-                    branchId,
-                    revision,
-                    headTurnId: null,
-                    status,
-                    pendingTableBackfillCount,
-                    currentBody,
-                    currentPublicState,
-                    snapshotToken,
-                    turns: [],
-                };
-                latestCommittedSeq = Math.max(latestCommittedSeq, reqSeq);
-                if (listeners.size > 0) ensureUpstreamSubscription();
-                return cloneSnapshotResult(cached);
+                return commit(baseCache.turns);
             }
 
             // 以 snapshotToken 经 readHistory 分页回溯（每页最多 100 条），同分支命中旧 head 时重叠增量合并
@@ -533,21 +520,7 @@ export function createLogicalChatSource(apiOrGetter, options = {}) {
             }
 
             if (isStale()) return staleFailure();
-            cached = {
-                sessionId,
-                branchId,
-                revision,
-                headTurnId,
-                status,
-                pendingTableBackfillCount,
-                currentBody,
-                currentPublicState,
-                snapshotToken,
-                turns: normalized.turns,
-            };
-            latestCommittedSeq = Math.max(latestCommittedSeq, reqSeq);
-            if (listeners.size > 0) ensureUpstreamSubscription();
-            return cloneSnapshotResult(cached);
+            return commit(normalized.turns);
         }
 
         return lastReloadFailure || makeFailure('snapshot-stale', '快照连续失效，重读次数已达上限。', {
@@ -573,6 +546,12 @@ export function createLogicalChatSource(apiOrGetter, options = {}) {
         return cloneSnapshotResult(cached);
     }
 
+    function getCachedTable(snapshot = cached) {
+        if (!cached || !snapshot || snapshot.sessionId !== cached.sessionId || snapshot.branchId !== cached.branchId
+            || snapshot.headTurnId !== cached.headTurnId || snapshot.revision !== cached.revision) return null;
+        return cached.tableData ?? null;
+    }
+
     function invalidate() {
         clearCacheAndBumpEpoch();
         detachUpstream();
@@ -590,6 +569,7 @@ export function createLogicalChatSource(apiOrGetter, options = {}) {
         read,
         subscribe,
         getCached,
+        getCachedTable,
         invalidate,
         destroy,
     };

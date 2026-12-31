@@ -203,8 +203,11 @@ test('生存版捏脸：只在序章建档发布后分配擅长，同一聊天�
     assert.equal(requests.length, 0);
     const sync = t.mock.method(igs.spriteProvider, 'resolveSync');
     dom.window.__IGS_SURVIVAL_SPRITE_RESOLVE__('陈默', '平和', {});
+    assert.equal(sync.mock.calls.at(-1).arguments[2].survivor, null, '未发布时也不可将酒馆用户名当成主角');
+    dom.window.__IGS_SURVIVAL_SPRITE_RESOLVE__('林野', '平和', {});
     const [, , pending] = sync.mock.calls.at(-1).arguments;
     assert.equal(pending.survivor.id, 'lead');
+    assert.equal(pending.survivor.name, '林野');
     assert.ok(pending.recipe.picks);
     api.pushTurn(turn);
     gate.resolve();

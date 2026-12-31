@@ -606,3 +606,30 @@ test('logical-message-view projects ordinal/turnId/input/body, handles 0-turn op
     assert.equal(toLogicalMessageView({ turnId: '', ordinal: 1 }), null);
     assert.equal(toLogicalMessageView({ turnId: 't-1', ordinal: 0 }), null);
 });
+
+
+test('table data is bound to the exact logical snapshot, discarded on stale reads and revision changes', async () => {
+    const snap = { sessionId: 'a', branchId: 'main', headTurnId: 't1', revision: 1, snapshotToken: 'tok' };
+    const api = {
+        getSnapshot: () => ({ ok: true, value: { ...snap } }),
+        readHistory: () => ({ ok: true, value: { items: [{ turnId: 't1', body: 'first' }] } }),
+        readTable: ({ snapshotToken }) => ({ ok: true, value: { ...snap, tableData: { token: snapshotToken } } }),
+    };
+    const source = createLogicalChatSource(api, { includeTable: true });
+    const first = await source.read();
+    assert.deepEqual(source.getCachedTable(first), { token: 'tok' });
+    snap.revision++;
+    api.readTable = () => ({ ok: true, value: { ...snap, branchId: 'foreign', tableData: { leak: true } } });
+    await source.read();
+    assert.equal(source.getCachedTable(), null);
+    const wait = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    api.readTable = () => { started.resolve(); return wait.promise; };
+    const pending = source.read();
+    await started.promise;
+    source.invalidate();
+    wait.resolve({ ok: true, value: { ...snap, tableData: { late: true } } });
+    assert.equal((await pending).reason, 'request-stale');
+    assert.equal(source.getCachedTable(), null);
+    source.destroy();
+});

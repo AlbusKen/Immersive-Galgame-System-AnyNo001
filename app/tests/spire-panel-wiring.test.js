@@ -220,7 +220,41 @@ test('电台结算仅在营地显示；切换尖塔、战斗或无上下文立�
     assert.equal(notice(), null);
 });
 
-test('亲征零请求；从营地重进并交接卡牌战斗', async t => {
+const rescueStory = {
+    title: '断绳', scene: '有人困在桥下。', action: '结绳', stat: 'dex', stamina: 9,
+    success: '那人攀上了桥面。', failure: '绳结松开了。', safe: '记录水位', clue: '水位下降了。', points: 18,
+};
+
+for (const embedded of [false, true]) {
+    test(`${embedded ? '营地' : '独立'}亲征只在出发前调用一次副模型，奇遇写入草稿并可离线重放`, async t => {
+        const { api, doc, requests } = runtime(t, [start]);
+        const plan = t.mock.method(api.secondaryLlm, 'request', async (_, opts) =>
+            opts?.leaseKey === 'spire-events' ? JSON.stringify([rescueStory]) : '');
+        if (embedded) {
+            await api.openCampMain();
+            doc.querySelector('.igs-camp-orders [data-tab="expedition"]').click();
+            await until(() => doc.querySelector('[data-camp-action="exp-depart-squad"]'));
+            doc.querySelector('[data-camp-action="exp-depart-squad"]').click();
+        } else {
+            await api.openExpeditionPanel();
+            doc.querySelector('[data-exp-action="depart-led"]').click();
+        }
+        await until(() => api.spirePanel.isOpen());
+        const view = await api.replayCampWithDrafts();
+        const op = view.pendingOps.find(o => o.op === 'expedition-depart');
+        assert.deepEqual(op.spireStories, [rescueStory]);
+        const exp = replay([start, op]).expeditions.byId[op.expId];
+        const event = exp.spireMap.floors.flat().find(n => n.kind === 'event');
+        assert.deepEqual(event.story, rescueStory);
+        const plans = plan.mock.calls.filter(call => call.arguments[1]?.leaseKey === 'spire-events');
+        assert.equal(plans.length, 1);
+        const [prompt] = plans[0].arguments;
+        assert.equal(JSON.parse(prompt.user).地点, exp.destName);
+        assert.equal(requests.length, 0);
+    });
+}
+
+test('副模型不可用时亲征不请求正文；从营地重进并交接卡牌战斗', async t => {
     const { api, doc, requests, encounters } = runtime(t, [start]);
     await api.openExpeditionPanel();
     assert.match(doc.getElementById('igs-survival-expedition-panel').textContent, /带入负重/);
@@ -229,6 +263,7 @@ test('亲征零请求；从营地重进并交接卡牌战斗', async t => {
     const view = await api.replayCampWithDrafts();
     const op = view.pendingOps.find(o => o.op === 'expedition-depart');
     assert.equal(op.spire, true);
+    assert.equal(op.spireStories, undefined);
     assert.equal(op.carriedSupplies.water, 1);
     api.spirePanel.close();
     await api.openExpeditionPanel();
@@ -420,6 +455,17 @@ test('搜刮、侦察、奇遇均弹出场景并提供独立交互，不发起�
             assert.match(room.querySelector('[data-choice="event:0"] .is-gain').textContent, /药品 \+4/);
             assert.match(preview('event:1'), /生存积分 \+24/);
             assert.doesNotMatch(room.textContent, /熔丝烧断|冷链尚未中断/);
+            exp.pendingRoom.story = rescueStory;
+            await panel.open();
+            const dynamic = dom.window.document.querySelector('.room[role="dialog"]');
+            assert.match(dynamic.textContent, /断绳[\s\S]*有人困在桥下/);
+            assert.match(dynamic.querySelector('[data-choice="event:0"]').textContent, /结绳[\s\S]*体力 −9[\s\S]*敏捷[\s\S]*营救幸存者/);
+            assert.doesNotMatch(dynamic.textContent, /那人攀上了桥面|绳结松开了|有空位|可招募/);
+            exp.pendingRoom.story = { ...rescueStory, kind: 'survey', action: '观察高地' };
+            await panel.open();
+            const survey = dom.window.document.querySelector('[data-choice="event:0"]').textContent;
+            assert.match(survey, /观察高地[\s\S]*卡牌 × 1/);
+            assert.doesNotMatch(survey, /营救幸存者/);
         } else if (kind === 'scout') {
             assert.match(preview('mark'), /−6%.*下战先手/);
             assert.match(preview('cache'), /口粮 \+1.*积分 \+18/);

@@ -6,7 +6,7 @@ import {
     computePartyCarryCapacity, computeExpeditionCarryState,
 } from '../src/survival/spire-map-engine.js';
 import { evaluateAwayCampRaidWarning } from '../src/survival/edict-raid-engine.js';
-import { SPIRE_EVENTS } from '../src/survival/spire-events.js';
+import { SPIRE_EVENTS, planSpireStories, spireRoomEvent } from '../src/survival/spire-events.js';
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
 import { replayJournal, replayWithPendingDrafts } from '../src/survival/turn-journal/replay.js';
@@ -405,4 +405,65 @@ test('游商多次选购、实物拒收原子性与单点删牌；休整不重�
     assert.equal(act('rest', 'rest').ok, false);
     assert.equal(lead.hp, 50);
     assert.equal(exp.spireRewards.at(-1).action, 'upgrade');
+});
+
+test('亲征奇遇随草稿重放；白名单、超时与救人结算', async () => {
+    const item = { title: '堤坝', scene: '水底有灯光。', action: '抛绳', success: '脱险', failure: '绳断', safe: '看水位', clue: '水位下降', stat: 'str', stamina: -20, points: 999, resources: { ammo: 999 } };
+    const plan = request => planSpireStories({ request }, config.destinations[0], () => true, 10);
+    assert.equal(await plan(() => 'bad'), null);
+    let signal;
+    assert.equal(await plan((_, opts) => { signal = opts.signal; return new Promise(() => {}); }), null);
+    assert.equal(signal.aborted, true);
+    let current = true;
+    assert.equal(await planSpireStories({ request: () => {
+        current = false; return JSON.stringify([item]);
+    } }, config.destinations[0], () => current), null);
+    const stories = await plan(() => JSON.stringify([item, { ...item, title: '<bad>' }]));
+    assert.equal(stories.length, 1);
+    assert.equal(stories[0].stamina, 6);
+    assert.equal(stories[0].points, 25);
+    assert.equal(stories[0].resources, undefined);
+    const op = { ...depart, spireStories: stories };
+    assert.ok(validateOp(op).ok);
+    assert.equal(validateOp({ ...op, leader: 'm2' }).ok, false);
+    assert.equal(validateOp({ ...op, spire: false }).ok, false);
+    assert.equal(validateOp({ ...op, spireStories: [{ ...stories[0], rescue: true }] }).ok, false);
+    assert.equal(validateOp({ ...op, spireStories: [item] }).ok, false);
+    for (let i = 0; i < 30; i++) {
+        const state = replay([op], '', `seed-${i}`);
+        const exp = run(state);
+        const event = exp.spireMap.floors.flat().find(n => n.kind === 'event');
+        assert.deepEqual(event.story, stories[0]);
+        exp.spireMap.floors[0] = [{ ...event, floor: 1, id: `rescue${i}` }];
+        const act = optionId => applySpireOp(state, config, { ...move(`rescue${i}`), optionId }, () => {});
+        assert.ok(act().ok);
+        assert.ok(act('event:0').ok);
+        assert.equal(act('event:0').ok, false);
+        if (exp._visitorMet) {
+            assert.match(exp.pendingRoom.result, /抵达营地外围/);
+            assert.doesNotMatch(exp.pendingRoom.result, /成员页|可招募/);
+            assert.ok(Object.values(state.survivors.byId).some(s => s.status === 'wild'));
+            return;
+        }
+    }
+    assert.fail('未触发救援');
+});
+
+test('亲征多种奇遇去重，救援优先，奖励只由本地题材映射决定', async () => {
+    const story = { scene: '断桥边亮着灯。', action: '架梯', success: '梯子架稳了。', failure: '断裂', safe: '观察', clue: '水位下降', stat: 'str', stamina: 8, points: 15 };
+    const plan = kinds => planSpireStories({ request: () => JSON.stringify(kinds.map((kind, i) => ({
+        ...story, title: `桥墩${i}`, kind, rescue: true, reward: 'weapon', resources: { ammo: 100 },
+    }))) }, config.destinations[0]);
+    const stories = await plan(['repair', 'salvage', 'rescue', 'survey']);
+    assert.deepEqual(stories.map(s => s.kind), ['rescue', 'repair', 'salvage', 'survey']);
+    assert.deepEqual(stories.map(s => spireRoomEvent({ story: s })[2][1]), [
+        { rescue: true }, { resources: { water: 2 } }, { resources: { scrap: 2 } }, { reward: 'card' },
+    ].map(effect => ({ stat: 'str', stamina: 8, ...effect })));
+    assert.deepEqual((await plan(['repair', 'repair', '__proto__', 'constructor'])).map(s => s.kind), ['repair']);
+    assert.equal(await plan(['evil', null, ['rescue']]), null);
+    assert.equal(validateOp({ ...depart, spireStories: [{ ...stories[0], kind: 'evil' }] }).ok, false);
+    const op = { ...depart, spireStories: stories };
+    assert.ok(validateOp(op).ok);
+    const rooms = run(replay([op])).spireMap.floors.flat().filter(n => n.kind === 'event');
+    assert.deepEqual(rooms.map(n => n.story), stories.slice(0, rooms.length));
 });

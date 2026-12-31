@@ -1,7 +1,7 @@
 import { TIME_SLOTS } from '../../survival/clock.js';
 import { activeSpire, resolveDestinationById } from '../../survival/expedition-planner.js';
 import { checkSpireLoad, spireWeight, SPIRE_LOAD_LIMIT, computeExpeditionCarryState, computeExtractionAmbushChance, isSpireDowned } from '../../survival/spire-map-engine.js';
-import { SPIRE_EVENTS } from '../../survival/spire-events.js';
+import { spireRoomEvent } from '../../survival/spire-events.js';
 import { getSkillStatLabel } from '../../survival/camp-skill-check.js';
 import { spireBagItem } from '../../survival/survival-combat-rewards.js';
 import { CARD_TYPE_LABELS, cardArtSvg, cardMoodArtUrl, describeEffects, describeKeywords, describeTrigger } from '../igs-ui/combat-card-art.js';
@@ -344,7 +344,7 @@ export function createSpirePanel({
     }
 
     function roomOverlay(node, room, load, sceneUrl) {
-        const event = room?.kind === 'event' && SPIRE_EVENTS[room.eventId];
+        const event = room?.kind === 'event' && spireRoomEvent(room);
         const title = menu ? (menu === 'upgrade' ? '打磨卡牌' : '删牌') : event ? event[0] : node.title;
         const art = getSpireRoomSceneBgUrl(room?.kind) || sceneUrl;
         const link = (action, icon, label, attrs = '') => button(action, RECORD_ICONS[icon] + esc(label), `class="room-link" ${attrs}`);
@@ -397,7 +397,7 @@ export function createSpirePanel({
         } else if (event) {
             body = event.slice(2).map(([label, effect], i) => {
                 const { stat, stamina, hp, resources, points, reward } = effect;
-                const benefits = join([...gains(resources), points && `生存积分 +${points}`, reward && `${reward === 'card' ? '卡牌' : slotName[reward]} × 1`]);
+                const benefits = join([effect.rescue && '营救幸存者', ...gains(resources), points && `生存积分 +${points}`, reward && `${reward === 'card' ? '卡牌' : slotName[reward]} × 1`]);
                 return roomChoice(`event:${i}`, { name:label.split(' · ')[0], icon:i ? 'search' : 'compass',
                     cost:stamina || hp, status:join([stamina && `体力 −${stamina}`, hp && `生命 −${hp}%`]),
                     gain:stat ? `${getSkillStatLabel(stat)}检定 → ${benefits}` : benefits });

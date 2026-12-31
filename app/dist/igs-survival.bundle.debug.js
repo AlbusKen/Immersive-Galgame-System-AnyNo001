@@ -106,7 +106,8 @@ const { buildSurvivalHeroInventoryView, buildSpireLedgerEntries, spireDeckChoice
 const { SURVIVAL_POINTS_ECONOMY } = require("src/combat/points.js");
 const { buildSurvivorRelationshipProfile, buildSurvivorSkillCharacter, isPromptExampleGhostSurvivor, joinSurvivorNarrativeTable } = require("src/survival/survivor-engine.js");
 const { buildRaidCombatEncounter, CAMP_EDICTS, listPendingRaids } = require("src/survival/edict-raid-engine.js");
-const { activeSpire, buildLedExpeditionDepartPrompt, buildLedExpeditionCommandPrompt, formatExpeditionScopedBrief, getAvailableDestinations } = require("src/survival/expedition-planner.js");
+const { planSpireStories } = require("src/survival/spire-events.js");
+const { resolveDestinationById, activeSpire, buildLedExpeditionDepartPrompt, buildLedExpeditionCommandPrompt, formatExpeditionScopedBrief, getAvailableDestinations } = require("src/survival/expedition-planner.js");
 const { computeExpeditionCarryState, computeSpireTeamFingerprint, isSpireDowned } = require("src/survival/spire-map-engine.js");
 const { listUnlockedQuestDestinations } = require("src/survival/quest-chain-engine.js");
 const { inferGenderFromText, normalizeSpriteGender } = require("src/survival/sprite/recipe.js");
@@ -359,13 +360,24 @@ function sanitizeSurvivalPromptChat(chat, { leadName, tavernUserName, tavernUser
         let content = msg.content;
         if (i !== current && typeof content === 'string') {
             const hasBio = bio && content.includes(bio);
+            const replaceName = text => text.replaceAll(user, () => lead);
             if (hasBio) {
-                content = content.replaceAll(bio, '').replace(/\n(?:[ \t]*\r?\n)+/g, '\n').trim();
-                if (!content || /^\[?\s*(?:user\s+)?persona\s*[:：]\s*\]?$/i.test(content)) return [];
+                content = content.replaceAll(bio, '').replace(/^[ \t]*\[? *(?:user\s+)?persona\s*[:：] *\]?[ \t]*$/gim, '')
+                    .replace(/\n(?:[ \t]*\r?\n)+/g, '\n').trim();
+                if (!content) return [];
             }
-            if (hasBio || (msg.role === 'system' && !survivalBlock.test(content))) {
-                content = content.replaceAll(user, () => lead);
-            }
+            if (msg.role === 'system') {
+                // 合并后逐段处理。表格/纪要的后续行也是历史，不能随预设一起改名。
+                let archive = false;
+                content = content.split('\n').map(line => {
+                    if (!line.trim()) archive = false;
+                    if (/重要角色表|\[(?:相关纪要召回|营地记忆召回|探险相关过往记忆)/.test(line)) archive = true;
+                    const start = line.search(survivalBlock);
+                    if (start >= 0) return replaceName(line.slice(0, start)) + line.slice(start);
+                    if (archive && !/^\s*(?:主角|用户名?|玩家|user|persona)\s*[:：]/i.test(line)) return line;
+                    return replaceName(line);
+                }).join('\n');
+            } else if (hasBio) content = replaceName(content);
         }
         const renamed = msg.name === user;
         if (!renamed && content === msg.content) return [msg];
@@ -746,7 +758,7 @@ function bootstrapIGS(options = {}) {
     // 零层运行态：逻辑聊天源、诊断器、副 API 与可插拔队列/发件箱统一登记，
     // 在所有子模块装配之前生效，确保任意物理写路径均被拦截为 zero-layer-write-forbidden。
     const zeroLayerDiagnostics = options.zeroLayerDiagnostics || createZeroLayerDiagnostics();
-    const logicalSource = options.logicalSource || createLogicalChatSource(() => globalObject.AutoCardUpdaterAPI);
+    const logicalSource = options.logicalSource || createLogicalChatSource(() => globalObject.AutoCardUpdaterAPI, { includeTable: true });
     const llmCallLog = options.llmCallLog || createSecondaryLlmCallLog();
     const secondaryLlm = options.secondaryLlm || createShujukuSecondaryLlm(globalObject, {
         getPresetName: readSecondaryPresetName,
@@ -785,7 +797,7 @@ function bootstrapIGS(options = {}) {
     // 只在回放时提供排除条件，不写入卡片配置、回合或返回的配置。
     function tavernExclusion() {
         const host = resolveTavernContext();
-        return { tavernUserBio: host?.powerUserSettings?.persona_description };
+        return { tavernUserName: host?.name1, tavernUserBio: host?.powerUserSettings?.persona_description };
     }
     const replayConfig = config => ({ ...config, ...tavernExclusion() });
     const buildAutoSurvivalBrief = (snap, allOps) => {
@@ -1043,6 +1055,7 @@ function bootstrapIGS(options = {}) {
         }
         return inputOk;
     }
+    let welcomeChatEpoch = 0;
     let lastMemoryRecallSnapshot = null;
 
     function stripTextForMemoryRecall(raw, maxLen = 320) {
@@ -1069,9 +1082,8 @@ function bootstrapIGS(options = {}) {
         return out;
     }
 
-    function readSafeAcuTablesForRecall() {
-        try { return globalObject?.AutoCardUpdaterAPI?.exportTableAsJson?.() || null; }
-        catch { return null; }
+    function readSafeAcuTablesForRecall(snapshot) {
+        return logicalSource.getCachedTable?.(snapshot) ?? null;
     }
 
     function recordMemoryRecallSnapshot(snapshot) {
@@ -1176,7 +1188,8 @@ function bootstrapIGS(options = {}) {
             state: liveState,
             config: effectiveConfig,
             stateChronicles: liveState?.chronicles || [],
-            acuTableData: readSafeAcuTablesForRecall(),
+            acuTableData: readSafeAcuTablesForRecall(effectiveSnap),
+            identity: tavernExclusion(),
             allowedEntityNames: activeLedExp ? [...squadNames, activeLedExp.destName || ''] : null,
             limit: activeLedExp ? 4 : 5,
         });
@@ -1205,6 +1218,7 @@ function bootstrapIGS(options = {}) {
     const turnComposer = options.turnComposer || createTurnComposer({
         logicalSource,
         draftsStore,
+        getChatEpoch: () => welcomeChatEpoch,
         submitZeroLayerInput: (input, submitOpts = null) => {
             const api = globalObject && globalObject.AutoCardUpdaterAPI;
             if (!api) {
@@ -1262,6 +1276,7 @@ function bootstrapIGS(options = {}) {
     let pendingProtagonist = null;
     let lastPrologueRetry = null;
     let cachedHudPreview = null;
+    let cachedHudScope = null;
     function readSurvivors(snapshot = logicalSource.getCached()) {
         const byId = readCachedSurvivalPreview(snapshot)?.survivors?.byId || {};
         const pending = pendingProtagonist?.protagonist;
@@ -1492,10 +1507,12 @@ function bootstrapIGS(options = {}) {
             if (!api || typeof api.submitZeroLayerConcurrent !== 'function') {
                 return { ok: false, code: 'concurrent-api-unavailable', message: '零层并发预生成接口不可用' };
             }
+            const epoch = welcomeChatEpoch;
             const snap = logicalSource.getCached() || await logicalSource.read({ force: false }).catch(() => null);
             const view = publicApi && typeof publicApi.replayCampWithDrafts === 'function'
                 ? await publicApi.replayCampWithDrafts().catch(() => null)
                 : null;
+            if (epoch !== welcomeChatEpoch) return { ok: false, reason: 'scope-changed' };
             const spire = record.meta?.spire;
             const expedition = kind === 'expedition' ? view?.preview?.expeditions?.byId?.[spire?.expId || id] : null;
             if (spire) {
@@ -3490,20 +3507,31 @@ function bootstrapIGS(options = {}) {
         }),
     });
 
+    // 两个规划入口共用同一出发草稿；重放、代行及续行不发请求。
+    const expeditionDrafts = {
+        ...draftsStore,
+        async enqueueOp(scope, op, meta) {
+            if (op.op === 'expedition-depart' && op.leader === 'lead') {
+                const epoch = welcomeChatEpoch;
+                const key = draftScopeKey(scope);
+                const current = () => !state.destroyed && epoch === welcomeChatEpoch
+                    && key && key === draftScopeKey(logicalSource.getCached());
+                if (!current()) return { ok: false, reason: 'scope-changed' };
+                const preview = readCachedSurvivalPreview();
+                if (!preview?.camp) return { ok: false, reason: 'camp-view-not-ready' };
+                const dest = resolveDestinationById(preview, resolveActiveSurvivalConfig().config, op.destId);
+                const carriedSupplies = op.carriedSupplies || expeditionSupplies(preview.camp, op.squad);
+                const spireStories = dest && await planSpireStories(secondaryLlm, dest, current);
+                if (!current()) return { ok: false, reason: 'scope-changed' };
+                op = { ...op, spire: true, carriedSupplies, ...(spireStories ? { spireStories } : {}) };
+            }
+            return draftsStore.enqueueOp(scope, op, meta);
+        },
+    };
     const campPanel = options.campPanel || createCampPanel({
         global: globalObject,
         logicalSource,
-        // 营地内嵌的规划页有自己的集结、停表和入队路径，只在亲征时补全同一份出发快照。
-        draftsStore: {
-            ...draftsStore,
-            enqueueOp(scope, op, meta) {
-                if (op.op === 'expedition-depart' && op.leader === 'lead') {
-                    const camp = campPanel.getState().lastView.preview.camp;
-                    op = { ...op, spire: true, carriedSupplies: expeditionSupplies(camp, op.squad) };
-                }
-                return draftsStore.enqueueOp(scope, op, meta);
-            },
-        },
+        draftsStore: expeditionDrafts,
         replayCampWithDrafts: (opts) => (publicApi && typeof publicApi.replayCampWithDrafts === 'function'
             ? publicApi.replayCampWithDrafts(opts).then(view => {
                 if (!spirePanel.isOpen?.()) syncRadio(view);
@@ -3527,10 +3555,8 @@ function bootstrapIGS(options = {}) {
         onAbandonImmersiveEvent: abandonImmersiveCampEvent,
         ...(Number.isFinite(options.eventPregenDelayMs) ? { eventPregenDelayMs: options.eventPregenDelayMs } : {}),
         turnComposer,
-        readAcuTables: () => {
-            try { return globalObject?.AutoCardUpdaterAPI?.exportTableAsJson?.() || null; }
-            catch { return null; }
-        },
+        readAcuTables: readSafeAcuTablesForRecall,
+        getRecallIdentity: tavernExclusion,
         getRecentMainTurns: () => readRecentMainTurnsForRecall(null, 2),
         onRecordMemoryRecall: recordMemoryRecallSnapshot,
         ...(Number.isFinite(options.delegatedSlotMs) ? { delegatedSlotMs: options.delegatedSlotMs } : {}),
@@ -3683,7 +3709,7 @@ function bootstrapIGS(options = {}) {
             ? publicApi.replayCampWithDrafts(opts)
             : Promise.resolve({ ok: false, reason: 'public-api-not-ready' })),
         turnComposer,
-        draftsStore,
+        draftsStore: expeditionDrafts,
         explorationStatus,
         getExpeditionRuntime,
         segmentRunner,
@@ -3747,8 +3773,9 @@ function bootstrapIGS(options = {}) {
 
             // 2. 立刻确保 IGS 舞台标签提示词已注入，随后把主角信息与起始状态异步发给酒馆触发零层生成（不阻塞 UI）
             try { syncSceneAssetsInjection('normal'); } catch { /* ignore */ }
+            const prologueActive = () => !state.destroyed && epoch === welcomeChatEpoch && pendingProtagonist;
             const triggerPrologueTurn = async () => {
-                if (!pendingProtagonist) return { ok: false, reason: 'cancelled' };
+                if (!prologueActive()) return { ok: false, reason: 'cancelled' };
                 pendingProtagonist = { ...pendingProtagonist, status: 'generating', error: '' };
                 survivalIgsHud?.setProloguePending?.(pendingProtagonist);
                 try {
@@ -3765,12 +3792,15 @@ function bootstrapIGS(options = {}) {
                         if (row === -1) throw new Error('主角档案写入重要角色表失败');
                     }
                     // 零回合按写入后的物理表刷新开局基线；数据库成功时直接返回带 enabled 的存档。
+                    if (!prologueActive()) return { ok: false, reason: 'cancelled' };
                     const zeroLayer = await api.setZeroLayerEnabled(true);
+                    if (!prologueActive()) return { ok: false, reason: 'cancelled' };
                     if (zeroLayer.ok === false || zeroLayer.enabled === false) throw new Error('零层开局表格刷新失败');
                     const res = await turnComposer.submitTurn({
                         playerText: openingPrompt,
                         extraOps: [startOp],
                     });
+                    if (!prologueActive()) return { ok: false, reason: 'cancelled' };
                     if (!res || res.ok === false) {
                         if (pendingProtagonist) {
                             pendingProtagonist = {
@@ -3811,7 +3841,7 @@ function bootstrapIGS(options = {}) {
                     void survivalIgsHud?.refresh?.().catch(() => {});
                     return res;
                 } catch (err) {
-                    if (pendingProtagonist) {
+                    if (prologueActive()) {
                         pendingProtagonist = {
                             ...pendingProtagonist,
                             status: 'error',
@@ -3908,8 +3938,7 @@ function bootstrapIGS(options = {}) {
             return { ok: true, terrainId: resolvedTerrain.terrainId, terrain: resolvedTerrain };
         },
         onStartCombat: (encounter) => openLocalCombatForEncounter(encounter, encounter?.kind || 'expedition'),
-        onStateSynced: (view) => {
-            if (view?.ok && view.preview) cachedHudPreview = view.preview;
+        onStateSynced: () => {
             try { app?.igsUi?.refreshCurrentScene?.(); } catch { /* ignore */ }
         },
     });
@@ -4000,8 +4029,9 @@ function bootstrapIGS(options = {}) {
     };
 
     function readCachedSurvivalPreview(snapshot = null) {
-        if (cachedHudPreview && (!snapshot || cachedHudPreview.headTurnId === snapshot.headTurnId)) return cachedHudPreview;
         const cached = snapshot || logicalSource.getCached();
+        if (cached && cachedHudPreview && cachedHudScope.sessionId === cached.sessionId
+            && cachedHudScope.branchId === cached.branchId && cachedHudScope.headTurnId === cached.headTurnId) return cachedHudPreview;
         const loaded = resolveActiveSurvivalConfig();
         if (cached && cached.ok === true && loaded?.ok && loaded.config) {
             try {
@@ -4148,7 +4178,8 @@ function bootstrapIGS(options = {}) {
                 state: auth,
                 config: expConfig,
                 stateChronicles: auth?.chronicles || [],
-                acuTableData: readSafeAcuTablesForRecall(),
+                acuTableData: readSafeAcuTablesForRecall(view?.snapshot),
+                identity: tavernExclusion(),
                 allowedEntityNames: [...squadNames, activeLedExp.destName || ''],
                 limit: 4,
             });
@@ -4836,6 +4867,7 @@ function bootstrapIGS(options = {}) {
         };
     };
     publicApi.replayCampWithDrafts = async ({ config = null, cardOverride = null, handlers = {}, force = false } = {}) => {
+        const epoch = welcomeChatEpoch;
         const cached = !force ? logicalSource.getCached() : null;
         const snap = cached && cached.ok === true ? cached : await logicalSource.read({ force: Boolean(force) });
         if (!snap || snap.ok !== true) {
@@ -4858,6 +4890,7 @@ function bootstrapIGS(options = {}) {
             configDiagnostic = loaded.diagnostic || null;
         }
         const pending = await collectPendingDraftsForSnapshot(draftsStore, snap);
+        if (epoch !== welcomeChatEpoch || state.destroyed) return { ok: false, reason: 'scope-changed' };
         const pendingItems = pending.ok ? pending.items : [];
         const pendingOps = pendingItems.map((item) => item.op);
         const replayed = replayWithPendingDrafts(snap.turns, pendingOps, replayConfig(resolvedConfig), {
@@ -4866,6 +4899,7 @@ function bootstrapIGS(options = {}) {
             ...(handlers && typeof handlers === 'object' ? handlers : {}),
         });
         cachedHudPreview = replayed.preview;
+        cachedHudScope = { sessionId: snap.sessionId, branchId: snap.branchId, headTurnId: snap.headTurnId };
         return {
             ok: true,
             config: resolvedConfig,
@@ -4908,7 +4942,6 @@ function bootstrapIGS(options = {}) {
     let autoEnterRetryTimer = null;
     let embeddedDockTimer = null;
     const attemptedAutoHealKeys = new Set();
-    let welcomeChatEpoch = 0;
     let welcomeChecked = false;
 
     function maybeAutoOpenWelcome() {
@@ -6096,6 +6129,13 @@ function bootstrapIGS(options = {}) {
             if (state.destroyed) return;
             clearChatChangedTimer();
             welcomeChatEpoch += 1;
+            logicalSource.invalidate?.();
+            pendingProtagonist = null;
+            lastPrologueRetry = null;
+            survivalIgsHud?.setProloguePending?.(null);
+            recordMemoryRecallSnapshot(null);
+            lastObservedHeadTurnId = null;
+            resetPregenFailureGuard();
             welcomeChecked = false;
             welcomePanel.unmount();
             clearAutoEnterRetry();
@@ -6103,6 +6143,7 @@ function bootstrapIGS(options = {}) {
             autoEnteredScopeKey = null;
             lastObservedTurnCount = -1;
             cachedHudPreview = null;
+            cachedHudScope = null;
             radioPanel.sync(null, null);
             spirePanel.close();
             try { app?.igsUi?.closeReader?.({ silent: true }); } catch { /* ignore */ }
@@ -22027,17 +22068,36 @@ function isSurvivalPlaceholderName(value) {
     return /^[\p{P}\p{S}\p{M}]+$/u.test(name)
         || /^(?:姓名|角色名|角色全名|同伴姓名|同伴名|无|暂无|未知|待定|待补充|null|undefined|n\/a|\{\{user\}\})$/i.test(name);
 }
-function isSurvivalGhostRecord(person, { leadName, tavernUserBio } = {}) {
+
+// 只有同名且至少两段独立、较长的外貌特征重合，才视为被模型扩写的人设。
+// 单个特征、职业或姓名都不能据此排除 NPC。
+function matchesExpandedPersona(text, persona) {
+    const clauses = persona.split(/[\p{P}\s]+/u).filter(part => part.length >= 4);
+    let matched = 0;
+    for (const clause of clauses) {
+        for (let i = 0; i <= clause.length - 4; i++) {
+            const fragment = clause.slice(i, i + 4);
+            if (!text.includes(fragment)) continue;
+            if (++matched >= 2) return true;
+            text = text.replaceAll(fragment, ' ');
+            break;
+        }
+    }
+    return false;
+}
+function isSurvivalGhostRecord(person, { leadName, tavernUserName, tavernUserBio } = {}) {
     const name = String(typeof person === 'string' ? person : person?.name ?? '').trim();
     if (isSurvivalPlaceholderName(name)) return true;
     const lead = String(leadName || '').trim();
     if (!lead || name === lead) return false;
-    // 酒馆用户名也可以是真实 NPC 名；只有明确的 user 身份或人设原文才是污染证据。
+    // 酒馆用户名也可以是真实 NPC 名；只有明确的 user 身份或人设证据才能排除。
     if (person?.id === 'user' || person?.uid === 'user' || (Array.isArray(person?.cells)
         && person.cells.some(cell => cell.label === '编号' && cell.value === 'user'))) return true;
     const persona = String(tavernUserBio || '').trim();
     if (!persona || !person || typeof person === 'string') return false;
-    const containsPersona = value => String(value || '').includes(persona);
+    const sameUser = name && name === String(tavernUserName || '').trim();
+    const containsPersona = value => typeof value === 'string' && (value.includes(persona)
+        || (sameUser && value.length >= 8 && matchesExpandedPersona(value, persona)));
     return [person.appearance, person.narrativeAppearance, person.rawAppearance, person.spriteAppearance,
         person.spriteDesc, person.bio, person.description, person.profileSummary, person.summary].some(containsPersona)
         || (Array.isArray(person.profile) && person.profile.some(field => containsPersona(field.value)))
@@ -88239,8 +88299,9 @@ __igsRegister("src/survival/camp-chronicles.js", function(module, exports, requi
 // - 统一管理小队代行探险纪要、主角亲征探险纪要、NPC 互动纪要、特殊事件与 NPC 自主处置纪要；
 // - 每条纪要均包含结构化「概要（overview）」「经过详情（details）」「结果变动（impact）」「参与人与标签（participants/tags）」「显著度（salience）」，
 //   同时保留兼容字段 summary 供旧逻辑与联合召回使用；
-// - 支持同时从回合重放账本（state.chronicles）与数据库 ACU 纪要表（exportTableAsJson）经 BM25F 混合引擎召回相关条目；
+// - 支持同时从回合重放账本（state.chronicles）与数据库 ACU 纪要表（零层分支快照）经 BM25F 混合引擎召回相关条目；
 // - 严禁导入 visual / host / core。
+const { isSurvivalGhostRecord } = require("src/data/shujuku/record-model.js");
 const { inferChronicleSalience, parseDayFromText, pruneChroniclesBySalience, recallCampMemories } = require("src/survival/camp-memory-recall.js");
 __igsDefine(exports, "inferChronicleSalience", () => inferChronicleSalience);
 __igsDefine(exports, "pruneChroniclesBySalience", () => pruneChroniclesBySalience);
@@ -88650,11 +88711,21 @@ function recallChroniclesForNpc({
     config = null,
     stateChronicles = [],
     acuTableData = null,
+    identity = config,
     allowedEntityNames = null,
     limit = 6,
     minMainScore = 1.65,
 } = {}) {
-    const acuRecords = extractAcuChroniclesFromTables(acuTableData);
+    const leadName = state?.survivors?.byId?.lead?.name || state?.protagonist?.name;
+    const user = String(identity?.tavernUserName || '').trim();
+    const keep = entry => {
+        if (!leadName || !user || user === leadName || !identity?.tavernUserBio) return true;
+        const description = [entry?.title, entry?.overview, entry?.details, entry?.summary].join(' ');
+        return !description.includes(user) || !isSurvivalGhostRecord({ name: user, description }, { ...identity, leadName });
+    };
+    const acuRecords = extractAcuChroniclesFromTables(acuTableData).filter(keep);
+    const ledger = Array.isArray(stateChronicles) && stateChronicles.length
+        ? stateChronicles : (Array.isArray(state?.chronicles) ? state.chronicles : []);
     return recallCampMemories({
         mode,
         queryText,
@@ -88664,9 +88735,7 @@ function recallChroniclesForNpc({
         locationHint,
         state,
         config,
-        stateChronicles: Array.isArray(stateChronicles) && stateChronicles.length
-            ? stateChronicles
-            : (Array.isArray(state?.chronicles) ? state.chronicles : []),
+        stateChronicles: ledger.filter(keep),
         acuRecords,
         allowedEntityNames,
         limit,
@@ -106332,7 +106401,7 @@ function createLogicalChatSource(apiOrGetter, options = {}) {
                 if (destroyed || listeners.size === 0) return;
                 if (result.ok) {
                     // 防止较早启动的订阅刷新覆盖已提交的更新快照（例如状态已切回 published）
-                    if (cached && (
+                    if (!cached || (
                         cached.sessionId !== result.sessionId
                         || cached.branchId !== result.branchId
                         || cached.revision > result.revision
@@ -106502,44 +106571,31 @@ function createLogicalChatSource(apiOrGetter, options = {}) {
                 cached = null;
             }
 
-            // 快照无变化或仅状态/revision 前进但已发布 head 未变，直接复用缓存血统
+            // 空开局和相同 head 不必读取历史。表格可独立回填，按 revision 失效。
+            const commit = async turns => {
+                if (isStale()) return staleFailure();
+                let tableData = sameScope && cached?.revision === revision && cached.headTurnId === headTurnId
+                    ? cached.tableData : null;
+                if (options.includeTable && turns.length && !tableData && snapshotToken && typeof zl.readTable === 'function') {
+                    try {
+                        const res = await zl.readTable({ version: ZERO_LAYER_PROTOCOL_VERSION, snapshotToken });
+                        const table = res?.ok && res.value;
+                        if (table && table.snapshotToken === snapshotToken && table.sessionId === sessionId
+                            && table.branchId === branchId && table.headTurnId === headTurnId && table.revision === revision) {
+                            tableData = table.tableData;
+                        }
+                    } catch { /* 表不可用时只召回本分支账本，不回退到宿主全局表。 */ }
+                }
+                if (isStale()) return staleFailure();
+                cached = { sessionId, branchId, revision, headTurnId, status, pendingTableBackfillCount,
+                    currentBody, currentPublicState, snapshotToken, turns, tableData };
+                latestCommittedSeq = reqSeq;
+                if (listeners.size > 0) ensureUpstreamSubscription();
+                return cloneSnapshotResult(cached);
+            };
+            if (!headTurnId) return commit([]);
             if (baseCache && baseCache.headTurnId === headTurnId && revision >= baseCache.revision) {
-                if (isStale()) return staleFailure();
-                cached = {
-                    sessionId,
-                    branchId,
-                    revision,
-                    headTurnId,
-                    status,
-                    pendingTableBackfillCount,
-                    currentBody,
-                    currentPublicState,
-                    snapshotToken,
-                    turns: baseCache.turns,
-                };
-                latestCommittedSeq = Math.max(latestCommittedSeq, reqSeq);
-                if (listeners.size > 0) ensureUpstreamSubscription();
-                return cloneSnapshotResult(cached);
-            }
-
-            // 0 个已发布回合（开局尚未提交任何逻辑回合）
-            if (headTurnId === null) {
-                if (isStale()) return staleFailure();
-                cached = {
-                    sessionId,
-                    branchId,
-                    revision,
-                    headTurnId: null,
-                    status,
-                    pendingTableBackfillCount,
-                    currentBody,
-                    currentPublicState,
-                    snapshotToken,
-                    turns: [],
-                };
-                latestCommittedSeq = Math.max(latestCommittedSeq, reqSeq);
-                if (listeners.size > 0) ensureUpstreamSubscription();
-                return cloneSnapshotResult(cached);
+                return commit(baseCache.turns);
             }
 
             // 以 snapshotToken 经 readHistory 分页回溯（每页最多 100 条），同分支命中旧 head 时重叠增量合并
@@ -106639,21 +106695,7 @@ function createLogicalChatSource(apiOrGetter, options = {}) {
             }
 
             if (isStale()) return staleFailure();
-            cached = {
-                sessionId,
-                branchId,
-                revision,
-                headTurnId,
-                status,
-                pendingTableBackfillCount,
-                currentBody,
-                currentPublicState,
-                snapshotToken,
-                turns: normalized.turns,
-            };
-            latestCommittedSeq = Math.max(latestCommittedSeq, reqSeq);
-            if (listeners.size > 0) ensureUpstreamSubscription();
-            return cloneSnapshotResult(cached);
+            return commit(normalized.turns);
         }
 
         return lastReloadFailure || makeFailure('snapshot-stale', '快照连续失效，重读次数已达上限。', {
@@ -106679,6 +106721,12 @@ function createLogicalChatSource(apiOrGetter, options = {}) {
         return cloneSnapshotResult(cached);
     }
 
+    function getCachedTable(snapshot = cached) {
+        if (!cached || !snapshot || snapshot.sessionId !== cached.sessionId || snapshot.branchId !== cached.branchId
+            || snapshot.headTurnId !== cached.headTurnId || snapshot.revision !== cached.revision) return null;
+        return cached.tableData ?? null;
+    }
+
     function invalidate() {
         clearCacheAndBumpEpoch();
         detachUpstream();
@@ -106696,6 +106744,7 @@ function createLogicalChatSource(apiOrGetter, options = {}) {
         read,
         subscribe,
         getCached,
+        getCachedTable,
         invalidate,
         destroy,
     };
@@ -108058,6 +108107,7 @@ __igsDefine(exports, "SURV_DRAFTS_STORE_NAME", () => SURV_DRAFTS_STORE_NAME);
 __igsRegister("src/survival/turn-journal/ops-schema.js", function(module, exports, require) {
 // 回合日志 ops v1 判别联合 schema 校验。
 // 覆盖设计 7.2 节全部 op；严格校验 v === 1，未知高版本 fail-closed，未知字段一律拒收。
+const { validSpireStories } = require("src/survival/spire-events.js");
 const { normalizeSpriteGender } = require("src/survival/sprite/recipe.js");
 const { SUPPORTED_CRAFT_IDS } = require("src/survival/camp-arsenal.js");
 const { CASE_RESOLUTIONS, INTRIGUE_ACTIONS, validChatClue } = require("src/survival/camp-intrigue-engine.js");
@@ -108359,7 +108409,7 @@ const BASE_OP_SPECS = Object.freeze({
         },
     },
     'expedition-depart': {
-        allowed: ['v', 'op', 'expId', 'leader', 'squad', 'destId', 'spire', 'carriedSupplies', 'deputyId'],
+        allowed: ['v', 'op', 'expId', 'leader', 'squad', 'destId', 'spire', 'spireStories', 'carriedSupplies', 'deputyId'],
         validate(raw) {
             if (!isNonEmptyString(raw.expId, 64)) return 'expId';
             if (!isNonEmptyString(raw.leader, 64)) return 'leader';
@@ -108367,6 +108417,7 @@ const BASE_OP_SPECS = Object.freeze({
             if (!isStringArray(raw.squad, { min: 0, max: 12 })) return 'squad';
             if (!isNonEmptyString(raw.destId, 64)) return 'destId';
             if (raw.spire !== undefined && typeof raw.spire !== 'boolean') return 'spire';
+            if (raw.spireStories !== undefined && (!raw.spire || raw.leader !== 'lead' || !validSpireStories(raw.spireStories))) return 'spireStories';
             if (raw.carriedSupplies !== undefined && !isSpireBundle(raw.carriedSupplies)) return 'carriedSupplies';
             return null;
         },
@@ -109249,6 +109300,135 @@ __igsDefine(exports, "validateOps", () => validateOps);
 __igsDefine(exports, "OP_SCHEMA_VERSION", () => OP_SCHEMA_VERSION);
 __igsDefine(exports, "SUPPORTED_OPS", () => SUPPORTED_OPS);
 __igsDefine(exports, "ALL_SUPPORTED_OPS", () => ALL_SUPPORTED_OPS);
+});
+__igsRegister("src/survival/spire-events.js", function(module, exports, require) {
+const { createSeededRng } = require("src/survival/seeded-rng.js");
+const { resolveProtagonistStatScore, runCampSkillCheck } = require("src/survival/camp-skill-check.js");
+// 每个事件的前两条路分别是有代价的深入探索、确定收益；第三条始终可空手离开。
+const SPIRE_EVENTS = [
+    ['旧世医疗冷柜', '断电的疫苗库里，最后一盏温控灯还在闪。',
+        ['接回备用电源 · 智力', { stat: 'int', stamina: 7, resources: { medicine: 4 } }, '冷链尚未中断，四支针剂完好。', '熔丝烧断，冷柜里只剩碎玻璃。'],
+        ['取走登记簿', { points: 24 }, '药品流向指向了另一处仓库。']],
+    ['求救短波', '电台每隔半分钟就会报一次坐标，背景里有人咳嗽。',
+        ['沿信号搜救 · 感知', { stat: 'wis', stamina: 10, rescue: true, reward: 'card' }, '你救下了电报员，他画出了伏击阵形。', '信号来自一台循环播放的录音机。'],
+        ['记录频段', { points: 19 }, '你记下了沿线幸存者使用的暗号。']],
+    ['被埋的拾荒者', '一只布满灰尘的手攥着背带，包还压在水泥板下。',
+        ['抬起石板 · 力量', { stat: 'str', stamina: 8, rescue: true, reward: 'accessory' }, '拾荒者脱险，送出一件完好的随身装备。', '碎石滚落，你只得松手。'],
+        ['带走铭牌', { points: 15 }, '铭牌上的地址依然清晰。']],
+    ['铁锈帮弃箱', '一根细钢丝从箱盖下伸出，另一头没入杂草。',
+        ['拆除绊线 · 敏捷', { stat: 'dex', hp: 5, reward: 'weapon' }, '钢丝落地，枪油味从箱里飘出来。', '弹簧夹住了手指，锁却纹丝不动。'],
+        ['捡拾散弹', { resources: { ammo: 3 }, points: 8 }, '几发干燥的子弹滚进手心。']],
+    ['酸雨防空洞', '酸水正沿着台阶流进地下工事，墙上挂着黄色的撤离图。',
+        ['穿过积水 · 生命 −9%', { hp: 9, reward: 'armor' }, '靴底冒起白烟，你从门后拽出了防护装备。'],
+        ['抄下通道图', { points: 20 }, '一条维修通道通向地表。']],
+    ['卡死的售货机', '玻璃后躺着几只易拉罐，投币口已被敲掉。',
+        ['撬开后板 · 体力 −12', { stamina: 12, resources: { food: 4, water: 2 } }, '罐头接连掉下，最下面还有两瓶水。'],
+        ['拆走投币器', { resources: { scrap: 1 }, points: 12 }, '零件还能换点东西。']],
+    ['流浪修械师', '老人用拐杖抵住千斤顶，车轴还差一点才够高。',
+        ['帮忙换轴 · 体力 −14', { stamina: 14, reward: 'weapon' }, '老人擦干手，挑了件趁手的武器答谢。'],
+        ['打听路况', { points: 23 }, '老人指出了两处新设的关卡。']],
+    ['消防梯尽头', '铁梯随风摇晃，顶层的值班箱上印着救援队徽。',
+        ['攀上楼顶 · 体质', { stat: 'con', stamina: 9, reward: 'card' }, '防水袋里的救援手册保留了整套战术图解。', '锚栓松脱，你沿着墙退回地面。'],
+        ['收拢安全绳', { points: 18 }, '绳索只有末端几寸磨损。']],
+    ['哑火的哨所', '射击孔后空无一人，一本值勤册钉在门上。',
+        ['搜查弹药库 · 体力 −10', { stamina: 10, resources: { ammo: 8 }, points: 20 }, '最后一个弹匣还没拆封。'],
+        ['翻看值勤册', { points: 25 }, '交班时间和巡查路线一目了然。']],
+    ['盐碱地水井', '井口的水桶已经锈穿，井底还有一片微光。',
+        ['下井打捞 · 生命 −6%', { hp: 6, reward: 'accessory' }, '井壁划破了手臂，好在那东西还能用。'],
+        ['收集冷凝水', { resources: { water: 1 }, points: 9 }, '一瓶水刚好装满。']],
+    ['断桥渡口', '守桥人拦住了去路。他身后的木筏上堆着发霉的军需箱。',
+        ['替他守夜 · 魅力', { stat: 'cha', stamina: 10, reward: 'armor' }, '守桥人点了点头，掀开了军需箱。', '他摇摇头，撑着筏子离开了。'],
+        ['交换水位情报', { points: 22 }, '你们在地图上标出了浅滩。']],
+    ['密封档案车', '装甲车侧翻在沟里，通风口透出纸张焦糊的气味。',
+        ['钻进车厢 · 生命 −8%', { hp: 8, reward: 'card' }, '你从火里抢出了最后一册野战条例。'],
+        ['捡拾残页', { points: 26 }, '残页上还能辨出几个补给站的名字。']],
+];
+function drawSpireEvents(seed) {
+    const rng = createSeededRng(`events|${seed}`);
+    const ids = SPIRE_EVENTS.map((_, i) => i);
+    for (let i = ids.length - 1; i > 0; i--) {
+        const j = rng.int(0, i);
+        [ids[i], ids[j]] = [ids[j], ids[i]];
+    }
+    return ids;
+}
+
+// 副模型只能编排普通房间的叙事、检定属性和有限代价；访客、奖励及成功与否均由本地裁定。
+const text = (value, max) => typeof value === 'string' && value.trim() && value.length <= max && !/[<>\[\]{}|\x00-\x1f]/.test(value);
+const stats = ['str', 'dex', 'con', 'int', 'wis', 'cha'];
+const bounds = { title: 16, scene: 90, action: 16, success: 60, failure: 60, safe: 16, clue: 60 };
+// 旧草稿只有救援。模型可选题材，不能指定访客、物资数量或检定结果。
+const storyEffects = {
+    rescue: () => ({ rescue: true }),
+    salvage: () => ({ resources: { scrap: 2 } }),
+    repair: () => ({ resources: { water: 2 } }),
+    survey: () => ({ reward: 'card' }),
+};
+const storyKind = item => item.kind === undefined ? 'rescue' : item.kind;
+function validStory(item) {
+    return item && typeof storyKind(item) === 'string' && Object.hasOwn(storyEffects, storyKind(item))
+        && Object.entries(bounds).every(([key, max]) => text(item[key], max)) && stats.includes(item.stat);
+}
+function validSpireStories(items) {
+    return Array.isArray(items) && items.length > 0 && items.length <= 4 && items.every(item => validStory(item)
+        && Object.keys(item).every(key => Object.hasOwn(bounds, key) || ['kind', 'stat', 'stamina', 'points'].includes(key))
+        && Number.isInteger(item.stamina) && item.stamina >= 6 && item.stamina <= 14
+        && Number.isInteger(item.points) && item.points >= 10 && item.points <= 25);
+}
+async function planSpireStories(llm, dest, shouldStart = () => true, timeoutMs = 6000) {
+    if (!llm?.request || !shouldStart()) return null;
+    const controller = new AbortController();
+    let timer;
+    try {
+        const prompt = {
+            system: '结合目的地的地貌和遗迹编排2至4个废土奇遇。只输出JSON数组。每项必填kind，首项rescue（营救一名无名幸存者），其余从salvage（拆解废件）、repair（修复取水设施）、survey（勘察战术线索）选取，不重复。其余字段：title标题16字内，scene现场90字内，action冒险动作16字内，stat检定属性str/dex/con/int/wis/cha，stamina体力代价6至14，success行动成功、failure行动受挫，safe安全收集情报动作16字内，clue情报内容，points情报积分10至25。结果各60字内。不写人名、入队、奖励或标签。',
+            user: JSON.stringify({ 地点: dest.name, 地貌: dest.biome, 环层: dest.ring, 特征: dest.traitIds }),
+        };
+        const raw = await Promise.race([
+            llm.request(prompt, { signal: controller.signal, shouldStart, leaseKey: 'spire-events', max_tokens: 1200 }),
+            new Promise(resolve => { timer = setTimeout(() => resolve(null), timeoutMs); }),
+        ]);
+        if (typeof raw !== 'string' || raw.length > 8000 || !shouldStart()) return null;
+        const items = JSON.parse(raw.trim().replace(/^```(?:json)?\s*|\s*```$/gi, ''));
+        if (!Array.isArray(items)) return null;
+        const stories = [];
+        for (const item of items.slice(0, 4)) {
+            if (!validStory(item) || !Number.isFinite(item.stamina) || !Number.isFinite(item.points)) continue;
+            const { kind, title, scene, action, success, failure, safe, clue, stat, stamina, points } = item;
+            if (stories.some(s => storyKind(s) === storyKind(item) || s.title === title.trim())) continue;
+            const story = {
+                ...(kind ? { kind } : {}), title: title.trim(), scene, action, success, failure, safe, clue, stat,
+                stamina: Math.min(14, Math.max(6, Math.round(stamina))), points: Math.min(25, Math.max(10, Math.round(points))),
+            };
+            if (storyKind(item) === 'rescue') stories.unshift(story);
+            else stories.push(story);
+        }
+        return validSpireStories(stories) ? stories : null;
+    } catch { return null; }
+    finally { clearTimeout(timer); controller.abort(); }
+}
+function spireRoomEvent(room) {
+    const s = room.story;
+    return s ? [s.title, s.scene,
+        [s.action, { stat: s.stat, stamina: s.stamina, ...storyEffects[storyKind(s)]() }, s.success, s.failure],
+        [s.safe, { points: s.points }, s.clue]] : SPIRE_EVENTS[room.eventId];
+}
+function resolveSpireEvent(state, party, eventId, index, seed, story) {
+    const choice = spireRoomEvent({ eventId, story })?.slice(2)[index];
+    if (!choice) return null;
+    const [, effect, success, failure] = choice;
+    const { stat, stamina, hp } = effect;
+    if (!stat) return { ...effect, text: success };
+    const check = runCampSkillCheck({ seed, stat, party, score: resolveProtagonistStatScore(state, stat), dc: 11 });
+    return { ...(check.passed ? effect : { stamina, hp }), text: `${check.outcomeBadge} · ${check.passed ? success : failure}` };
+}
+
+__igsDefine(exports, "drawSpireEvents", () => drawSpireEvents);
+__igsDefine(exports, "validSpireStories", () => validSpireStories);
+__igsDefine(exports, "planSpireStories", () => planSpireStories);
+__igsDefine(exports, "spireRoomEvent", () => spireRoomEvent);
+__igsDefine(exports, "resolveSpireEvent", () => resolveSpireEvent);
+__igsDefine(exports, "SPIRE_EVENTS", () => SPIRE_EVENTS);
 });
 __igsRegister("src/survival/camp-arsenal.js", function(module, exports, require) {
 // 据点后勤反哺战斗纯函数引擎（Phase 2：借《生息演算》&《最后的咒语》）：
@@ -125133,6 +125313,10 @@ function applyExpeditionDepart(state, config, op, ctx = {}) {
             currentFloor: 0, currentNodeId: null, currentNodeIndex: -1, bagLoot: {}, bagItems: [],
             pendingStory: null, pendingAmbush: null, pendingRoom: null, spireRewards: [],
         });
+        if (op.spireStories) {
+            const rooms = record.spireMap.floors.flat().filter(n => n.kind === 'event');
+            op.spireStories.slice(0, rooms.length).forEach((story, i) => { rooms[i].story = story; });
+        }
     }
 
     // 若为主角亲征且首节点是 enemy，立即准备本地遭遇战上下文（附带助战成员 skill-character）
@@ -125296,7 +125480,10 @@ function moveSpire(state, config, exp, op, advanceSlot) {
             exp.spireRewards.push({ id: node.id, points: room.points });
         } else if (node.kind === 'merchant') {
             room.stock = structuredClone(node.stock);
-        } else if (node.kind === 'event') room.eventId = node.eventId;
+        } else if (node.kind === 'event') {
+            room.eventId = node.eventId;
+            if (node.story) room.story = node.story;
+        }
     }
     return { ok: true, node };
 }
@@ -125446,7 +125633,7 @@ function chooseSpireRoom(state, config, exp, { nodeId, optionId }, advanceSlot) 
         const effect = room.kind === 'scout'
             ? action === 'cache' && { resources: { food: 1 }, points: 18, text: '暗格里还剩一份口粮。' }
             : action === 'avoid' ? { text: '你沿原路绕过了这里。' }
-                : action === 'event' && resolveSpireEvent(state, party, room.eventId, index, seed);
+                : action === 'event' && resolveSpireEvent(state, party, room.eventId, index, seed, room.story);
         if (!effect) return invalid;
         const lead = state.survivors.byId.lead;
         if ((lead.stamina ?? 100) < effect.stamina || 100 - (lead.injury || 0) <= effect.hp) {
@@ -125462,6 +125649,14 @@ function chooseSpireRoom(state, config, exp, { nodeId, optionId }, advanceSlot) 
         if (effect.stamina) adjustSurvivorVitals(lead, { staminaDelta: -effect.stamina });
         if (effect.points || slot?.kind === 'card') reward({ points: effect.points, slot: item ? null : slot });
         room.result = [effect.text, slot?.name, effect.points && `生存积分 +${effect.points}`].filter(Boolean).join(' · ');
+        if (effect.rescue) {
+            const wild = Object.values(state.survivors.byId).filter(s => s.status === 'wild').length;
+            const visitor = wild < 2 && spawnWastelandVisitor(state, config, {
+                seed: `spire-rescue|${seed}`, sourceNote: `「${exp.destName}」第${node.floor}层营救`, initialFavor: 16,
+            });
+            if (visitor) exp._visitorMet = true;
+            room.result += visitor ? ` · ${visitor.name}（${visitor.roleTitle}）抵达营地外围` : ' · 对方已脱险，另寻落脚点';
+        }
         room.gains = effect.resources;
         return { ok: true };
     } else if (action !== 'leave') return invalid;
@@ -134170,71 +134365,6 @@ __igsDefine(exports, "currencyNameKey", () => currencyNameKey);
 __igsDefine(exports, "currencyRecordValue", () => currencyRecordValue);
 __igsDefine(exports, "DEFAULT_CURRENCY_PROMPT", () => DEFAULT_CURRENCY_PROMPT);
 });
-__igsRegister("src/survival/spire-events.js", function(module, exports, require) {
-const { createSeededRng } = require("src/survival/seeded-rng.js");
-const { resolveProtagonistStatScore, runCampSkillCheck } = require("src/survival/camp-skill-check.js");
-// 每个事件的前两条路分别是有代价的深入探索、确定收益；第三条始终可空手离开。
-const SPIRE_EVENTS = [
-    ['旧世医疗冷柜', '断电的疫苗库里，最后一盏温控灯还在闪。',
-        ['接回备用电源 · 智力', { stat: 'int', stamina: 7, resources: { medicine: 4 } }, '冷链尚未中断，四支针剂完好。', '熔丝烧断，冷柜里只剩碎玻璃。'],
-        ['取走登记簿', { points: 24 }, '药品流向指向了另一处仓库。']],
-    ['求救短波', '电台每隔半分钟就会报一次坐标，背景里有人咳嗽。',
-        ['沿信号搜救 · 感知', { stat: 'wis', stamina: 10, reward: 'card' }, '你救下了电报员，他画出了伏击阵形。', '信号来自一台循环播放的录音机。'],
-        ['记录频段', { points: 19 }, '你记下了沿线幸存者使用的暗号。']],
-    ['被埋的拾荒者', '一只布满灰尘的手攥着背带，包还压在水泥板下。',
-        ['抬起石板 · 力量', { stat: 'str', stamina: 8, reward: 'accessory' }, '背包夹层里有件还算完好的随身装备。', '碎石滚落，你只得松手。'],
-        ['带走铭牌', { points: 15 }, '铭牌上的地址依然清晰。']],
-    ['铁锈帮弃箱', '一根细钢丝从箱盖下伸出，另一头没入杂草。',
-        ['拆除绊线 · 敏捷', { stat: 'dex', hp: 5, reward: 'weapon' }, '钢丝落地，枪油味从箱里飘出来。', '弹簧夹住了手指，锁却纹丝不动。'],
-        ['捡拾散弹', { resources: { ammo: 3 }, points: 8 }, '几发干燥的子弹滚进手心。']],
-    ['酸雨防空洞', '酸水正沿着台阶流进地下工事，墙上挂着黄色的撤离图。',
-        ['穿过积水 · 生命 −9%', { hp: 9, reward: 'armor' }, '靴底冒起白烟，你从门后拽出了防护装备。'],
-        ['抄下通道图', { points: 20 }, '一条维修通道通向地表。']],
-    ['卡死的售货机', '玻璃后躺着几只易拉罐，投币口已被敲掉。',
-        ['撬开后板 · 体力 −12', { stamina: 12, resources: { food: 4, water: 2 } }, '罐头接连掉下，最下面还有两瓶水。'],
-        ['拆走投币器', { resources: { scrap: 1 }, points: 12 }, '零件还能换点东西。']],
-    ['流浪修械师', '老人用拐杖抵住千斤顶，车轴还差一点才够高。',
-        ['帮忙换轴 · 体力 −14', { stamina: 14, reward: 'weapon' }, '老人擦干手，挑了件趁手的武器答谢。'],
-        ['打听路况', { points: 23 }, '老人指出了两处新设的关卡。']],
-    ['消防梯尽头', '铁梯随风摇晃，顶层的值班箱上印着救援队徽。',
-        ['攀上楼顶 · 体质', { stat: 'con', stamina: 9, reward: 'card' }, '防水袋里的救援手册保留了整套战术图解。', '锚栓松脱，你沿着墙退回地面。'],
-        ['收拢安全绳', { points: 18 }, '绳索只有末端几寸磨损。']],
-    ['哑火的哨所', '射击孔后空无一人，一本值勤册钉在门上。',
-        ['搜查弹药库 · 体力 −10', { stamina: 10, resources: { ammo: 8 }, points: 20 }, '最后一个弹匣还没拆封。'],
-        ['翻看值勤册', { points: 25 }, '交班时间和巡查路线一目了然。']],
-    ['盐碱地水井', '井口的水桶已经锈穿，井底还有一片微光。',
-        ['下井打捞 · 生命 −6%', { hp: 6, reward: 'accessory' }, '井壁划破了手臂，好在那东西还能用。'],
-        ['收集冷凝水', { resources: { water: 1 }, points: 9 }, '一瓶水刚好装满。']],
-    ['断桥渡口', '守桥人拦住了去路。他身后的木筏上堆着发霉的军需箱。',
-        ['替他守夜 · 魅力', { stat: 'cha', stamina: 10, reward: 'armor' }, '守桥人点了点头，掀开了军需箱。', '他摇摇头，撑着筏子离开了。'],
-        ['交换水位情报', { points: 22 }, '你们在地图上标出了浅滩。']],
-    ['密封档案车', '装甲车侧翻在沟里，通风口透出纸张焦糊的气味。',
-        ['钻进车厢 · 生命 −8%', { hp: 8, reward: 'card' }, '你从火里抢出了最后一册野战条例。'],
-        ['捡拾残页', { points: 26 }, '残页上还能辨出几个补给站的名字。']],
-];
-function drawSpireEvents(seed) {
-    const rng = createSeededRng(`events|${seed}`);
-    const ids = SPIRE_EVENTS.map((_, i) => i);
-    for (let i = ids.length - 1; i > 0; i--) {
-        const j = rng.int(0, i);
-        [ids[i], ids[j]] = [ids[j], ids[i]];
-    }
-    return ids;
-}
-function resolveSpireEvent(state, party, eventId, index, seed) {
-    const choice = SPIRE_EVENTS[eventId]?.slice(2)[index];
-    if (!choice) return null;
-    const [, effect, success, failure] = choice;
-    const { stat, stamina, hp } = effect;
-    if (!stat) return { ...effect, text: success };
-    const check = runCampSkillCheck({ seed, stat, party, score: resolveProtagonistStatScore(state, stat), dc: 11 });
-    return { ...(check.passed ? effect : { stamina, hp }), text: `${check.outcomeBadge} · ${check.passed ? success : failure}` };
-}
-
-__igsDefine(exports, "drawSpireEvents", () => drawSpireEvents);
-__igsDefine(exports, "resolveSpireEvent", () => resolveSpireEvent);
-__igsDefine(exports, "SPIRE_EVENTS", () => SPIRE_EVENTS);
-});
 __igsRegister("src/survival/quest-chain-engine.js", function(module, exports, require) {
 // 跨区调查与外部带队搜救任务链引擎（纯函数，无宿主/UI 依赖）。
 // 核心玩法闭环：
@@ -142397,6 +142527,7 @@ function createTurnComposer({
     submitZeroLayerConcurrent = null,
     recoverZeroLayer = null,
     getBrief = null,
+    getChatEpoch = null,
     onBeforeSubmit = null,
     onAfterSubmit = null,
     pollIntervalMs = 500,
@@ -142656,6 +142787,7 @@ function createTurnComposer({
     }
 
     async function executeSubmitTurn({
+        chatEpoch,
         playerText = '',
         brief = '',
         extraOps = [],
@@ -142683,6 +142815,9 @@ function createTurnComposer({
 
         if (!concurrent) submitting = true;
         try {
+            const switched = () => chatEpoch !== getChatEpoch?.();
+            const stale = { ok: false, reason: 'scope-changed', draftPreserved: true };
+            if (switched()) return stale;
             const gate = await waitForGatePublished({
                 waitForIdle: waitForIdle || concurrent,
                 idleWaitMs,
@@ -142690,6 +142825,7 @@ function createTurnComposer({
                 shouldProceed,
             });
             if (!gate.ok) return gate;
+            if (switched()) return stale;
 
             const snap = gate.snapshot;
             const scope = { sessionId: snap.sessionId, branchId: snap.branchId, headTurnId: snap.headTurnId ?? null };
@@ -142719,6 +142855,7 @@ function createTurnComposer({
             });
             if (!composed.ok) return { ...composed, draftPreserved: true };
 
+            if (switched()) return stale;
             const callerTurnPrompts = normalizeTurnPrompts(turnPrompts);
             let beforeTurnPrompts = [];
             if (typeof onBeforeSubmit === 'function') {
@@ -142738,6 +142875,7 @@ function createTurnComposer({
                     }
                 } catch { /* 记忆召回等前置增强绝不阻断正常发送 */ }
             }
+            if (switched()) return stale;
             const mergedTurnPrompts = mergeTurnPrompts(callerTurnPrompts, beforeTurnPrompts);
             mergedTurnPrompts.push(SURVIVAL_FORMAT_INPUT_PROMPT);
 
@@ -142901,6 +143039,7 @@ function createTurnComposer({
     }
 
     async function submitTurn(opts = {}) {
+        opts = { ...opts, chatEpoch: getChatEpoch?.() };
         const { queue = false, priority = 'foreground', concurrent = false } = opts || {};
         if (concurrent) {
             return executeSubmitTurn({ ...opts, concurrent: true, waitForIdle: true });
@@ -152825,7 +152964,7 @@ __igsRegister("src/visual/survival/spire-panel.js", function(module, exports, re
 const { TIME_SLOTS } = require("src/survival/clock.js");
 const { activeSpire, resolveDestinationById } = require("src/survival/expedition-planner.js");
 const { checkSpireLoad, spireWeight, SPIRE_LOAD_LIMIT, computeExpeditionCarryState, computeExtractionAmbushChance, isSpireDowned } = require("src/survival/spire-map-engine.js");
-const { SPIRE_EVENTS } = require("src/survival/spire-events.js");
+const { spireRoomEvent } = require("src/survival/spire-events.js");
 const { getSkillStatLabel } = require("src/survival/camp-skill-check.js");
 const { spireBagItem } = require("src/survival/survival-combat-rewards.js");
 const { CARD_TYPE_LABELS, cardArtSvg, cardMoodArtUrl, describeEffects, describeKeywords, describeTrigger } = require("src/visual/igs-ui/combat-card-art.js");
@@ -153166,7 +153305,7 @@ function createSpirePanel({
     }
 
     function roomOverlay(node, room, load, sceneUrl) {
-        const event = room?.kind === 'event' && SPIRE_EVENTS[room.eventId];
+        const event = room?.kind === 'event' && spireRoomEvent(room);
         const title = menu ? (menu === 'upgrade' ? '打磨卡牌' : '删牌') : event ? event[0] : node.title;
         const art = getSpireRoomSceneBgUrl(room?.kind) || sceneUrl;
         const link = (action, icon, label, attrs = '') => button(action, RECORD_ICONS[icon] + esc(label), `class="room-link" ${attrs}`);
@@ -153219,7 +153358,7 @@ function createSpirePanel({
         } else if (event) {
             body = event.slice(2).map(([label, effect], i) => {
                 const { stat, stamina, hp, resources, points, reward } = effect;
-                const benefits = join([...gains(resources), points && `生存积分 +${points}`, reward && `${reward === 'card' ? '卡牌' : slotName[reward]} × 1`]);
+                const benefits = join([effect.rescue && '营救幸存者', ...gains(resources), points && `生存积分 +${points}`, reward && `${reward === 'card' ? '卡牌' : slotName[reward]} × 1`]);
                 return roomChoice(`event:${i}`, { name:label.split(' · ')[0], icon:i ? 'search' : 'compass',
                     cost:stamina || hp, status:join([stamina && `体力 −${stamina}`, hp && `生命 −${hp}%`]),
                     gain:stat ? `${getSkillStatLabel(stat)}检定 → ${benefits}` : benefits });
@@ -187828,6 +187967,7 @@ function createCampPanel({
     eventPregenDelayMs = 1800,
     turnComposer = null,
     readAcuTables = null,
+    getRecallIdentity = null,
     getRecentMainTurns = null,
     onRecordMemoryRecall = null,
     delegatedSlotMs = null,
@@ -188341,8 +188481,7 @@ function createCampPanel({
 
     function readSafeAcuTables() {
         try {
-            if (typeof readAcuTables === 'function') return readAcuTables();
-            return global?.AutoCardUpdaterAPI?.exportTableAsJson?.() || null;
+            return readAcuTables?.(lastView?.snapshot) ?? null;
         } catch {
             return null;
         }
@@ -190960,7 +191099,7 @@ function createCampPanel({
             const planRes = await eventDirector.generateDynamicThreatPlan({
                 state: lastView?.preview,
                 config: lastView?.config,
-                acuTableData: typeof readAcuTables === 'function' ? readAcuTables() : null,
+                acuTableData: readSafeAcuTables(),
             });
             if (planRes?.ok && planRes.op) {
                 await enqueueCampOp(planRes.op, '外围风向异动已更新');
@@ -191364,6 +191503,7 @@ function createCampPanel({
             const recentMain = typeof getRecentMainTurns === 'function' ? (getRecentMainTurns() || []) : [];
             const recalled = recallChroniclesForNpc({
                 mode: 'npc',
+                identity: getRecallIdentity?.(),
                 queryText: String(interactState.customTopic || '').trim(),
                 recentTurns: [...recentMain.slice(-1), ...recentChat].slice(-2),
                 target: targetSurv,
@@ -192161,6 +192301,7 @@ function createCampPanel({
             const recentMain = typeof getRecentMainTurns === 'function' ? (getRecentMainTurns() || []) : [];
             const recalled = recallChroniclesForNpc({
                 mode: 'npc',
+                identity: getRecallIdentity?.(),
                 queryText: text,
                 recentTurns: [...recentMain.slice(-1), ...recentChat].slice(-2),
                 target: surv,

@@ -2,9 +2,10 @@
 // - 统一管理小队代行探险纪要、主角亲征探险纪要、NPC 互动纪要、特殊事件与 NPC 自主处置纪要；
 // - 每条纪要均包含结构化「概要（overview）」「经过详情（details）」「结果变动（impact）」「参与人与标签（participants/tags）」「显著度（salience）」，
 //   同时保留兼容字段 summary 供旧逻辑与联合召回使用；
-// - 支持同时从回合重放账本（state.chronicles）与数据库 ACU 纪要表（exportTableAsJson）经 BM25F 混合引擎召回相关条目；
+// - 支持同时从回合重放账本（state.chronicles）与数据库 ACU 纪要表（零层分支快照）经 BM25F 混合引擎召回相关条目；
 // - 严禁导入 visual / host / core。
 
+import { isSurvivalGhostRecord } from '../data/shujuku/record-model.js';
 import {
     inferChronicleSalience,
     parseDayFromText,
@@ -422,11 +423,21 @@ export function recallChroniclesForNpc({
     config = null,
     stateChronicles = [],
     acuTableData = null,
+    identity = config,
     allowedEntityNames = null,
     limit = 6,
     minMainScore = 1.65,
 } = {}) {
-    const acuRecords = extractAcuChroniclesFromTables(acuTableData);
+    const leadName = state?.survivors?.byId?.lead?.name || state?.protagonist?.name;
+    const user = String(identity?.tavernUserName || '').trim();
+    const keep = entry => {
+        if (!leadName || !user || user === leadName || !identity?.tavernUserBio) return true;
+        const description = [entry?.title, entry?.overview, entry?.details, entry?.summary].join(' ');
+        return !description.includes(user) || !isSurvivalGhostRecord({ name: user, description }, { ...identity, leadName });
+    };
+    const acuRecords = extractAcuChroniclesFromTables(acuTableData).filter(keep);
+    const ledger = Array.isArray(stateChronicles) && stateChronicles.length
+        ? stateChronicles : (Array.isArray(state?.chronicles) ? state.chronicles : []);
     return recallCampMemories({
         mode,
         queryText,
@@ -436,9 +447,7 @@ export function recallChroniclesForNpc({
         locationHint,
         state,
         config,
-        stateChronicles: Array.isArray(stateChronicles) && stateChronicles.length
-            ? stateChronicles
-            : (Array.isArray(state?.chronicles) ? state.chronicles : []),
+        stateChronicles: ledger.filter(keep),
         acuRecords,
         allowedEntityNames,
         limit,

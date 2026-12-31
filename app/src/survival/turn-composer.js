@@ -378,6 +378,7 @@ export function createTurnComposer({
     submitZeroLayerConcurrent = null,
     recoverZeroLayer = null,
     getBrief = null,
+    getChatEpoch = null,
     onBeforeSubmit = null,
     onAfterSubmit = null,
     pollIntervalMs = 500,
@@ -637,6 +638,7 @@ export function createTurnComposer({
     }
 
     async function executeSubmitTurn({
+        chatEpoch,
         playerText = '',
         brief = '',
         extraOps = [],
@@ -664,6 +666,9 @@ export function createTurnComposer({
 
         if (!concurrent) submitting = true;
         try {
+            const switched = () => chatEpoch !== getChatEpoch?.();
+            const stale = { ok: false, reason: 'scope-changed', draftPreserved: true };
+            if (switched()) return stale;
             const gate = await waitForGatePublished({
                 waitForIdle: waitForIdle || concurrent,
                 idleWaitMs,
@@ -671,6 +676,7 @@ export function createTurnComposer({
                 shouldProceed,
             });
             if (!gate.ok) return gate;
+            if (switched()) return stale;
 
             const snap = gate.snapshot;
             const scope = { sessionId: snap.sessionId, branchId: snap.branchId, headTurnId: snap.headTurnId ?? null };
@@ -700,6 +706,7 @@ export function createTurnComposer({
             });
             if (!composed.ok) return { ...composed, draftPreserved: true };
 
+            if (switched()) return stale;
             const callerTurnPrompts = normalizeTurnPrompts(turnPrompts);
             let beforeTurnPrompts = [];
             if (typeof onBeforeSubmit === 'function') {
@@ -719,6 +726,7 @@ export function createTurnComposer({
                     }
                 } catch { /* 记忆召回等前置增强绝不阻断正常发送 */ }
             }
+            if (switched()) return stale;
             const mergedTurnPrompts = mergeTurnPrompts(callerTurnPrompts, beforeTurnPrompts);
             mergedTurnPrompts.push(SURVIVAL_FORMAT_INPUT_PROMPT);
 
@@ -882,6 +890,7 @@ export function createTurnComposer({
     }
 
     async function submitTurn(opts = {}) {
+        opts = { ...opts, chatEpoch: getChatEpoch?.() };
         const { queue = false, priority = 'foreground', concurrent = false } = opts || {};
         if (concurrent) {
             return executeSubmitTurn({ ...opts, concurrent: true, waitForIdle: true });

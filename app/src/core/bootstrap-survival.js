@@ -56,7 +56,8 @@ import { buildSurvivalHeroInventoryView, buildSpireLedgerEntries, spireDeckChoic
 import { SURVIVAL_POINTS_ECONOMY } from '../combat/points.js';
 import { buildSurvivorRelationshipProfile, buildSurvivorSkillCharacter, isPromptExampleGhostSurvivor, joinSurvivorNarrativeTable } from '../survival/survivor-engine.js';
 import { buildRaidCombatEncounter, CAMP_EDICTS, listPendingRaids } from '../survival/edict-raid-engine.js';
-import { activeSpire, buildLedExpeditionDepartPrompt, buildLedExpeditionCommandPrompt, formatExpeditionScopedBrief, getAvailableDestinations } from '../survival/expedition-planner.js';
+import { planSpireStories } from '../survival/spire-events.js';
+import { resolveDestinationById, activeSpire, buildLedExpeditionDepartPrompt, buildLedExpeditionCommandPrompt, formatExpeditionScopedBrief, getAvailableDestinations } from '../survival/expedition-planner.js';
 import { computeExpeditionCarryState, computeSpireTeamFingerprint, isSpireDowned } from '../survival/spire-map-engine.js';
 import { listUnlockedQuestDestinations } from '../survival/quest-chain-engine.js';
 import { inferGenderFromText, normalizeSpriteGender } from '../survival/sprite/recipe.js';
@@ -324,13 +325,24 @@ export function sanitizeSurvivalPromptChat(chat, { leadName, tavernUserName, tav
         let content = msg.content;
         if (i !== current && typeof content === 'string') {
             const hasBio = bio && content.includes(bio);
+            const replaceName = text => text.replaceAll(user, () => lead);
             if (hasBio) {
-                content = content.replaceAll(bio, '').replace(/\n(?:[ \t]*\r?\n)+/g, '\n').trim();
-                if (!content || /^\[?\s*(?:user\s+)?persona\s*[:：]\s*\]?$/i.test(content)) return [];
+                content = content.replaceAll(bio, '').replace(/^[ \t]*\[? *(?:user\s+)?persona\s*[:：] *\]?[ \t]*$/gim, '')
+                    .replace(/\n(?:[ \t]*\r?\n)+/g, '\n').trim();
+                if (!content) return [];
             }
-            if (hasBio || (msg.role === 'system' && !survivalBlock.test(content))) {
-                content = content.replaceAll(user, () => lead);
-            }
+            if (msg.role === 'system') {
+                // 合并后逐段处理。表格/纪要的后续行也是历史，不能随预设一起改名。
+                let archive = false;
+                content = content.split('\n').map(line => {
+                    if (!line.trim()) archive = false;
+                    if (/重要角色表|\[(?:相关纪要召回|营地记忆召回|探险相关过往记忆)/.test(line)) archive = true;
+                    const start = line.search(survivalBlock);
+                    if (start >= 0) return replaceName(line.slice(0, start)) + line.slice(start);
+                    if (archive && !/^\s*(?:主角|用户名?|玩家|user|persona)\s*[:：]/i.test(line)) return line;
+                    return replaceName(line);
+                }).join('\n');
+            } else if (hasBio) content = replaceName(content);
         }
         const renamed = msg.name === user;
         if (!renamed && content === msg.content) return [msg];
@@ -718,7 +730,7 @@ export function bootstrapIGS(options = {}) {
     // 零层运行态：逻辑聊天源、诊断器、副 API 与可插拔队列/发件箱统一登记，
     // 在所有子模块装配之前生效，确保任意物理写路径均被拦截为 zero-layer-write-forbidden。
     const zeroLayerDiagnostics = options.zeroLayerDiagnostics || createZeroLayerDiagnostics();
-    const logicalSource = options.logicalSource || createLogicalChatSource(() => globalObject.AutoCardUpdaterAPI);
+    const logicalSource = options.logicalSource || createLogicalChatSource(() => globalObject.AutoCardUpdaterAPI, { includeTable: true });
     const llmCallLog = options.llmCallLog || createSecondaryLlmCallLog();
     const secondaryLlm = options.secondaryLlm || createShujukuSecondaryLlm(globalObject, {
         getPresetName: readSecondaryPresetName,
@@ -757,7 +769,7 @@ export function bootstrapIGS(options = {}) {
     // 只在回放时提供排除条件，不写入卡片配置、回合或返回的配置。
     function tavernExclusion() {
         const host = resolveTavernContext();
-        return { tavernUserBio: host?.powerUserSettings?.persona_description };
+        return { tavernUserName: host?.name1, tavernUserBio: host?.powerUserSettings?.persona_description };
     }
     const replayConfig = config => ({ ...config, ...tavernExclusion() });
     const buildAutoSurvivalBrief = (snap, allOps) => {
@@ -1015,6 +1027,7 @@ export function bootstrapIGS(options = {}) {
         }
         return inputOk;
     }
+    let welcomeChatEpoch = 0;
     let lastMemoryRecallSnapshot = null;
 
     function stripTextForMemoryRecall(raw, maxLen = 320) {
@@ -1041,9 +1054,8 @@ export function bootstrapIGS(options = {}) {
         return out;
     }
 
-    function readSafeAcuTablesForRecall() {
-        try { return globalObject?.AutoCardUpdaterAPI?.exportTableAsJson?.() || null; }
-        catch { return null; }
+    function readSafeAcuTablesForRecall(snapshot) {
+        return logicalSource.getCachedTable?.(snapshot) ?? null;
     }
 
     function recordMemoryRecallSnapshot(snapshot) {
@@ -1148,7 +1160,8 @@ export function bootstrapIGS(options = {}) {
             state: liveState,
             config: effectiveConfig,
             stateChronicles: liveState?.chronicles || [],
-            acuTableData: readSafeAcuTablesForRecall(),
+            acuTableData: readSafeAcuTablesForRecall(effectiveSnap),
+            identity: tavernExclusion(),
             allowedEntityNames: activeLedExp ? [...squadNames, activeLedExp.destName || ''] : null,
             limit: activeLedExp ? 4 : 5,
         });
@@ -1177,6 +1190,7 @@ export function bootstrapIGS(options = {}) {
     const turnComposer = options.turnComposer || createTurnComposer({
         logicalSource,
         draftsStore,
+        getChatEpoch: () => welcomeChatEpoch,
         submitZeroLayerInput: (input, submitOpts = null) => {
             const api = globalObject && globalObject.AutoCardUpdaterAPI;
             if (!api) {
@@ -1234,6 +1248,7 @@ export function bootstrapIGS(options = {}) {
     let pendingProtagonist = null;
     let lastPrologueRetry = null;
     let cachedHudPreview = null;
+    let cachedHudScope = null;
     function readSurvivors(snapshot = logicalSource.getCached()) {
         const byId = readCachedSurvivalPreview(snapshot)?.survivors?.byId || {};
         const pending = pendingProtagonist?.protagonist;
@@ -1464,10 +1479,12 @@ export function bootstrapIGS(options = {}) {
             if (!api || typeof api.submitZeroLayerConcurrent !== 'function') {
                 return { ok: false, code: 'concurrent-api-unavailable', message: '零层并发预生成接口不可用' };
             }
+            const epoch = welcomeChatEpoch;
             const snap = logicalSource.getCached() || await logicalSource.read({ force: false }).catch(() => null);
             const view = publicApi && typeof publicApi.replayCampWithDrafts === 'function'
                 ? await publicApi.replayCampWithDrafts().catch(() => null)
                 : null;
+            if (epoch !== welcomeChatEpoch) return { ok: false, reason: 'scope-changed' };
             const spire = record.meta?.spire;
             const expedition = kind === 'expedition' ? view?.preview?.expeditions?.byId?.[spire?.expId || id] : null;
             if (spire) {
@@ -3462,20 +3479,31 @@ export function bootstrapIGS(options = {}) {
         }),
     });
 
+    // 两个规划入口共用同一出发草稿；重放、代行及续行不发请求。
+    const expeditionDrafts = {
+        ...draftsStore,
+        async enqueueOp(scope, op, meta) {
+            if (op.op === 'expedition-depart' && op.leader === 'lead') {
+                const epoch = welcomeChatEpoch;
+                const key = draftScopeKey(scope);
+                const current = () => !state.destroyed && epoch === welcomeChatEpoch
+                    && key && key === draftScopeKey(logicalSource.getCached());
+                if (!current()) return { ok: false, reason: 'scope-changed' };
+                const preview = readCachedSurvivalPreview();
+                if (!preview?.camp) return { ok: false, reason: 'camp-view-not-ready' };
+                const dest = resolveDestinationById(preview, resolveActiveSurvivalConfig().config, op.destId);
+                const carriedSupplies = op.carriedSupplies || expeditionSupplies(preview.camp, op.squad);
+                const spireStories = dest && await planSpireStories(secondaryLlm, dest, current);
+                if (!current()) return { ok: false, reason: 'scope-changed' };
+                op = { ...op, spire: true, carriedSupplies, ...(spireStories ? { spireStories } : {}) };
+            }
+            return draftsStore.enqueueOp(scope, op, meta);
+        },
+    };
     const campPanel = options.campPanel || createCampPanel({
         global: globalObject,
         logicalSource,
-        // 营地内嵌的规划页有自己的集结、停表和入队路径，只在亲征时补全同一份出发快照。
-        draftsStore: {
-            ...draftsStore,
-            enqueueOp(scope, op, meta) {
-                if (op.op === 'expedition-depart' && op.leader === 'lead') {
-                    const camp = campPanel.getState().lastView.preview.camp;
-                    op = { ...op, spire: true, carriedSupplies: expeditionSupplies(camp, op.squad) };
-                }
-                return draftsStore.enqueueOp(scope, op, meta);
-            },
-        },
+        draftsStore: expeditionDrafts,
         replayCampWithDrafts: (opts) => (publicApi && typeof publicApi.replayCampWithDrafts === 'function'
             ? publicApi.replayCampWithDrafts(opts).then(view => {
                 if (!spirePanel.isOpen?.()) syncRadio(view);
@@ -3499,10 +3527,8 @@ export function bootstrapIGS(options = {}) {
         onAbandonImmersiveEvent: abandonImmersiveCampEvent,
         ...(Number.isFinite(options.eventPregenDelayMs) ? { eventPregenDelayMs: options.eventPregenDelayMs } : {}),
         turnComposer,
-        readAcuTables: () => {
-            try { return globalObject?.AutoCardUpdaterAPI?.exportTableAsJson?.() || null; }
-            catch { return null; }
-        },
+        readAcuTables: readSafeAcuTablesForRecall,
+        getRecallIdentity: tavernExclusion,
         getRecentMainTurns: () => readRecentMainTurnsForRecall(null, 2),
         onRecordMemoryRecall: recordMemoryRecallSnapshot,
         ...(Number.isFinite(options.delegatedSlotMs) ? { delegatedSlotMs: options.delegatedSlotMs } : {}),
@@ -3655,7 +3681,7 @@ export function bootstrapIGS(options = {}) {
             ? publicApi.replayCampWithDrafts(opts)
             : Promise.resolve({ ok: false, reason: 'public-api-not-ready' })),
         turnComposer,
-        draftsStore,
+        draftsStore: expeditionDrafts,
         explorationStatus,
         getExpeditionRuntime,
         segmentRunner,
@@ -3719,8 +3745,9 @@ export function bootstrapIGS(options = {}) {
 
             // 2. 立刻确保 IGS 舞台标签提示词已注入，随后把主角信息与起始状态异步发给酒馆触发零层生成（不阻塞 UI）
             try { syncSceneAssetsInjection('normal'); } catch { /* ignore */ }
+            const prologueActive = () => !state.destroyed && epoch === welcomeChatEpoch && pendingProtagonist;
             const triggerPrologueTurn = async () => {
-                if (!pendingProtagonist) return { ok: false, reason: 'cancelled' };
+                if (!prologueActive()) return { ok: false, reason: 'cancelled' };
                 pendingProtagonist = { ...pendingProtagonist, status: 'generating', error: '' };
                 survivalIgsHud?.setProloguePending?.(pendingProtagonist);
                 try {
@@ -3737,12 +3764,15 @@ export function bootstrapIGS(options = {}) {
                         if (row === -1) throw new Error('主角档案写入重要角色表失败');
                     }
                     // 零回合按写入后的物理表刷新开局基线；数据库成功时直接返回带 enabled 的存档。
+                    if (!prologueActive()) return { ok: false, reason: 'cancelled' };
                     const zeroLayer = await api.setZeroLayerEnabled(true);
+                    if (!prologueActive()) return { ok: false, reason: 'cancelled' };
                     if (zeroLayer.ok === false || zeroLayer.enabled === false) throw new Error('零层开局表格刷新失败');
                     const res = await turnComposer.submitTurn({
                         playerText: openingPrompt,
                         extraOps: [startOp],
                     });
+                    if (!prologueActive()) return { ok: false, reason: 'cancelled' };
                     if (!res || res.ok === false) {
                         if (pendingProtagonist) {
                             pendingProtagonist = {
@@ -3783,7 +3813,7 @@ export function bootstrapIGS(options = {}) {
                     void survivalIgsHud?.refresh?.().catch(() => {});
                     return res;
                 } catch (err) {
-                    if (pendingProtagonist) {
+                    if (prologueActive()) {
                         pendingProtagonist = {
                             ...pendingProtagonist,
                             status: 'error',
@@ -3880,8 +3910,7 @@ export function bootstrapIGS(options = {}) {
             return { ok: true, terrainId: resolvedTerrain.terrainId, terrain: resolvedTerrain };
         },
         onStartCombat: (encounter) => openLocalCombatForEncounter(encounter, encounter?.kind || 'expedition'),
-        onStateSynced: (view) => {
-            if (view?.ok && view.preview) cachedHudPreview = view.preview;
+        onStateSynced: () => {
             try { app?.igsUi?.refreshCurrentScene?.(); } catch { /* ignore */ }
         },
     });
@@ -3972,8 +4001,9 @@ export function bootstrapIGS(options = {}) {
     };
 
     function readCachedSurvivalPreview(snapshot = null) {
-        if (cachedHudPreview && (!snapshot || cachedHudPreview.headTurnId === snapshot.headTurnId)) return cachedHudPreview;
         const cached = snapshot || logicalSource.getCached();
+        if (cached && cachedHudPreview && cachedHudScope.sessionId === cached.sessionId
+            && cachedHudScope.branchId === cached.branchId && cachedHudScope.headTurnId === cached.headTurnId) return cachedHudPreview;
         const loaded = resolveActiveSurvivalConfig();
         if (cached && cached.ok === true && loaded?.ok && loaded.config) {
             try {
@@ -4120,7 +4150,8 @@ export function bootstrapIGS(options = {}) {
                 state: auth,
                 config: expConfig,
                 stateChronicles: auth?.chronicles || [],
-                acuTableData: readSafeAcuTablesForRecall(),
+                acuTableData: readSafeAcuTablesForRecall(view?.snapshot),
+                identity: tavernExclusion(),
                 allowedEntityNames: [...squadNames, activeLedExp.destName || ''],
                 limit: 4,
             });
@@ -4808,6 +4839,7 @@ export function bootstrapIGS(options = {}) {
         };
     };
     publicApi.replayCampWithDrafts = async ({ config = null, cardOverride = null, handlers = {}, force = false } = {}) => {
+        const epoch = welcomeChatEpoch;
         const cached = !force ? logicalSource.getCached() : null;
         const snap = cached && cached.ok === true ? cached : await logicalSource.read({ force: Boolean(force) });
         if (!snap || snap.ok !== true) {
@@ -4830,6 +4862,7 @@ export function bootstrapIGS(options = {}) {
             configDiagnostic = loaded.diagnostic || null;
         }
         const pending = await collectPendingDraftsForSnapshot(draftsStore, snap);
+        if (epoch !== welcomeChatEpoch || state.destroyed) return { ok: false, reason: 'scope-changed' };
         const pendingItems = pending.ok ? pending.items : [];
         const pendingOps = pendingItems.map((item) => item.op);
         const replayed = replayWithPendingDrafts(snap.turns, pendingOps, replayConfig(resolvedConfig), {
@@ -4838,6 +4871,7 @@ export function bootstrapIGS(options = {}) {
             ...(handlers && typeof handlers === 'object' ? handlers : {}),
         });
         cachedHudPreview = replayed.preview;
+        cachedHudScope = { sessionId: snap.sessionId, branchId: snap.branchId, headTurnId: snap.headTurnId };
         return {
             ok: true,
             config: resolvedConfig,
@@ -4880,7 +4914,6 @@ export function bootstrapIGS(options = {}) {
     let autoEnterRetryTimer = null;
     let embeddedDockTimer = null;
     const attemptedAutoHealKeys = new Set();
-    let welcomeChatEpoch = 0;
     let welcomeChecked = false;
 
     function maybeAutoOpenWelcome() {
@@ -6068,6 +6101,13 @@ export function bootstrapIGS(options = {}) {
             if (state.destroyed) return;
             clearChatChangedTimer();
             welcomeChatEpoch += 1;
+            logicalSource.invalidate?.();
+            pendingProtagonist = null;
+            lastPrologueRetry = null;
+            survivalIgsHud?.setProloguePending?.(null);
+            recordMemoryRecallSnapshot(null);
+            lastObservedHeadTurnId = null;
+            resetPregenFailureGuard();
             welcomeChecked = false;
             welcomePanel.unmount();
             clearAutoEnterRetry();
@@ -6075,6 +6115,7 @@ export function bootstrapIGS(options = {}) {
             autoEnteredScopeKey = null;
             lastObservedTurnCount = -1;
             cachedHudPreview = null;
+            cachedHudScope = null;
             radioPanel.sync(null, null);
             spirePanel.close();
             try { app?.igsUi?.closeReader?.({ silent: true }); } catch { /* ignore */ }
