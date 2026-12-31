@@ -7,6 +7,9 @@ import {
 } from '../src/survival/spire-map-engine.js';
 import { evaluateAwayCampRaidWarning } from '../src/survival/edict-raid-engine.js';
 import { SPIRE_EVENTS, planSpireStories, spireRoomEvent } from '../src/survival/spire-events.js';
+import { fixedCardGroup } from '../src/combat/fixed-cards/index.js';
+import { spireReward } from '../src/survival/survival-combat-rewards.js';
+import { SURVIVAL_OCCUPATION_STARTERS } from '../src/survival/survival-starter-deck.js';
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
 import { replayJournal, replayWithPendingDrafts } from '../src/survival/turn-journal/replay.js';
@@ -373,6 +376,28 @@ test('侦察标记与暗格互斥，休整恢复后无法再打磨', () => {
     assert.ok(act('r', 'rest').ok);
     assert.equal(lead.hp, 70);
     assert.equal(act('r', 'upgrade:0').ok, false);
+});
+
+test('八职业亲征：游商三档不重名，密封档案车奇遇与商品只出主角职业卡', () => {
+    assert.equal(fixedCardGroup(spireReward('card', 'legacy').card.id), 'warrior');
+    assert.equal(fixedCardGroup(spireReward('card', 'unknown', 0, 'rare', 'unknown').card.id), 'general');
+    const eventId = SPIRE_EVENTS.findIndex(([name]) => name === '密封档案车');
+    for (const { id: occupation, archetype } of Object.values(SURVIVAL_OCCUPATION_STARTERS)) {
+        const state = replayJournal([turn([{ ...start, protagonist: { name: '李明', occupation } }, depart])], config, { sessionId: 'spire' });
+        const exp = run(state);
+        const merchant = exp.spireMap.floors.flat().find(node => node.kind === 'merchant');
+        const cards = merchant.stock.goods.filter(g => g.slot.kind === 'card').map(g => g.slot.card);
+        assert.deepEqual(cards.map(c => c.rarity), ['common', 'uncommon', 'rare']);
+        assert.equal(new Set(cards.map(c => c.name)).size, 3);
+        for (const card of cards) assert.equal(fixedCardGroup(card.id), archetype);
+        exp.spireMap.floors[0] = [{ id: 'archive', floor: 1, kind: 'event', eventId, prevIds: [] }];
+        const act = optionId => applySpireOp(state, config, { ...move('archive'), optionId }, () => {});
+        assert.ok(act().ok);
+        assert.ok(act('event:0').ok);
+        const card = exp.spireRewards.at(-1).slot.card;
+        assert.equal(fixedCardGroup(card.id), archetype);
+        assert.equal(card.rarity, 'rare');
+    }
 });
 
 test('游商多次选购、实物拒收原子性与单点删牌；休整不重复', () => {

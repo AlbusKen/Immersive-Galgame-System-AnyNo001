@@ -20,6 +20,7 @@ import {
 import { applyAction, createBattle, seedFor } from '../src/combat/engine.js';
 import { chooseCard, emptyPick, flipCard, flipOrder, flipView, hasCardChoices, lootOf, pickCardChoice } from '../src/combat/flip.js';
 import { createCombatLedger } from '../src/combat/ledger.js';
+import { fixedCardGroup } from '../src/combat/fixed-cards/index.js';
 import {
     buildSurvivalCombatLedgerEntries,
     buildSurvivalFlipContext,
@@ -84,7 +85,7 @@ function buildSeededSource(turns) {
     };
 }
 
-function makeStartTurn(ops = []) {
+function makeStartTurn(ops = [], occupation = '退役工兵') {
     return {
         turnId: 'turn-1',
         parentTurnId: null,
@@ -98,7 +99,7 @@ function makeStartTurn(ops = []) {
                     scenario: 'shelter',
                     difficulty: 'standard',
                     seed: 'overhaul-seed-1',
-                    protagonist: { name: '林野', occupation: '退役工兵' },
+                    protagonist: { name: '林野', occupation },
                 },
                 ...ops,
             ],
@@ -107,8 +108,8 @@ function makeStartTurn(ops = []) {
     };
 }
 
-async function createZeroLayerHeroEnv(extraOps = [], { pricing = SURVIVAL_POINTS_ECONOMY.pricing } = {}) {
-    const turn = makeStartTurn(extraOps);
+async function createZeroLayerHeroEnv(extraOps = [], { pricing = SURVIVAL_POINTS_ECONOMY.pricing, occupation } = {}) {
+    const turn = makeStartTurn(extraOps, occupation);
     const tables = createTurnJournalTables(buildSeededSource([turn]), null, { userName: () => '林野' });
     const floors = [
         { mes: '', swipe_id: 0, turnId: 'root', isLogical: true },
@@ -128,6 +129,21 @@ async function createZeroLayerHeroEnv(extraOps = [], { pricing = SURVIVAL_POINTS
     assert.ok(heroView);
     return { ledger, state, heroView, turn, floors };
 }
+
+test('磁暴电工与暗巷猎手零层战斗翻牌：首轮与重抽均按职业发卡', async () => {
+    for (const [occupation, archetype] of [['磁暴电工', 'mage'], ['暗巷猎手', 'assassin']]) {
+        const { heroView } = await createZeroLayerHeroEnv([], { occupation });
+        assert.equal(heroView.classProfile.archetype, archetype);
+        for (let i = 0; i < 24; i++) {
+            const { offer } = buildSurvivalFlipContext({ heroView, combatId: `occupation_${i}` });
+            for (const group of [offer.slots, offer.reserve]) {
+                const cards = group.filter(slot => slot.kind === 'card');
+                assert.ok(cards.length);
+                for (const { card } of cards) assert.equal(fixedCardGroup(card.id), archetype);
+            }
+        }
+    }
+});
 
 test('1A: single-layer card slot has exactly 1 card, dismantle credits points without adding card, and victory grants spoils', async () => {
     const { heroView } = await createZeroLayerHeroEnv();

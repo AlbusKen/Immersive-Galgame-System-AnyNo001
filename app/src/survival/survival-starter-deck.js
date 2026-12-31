@@ -101,6 +101,82 @@ export const SURVIVAL_OCCUPATION_STARTERS = Object.freeze({
             Object.freeze({ name: '重锤破甲', template: 'shatter', cost: 2, rarity: 'personal' }),
         ]),
     }),
+    暗巷猎手: Object.freeze({
+        id: '暗巷猎手',
+        archetype: 'assassin',
+        hp: 68,
+        abilities: getOccupationProfileTemplate('暗巷猎手').abilities,
+        personalPassive: Object.freeze({ name: '伏巷待机', template: 'opening-ambush' }),
+        heroSkill: Object.freeze({ name: '袖中藏刃', template: 'shiv' }),
+        awaken: Object.freeze({ type: 'limit', line: '灯灭了，轮到我了。' }),
+        cards: Object.freeze([
+            Object.freeze({ name: '反手割击', template: 'quick', cost: 1, rarity: 'common' }),
+            Object.freeze({ name: '刀柄重击', template: 'bash', cost: 1, rarity: 'common' }),
+            Object.freeze({ name: '双刃交错', template: 'twin', cost: 1, rarity: 'uncommon' }),
+            Object.freeze({ name: '贴墙闪身', template: 'guard', cost: 1, rarity: 'common' }),
+            Object.freeze({ name: '拆板削刃', template: 'shiv', cost: 1, rarity: 'common' }),
+            Object.freeze({ name: '钢索绊线', template: 'garrote', cost: 1, rarity: 'uncommon' }),
+            Object.freeze({ name: '碎刃风暴', template: 'bladestorm', cost: 1, rarity: 'uncommon' }),
+            Object.freeze({ name: '暗巷绝袭', template: 'execute', cost: 2, rarity: 'personal' }),
+        ]),
+    }),
+    磁暴电工: Object.freeze({
+        id: '磁暴电工',
+        archetype: 'mage',
+        hp: 62,
+        abilities: getOccupationProfileTemplate('磁暴电工').abilities,
+        personalPassive: Object.freeze({ name: '绝缘衬层', template: 'opening-buffer' }),
+        heroSkill: Object.freeze({ name: '电弧引燃', template: 'zap' }),
+        awaken: Object.freeze({ type: 'rage', line: '拉闸，接入备用电网！' }),
+        cards: Object.freeze([
+            Object.freeze({ name: '线圈放电', template: 'zap', cost: 1, rarity: 'common' }),
+            Object.freeze({ name: '导电标记', template: 'lock-on', cost: 1, rarity: 'common' }),
+            Object.freeze({ name: '电网横扫', template: 'sweep', cost: 1, rarity: 'uncommon' }),
+            Object.freeze({ name: '绝缘挡板', template: 'guard', cost: 1, rarity: 'common' }),
+            Object.freeze({ name: '旁路切换', template: 'brace', cost: 1, rarity: 'common' }),
+            Object.freeze({ name: '双路放电', template: 'dualcast', cost: 1, rarity: 'uncommon' }),
+            Object.freeze({ name: '并联电容', template: 'capacitor', cost: 1, rarity: 'uncommon' }),
+            Object.freeze({ name: '磁暴脉冲', template: 'thunder', cost: 2, rarity: 'personal' }),
+        ]),
+    }),
+    机犬驯手: Object.freeze({
+        id: '机犬驯手',
+        archetype: 'summoner',
+        hp: 70,
+        abilities: getOccupationProfileTemplate('机犬驯手').abilities,
+        personalPassive: Object.freeze({ name: '轮班警戒', template: 'turn-guard' }),
+        heroSkill: Object.freeze({ name: '集群唤醒', template: 'bone-call' }),
+        awaken: Object.freeze({ type: 'guard', line: '全队归位，守住这道门！' }),
+        cards: Object.freeze([
+            Object.freeze({ name: '短棍挥击', template: 'strike', cost: 1, rarity: 'common' }),
+            Object.freeze({ name: '机犬扑咬', template: 'bone-poke', cost: 1, rarity: 'common' }),
+            Object.freeze({ name: '两翼夹击', template: 'twin', cost: 1, rarity: 'uncommon' }),
+            Object.freeze({ name: '护臂格挡', template: 'guard', cost: 1, rarity: 'common' }),
+            Object.freeze({ name: '哨音召回', template: 'bone-call', cost: 1, rarity: 'common' }),
+            Object.freeze({ name: '犬群护卫', template: 'bone-wall', cost: 1, rarity: 'uncommon' }),
+            Object.freeze({ name: '钢牙改装', template: 'bone-armor', cost: 1, rarity: 'uncommon' }),
+            Object.freeze({ name: '群犬围猎', template: 'bone-sweep', cost: 2, rarity: 'personal' }),
+        ]),
+    }),
+    短波联络员: Object.freeze({
+        id: '短波联络员',
+        archetype: 'bard',
+        hp: 66,
+        abilities: getOccupationProfileTemplate('短波联络员').abilities,
+        personalPassive: Object.freeze({ name: '敌频干扰', template: 'opening-weaken' }),
+        heroSkill: Object.freeze({ name: '全频呼援', template: 'rally-draw' }),
+        awaken: Object.freeze({ type: 'resolve', line: '这里是最后的中继站，收到请回答！' }),
+        cards: Object.freeze([
+            Object.freeze({ name: '信号枪击', template: 'strike', cost: 1, rarity: 'common' }),
+            Object.freeze({ name: '杂波压制', template: 'cripple', cost: 1, rarity: 'common' }),
+            Object.freeze({ name: '强攻口令', template: 'fury', cost: 1, rarity: 'uncommon' }),
+            Object.freeze({ name: '无线静默', template: 'serene', cost: 1, rarity: 'common' }),
+            Object.freeze({ name: '频段复位', template: 'compose', cost: 1, rarity: 'common' }),
+            Object.freeze({ name: '增益调谐', template: 'crescendo', cost: 1, rarity: 'uncommon' }),
+            Object.freeze({ name: '循环广播', template: 'chant', cost: 1, rarity: 'uncommon' }),
+            Object.freeze({ name: '全线协防', template: 'rally-draw', cost: 2, rarity: 'personal' }),
+        ]),
+    }),
 });
 
 export function resolveSurvivalStarterSpec(protagonist = null) {
@@ -109,6 +185,10 @@ export function resolveSurvivalStarterSpec(protagonist = null) {
         return SURVIVAL_OCCUPATION_STARTERS[rawOcc];
     }
     const text = `${rawOcc} ${protagonist?.trait || ''}`;
+    if (/暗巷|刺客|assassin/i.test(text)) return SURVIVAL_OCCUPATION_STARTERS['暗巷猎手'];
+    if (/磁暴|法师|\bmage\b/i.test(text)) return SURVIVAL_OCCUPATION_STARTERS['磁暴电工'];
+    if (/机犬|驯手|召唤|summoner/i.test(text)) return SURVIVAL_OCCUPATION_STARTERS['机犬驯手'];
+    if (/短波|联络员|吟游|乐师|\bbard\b/i.test(text)) return SURVIVAL_OCCUPATION_STARTERS['短波联络员'];
     if (/工兵|军人|兵|护卫|警|武/.test(text)) return SURVIVAL_OCCUPATION_STARTERS['退役工兵'];
     if (/医|护|药|诊/.test(text)) return SURVIVAL_OCCUPATION_STARTERS['战地医护'];
     if (/斥候|猎|侦|狙|盗|刺/.test(text)) return SURVIVAL_OCCUPATION_STARTERS['荒原斥候'];
@@ -223,7 +303,7 @@ export function buildSurvivalStarterCombatRecords(startOp, { userName = '', crea
     }
 
     // start 已有捏脸档案时，派生的 init 与回放使用同一职业模板，不抢先填入卡组旧六维。
-    const scores = prot ? getOccupationProfileTemplate(prot.occupation).abilities : spec.abilities;
+    const scores = prot ? getOccupationProfileTemplate(prot.occupation || prot.roleTitle).abilities : spec.abilities;
     const prefs = prefsFromScores(scores);
     const rawAttr = {
         id: ledgerEntryId(heroId, 'init'),

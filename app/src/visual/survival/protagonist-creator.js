@@ -56,6 +56,46 @@ const OCCUPATIONS = Object.freeze([
         preset: { outfit: 'parka', gear: 'scarf', hair: 'short' },
         femPreset: { outfit: 'knit_sweater', gear: 'scarf', hair: 'long_wavy' },
     },
+    {
+        id: '暗巷猎手',
+        label: '暗巷猎手',
+        perk: '敏捷/感知 +3 · 口粮2 净水2',
+        desc: '摸哨追踪，靠短刃与伏击抢占先机。',
+        defaultBio: '旧城停电那夜，我沿着屋檐走遍了每一条能绕过岗哨的巷子。',
+        preset: { outfit: 'trench_coat', gear: 'bandana_mask', hair: 'masc_curtain' },
+        v3Preset: { outfit: 'masc_hoodie_vest', hair: 'masc_swept_eye' },
+        femPreset: { outfit: 'hoodie_worn', gear: 'bandana_mask', hair: 'pixie_short' },
+    },
+    {
+        id: '磁暴电工',
+        label: '磁暴电工',
+        perk: '智力/感知 +3 · 废铁3 电力1',
+        desc: '抢修电网，用拆下的线圈蓄电反击。',
+        defaultBio: '变电站烧毁后，我把最后一组完好的线圈缠在了绝缘手套上。',
+        preset: { outfit: 'engineer', gear: 'goggles', hair: 'masc_spiky' },
+        v3Preset: { outfit: 'masc_mechanic_goggles', hair: 'masc_spiky' },
+        femPreset: { outfit: 'mechanic_jumpsuit', gear: 'goggles', hair: 'hair_bun' },
+    },
+    {
+        id: '机犬驯手',
+        label: '机犬驯手',
+        perk: '体质/魅力 +3 · 口粮2 废铁2',
+        desc: '指挥机犬巡防、搜救与合围。',
+        defaultBio: '撤离车队没能回来，留在货场的巡防机犬却还认得我的哨声。',
+        preset: { outfit: 'guard_uniform', gear: 'headset', hair: 'short' },
+        v3Preset: { outfit: 'masc_biker_leather', hair: 'masc_textured_crop' },
+        femPreset: { outfit: 'work_overalls', gear: 'headset', hair: 'ponytail' },
+    },
+    {
+        id: '短波联络员',
+        label: '短波联络员',
+        perk: '魅力/感知 +3 · 口粮2 药品1',
+        desc: '监听求救信号，以广播协调攻守。',
+        defaultBio: '每晚九点，我仍会守在旧频段上，等那些失去联络的哨站报平安。',
+        preset: { outfit: 'parka', gear: 'headset', hair: 'masc_slick' },
+        v3Preset: { outfit: 'masc_knit_scarf', hair: 'masc_side_part' },
+        femPreset: { outfit: 'knit_sweater', gear: 'headset', hair: 'side_braid' },
+    },
 ]);
 
 const HEIGHT_OPTIONS = Object.freeze([
@@ -98,7 +138,7 @@ function renderAbilityRadar(abilities) {
         return { key, label, score, point };
     });
     return `
-      <svg class="igs-pc-radar" viewBox="0 0 300 224" role="img" aria-label="六维能力">
+      <svg class="igs-pc-radar" viewBox="0 -6 300 230" role="img" aria-label="六维能力">
         <g fill="none" stroke="rgba(236,234,228,.28)" stroke-width=".8">
           ${[20, 40, 60, 80].map((r) => `<polygon points="${axes.map((a) => a.point(r)).join(' ')}"/>`).join('')}
           ${axes.map(({ point }) => `<path d="M150 112 L${point(80)}"/>`).join('')}
@@ -246,26 +286,27 @@ const CREATOR_CSS = `
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-sec-title {
   margin: 10px 0 7px; color: rgba(236,234,228,.64); font-size: 11.5px; letter-spacing: .22em;
 }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 7px 10px; margin-bottom: 7px; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px 8px; margin-bottom: 7px; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-card {
-  display: grid; gap: 2px; text-align: left; padding: 9px 14px; background: rgba(236,234,228,.035);
+  display: grid; align-content: start; gap: 3px; text-align: left; padding: 8px 10px; background: rgba(236,234,228,.035);
   font-size: 15px; line-height: 1.4; color: #eceae4; transition: background .2s;
 }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-card:hover { background: rgba(236,234,228,.08); }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-card[data-active="1"] {
   background: linear-gradient(110deg, rgba(236,234,228,.22), rgba(236,234,228,.1)); color: #eceae4;
 }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-perk { font-size: 11.5px; letter-spacing: .04em; color: rgba(236,234,228,.64); }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-perk { font-size: 11.5px; letter-spacing: .02em; color: rgba(236,234,228,.64); text-wrap: balance; }
 #${PROTAGONIST_CREATOR_ROOT_ID} [data-active="1"] .igs-pc-occ-perk { color: #eceae4; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-auto-profile { display: grid; grid-template-columns: 44% 1fr; gap: 0 4%; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-head { grid-column: 1/-1; color: rgba(236,234,228,.76); margin-top: 8px; }
-#${PROTAGONIST_CREATOR_ROOT_ID} :is(.igs-pc-ap-traits, .igs-pc-ap-skills, .igs-pc-deck-cards) { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+#${PROTAGONIST_CREATOR_ROOT_ID} :is(.igs-pc-ap-traits, .igs-pc-ap-skills) { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px 8px; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-radar { display: block; width: 100%; max-height: clamp(174px, 22vh, 198px); }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-spec-badge { display: block; margin: 0 0 7px; font-size: 14px; line-height: 1.45; letter-spacing: .08em; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-ap-spec-badge small { display: block; margin-top: 3px; color: rgba(236,234,228,.64); letter-spacing: .03em; }
 #${PROTAGONIST_CREATOR_ROOT_ID} :is(.igs-pc-ap-skills, .igs-pc-deck-preview) { color: rgba(236,234,228,.64); font-size: 12px; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-head { padding: 5px 0; margin: 5px 0; color: #eceae4; background: var(--rule); }
-#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-card { color: #eceae4; }
+#${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-deck-card { color: #eceae4; white-space: nowrap; }
 #${PROTAGONIST_CREATOR_ROOT_ID} :is(.igs-pc-deck-qty, .igs-pc-deck-cost) { color: rgba(236,234,228,.64); }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-foot { padding-top: 10px; flex-wrap: wrap; }
 #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-status { color: rgba(236,234,228,.64); font-size: 12px; letter-spacing: .08em; }
@@ -273,6 +314,9 @@ const CREATOR_CSS = `
   margin-left: auto; font: 500 clamp(18px, 1.65vw, 26px)/1.35 ${IGS_UI_FONT_SERIF}; color: #eceae4;
   padding-bottom: 10px; letter-spacing: .16em;
   background: linear-gradient(270deg, rgba(236,234,228,.78), rgba(236,234,228,.24) 68%, transparent) right bottom / 100% 1px no-repeat;
+}
+@media (max-width: 1150px) {
+  #${PROTAGONIST_CREATOR_ROOT_ID} :is(.igs-pc-occ-grid, .igs-pc-deck-cards) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 850px) {
   #${PROTAGONIST_CREATOR_ROOT_ID} { overflow: auto; padding: 16px; }
@@ -284,7 +328,9 @@ const CREATOR_CSS = `
   #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-preview-col { height: max(460px, 72vh); margin-bottom: 24px; }
   #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-appearance .igs-pc-section { max-height: max(260px, 36vh); }
   #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-auto-profile { display: block; }
-  #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-card { padding: 10px; }
+  #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-preview-col::before { inset-inline: 0; }
+  #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-occ-card { padding: 10px 8px; }
+
 }
 `;
 
@@ -704,7 +750,7 @@ export function createProtagonistCreatorPanel({
                   <div class="igs-pc-sec-title">出身职业</div>
                   <div class="igs-pc-occ-grid">
                     ${OCCUPATIONS.map((occ) => `
-                      <button type="button" class="igs-pc-occ-card" data-pc-action="pick-occ" data-occ="${escapeHtml(occ.id)}" data-active="${form.occupation === occ.id ? '1' : '0'}" title="${escapeHtml(occ.desc)}">
+                      <button type="button" class="igs-pc-occ-card" data-pc-action="pick-occ" data-occ="${escapeHtml(occ.id)}" data-active="${form.occupation === occ.id ? '1' : '0'}" aria-pressed="${form.occupation === occ.id}" title="${escapeHtml(occ.desc)}">
                         <span class="igs-pc-occ-name">${escapeHtml(occ.label)}</span>
                         <span class="igs-pc-occ-perk">${escapeHtml(occ.perk)}</span>
                       </button>

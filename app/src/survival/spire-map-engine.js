@@ -70,8 +70,8 @@ const BIOME_ROOM_TITLES = {
     },
 };
 
-function merchantStock(seed) {
-    const stock = createMerchantStock(seed);
+function merchantStock(seed, archetype = 'warrior') {
+    const stock = createMerchantStock(seed, archetype);
     const goods = [...stock.cards, ...stock.equipment, ...stock.supplies].map(slot => {
         const item = spireBagItem(slot);
         const price = slot.kind === 'card' ? { common: 20, uncommon: 36, rare: 54 }[slot.rarity]
@@ -98,7 +98,7 @@ function floorKinds(floor, rng) {
     return rng.next() < 0.5 ? kinds.reverse() : kinds;
 }
 
-export function generateSpireMap({ seed, destId, destName, biome = 'urban_ruin', ring = 1 }) {
+export function generateSpireMap({ seed, destId, destName, biome = 'urban_ruin', ring = 1, archetype = 'warrior' }) {
     const rng = createSeededRng(`spire|${seed}|${destId}|${biome}|${ring}`);
     const places = PLACES[biome] || PLACES.urban_ruin;
     // 独立种子分配特别房间，不扰动原路线、束腰和安全层。
@@ -128,7 +128,7 @@ export function generateSpireMap({ seed, destId, destName, biome = 'urban_ruin',
                 ? 8 + ring * 4 + floor * 2 + (kind === 'elite' ? 9 : 0) : 0;
             const id = `f${floor}_${i}`;
             return {
-                ...(kind === 'merchant' ? { stock: merchantStock(`${seed}|${id}`) } : {}),
+                ...(kind === 'merchant' ? { stock: merchantStock(`${seed}|${id}`, archetype) } : {}),
                 ...(kind === 'event' ? { eventId: events.get(floor) } : {}),
                 id, floor, col: (i + 1) / (kinds.length + 1), kind, title,
                 kindLabel, flavor, nextIds: [], prevIds: [], threat, lootHint,
