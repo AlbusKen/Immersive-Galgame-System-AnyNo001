@@ -7,7 +7,6 @@ import { peekSpriteHead, probeSpriteHead, waitSpriteHead } from './fx-anchor.js'
 import { COMBAT_AWAKEN_END, COMBAT_CUTIN_MS, buildAwakenCutin, buildOpeningCutin, buildSkillCutin, preloadCutinFonts } from './combat-cutin.js';
 import { createMinionStage } from './combat-panel-minion.js';
 import { hudFrame, paintHud, showHeldHud, stepHud } from './combat-panel-hud.js';
-import { createAimArc } from './combat-panel-aim.js';
 import { BATTLE_SFX_PARTIALS, battleSfxKind } from './fx-battle-sfx.js';
 import { KO_DISSOLVE_MS, KO_FALL_MOTION_DELAY_MS, KO_FALL_SFX_DELAY_MS, dissolveKo, koFallKind, koFallMs, koFallSfx, playKoFall, prepareKoMasks } from './combat-ko-fall.js';
 import { creatureSfxKind } from './creature-battle-model.js';
@@ -2808,14 +2807,19 @@ export function createCombatPanelController(doc, options = {}) {
             const k = stage.offsetWidth ? base.width / stage.offsetWidth : 1;
             const s = ghost.style;
             ghost.className = `${ghost.className} is-held`;
-            s?.setProperty?.('left', `${Math.round((drag.rect.left - base.left) / k)}px`);
-            s?.setProperty?.('top', `${Math.round((drag.rect.top - base.top) / k)}px`);
-            s?.setProperty?.('width', `${Math.round(drag.rect.width / k)}px`);
-            s?.setProperty?.('height', `${Math.round(drag.rect.height / k)}px`);
+            const width = Math.round(drag.rect.width / k);
+            const height = Math.round(drag.rect.height / k);
+            // 生存版从牌边抓起也让牌心贴住指针；原版和技能仍保留按下时的抓取点。
+            const center = survivalFeedback && !drag.skill;
+            const left = center ? (drag.x - base.left) / k - width / 2 : Math.round((drag.rect.left - base.left) / k);
+            const top = center ? (drag.y - base.top) / k - height / 2 : Math.round((drag.rect.top - base.top) / k);
+            s?.setProperty?.('left', `${left}px`);
+            s?.setProperty?.('top', `${top}px`);
+            s?.setProperty?.('width', `${width}px`);
+            s?.setProperty?.('height', `${height}px`);
             stage.appendChild(ghost);
             drag.ghost = ghost;
             drag.k = k;
-            if (survivalFeedback && !drag.skill) drag.arc = createAimArc(doc, stage, base, drag.rect, k, reduced() || lowQuality());
         }
         root.setAttribute?.('data-igs-combat-dragging', '');
         try { root.setPointerCapture?.(event.pointerId); } catch (error) { /* 指针已抬起 */ }
@@ -2849,13 +2853,8 @@ export function createCombatPanelController(doc, options = {}) {
             if (!drag?.live) return;
         }
         event.preventDefault?.();
+        drag.ghost?.style?.setProperty?.('translate', `${Math.round(dx / drag.k)}px ${Math.round(dy / drag.k)}px`);
         const target = dropTarget(event);
-        if (drag.arc) {
-            if (target !== drag.target) drag.avoid = target ? unitEl(target)?.querySelector('.igs-combat-portrait')?.getBoundingClientRect() : null;
-            drag.arc.move(drag.ghost, event.clientX, event.clientY, drag.avoid);
-        } else {
-            drag.ghost?.style?.setProperty?.('translate', `${Math.round(dx / drag.k)}px ${Math.round(dy / drag.k)}px`);
-        }
         const loose = looseDrop(drag, event, target);
         if (target !== drag.target || loose !== drag.loose) { drag.target = target; drag.loose = loose; markDrag(); }
     }
@@ -2903,7 +2902,6 @@ export function createCombatPanelController(doc, options = {}) {
         const live = drag;
         drag = null;
         if (!live) return;
-        live.arc?.remove();
         live.ghost?.remove?.();
         if (live.live) {
             try { root?.releasePointerCapture?.(live.id); } catch (error) { /* 已释放 */ }

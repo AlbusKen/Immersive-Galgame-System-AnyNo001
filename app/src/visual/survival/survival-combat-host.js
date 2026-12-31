@@ -157,6 +157,7 @@ export async function requestSurvivalEnemies({ llm, plan, encounterTitle, signal
 }
 
 const PANEL = `#${SURVIVAL_COMBAT_HOST_ID} #igs-combat-panel`;
+const WASTELAND_PANEL = `#${SURVIVAL_COMBAT_HOST_ID}[data-combat-theme="wasteland"] #igs-combat-panel`;
 const SETTLEMENT = `${PANEL}:has(.igs-combat-result, .igs-combat-main[data-status="send-failed"])`;
 const HOST_WRAPPER_CSS = `
 #${SURVIVAL_COMBAT_HOST_ID} {
@@ -184,6 +185,29 @@ const HOST_WRAPPER_CSS = `
   background-repeat: no-repeat;
   filter: brightness(0.62) saturate(0.92);
   pointer-events: none;
+}
+/* 战前徽章以线型区分难度。独立宿主不加载阅读器的对话皮肤。 */
+${WASTELAND_PANEL} {
+  --entry-ink:#eceae4;
+  --entry-coal:#202225;
+}
+${WASTELAND_PANEL} .igs-combat-lobby-tier {
+  color:var(--entry-ink); background:var(--entry-coal);
+  border:1px solid var(--entry-ink); box-shadow:0 3px 8px rgba(0,0,0,.4);
+}
+${WASTELAND_PANEL} .igs-combat-lobby[data-tier="elite"] .igs-combat-lobby-tier { border-inline-width:3px; }
+${WASTELAND_PANEL} .igs-combat-lobby[data-tier="boss"] .igs-combat-lobby-tier { border:3px double var(--entry-ink); }
+${WASTELAND_PANEL} .igs-combat-plate em[data-tag="boss"] { background:#48262a; color:var(--entry-ink); }
+/* 开战大字与随后出现的遭遇横幅分别使用两套演出变量，不改常规出牌和受击配色。 */
+${WASTELAND_PANEL} .igs-combat-opening { --ct:var(--entry-coal); }
+${WASTELAND_PANEL} .igs-combat-opening .igs-combat-cutin-band { border-block:1px solid rgba(236,234,228,.5); }
+${WASTELAND_PANEL} :is(.igs-fx-battle-encounter,.igs-fx-battle-plate) {
+  --igs-battle-accent:var(--entry-ink);
+  --igs-bt-ink:var(--entry-ink);
+  --igs-bt-wipe:var(--entry-coal);
+}
+${WASTELAND_PANEL}:has(.igs-fx-battle-encounter) .igs-combat-float.is-buff {
+  color:var(--entry-ink); text-shadow:0 2px 4px rgba(0,0,0,.94);
 }
 #${SURVIVAL_COMBAT_HOST_ID} .igs-combat-field {
   padding-top: 26px;

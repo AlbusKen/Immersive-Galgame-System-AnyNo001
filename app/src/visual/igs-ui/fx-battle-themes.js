@@ -316,6 +316,18 @@ const BATTLE_THEMES = Object.freeze({
     },
 });
 
+// 标题画面、地点报幕和通用面板也读取 getBattleTheme；只在生成战斗演出时换色。
+// 沿用基础横幅的两道细线，显式给出线色以覆盖末日世界观的赭黄默认值。
+const WASTELAND_BATTLE = {
+    ...BATTLE_THEMES[DIALOG_SKIN_WASTELAND_RUST],
+    accent: '#eceae4',
+    vars: { ...BATTLE_THEMES[DIALOG_SKIN_WASTELAND_RUST].vars, ink: 'var(--igs-battle-accent)', rule: 'rgba(236,234,228,.65)', wipe: '#202225' },
+    card: 'background:var(--igs-bt-wipe);border:1px solid var(--igs-bt-rule);border-radius:3px;box-shadow:0 3px 8px rgba(0,0,0,.45);',
+    mark: 'width:1px;height:13px;align-self:center;font-size:0;background:var(--igs-bt-rule);',
+    wipe: '',
+    foe: 'text-shadow:0 2px 0 #141516,0 0 14px rgba(0,0,0,.8);',
+};
+
 function battleThemeRules(skin, theme) {
     const scope = `#igs-overlay[data-igs-dialog-skin="${skin}"]`;
     const at = (key) => `${scope} ${PART_SELECTORS[key]}`;
@@ -342,7 +354,7 @@ export function getBattleTheme(skin) {
 }
 
 export function getDialogThemeBattleFxStyleText(skin) {
-    const theme = BATTLE_THEMES[skin];
+    const theme = skin === DIALOG_SKIN_WASTELAND_RUST ? WASTELAND_BATTLE : BATTLE_THEMES[skin];
     return theme ? battleThemeRules(skin, theme) : '';
 }
 
