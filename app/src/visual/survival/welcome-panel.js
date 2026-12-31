@@ -197,6 +197,14 @@ export const WELCOME_CSS = `
   content: ''; position: absolute; top: .6em; left: 0; width: 5px; height: 5px;
   transform: rotate(45deg); background: #e09b4a; box-shadow: 0 0 8px rgba(224,155,74,.55);
 }
+#${WELCOME_ROOT_ID} .igs-wlc-start-btn:not([data-welcome-start]) {
+  color: #eceae4; background: none;
+}
+#${WELCOME_ROOT_ID} .igs-wlc-start-btn:not([data-welcome-start])::before { background: #eceae4; box-shadow: none; }
+#${WELCOME_ROOT_ID} [data-welcome-error] {
+  color: #eceae4; font-size: 14px; overflow-wrap: anywhere;
+}
+#${WELCOME_ROOT_ID} .igs-wlc-difficulties[hidden], #${WELCOME_ROOT_ID} [data-welcome-error][hidden] { display: none; }
 #${WELCOME_ROOT_ID} .igs-wlc-nav-btn {
   color: rgba(236,230,218,.84); font: 400 15.5px/1.5 ${IGS_UI_FONT_SANS};
   letter-spacing: .1em; text-shadow: 0 1px 10px rgba(0,0,0,.75); text-align: left;
@@ -580,6 +588,7 @@ function createAtmosphereParticleEngine(canvas, globalObj) {
 export function createSurvivalWelcomePanel({
     global,
     protagonistCreator,
+    onContinue = null,
     survivalBgCache,
     spriteProvider = null,
     checkDatabasePlugin = ensureLatestDatabasePlugin,
@@ -595,6 +604,7 @@ export function createSurvivalWelcomePanel({
     let root = null;
     let destroyed = false;
     let autoOpened = false;
+    let entry = 'start';
     let difficulty = 'standard';
     let particles = null;
     let acuObserver = null;
@@ -671,7 +681,7 @@ export function createSurvivalWelcomePanel({
         } else if (known) {
             // 数据库已明确读取到当前无有效 API 预设：不沿用过期的手动确认标记
             uiState.apiConfirmed = false;
-            if (autoPrompt && !apiGuideAutoPrompted && !apiGuideDismissed && uiState.dbMaskMode === 'idle') {
+            if (entry === 'start' && autoPrompt && !apiGuideAutoPrompted && !apiGuideDismissed && uiState.dbMaskMode === 'idle') {
                 apiGuideAutoPrompted = true;
                 uiState.apiGuideOpen = true;
                 uiState.apiGuideFromStart = false;
@@ -1025,6 +1035,7 @@ export function createSurvivalWelcomePanel({
     }
 
     function launchCreator() {
+        if (entry !== 'start') return;
         uiState.apiGuideOpen = false;
         uiState.apiGuideFromStart = false;
         close();
@@ -1124,6 +1135,20 @@ export function createSurvivalWelcomePanel({
 
     async function handleClick(event) {
         const target = event.target;
+        if (target.closest('[data-welcome-continue], [data-welcome-retry]')) {
+            const button = target.closest('button');
+            button.disabled = true;
+            try {
+                const result = await onContinue?.(entry === 'retry');
+                if (root?.contains(button) && result?.ok) close();
+            } catch (error) {
+                if (root?.contains(button)) setEntry({ ok: false, reason: error?.message });
+            } finally {
+                // 重试成功可能已切换为开局按钮，不能绕过素材预载锁。
+                if (entry === 'retry' || entry === 'continue') button.disabled = false;
+            }
+            return;
+        }
         if (target.closest('[data-wlc-preload-retry]')) {
             void runCoreAssetPreload({ force: true });
             return;
@@ -1281,6 +1306,7 @@ export function createSurvivalWelcomePanel({
             </div>
             <nav class="igs-wlc-menu" aria-label="主菜单">
               <button type="button" class="igs-wlc-start-btn" data-welcome-start><span data-welcome-start-text>开始求生</span></button>
+              <span role="alert" data-welcome-error hidden></span>
               <div class="igs-wlc-difficulties" role="group" aria-label="求生难度">
                 ${DIFFICULTY_META.map((item) => `
                   <button type="button" class="igs-wlc-nav-btn igs-wlc-diff-btn" data-difficulty="${item.id}" title="点击切换难度">难度 · ${escapeHtml(item.label)}</button>
@@ -1313,14 +1339,31 @@ export function createSurvivalWelcomePanel({
         return root;
     }
 
-    function open({ difficulty: selected } = {}) {
+    function setEntry(view) {
+        if (!root) return;
+        const btn = root.querySelector('.igs-wlc-start-btn');
+        const error = root.querySelector('[data-welcome-error]');
+        btn.removeAttribute(`data-welcome-${entry}`);
+        entry = view === null ? 'loading' : view?.ok === false ? 'retry' : view?.campUnlocked ? 'continue' : 'start';
+        btn.setAttribute(`data-welcome-${entry}`, '');
+        btn.disabled = entry === 'loading';
+        btn.querySelector('span').textContent = { loading: '读取中', retry: '重试', continue: '继续', start: '开始求生' }[entry];
+        error.hidden = entry !== 'retry';
+        error.textContent = error.hidden ? '' : `存档读取失败：${view.reason || 'replay-failed'}`;
+        root.querySelector('.igs-wlc-difficulties').hidden = entry !== 'start';
+        if (entry !== 'start') uiState.apiGuideOpen = uiState.apiGuideFromStart = false;
+        syncDynamicDom();
+    }
+
+    function open({ difficulty: selected } = {}, view = undefined) {
         if (destroyed) return { ok: false, reason: 'destroyed' };
         if (!doc?.body) return { ok: false, reason: 'dom-unavailable' };
         if (DIFFICULTY_META.some(item => item.id === selected)) difficulty = selected;
         if (bootPreparation && !isBootPreloadReady()) {
-            return bootPreparation.then(result => isBootPreloadReady() ? open() : result);
+            return bootPreparation.then(result => isBootPreloadReady() ? open({}, view) : result);
         }
         ensureMounted();
+        setEntry(view);
         root.dataset.open = '1';
         root.inert = false;
         root.removeAttribute('inert');
@@ -1339,7 +1382,7 @@ export function createSurvivalWelcomePanel({
 
     function autoOpen(view, pending = false) {
         if (global.__IGS_SURVIVAL_BOOT_UI__?.isDismissed?.()) return;
-        if (autoOpened || pending || !view?.ok || view.preview.started || view.preview.protagonist) return;
+        if (autoOpened || pending || !view?.ok || view.campUnlocked || view.preview.started || view.preview.protagonist) return;
         autoOpened = true;
         open();
     }
@@ -1364,6 +1407,7 @@ export function createSurvivalWelcomePanel({
         }
         doc?.getElementById(WELCOME_STYLE_ID)?.remove();
         autoOpened = false;
+        entry = 'start';
         apiGuideAutoPrompted = false;
         apiGuideDismissed = false;
         difficulty = 'standard';
@@ -1383,6 +1427,7 @@ export function createSurvivalWelcomePanel({
         open,
         close,
         autoOpen,
+        setEntry,
         unmount,
         destroy,
         runDatabaseGuard,

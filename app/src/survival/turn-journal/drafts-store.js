@@ -310,10 +310,12 @@ export function createDraftsStore(options = {}) {
         });
     }
 
-    async function listScopes() {
+    async function listScopes(onReadError) {
         try {
             return await backend.keys();
-        } catch {
+        } catch (error) {
+            // 原调用方仍按空列表容错，入口回放可在本次枚举中收集诊断。
+            if (typeof onReadError === 'function') onReadError({ reason: 'draft-list-failed', message: String(error?.message || error) });
             return [];
         }
     }

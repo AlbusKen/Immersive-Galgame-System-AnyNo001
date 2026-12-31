@@ -1528,6 +1528,7 @@ export function createCampPanel({
     logicalSource = null,
     draftsStore = null,
     replayCampWithDrafts = null,
+    autoAttachCampLauncher = false,
     getAbilityScore = null,
     spriteProvider = null,
     spriteEditor = null,
@@ -3445,6 +3446,11 @@ export function createCampPanel({
         }
 
         const action = target.getAttribute('data-camp-action');
+        if (action === 'retry-replay') {
+            target.disabled = true;
+            await refresh({ force: true });
+            return;
+        }
         if (action === 'close-depot' || (action === 'toggle-t2-resources' && depotTab)) {
             closeDepot();
             return;
@@ -10715,6 +10721,7 @@ export function createCampPanel({
                 <div class="igs-camp-detail-scroll">
                   <div class="igs-camp-section">
                     <div class="igs-camp-reason">${escapeHtml(msg)}</div>
+                    <button type="button" class="igs-camp-btn" data-camp-action="retry-replay">重试</button>
                   </div>
                 </div>
                 <div class="igs-camp-toast" data-camp-toast data-show="0"></div>
@@ -11556,8 +11563,13 @@ export function createCampPanel({
     }
 
     function updateLauncherBadge() {
+        // 随已有回放刷新懒挂载；读取失败不撤掉本聊天已解锁的入口。
+        if (!launcher && autoAttachCampLauncher && isCampUnlockedFromView()) {
+            mountLauncher();
+            return;
+        }
         if (!launcher) return;
-        const unlocked = isCampUnlockedFromView(lastView);
+        const unlocked = lastView?.ok ? isCampUnlockedFromView() : launcher.dataset.campUnlocked === '1';
         launcher.style.display = unlocked ? '' : 'none';
         launcher.setAttribute('data-camp-unlocked', unlocked ? '1' : '0');
         launcher.setAttribute('data-panel-open', isOpen ? '1' : '0');
@@ -11587,8 +11599,10 @@ export function createCampPanel({
         launcher.setAttribute('data-survival-camp-launcher', '1');
         launcher.style.display = 'none';
         launcher.setAttribute('data-camp-unlocked', '0');
-        launcher.innerHTML = `${shelterCrestImg(20, 'igs-camp-hud-art')}<span>营地部署</span><span class="igs-camp-launcher-badge" data-camp-launcher-badge style="display:none"></span>`;
-        launcher.addEventListener('click', () => { void toggle(); });
+        launcher.style.background = 'rgba(26, 26, 26, .94)';
+        launcher.style.color = '#eceae4';
+        launcher.innerHTML = `${shelterCrestImg(20, 'igs-camp-hud-art')}<span>回营</span><span class="igs-camp-launcher-badge" data-camp-launcher-badge style="display:none"></span>`;
+        launcher.addEventListener('click', () => { void toggle({ primaryMode: true }); });
         host.appendChild(launcher);
         updateLauncherBadge();
         if (!lastView) void refresh().catch(() => {});
@@ -11725,6 +11739,7 @@ export function createCampPanel({
         }
         if (openOptions.allowLocked !== true) {
             const preCheck = await refresh(openOptions);
+            if (destroyed || preCheck?.reason === 'scope-changed') return preCheck;
             if (preCheck && preCheck.ok === true) {
                 const unlock = getCampUnlockStatus(preCheck.preview || preCheck.authoritative);
                 if (!unlock.unlocked) {
@@ -11934,6 +11949,13 @@ export function createCampPanel({
         refresh,
         showToast,
         mountLauncher,
+        resetLauncher() {
+            refreshSeq += 1;
+            if (launcher) {
+                launcher.dataset.campUnlocked = '0';
+                launcher.style.display = 'none';
+            }
+        },
         showEventOutcomeModal,
         getProtagonistBusyLock,
         markExpeditionCommandSubmitted,
