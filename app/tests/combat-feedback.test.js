@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { applyAction, createBattle, replayBattle } from '../src/combat/engine.js';
+import { applyAction, createBattle, legalActions, replayBattle } from '../src/combat/engine.js';
 import { COMBAT_RULES, combatSpeedFor, crowdScaleFor, enemySpeedFor, estimateBattleEffectsValue, estimateCardValue, estimateEffectsValue, evaluateCardBudget, rarityWindow, scaleEnemyStats } from '../src/combat/rules.js';
 import { cardView, describeIntent } from '../src/combat/battle-state.js';
 import { buildSetup, createCombatSession, enemyUnits, locateCombatStart, SESSION_VERSION, sessionKeyFor } from '../src/combat/session.js';
@@ -2933,8 +2933,123 @@ test('抽卡与弃卡动画：面板集成回合末弃牌后接敌方行动再�
     const still = runScenario({ reduced: true });
     assert.equal(still.discardGhostsDuringAuto, 0);
     assert.equal(still.incomingDuringAuto, 0);
-    assert.equal(still.sfxLog.includes('battle-card-discard'), false);
-    assert.equal(still.sfxLog.includes('battle-card-draw'), false);
+    // 减动只取消飞行，不取消声音；抽弃音效的种类、数量和顺序都与正常模式一致。
+    const pileSounds = log => log.filter(kind => ['battle-card-draw', 'battle-card-discard'].includes(kind));
+    assert.deepEqual(pileSounds(still.sfxLog), pileSounds(full.sfxLog));
+});
+
+// 按面板调度的绝对时刻推进，事件、卡费与快照均由引擎生成。
+async function minionCombat(t, { reduced = false, low = false, fast = false, survival = false, summon = true } = {}) {
+    const { JSDOM } = await import('jsdom');
+    const dom = new JSDOM('<div id="igs-overlay"></div>', { pretendToBeVisual: true });
+    const doc = dom.window.document;
+    const overlay = doc.querySelector('#igs-overlay');
+    if (low) overlay.dataset.igsQuality = 'low';
+    const bite = { id: 'bite', name: '机犬扑咬', cost: 1, type: 'attack', rarity: 'common',
+        effects: Array.from({ length: 2 }, () => ({ op: 'minion-strike', amount: 3, target: 'enemy' })) };
+    const input = setup(7, { cards: [bite], passives: summon ? [{ id: 'patrol', name: '巡防', trigger: 'turn-start',
+        effects: [{ op: 'summon', amount: 6 }, { op: 'block', amount: 4 }] }] : [] });
+    input.units[1].skills[0].effects = [{ op: 'damage', hits: 3, amount: 4, target: 'enemy' }];
+    const initial = createBattle(input, 11);
+    assert.equal(initial.ok, true, JSON.stringify(initial.error));
+    let battle = initial.state;
+    const session = {
+        state: () => ({ status: 'battle', combatId: 'patrol', survivalMode: survival, battle, legal: legalActions(battle) }),
+        act(action) {
+            const r = applyAction(battle, action);
+            if (r.ok) battle = r.state;
+            return r;
+        },
+    };
+    const jobs = new Map();
+    let time = 0;
+    let id = 0;
+    const sounds = [];
+    const panel = createCombatPanelController(doc, {
+        getSession: () => session, reducedMotion: () => reduced,
+        minionArt: survival ? { idle: 'dog-idle.webp', pounce: 'dog-pounce.webp', guard: 'dog-guard.webp', mark: 'mark-dog.webp', offline: 'mark-dog-offline.webp', bite: 'bite-scar.webp' } : null,
+        schedule(fn, ms) { jobs.set(++id, { at: time + ms, fn }); return id; },
+        clear: key => jobs.delete(key), playSfx: kind => sounds.push([time, kind]),
+    });
+    t.after(() => { panel.dispose(); dom.window.close(); });
+    assert.ok(panel.open(overlay).ok);
+    if (fast) panel.invoke('speed');
+    const frames = [];
+    function capture() {
+        const slot = doc.querySelector('.igs-minion-slot');
+        frames.push({ time, hp: slot?.querySelector('b')?.textContent, exit: Boolean(slot?.querySelector('.igs-minion-exit')),
+            text: slot?.textContent, html: slot?.innerHTML, bite: Boolean(doc.querySelector('.igs-minion-bite')),
+            motion: Boolean(doc.querySelector('[data-igs-combat-react],[data-igs-combat-shake],[data-igs-combat-hold],.igs-impact-burst,.is-flying,.is-pounce,.is-guard.igs-combat-res-item,.is-shutdown,.igs-card-motion-ghost')) });
+    }
+    function flush() {
+        capture();
+        while (jobs.size) {
+            assert.ok(frames.length < 500);
+            const [key, job] = [...jobs].sort((a, b) => a[1].at - b[1].at)[0];
+            jobs.delete(key);
+            time = job.at;
+            job.fn();
+            capture();
+        }
+    }
+    function play() {
+        const inst = battle.piles.hero.hand[0];
+        panel.invoke('card', inst);
+        return panel.invoke('card', inst);
+    }
+    return { panel, session, sounds, frames, play, flush, doc };
+}
+
+for (const mode of [{}, { fast: true }, { low: true }, { reduced: true }]) {
+    test(`机犬：全挡、纯代挡、溢伤、停机、重召同一时钟 ${JSON.stringify(mode)}`, async t => {
+        const { panel, frames, flush, sounds, session } = await minionCombat(t, { ...mode, survival: true });
+        const result = panel.invoke('end-turn');
+        assert.equal(result.ok, true);
+        assert.deepEqual(result.events.filter(e => e.kind === 'attack' && e.type === 'damage').map(e => [e.blocked, e.hpLoss]), [[4, 0], [0, 0], [0, 2]]);
+        assert.equal(session.state().battle.units.hero.res.minion.hp, 6);
+        flush();
+        const [first, pure, overflow] = sounds.filter(([, key]) => ['battle-guard', 'battle-hit'].includes(key));
+        const gap = mode.fast ? 140 : 280;
+        assert.equal(first[1], 'battle-guard');
+        assert.deepEqual(pure, [first[0] + gap, 'battle-guard']);
+        assert.deepEqual(overflow, [pure[0] + gap, 'battle-hit']);
+        assert.ok(frames.some(f => f.time === pure[0] && f.hp === '2' && f.text.includes('代挡 −4')));
+        assert.ok(frames.some(f => f.time === overflow[0] && f.hp === '0' && f.text.includes('代挡 −2')));
+        const exit = frames.find(f => f.exit);
+        assert.equal(exit.time, overflow[0] + gap / 2);
+        assert.match(exit.text, /停机/);
+        assert.ok(frames.some(f => f.time > exit.time && f.hp === '6' && f.text.includes('机犬 +6')));
+        assert.deepEqual(frames.filter((f, i) => f.hp !== frames[i - 1]?.hp).map(f => f.hp), ['6', '2', '0', undefined, '6']);
+        for (const key of ['battle-card-discard', 'battle-card-draw', 'battle-debuff', 'battle-buff']) assert.ok(sounds.some(([, k]) => k === key), key);
+        if (mode.reduced) assert.ok(frames.every(f => !f.motion));
+        if (mode.low) assert.ok(frames.every(f => !/dog-guard|dog-pounce|mark-dog/.test(f.html)));
+    });
+}
+
+for (const survival of [false, true]) {
+    test(`机犬：两次指挥独立落点，素材隔离 survival=${survival}`, async t => {
+        const { play, frames, flush, sounds, doc } = await minionCombat(t, { survival });
+        assert.equal(play().events.filter(e => e.type === 'minion-strike').length, 2);
+        flush();
+        const hits = sounds.filter(([, key]) => key === 'battle-hit');
+        assert.equal(hits.length, 2);
+        assert.equal(hits[1][0] - hits[0][0], 280);
+        assert.ok(frames.some(f => f.html.includes('is-pounce')));
+        assert.equal(frames.some(f => f.html.includes('dog-pounce.webp') && f.bite), survival);
+        if (!survival) assert.ok(frames.every(f => !f.html.includes('.webp') && !f.bite));
+        assert.equal(doc.querySelector('.igs-minion-slot [data-unit]'), null);
+    });
+}
+
+test('机犬：无犬指令只提示，不伪造命中，也不返还费用', async t => {
+    const { session, play, frames, flush, sounds } = await minionCombat(t, { survival: true, summon: false });
+    const before = session.state().battle.units.hero.energy;
+    assert.equal(play().ok, true);
+    flush();
+    assert.equal(session.state().battle.units.hero.energy, before - 1);
+    assert.ok(frames.some(f => f.text === '无犬'));
+    assert.ok(sounds.some(([, k]) => k === 'battle-miss'));
+    assert.ok(sounds.every(([, k]) => k !== 'battle-hit'));
 });
 
 test('抽卡与弃卡动画：点击抽牌/弃牌查看牌堆浮层，v7从弃牌堆亲选进手牌与放抽牌堆顶并重放一致', async (t) => {

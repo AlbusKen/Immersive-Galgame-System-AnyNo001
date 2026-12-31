@@ -687,99 +687,143 @@ export function challengeLobbyView(session) {
     };
 }
 
-// 引擎事件 → fx-battle 的标签形状。每次出手取对各目标的结果，只保留最后几招，避免托管与敌方阶段的演出过长。
-// 攻击伤害带段号（strike）时，同一次出手的各段并成一招：中间只出一次招式，strikes 依次列出段号，面板按段落下（同一段的各目标同时、各段依次）；
-// 这一招的结果取各段最重的（击倒 > 命中 > 全挡）。没有段号的变化（治疗、中毒致死等）仍按目标各出一招。
+// 每个动作只报一次招式名；段内按来源、段号聚合多目标，保留原事件引用供跳字认领，
+// 不用目标名或全局段号（同名敌人、同号反击、连续指挥都可能撞车）。
 export function combatFxSource(events, state, { start = false, foe = '', title = '' } = {}) {
-    const hits = [];
-    let action = null;
     const units = state?.units || {};
-    const rank = { ko: 3, hit: 2, guard: 1, heal: 0 };
-    const raise = (h, result) => { if (rank[result] > rank[h.result]) h.result = result; };
-    const entry = (target, result) => ({ owner: action, attacker: units[action.actor]?.name || '', target: units[target]?.name || '', skill: localizeCombatCardName(action.name), result });
-    const push = (target, result) => {
-        if (!action) return;
-        const prev = hits.find((h) => h.owner === action && !h.strikes && h.id === target);
-        if (prev) { raise(prev, result); return; }
-        hits.push({ ...entry(target, result), id: target });
+    const hero = state?.controlledId;
+    const actions = [];
+    const byEvent = new Map();
+    const damage = new Map();
+    const pendingLoss = new Map();
+    let action;
+    const begin = (actor, name) => {
+        action = { actor, skill: localizeCombatCardName(name || ''), waves: [], command: 0 };
+        actions.push(action);
     };
-    const volley = (target, result, strike) => {
-        if (!action) return;
-        const prev = hits.find((h) => h.owner === action && h.strikes);
-        if (prev) {
-            raise(prev, result);
-            if (!prev.strikes.includes(strike)) prev.strikes.push(strike);
-            prev.ids.add(target);
-            return;
+    const waveFor = (e, key) => {
+        if (!action) begin(e.source?.unitId || e.unitId, '');
+        let wave = key && action.waves.find(w => w.key === key);
+        if (!wave) {
+            wave = { key, targets: new Map(), cues: [] };
+            action.waves.push(wave);
         }
-        hits.push({ ...entry(target, result), strikes: [strike], ids: new Set([target]) });
+        byEvent.set(e, wave);
+        return wave;
+    };
+    const command = (e) => {
+        const wave = waveFor(e);
+        wave.command = ++action.command;
+        action.minion = wave;
+        return wave;
     };
     for (const e of events || []) {
-        if (e.type === 'card' || e.type === 'skill' || e.type === 'hero-skill' || e.type === 'item') action = { actor: e.unitId, name: e.name };
-        else if (e.type === 'power-trigger' || e.type === 'buff-trigger') action = { actor: e.unitId, name: e.name || powerName(state, e.unitId, e.cardId || e.buffId) };
-        else if (e.type === 'awaken') action = { actor: e.unitId, name: AWAKEN_TYPE_NAMES[e.awakenType] || '' };
-        else if (e.type === 'turn-start') action = null;
-        else if (e.type === 'damage' && e.kind === 'attack') {
-            // 鞭尸 / 超杀打在倒下的敌人身上：不掉血，演出仍按命中。
-            const result = e.hpLoss > 0 || e.overkill ? 'hit' : 'guard';
-            if (e.strike) volley(e.target, result, e.strike); else push(e.target, result);
+        if (['card', 'skill', 'hero-skill', 'item'].includes(e.type)) {
+            begin(e.unitId, e.name);
+            if (e.type === 'card' && e.unitId === hero && state.catalog?.[hero]?.[e.cardId]?.effects?.some(op => op.op === 'minion-strike')) action.order = e;
+        } else if (e.type === 'power-trigger' || e.type === 'buff-trigger') begin(e.unitId, e.name || powerName(state, e.unitId, e.cardId || e.buffId));
+        else if (e.type === 'awaken') begin(e.unitId, AWAKEN_TYPE_NAMES[e.awakenType]);
+        else if (e.type === 'act' || e.type === 'turn-start') action = null;
+        else if (e.type === 'minion-strike') {
+            const wave = command(e);
+            if (e.unitId === hero) wave.cues.push(e);
+        } else if (e.type === 'summon' && e.unitId === hero) waveFor(e).cues.push(e);
+        else if (e.type === 'minion-loss' && e.unitId === hero) {
+            // 分摊早于主人 damage；期间可能穿插倒下、魂契反伤，甚至直接结束战斗。
+            const wave = waveFor(e);
+            wave.cues.push(e);
+            pendingLoss.set(e.unitId, wave);
+        } else if (e.type === 'minion-down' && e.unitId === hero) {
+            const wave = e.sacrificed ? command(e) : pendingLoss.get(e.unitId) || waveFor(e);
+            wave.cues.push(e);
+        } else if (e.type === 'damage') {
+            damage.delete(e.target);
+            if (e.kind === 'minion-bond' && pendingLoss.has(e.source?.unitId)) {
+                byEvent.set(e, pendingLoss.get(e.source.unitId));
+                damage.set(e.target, pendingLoss.get(e.source.unitId));
+                continue;
+            }
+            if (e.kind !== 'attack' && e.kind !== 'minion') continue;
+            const src = e.source;
+            const key = e.strike && JSON.stringify([src?.unitId, src?.kind, src?.id, e.strike]);
+            let wave;
+            if (e.kind === 'minion') wave = action?.minion || command(e);
+            else {
+                const loss = pendingLoss.get(e.target);
+                if (loss) {
+                    pendingLoss.delete(e.target);
+                    const same = key && action?.waves.find(w => w.key === key);
+                    if (same && action.waves.includes(loss)) {
+                        same.cues.push(...loss.cues);
+                        for (const [ev, w] of byEvent) if (w === loss) byEvent.set(ev, same);
+                        action.waves.splice(action.waves.indexOf(loss), 1);
+                    }
+                    wave = same || loss;
+                    wave.key = key;
+                } else wave = waveFor(e, key);
+            }
+            byEvent.set(e, wave);
+            damage.set(e.target, wave);
+            wave.strike = e.strike;
+            wave.targets.set(e.target, e.hpLoss > 0 || e.overkill ? 'hit' : 'guard');
         } else if (e.type === 'defeated') {
-            const struck = action ? hits.find((h) => h.owner === action && h.ids?.has(e.unitId)) : null;
-            if (struck) raise(struck, 'ko'); else push(e.unitId, 'ko');
+            const wave = damage.get(e.unitId) || waveFor(e);
+            byEvent.set(e, wave);
+            wave.targets.set(e.unitId, 'ko');
+        } else if (e.type === 'heal' && e.amount > 0 && action) waveFor(e).targets.set(e.target, 'heal');
+    }
+    const hits = [];
+    const waves = [];
+    const rank = { ko: 3, hit: 2, guard: 1, heal: 0 };
+    for (const a of actions) {
+        if (a.order && !a.command) a.waves.push({ targets: new Map(), cues: [{ type: 'empty-order' }] });
+        let caption;
+        for (const w of a.waves) {
+            waves.push(w);
+            for (const [id, result] of w.targets) {
+                if (!w.hit || rank[result] > rank[w.hit.result]) w.hit = { attacker: units[a.actor]?.name || '', target: units[id]?.name || '', skill: a.skill, result };
+            }
+            if (w.hit && !caption) { caption = w.hit; hits.push(caption); }
         }
-        else if (e.type === 'heal' && e.amount > 0) push(e.target, 'heal');
     }
     const end = [...(events || [])].reverse().find((e) => e.type === 'battle-end');
     const battleEnd = end ? ({ victory: 'win', defeat: 'lose', escape: 'escape' })[end.outcome] || '' : '';
     return {
         battle: { foe, title }, battleStart: start === true, battleEnd,
-        hits: hits.slice(-FX_HIT_LIMIT).map(({ owner, id, ids, strikes, ...h }) => (strikes ? { ...h, strikes } : h)),
-        userName: units[state?.controlledId]?.name || '',
+        hits: hits.slice(-FX_HIT_LIMIT), waves, byEvent, userName: units[hero]?.name || '',
     };
 }
 
-// 多段攻击相邻两段落下的间隔（毫秒）；同一段的各目标同时落下。
 export const COMBAT_VOLLEY_GAP_MS = 280;
 
-// 命中落点时刻。fx 为 combatFxSource 的结果，plan 为它的演出计划（plan.events 里的 hit 与 fx.hits 按顺序一一对应），时刻从命中演出开始起算。
-// strikes：段号 → { at, event, first }，这一招命中时刻起第 k 段再加 k 个段间隔；named：没有段号的招按目标名列出时刻，供其余变化按名字认领。
-// last 为最后一次落下的时刻，extra 为它超出计划里最后一次命中的部分（面板据此加长这一段的停留）。
+// 只限制招式条的数量，不裁掉早期落点。停机比代挡晚半拍，重召至少再隔半拍。
 export function combatLandings(fx, plan, gap = COMBAT_VOLLEY_GAP_MS) {
-    const strikes = new Map();
-    const named = [];
-    const planned = (plan?.events || []).filter((e) => e.type === 'hit');
-    const top = Math.max(0, ...planned.map((e) => e.at || 0));
-    let last = top;
-    planned.forEach((event, i) => {
-        const hit = fx?.hits?.[i];
-        const at = event.at || 0;
-        if (Array.isArray(hit?.strikes) && hit.strikes.length) {
-            hit.strikes.forEach((strike, k) => {
-                const t = at + k * gap;
-                if (!strikes.has(strike)) strikes.set(strike, { at: t, event, first: k === 0 });
-                last = Math.max(last, t);
-            });
-        } else named.push({ target: event.target, at, used: false });
-    });
-    return { strikes, named, last, extra: last - top };
+    const planned = (plan?.events || []).filter(e => e.type === 'hit');
+    const captions = new Map(fx.hits.map((hit, i) => [hit, planned[i]]));
+    const times = new Map();
+    let last = 0;
+    let next = 0;
+    for (const wave of fx.waves) {
+        const event = captions.get(wave.hit);
+        const at = Math.max(next, event?.at || 0);
+        times.set(wave, at);
+        if (event) event.at = at;
+        last = at + (wave.cues.some(c => c.type === 'minion-down' && !c.sacrificed) ? gap / 2 : 0);
+        next = at + gap;
+    }
+    return { times, last };
 }
 
-// 多段攻击的弹道目标：按落下先后列出每一段打到（掉血或全挡）的单位（出手者除外）与该段相对第一段的错开时长，最多 limit 道。
-// 只有一段时返回空列表（面板按受击单位各一道、同时到达）。
+// 同一波的多目标弹道同时抵达；被随从完全吸收也保留弹道。
 export function volleyTargets(marks, landing, actorId = '', limit = 6) {
-    const strikes = landing?.strikes;
-    if (!strikes || strikes.size < 2) return [];
-    const base = Math.min(...[...strikes.values()].map((w) => w.at));
     const out = [];
-    for (const { unitId, marks: list } of marks || []) {
-        if (unitId === actorId) continue;
-        for (const m of list || []) {
-            if (!m.strike || (m.kind !== 'damage' && m.kind !== 'guard' && m.kind !== 'overkill')) continue;
-            const wave = strikes.get(m.strike);
-            if (wave && !out.some((o) => o.unitId === unitId && o.strike === m.strike)) out.push({ unitId, strike: m.strike, delay: wave.at - base });
+    for (const [wave, at] of landing.times) {
+        if (!wave.strike) continue;
+        for (const unitId of wave.targets.keys()) {
+            if (unitId !== actorId) out.push({ unitId, strike: wave.strike, delay: at });
         }
     }
-    return out.sort((a, b) => a.delay - b.delay || a.strike - b.strike).slice(0, limit);
+    return out.slice(0, limit);
 }
 
 // 技能特写：我方的人物技能（hero-skill）与队友技能（skill）按出手顺序各取一次，最多 limit 个；敌方技能不播特写。
@@ -809,18 +853,21 @@ const isDebuffStatusKey = (key) => BUILTIN_DEBUFF_KEYS.has(key) || Boolean(statu
 // 打击感：引擎事件 → 各单位依次受到的变化（掉血 / 全挡 / 破盾 / 治疗 / 获得格挡 / 增益 / 减益 / 免疫 / 净化 / 击倒），按首次出现的顺序分组。
 // 只取事件里已有的数值，不另算规则；传入可选 beforeBattle 时可精确识别刚好打空（hpLoss=0）的破盾，未传时仍识别穿透破盾（blocked>0 && hpLoss>0）。
 // 攻击伤害带段号时变化也带 strike；击倒取该单位上一次伤害的段号（中毒等没有段号的伤害致死则不带）。
-export function combatHitMarks(events, beforeBattle = null) {
+export function combatHitMarks(events, beforeBattle = null, byEvent = null) {
     const groups = new Map();
     const lastStrike = new Map();
     const blockTrack = beforeBattle?.units
         ? new Map(Object.entries(beforeBattle.units).map(([id, u]) => [id, Math.max(0, Number(u?.block) || 0)]))
         : null;
+    let wave;
     const add = (id, mark, strike = 0) => {
         if (!id) return;
         if (!groups.has(id)) groups.set(id, []);
+        if (wave) mark.wave = wave;
         groups.get(id).push(strike ? { ...mark, strike } : mark);
     };
     for (const e of events || []) {
+        wave = byEvent?.get(e);
         if (e.type === 'block' && e.amount > 0) {
             if (blockTrack && e.target) blockTrack.set(e.target, (blockTrack.get(e.target) || 0) + Number(e.amount));
             add(e.target, { kind: 'block', amount: e.amount });

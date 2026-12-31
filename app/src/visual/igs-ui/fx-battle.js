@@ -387,7 +387,7 @@ function creatureHostOf(state, layers, root, options, pace) {
             } catch { return null; }
         },
         shake: (level) => { if (!reduced) shake(state, level); },
-        sfx: (kind) => { if (!reduced && typeof options.onCreatureSfx === 'function') { try { options.onCreatureSfx(kind); } catch (error) { /* 音效失败不影响演出 */ } } },
+        sfx: (kind) => { if (typeof options.onCreatureSfx === 'function') { try { options.onCreatureSfx(kind); } catch (error) { /* 音效失败不影响演出 */ } } },
     };
 }
 
@@ -487,7 +487,7 @@ export function applyBattleFxToDom(root, plan, options = {}) {
                 else if (event.targetKind === 'cast') reactSprite(state, castElOf(motion, event.targetChar), event.result, dashAt);
             }
         }
-        if (onEvent && !reduced) { try { onEvent(event); } catch (error) { /* 音效失败不影响演出 */ } }
+        if (onEvent) { try { onEvent(event); } catch (error) { /* 音效失败不影响演出 */ } }
     };
     // 点击快进：收掉进行中的出招与遭遇，立绘停在最终姿态，直接亮出结算（没有结算就只收场）。
     const skip = el(doc, 'div', 'igs-fx-battle-skip igs-fx-transient');
