@@ -367,9 +367,9 @@ export function createCombatPanelController(doc, options = {}) {
     const ghostOf = (el) => cloneCardGhost(el);
     // 按 data-combat-id 找手牌（影子卡去掉了该属性，不会被找到）。
     const cardEl = (inst) => [...(root?.querySelectorAll?.('.igs-combat-card') || [])].find((n) => n.getAttribute?.('data-combat-id') === String(inst)) || null;
-    // 单位呼吸跟随 IGS「立绘活动 → 待机呼吸」（options.breathing 由宿主按阅读器设置给出）；减少动态效果时不呼吸，低画质由样式层按 #igs-overlay[data-igs-quality="low"] 停。
+    // 单位呼吸跟随 IGS「立绘活动 → 待机呼吸」；减动、低画质均不启动。
     const breathing = () => {
-        try { return typeof options.breathing === 'function' && options.breathing() === true && !reduced(); } catch (error) { return false; }
+        try { return typeof options.breathing === 'function' && options.breathing() === true && !reduced() && !lowQuality(); } catch (error) { return false; }
     };
     // 面板皮肤：宿主注入 skin()（读 combatExpansion.skin），只认登记过的值，缺省初始方案。
     const skinOf = () => {
@@ -556,22 +556,29 @@ export function createCombatPanelController(doc, options = {}) {
     const UNIT_FX = '.igs-combat-float, .igs-combat-rarity-fx, .igs-combat-heavy-burst, .igs-minion-bite, '
         + '.igs-impact-burst, .igs-shield-break, .igs-status-fx, .igs-combat-pulse, .igs-ko-dissolve';
     const animationsOf = (n, subtree) => { try { return (subtree ? n?.getAnimations?.({ subtree: true }) : n?.getAnimations?.()) || []; } catch (error) { return []; } };
+    // 低画质溶解靠 :has(>.igs-ko-dissolve) 启动，须先重挂；收存和接回都排除独立续播的特效子树。
+    const ownAnimations = (el, nodes) => animationsOf(el, true).filter(a => {
+        const target = a.effect?.target;
+        return a.animationName && !nodes.some(({ n }) => n === target || n.contains?.(target));
+    });
     function liftUnitFx() {
         const out = [];
+        const breathe = root.hasAttribute?.('data-igs-combat-breathe');
         for (const [id, el] of unitNodes) {
             if (!id) continue;
-            const nodes = [...(el.querySelectorAll?.(UNIT_FX) || [])].filter((n) => n.parentNode === el);
+            const nodes = [...(el.querySelectorAll?.(UNIT_FX) || [])].filter(n => n.parentNode === el)
+                .map(n => ({ n, times: animationsOf(n, true).map(a => a.currentTime) }));
             const react = el.getAttribute?.(COMBAT_HIT_REACT_ATTR) || '';
             const tone = survivalFeedback && el.getAttribute('data-igs-ko-tone');
             const move = tone && el.getAttribute('data-igs-ko-move');
-            const fade = survivalFeedback && nodes.some(n => n.classList.contains('igs-ko-dissolve') && n.classList.contains('is-fade'));
-            if (!nodes.length && !react && !tone) continue;
-            const inside = (t) => nodes.some((n) => n === t || n.contains?.(t));
-            out.push({
-                id, react, tone, move,
-                nodes: nodes.map((n) => ({ n, times: animationsOf(n, true).map((a) => a.currentTime) })),
-                own: react || move || fade ? animationsOf(el, true).filter((a) => a.animationName && !inside(a.effect?.target)).map((a) => [a.animationName, a.currentTime]) : [],
-            });
+            const fade = survivalFeedback && nodes.some(({ n }) => n.classList.contains('igs-ko-dissolve') && n.classList.contains('is-fade'));
+            const step = lunges.get(id);
+            if (!nodes.length && !react && !tone && !step && !breathe) continue;
+            const reacting = react || move || fade;
+            const own = reacting || step || breathe ? ownAnimations(el, nodes)
+                .filter(a => reacting || a.animationName === 'igs-combat-breathe' || a.animationName.startsWith('igs-step-'))
+                .map(a => [a.animationName, a.currentTime]) : [];
+            out.push({ id, react, tone, move, nodes, own, step });
         }
         return out;
     }
@@ -582,10 +589,11 @@ export function createCombatPanelController(doc, options = {}) {
             if (!el) continue;
             if (item.tone) el.setAttribute('data-igs-ko-tone', item.tone);
             if (item.move) el.setAttribute('data-igs-ko-move', item.move);
+            if (item.step) paintStep(item.step);
             if (item.react) {
                 el.setAttribute?.(COMBAT_HIT_REACT_ATTR, item.react);
-                const react = item.react;
-                later(() => { if (el.getAttribute?.(COMBAT_HIT_REACT_ATTR) === react) el.removeAttribute?.(COMBAT_HIT_REACT_ATTR); }, COMBAT_HIT_REACT_MS);
+                const attr = el.getAttributeNode?.(COMBAT_HIT_REACT_ATTR);
+                later(() => { if (el.getAttributeNode?.(COMBAT_HIT_REACT_ATTR) === attr) el.removeAttribute?.(COMBAT_HIT_REACT_ATTR); }, COMBAT_HIT_REACT_MS);
             }
             for (const { n, times } of item.nodes) {
                 el.appendChild(n);
@@ -594,7 +602,7 @@ export function createCombatPanelController(doc, options = {}) {
             if (item.own.length) {
                 const saved = new Map();
                 for (const [name, t] of item.own) { if (!saved.has(name)) saved.set(name, []); saved.get(name).push(t); }
-                for (const a of animationsOf(el, true)) if (saved.get(a.animationName)?.length) resume(a, saved.get(a.animationName).shift());
+                for (const a of ownAnimations(el, item.nodes)) if (saved.get(a.animationName)?.length) resume(a, saved.get(a.animationName).shift());
             }
         }
     }
@@ -976,7 +984,7 @@ export function createCombatPanelController(doc, options = {}) {
     };
 
     const minion = createMinionStage({ doc, art: options.minionArt, later, sfx, reduced, lowQuality });
-    // 二倍速：面板内有限次的样式动画、过渡与 WAAPI 动画（含伪元素）按倍率播放，无限循环的（呼吸、条纹等）保持原速；
+    // 二倍速：有限次动画与立绘呼吸按倍率播放，其余无限循环的装饰（条纹等）保持原速；
     // 打开期间观察面板子树，新节点、类名与属性变化后补设。环境不支持 getAnimations / MutationObserver 时只缩短计时。
     function boostAnimations() {
         if (!root || typeof root.getAnimations !== 'function') return;
@@ -984,7 +992,7 @@ export function createCombatPanelController(doc, options = {}) {
         try { list = root.getAnimations({ subtree: true }); } catch (error) { return; }
         for (const a of list) {
             try {
-                const rate = a.effect?.getTiming?.().iterations === Infinity ? 1 : fxSpeed;
+                const rate = a.animationName !== 'igs-combat-breathe' && a.effect?.getTiming?.().iterations === Infinity ? 1 : fxSpeed;
                 if (a.playbackRate !== rate) a.playbackRate = rate;
             } catch (error) { /* 单个动画设不上不影响其余 */ }
         }
@@ -1047,6 +1055,7 @@ export function createCombatPanelController(doc, options = {}) {
         cutinTimers.clear();
         voices = 0; backlog.length = 0;
         falling.clear();
+        lunges.clear();
         crying.clear();
         waitingResult = null;
         bursts.length = 0;
@@ -1063,6 +1072,7 @@ export function createCombatPanelController(doc, options = {}) {
         }
         root?.removeAttribute?.('data-igs-combat-hold');
         root?.removeAttribute?.('data-igs-combat-shake');
+        root?.removeAttribute?.('data-igs-combat-push');
         root?.removeAttribute?.(COMBAT_IMPACT_VIGNETTE_ATTR);
         if (stage) markCaption(stage, null);
     }
@@ -1205,10 +1215,10 @@ export function createCombatPanelController(doc, options = {}) {
 
     // 正在出手的单位（立绘与行动条头像）外发光；actor 为 null 时清除。
     function markActing(actor) {
-        for (const n of root?.querySelectorAll?.(`${SEL.unit}.is-acting`) || []) n.classList?.remove('is-acting');
+        for (const n of unitNodes.values()) n.classList?.remove('is-acting');
         for (const n of root?.querySelectorAll?.(`${SEL.trackDot}.is-acting`) || []) n.classList?.remove('is-acting');
         if (!actor) return;
-        root?.querySelector?.(`${SEL.unit}[data-unit="${actor}"]`)?.classList?.add('is-acting');
+        unitEl(actor)?.classList?.add('is-acting');
         root?.querySelector?.(`${SEL.trackDot}[data-unit="${actor}"]`)?.classList?.add('is-acting');
     }
 
@@ -1342,13 +1352,13 @@ export function createCombatPanelController(doc, options = {}) {
     }
 
     // 波内所有目标的稀有度、大伤害和命中分档取强，整面板只出一次主冲击。
-    function waveImpact({ hold, shake, rank, sound, vignette, target }, from) {
+    function waveImpact({ hold, shake, rank, sound, vignette, target, push }, from) {
         const el = root;
         if (vignette) pulseVignette(el, vignette, { reduced: reduced(), low: lowQuality(), schedule: later });
         if (hold) holdPanel(el, hold);
         const release = () => {
             if (root !== el) return;
-            if (shake && !reduced() && !lowQuality()) shakePanel(el, strikeDirection(from, target), shake, rank);
+            if (shake && !reduced() && !lowQuality()) shakePanel(el, strikeDirection(from, target), shake, rank, push);
             if (sound) sfx(sound);
         };
         if (hold) later(release, hold); else release();
@@ -1361,15 +1371,21 @@ export function createCombatPanelController(doc, options = {}) {
         later(() => { if (gen === holdGen) el.removeAttribute('data-igs-combat-hold'); }, ms);
     }
     // 整面板朝 dir 方向推一下再回弹（--igs-shake-x / -y 为方向，--shake 为幅度，data-igs-combat-shake 为档位，380ms 后撤掉）；稀有命中与觉醒收尾共用。
-    function shakePanel(el, dir, px, rank) {
+    function shakePanel(el, dir, px, rank, push = false) {
         el.removeAttribute('data-igs-combat-shake');
+        if (push) el.removeAttribute('data-igs-combat-push');
         el.style?.setProperty?.('--igs-shake-x', dir.x.toFixed(2));
         el.style?.setProperty?.('--igs-shake-y', dir.y.toFixed(2));
         el.style?.setProperty?.('--shake', `${px}px`);
         void el.offsetWidth;
         el.setAttribute('data-igs-combat-shake', String(rank));
+        if (push) el.setAttribute('data-igs-combat-push', '');
         const attr = el.getAttributeNode?.('data-igs-combat-shake');
-        later(() => { if (attr === el.getAttributeNode?.('data-igs-combat-shake')) el.removeAttribute('data-igs-combat-shake'); }, 380);
+        const zoom = push && el.getAttributeNode?.('data-igs-combat-push');
+        later(() => {
+            if (attr === el.getAttributeNode?.('data-igs-combat-shake')) el.removeAttribute('data-igs-combat-shake');
+            if (zoom && zoom === el.getAttributeNode('data-igs-combat-push')) el.removeAttribute('data-igs-combat-push');
+        }, 380);
     }
 
     // 震屏方向：出手单位中心指向受击单位中心的单位向量；量不到时按受击方是敌人（在上）或我方（在下）给斜向默认值。
@@ -1384,6 +1400,54 @@ export function createCombatPanelController(doc, options = {}) {
         }
         const foe = session()?.state()?.battle?.units?.[toId]?.side === 'enemy';
         return foe ? { x: 0.6, y: -0.8 } : { x: -0.6, y: 0.8 };
+    }
+
+    // 只在本段首次本人近战攻击时冲出，远程、施法、随从代打和被动伤害不动立绘。
+    const lunges = new Map();
+    function paintStep(step) {
+        const el = unitEl(step.id);
+        if (!el || el.classList.contains('is-down') || reduced()) return clearStep(step);
+        el.style.setProperty('--igs-step-x', step.dir.x.toFixed(2));
+        el.style.setProperty('--igs-step-y', step.dir.y.toFixed(2));
+        el.style.setProperty('--igs-step-ms', `${step.ms}ms`);
+        if (el.getAttribute('data-igs-lunge') !== step.kind) el.setAttribute('data-igs-lunge', step.kind);
+        el.toggleAttribute('data-igs-return', !!step.back);
+    }
+    function clearStep(step) {
+        if (lunges.get(step.id) !== step) return;
+        lunges.delete(step.id);
+        const el = unitEl(step.id);
+        el?.removeAttribute('data-igs-lunge');
+        el?.removeAttribute('data-igs-return');
+        for (const key of ['x', 'y', 'ms']) el?.style.removeProperty(`--igs-step-${key}`);
+    }
+    function planStep(events, rarity, fx, landing, start, actor) {
+        if (rarity.reduced || rarity.strike?.delivery !== 'melee' || !actor) return;
+        const hit = events.find(e => e.type === 'damage' && e.kind === 'attack' && e.source?.unitId === actor.id
+            && e.target !== actor.id && ['card', 'skill', 'hero-skill', 'item'].includes(e.source.kind));
+        if (!hit) return;
+        const wave = fx.byEvent.get(hit);
+        if (!landing.times.has(wave)) return;
+        // 从实际落点倒推，不增减段长；自动出手没有前摇时借用行动条前进的最后半拍。
+        const contact = start + landing.times.get(wave);
+        const ms = Math.min(contact, rarity.low ? 80 : COMBAT_VOLLEY_GAP_MS / 2);
+        if (!ms) return;
+        const step = { id: actor.id, wave, ms, kind: rarity.low ? 'short' : 'melee' };
+        const begin = () => {
+            const el = unitEl(step.id);
+            if (!el || el.classList.contains('is-down') || reduced()) return;
+            if (survivalFeedback && actor.side === 'enemy' && !rarity.low) {
+                try {
+                    const kind = options.foeMotionOf?.(actor.name);
+                    if (['human', 'beast', 'mech'].includes(kind)) step.kind = kind;
+                } catch { /* 宿主未能分类时用通用近战 */ }
+            }
+            step.dir = strikeDirection(step.id, hit.target);
+            lunges.set(step.id, step);
+            paintStep(step);
+        };
+        if (contact > ms) later(begin, contact - ms); else begin();
+        return step;
     }
 
     // 引擎事件 → 行动条推进 + fx-battle 演出。逐段串行：头像沿线前进到该段快照（出手者到达出手点）→ 暂停移动、播出手演出（至少 ACT_GAP_MS）→ 出手者回到起点 → 下一段。
@@ -1484,6 +1548,7 @@ export function createCombatPanelController(doc, options = {}) {
             const lead = instant ? COMBAT_VOLLEY_GAP_MS / 2 : before + (windup ? windup.ms : 0);
             // 各段的血量、跳字和音效共用一个时钟。
             const landing = combatLandings(fx, plan);
+            const step = planStep(seg.events, rarity, fx, landing, at + lead, cur.battle.units[rarity.unitId]);
             const beats = hudBeats(hud, seg, fx, landing, i === segs.length - 1);
             const lastHit = landing.last;
             const shown = combatResultBeat(plan, landing, rarity.hold || 0);
@@ -1510,7 +1575,7 @@ export function createCombatPanelController(doc, options = {}) {
                 } catch (error) { /* 演出失败不影响结算 */ }
                 // overkill 战斗里己方出牌的击倒推迟到全部演出放完才显示（鞭尸）。
                 beats.get(undefined)?.();
-                try { landMarks(marks, landing, my, rarity, sound, beats, !seg.actor && cur.battle.overkill === true); } catch (error) { /* 演出失败不影响结算 */ }
+                try { landMarks(marks, landing, my, rarity, sound, beats, step, !seg.actor && cur.battle.overkill === true); } catch (error) { /* 演出失败不影响结算 */ }
             };
             const run = () => {
                 if (my !== token || stage !== host) return;
@@ -1688,13 +1753,19 @@ export function createCombatPanelController(doc, options = {}) {
     }
 
     // 以引擎事件对应的波次认领跳字。全额分摊即使主人没有任何标记也会落下。
-    function landMarks(marks, landing, my, rarity, sound, beats, defer = false) {
+    function landMarks(marks, landing, my, rarity, sound, beats, step, defer = false) {
         const units = session()?.state()?.battle?.units || {};
         for (const [wave, at] of landing.times) {
             const land = () => {
                 if (my !== token || !root) return;
                 beats.get(wave)?.();
                 if (wave.hit) sound(wave.hit);
+                if (wave === step?.wave && lunges.get(step.id) === step) {
+                    step.back = true;
+                    step.ms = step.kind === 'short' ? 90 : 210;
+                    paintStep(step);
+                    later(() => clearStep(step), step.ms);
+                }
                 for (const e of wave.cues) {
                     if (e.type === 'minion-down' && !e.sacrificed) later(() => minion.cue(e), COMBAT_VOLLEY_GAP_MS / 2);
                     else {
@@ -1706,6 +1777,7 @@ export function createCombatPanelController(doc, options = {}) {
             if (at) later(land, at); else land();
         }
         const hitCounts = new Map();
+        let pushed = false;
         const statusSounded = new Set();
         const buckets = new Map();
         for (const { unitId, marks: all } of marks) {
@@ -1811,6 +1883,11 @@ export function createCombatPanelController(doc, options = {}) {
                     if (struck && !reduced()) rarityNodes(el, rarity, 'hit');
                     if (shown.some(m => m.kind === 'block')) pulse(el, 'block');
                     if (shown.some(m => m.kind === 'buff' || m.kind === 'debuff')) pulse(el, 'status');
+                }
+                // 只认取强后的重击暗角，普通受伤的红边不推镜；后续波仍照常震屏。
+                if (main.vignette && !pushed) {
+                    main.push = true;
+                    pushed = true;
                 }
                 if (main.hurt) main.vignette = 'hurt';
                 waveImpact(main, rarity.unitId);

@@ -531,7 +531,29 @@ ${C}[data-igs-combat-breathe] .igs-combat-unit:nth-child(2n) .igs-combat-portrai
 ${C}[data-igs-combat-breathe] .igs-combat-unit:nth-child(3n) .igs-combat-portrait :is(img,svg,.igs-combat-art){animation-delay:-3s;}
 ${C} .igs-combat-portrait[data-side="enemy"] :is(img,svg,.igs-combat-art){transform-origin:50% 100%;}
 #igs-overlay[data-igs-quality="low"] ${C} .igs-combat-portrait :is(img,svg,.igs-combat-art){animation:none;}
-@keyframes igs-combat-breathe{0%,100%{scale:1 1;}50%{scale:1.004 1.011;}}
+@keyframes igs-combat-breathe{0%,100%{scale:1 1;}50%{scale:1.01 1.015;}}
+/* 冲刺只移动立绘外层，内层仍独立处理裁切、呼吸、受击和倒地；血条与意图留在原位。 */
+${C} .igs-combat-step{flex:none;width:100%;}
+${C}:not([data-igs-combat-reduced]) .igs-combat-unit[data-igs-lunge]:not(.is-down)>.igs-combat-step{
+ --dx:calc(var(--igs-step-x) * var(--stride,20px));--dy:calc(var(--igs-step-y) * var(--stride,20px));
+ animation:var(--approach,igs-step-in) var(--igs-step-ms) ease-in both;}
+${C} .igs-combat-unit[data-igs-lunge="short"]>.igs-combat-step{--stride:10px;--return-ease:ease-out;}
+${SURVIVAL} .igs-combat-unit[data-igs-lunge="human"]>.igs-combat-step{--approach:igs-step-slash;}
+${SURVIVAL} .igs-combat-unit[data-igs-lunge="beast"]>.igs-combat-step{--approach:igs-step-pounce;--stride:30px;}
+${SURVIVAL} .igs-combat-unit[data-igs-lunge="mech"]>.igs-combat-step{--approach:igs-step-ram;--stride:26px;}
+${C}:not([data-igs-combat-reduced]) .igs-combat-unit[data-igs-lunge][data-igs-return]:not(.is-down)>.igs-combat-step{
+ animation:igs-step-back var(--igs-step-ms) var(--return-ease,cubic-bezier(.2,.8,.35,1.16)) both;}
+
+@keyframes igs-step-in{from{translate:0 0;}to{translate:var(--dx) var(--dy);}}
+@keyframes igs-step-slash{from{translate:0 0;}38%{translate:calc(var(--dy) * .4) calc(var(--dx) * -.4);}to{translate:var(--dx) var(--dy);}}
+@keyframes igs-step-pounce{from{translate:0 0;}55%{translate:calc(var(--dx) * .55) calc(var(--dy) * .55 - 10px);}to{translate:var(--dx) var(--dy);}}
+@keyframes igs-step-ram{from{translate:0 0;}32%{translate:calc(var(--dx) * -.2) calc(var(--dy) * -.2);}to{translate:var(--dx) var(--dy);}}
+@keyframes igs-step-back{from{translate:var(--dx) var(--dy);}to{translate:0 0;}}
+/* 正文容器不随重绘替换，推镜与根节点上的定向震屏各用独立属性。 */
+${C}[data-igs-combat-push]:not([data-igs-combat-reduced])>.igs-combat-body{animation:igs-combat-push 240ms ease-out;}
+@keyframes igs-combat-push{0%,100%{scale:1;}22%{scale:1.03;}}
+#igs-overlay[data-igs-quality="low"] ${C}[data-igs-combat-push]>.igs-combat-body{animation:none;}
+@media(prefers-reduced-motion:reduce){${C} .igs-combat-step,${C} .igs-combat-body{animation:none!important;}}
 /* 队友小圆头像排成一排、底边对齐，不换行也不上下错位。 */
 ${C} .igs-combat-hero>.igs-combat-side.is-ally{align-items:flex-end;flex-wrap:nowrap;}
 ${C} .igs-combat-turn .igs-combat-btn{box-shadow:none;}
@@ -960,6 +982,7 @@ ${TARGET_PICKER_STYLE_TEXT}
 ${INTIMATE_DUEL_STYLE_TEXT}
 ${INTIMATE_DUEL_FX_STYLE_TEXT}
 ${COMBAT_IMPACT_FX_STYLE_TEXT}
+${C}[data-igs-combat-reduced] .igs-combat-unit[data-side="enemy"].is-down .igs-combat-portrait{translate:none;rotate:none;scale:none;}
 /* 面板已有逐波定向震屏，关闭通用演出层叠加的第二次震动。 */
 ${C} #igs-stage-motion[data-igs-fx-battle-shake]{animation:none!important;}
 /* 生存版：短字幕与招式共用顶栏左槽，避开行动条、立绘、目标与手牌。 */

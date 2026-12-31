@@ -234,7 +234,7 @@ function unitHtml(u, { targetable = false, portrait = '', art = null, size = 'md
     const swap = swapStyle ? ` data-swap="${u.swap}" style="${swapStyle}"` : '';
     return `<div class="igs-combat-unit${u.alive ? '' : ' is-down'}${u.controlled ? ' is-controlled' : ''}${targetable ? ' is-targetable' : ''}" data-unit="${esc(u.id)}" data-side="${esc(u.side)}" data-size="${esc(size)}"${swap}${attrs}>`
         + intent
-        + portraitHtml(u.name, u.side, portrait, art, info)
+        + `<div class="igs-combat-step">${portraitHtml(u.name, u.side, portrait, art, info)}</div>`
         + `<div class="igs-combat-unit-info">${badges}<div class="igs-combat-unit-name"><span>${esc(u.name)}</span></div>${hpBar(u)}</div></div>`;
 }
 

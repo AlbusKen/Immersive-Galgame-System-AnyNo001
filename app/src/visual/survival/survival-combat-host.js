@@ -461,6 +461,7 @@ export function createSurvivalCombatHost({
     const portraitMap = new Map();
     const knownPortraitNames = new Set();
     const foeVoices = new Map();
+    const foeMotions = new Map();
     const portraitSubscribers = new Set();
 
     function doc() {
@@ -577,6 +578,7 @@ export function createSurvivalCombatHost({
                 survivalFeedback: true,
                 koNoise: KO_NOISE,
                 creatureVoiceOf: name => foeVoices.get(name),
+                foeMotionOf: name => foeMotions.get(name),
                 reducedMotion: motion && (() => motion.matches),
                 playSfx,
                 getSession: () => activeSession,
@@ -619,6 +621,7 @@ export function createSurvivalCombatHost({
     async function prewarmPortraits({ protagonist, allies, foeUnits, slots, signal }) {
         knownPortraitNames.clear();
         foeVoices.clear();
+        foeMotions.clear();
         const tasks = [];
         const resolveOne = (name, emotion, ctx = {}) => {
             const key = String(name || '').trim();
@@ -641,11 +644,16 @@ export function createSurvivalCombatHost({
         for (const [slotIndex, foe] of foeUnits.entries()) {
             const survivor = slots[slotIndex].survivor;
             if (survivor) {
+                foeMotions.set(foe.name, 'human');
                 resolveOne(foe.name, '愤怒', { survivor });
             } else {
                 knownPortraitNames.add(foe.name);
                 const voice = FOE_VOICES.get(foe.portraitId);
-                if (voice) foeVoices.set(foe.name, voice);
+                // 非人沿用声线分类；登记幸存者与图册中其余人类兵种挥砍，未知图不猜。
+                if (voice) {
+                    foeVoices.set(foe.name, voice);
+                    foeMotions.set(foe.name, voice.kind === 'mech' ? 'mech' : 'beast');
+                } else if (Object.hasOwn(SURVIVAL_ENEMY_PORTRAITS, foe.portraitId)) foeMotions.set(foe.name, 'human');
                 portraitMap.set(foe.name, SURVIVAL_ENEMY_PORTRAITS[foe.portraitId]);
             }
         }
