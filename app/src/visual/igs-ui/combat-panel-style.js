@@ -1060,6 +1060,9 @@ ${VICTORY} .igs-combat-btn,${LOOT_DETAIL} .igs-combat-btn{
 ${VICTORY} .igs-combat-btn.is-primary,${LOOT_DETAIL} .igs-combat-btn.is-primary{color:#16191c;background:#eceae4;font-weight:600;}
 ${VICTORY} .igs-combat-btn:not(:disabled):hover,${LOOT_DETAIL} .igs-combat-btn:not(:disabled):hover{border-color:#eceae4;color:#eceae4;background:#373d43;}
 ${LOOT_DETAIL} .igs-combat-loot-detail-tools{margin:auto;max-width:100%;gap:10px;}
+${VICTORY} .igs-combat-loot-decision .igs-combat-loot-detail-text[hidden]{display:none;}
+${VICTORY} .igs-combat-loot-decision .igs-combat-loot-detail-tools{width:fit-content;max-width:100%;margin-inline:auto;gap:10px;}
+${VICTORY} .igs-combat-loot-decision+.igs-combat-state{margin:0;}
 /* 沿用翻面中点、神话停顿和低画质的轻量翻转；减动沿用面板的静态正面。 */
 @media(prefers-reduced-motion:no-preference){
  ${LOOT} .igs-combat-loot-card.is-fresh{background:none;}
@@ -1084,7 +1087,7 @@ ${LOOT_DETAIL} .igs-combat-loot-detail-tools{margin:auto;max-width:100%;gap:10px
  ${LOOT} .igs-combat-loot-tag{font-size:11px;letter-spacing:.02em;}
  ${LOOT} .igs-combat-loot-origin,${LOOT} .igs-combat-loot-face .igs-combat-loot-effect{font-size:12px;line-height:1.5;}
  ${VICTORY} .igs-combat-btn{padding-inline:14px;}
- ${LOOT_DETAIL} .igs-combat-btn{font-size:13px;padding-inline:8px;letter-spacing:.02em;}
+ ${LOOT_DETAIL} .igs-combat-btn,${VICTORY} .igs-combat-loot-decision .igs-combat-btn{font-size:13px;padding-inline:8px;letter-spacing:.02em;}
 }
 /* 生存版：短字幕与招式共用顶栏左槽，避开行动条、立绘、目标与手牌。 */
 ${SURVIVAL} .igs-combat-turn-banner,${SURVIVAL} .igs-combat-fx .igs-fx-battle-skill{

@@ -582,7 +582,7 @@ function lootCardHtml(c, f, fresh, struck, pending, survival) {
     return `<button type="button" ${attrs} data-combat-act="${act}" data-combat-id="${pos}"${pending ? ' aria-disabled="true"' : ''} aria-label="${esc(actLabel)}">${inner}</button>`;
 }
 // 单张卡牌接受或放弃；多候选沿用已保存的牌，不重新抽取。
-function lootChoicesHtml(f, pending, tools = '') {
+function lootChoicesHtml(f, pending, tools = '', inlineDecision = false) {
     const slot = f.done ? f.cards.find((c) => c.chosen)?.slot : null;
     const choices = rewardCardChoices(slot);
     if (!choices.length) return '';
@@ -595,7 +595,9 @@ function lootChoicesHtml(f, pending, tools = '') {
         const tag = [LOOT_RARITY_LABELS[card.rarity], view.cost === undefined ? '' : `${view.cost}费`, INSCRIPTION_LABELS[marks.inscription]].filter(Boolean).join('·');
         const text = [describeKeywords(view), describeEffects(view.effects)].filter(Boolean).join('；');
         if (single) {
-            return `<section class="igs-combat-loot-detail" role="region" aria-label="${esc(`${name} 奖励详情`)}">`
+            // 控制器会把原版详情移到面板根部。生存版待选时保留在牌组下，正文仍由宿主并入牌面。
+            const cls = inlineDecision ? 'igs-combat-loot-decision' : 'igs-combat-loot-detail';
+            return `<section class="${cls}" role="region" aria-label="${esc(`${name} 奖励详情`)}">`
                 + `<div class="igs-combat-loot-detail-text"><span class="igs-combat-loot-detail-meta">${esc(tag)}</span><strong class="igs-combat-loot-detail-name">${esc(name)}</strong>`
                 + `<p class="igs-combat-loot-detail-effect">${esc(text || '无效果')}</p>${slot.origin ? `<p class="igs-combat-loot-detail-origin">${esc(slot.origin)}</p>` : ''}</div>`
                 + `<div class="igs-combat-loot-detail-tools">${tools}</div></section>`;
@@ -769,16 +771,18 @@ function lootHtml(v) {
         : (f.card === 'skip' ? '已跳过' : '跳过');
     const skip = count && (!single || singlePending) ? btn('pick-card', skipLabel, { id: 'skip', disabled: pending }) : '';
     const tools = `${accept}${skip}${reroll}${purgeButton(f, pending)}${upgradeButton(f, pending)}`;
-    const choices = lootChoicesHtml(f, pending, singlePending ? tools : '');
+    const survival = v.end?.outcome === 'victory' && Boolean(f.survivalSummary);
+    const inlineDecision = survival && singlePending && f.needCard === true;
+    const choices = lootChoicesHtml(f, pending, singlePending ? tools : '', inlineDecision);
+    const details = inlineDecision ? choices + traitSourceHtml(f) : traitSourceHtml(f) + choices;
     const flipRuleHint = !f.done
         ? `<span class="igs-combat-loot-rule">${f.flips > 1 ? `（翻开 ${f.flips} 张后选 1 张获得）` : '（翻开即获得）'}</span>`
         : '';
     const cards = f.cards.slice(0, v.rewardCount);
     const row = v.rewardCount === undefined ? f : { ...f, revealing: true };
-    const survival = v.end?.outcome === 'victory' && Boolean(f.survivalSummary);
     return `<section class="igs-combat-loot" data-n="${f.cards.length}"${pause ? ' data-pause' : ''}>${survivalVictorySummaryHtml(f)}<div class="igs-combat-loot-cap">战利品${flipRuleHint}</div>`
         + `<div class="igs-combat-loot-row" style="--n:${f.cards.length}">${cards.map((c) => lootCardHtml(c, row, fresh, struck, pending, survival)).join('')}</div>`
-        + (row.revealing ? '</section>' : `${traitSourceHtml(f)}${choices}${!singlePending && tools ? `<div class="igs-combat-loot-tools">${tools}</div>` : ''}</section>`);
+        + (row.revealing ? '</section>' : `${details}${!singlePending && tools ? `<div class="igs-combat-loot-tools">${tools}</div>` : ''}</section>`);
 }
 // P54：列出尚未完成的战利品待办（翻牌 / 选卡 / 删牌 / 免费升级）；发送按钮始终可见，未完成时置为禁用并写明缺什么。
 function lootMissingItems(f) {
