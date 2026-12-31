@@ -1139,7 +1139,6 @@ const gearInstanceSpec = {
 };
 const OP_SPECS = Object.freeze({
     ...BASE_OP_SPECS,
-    'injury-care': { allowed: ['v', 'op'], validate: () => null },
     'camp-work-cancel': BASE_OP_SPECS['camp-work-complete'],
     // 正文结案只允许关联同层标签，不接收模型给出的类型、方向或数值。
     'event-afterword': {
@@ -1227,8 +1226,6 @@ export function validateOp(raw) {
     }
 
     const allowedSet = new Set(spec.allowed);
-    // 新开局或升级首批操作携带的只写一次标记，不接受关闭或任意值。
-    if (raw.injuryCare === true && opName !== 'injury-care') allowedSet.add('injuryCare');
     for (const key of Object.keys(raw)) {
         if (!allowedSet.has(key)) {
             return {

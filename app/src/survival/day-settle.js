@@ -532,25 +532,10 @@ function defaultSettleVitalsAndBurnout(state, shortages, nextDay, {
     return { exhaustedNames, overworkWarnings, burnoutWorsened, burnoutDeaths, autoRested, autoReturned };
 }
 
-function defaultSettleInjury(state, config, bDefs, shortages, rng, nextDay = 1) {
+function defaultSettleInjury(state, shortages, rng, nextDay = 1) {
     const healed = [];
     const worsened = [];
     const deaths = [];
-    let healPower = 0;
-    // 仅历史日结按设施治疗力自动恢复；新规则不再遍历设施。
-    for (const lot of state.camp.injuryCare ? [] : Object.values(state.camp.lots)) {
-        if (!lot?.building) continue;
-        const bDef = bDefs.get(lot.building.buildingId);
-        const lvDef = bDef?.levels?.[(lot.building.level || 1) - 1];
-        const baseHeal = Number(lvDef?.effects?.heal) || 0;
-        if (baseHeal <= 0) continue;
-        const biomeRule = getZoneBiomeRule(lot.biome || 'yard');
-        const slots = Number(lvDef?.workerSlots) || 0;
-        const efficiency = dailyEfficiency(state, lot, bDef, lvDef, Number(lot.efficiencyMult) || 0);
-        const eff = slots > 0 ? Math.max(0.3, efficiency) : Math.max(0.5, efficiency || 1);
-        healPower += Math.round(baseHeal * eff * (Number(biomeRule.healMult) || 1));
-    }
-
     const members = Object.values(state.survivors?.byId || {}).filter((s) => s && s.status === 'member');
     const shortageKind = classifyShortageKind(shortages);
     const hasSevereShortage = Boolean(shortageKind);
@@ -582,30 +567,9 @@ function defaultSettleInjury(state, config, bDefs, shortages, rng, nextDay = 1) 
 
     for (const member of members) {
         const wound = Number(member.injury || 0);
-        const woundList = Array.isArray(member.wounds) ? member.wounds : [];
-        if (state.camp.injuryCare) {
-            const recovery = settleLightInjury(member, hasSevereShortage);
-            if (recovery) healed.push(recovery);
-            if (!hasSevereShortage) continue;
-        }
-        if ((wound > 0 || woundList.length > 0) && healPower > 0 && !hasSevereShortage) {
-            let recover = 0;
-            if (wound > 0) {
-                recover = Math.min(wound, Math.max(1, Math.round(healPower / 10)));
-                member.injury = Math.max(0, wound - recover);
-            }
-            let curedWound = null;
-            if (woundList.length > 0 && healPower >= 10) {
-                curedWound = woundList.shift();
-            }
-            healed.push({
-                survivorId: member.id,
-                name: member.name || member.id,
-                recovered: recover,
-                remaining: member.injury || 0,
-                ...(curedWound ? { curedWound: typeof curedWound === 'string' ? curedWound : (curedWound.label || '战伤') } : {}),
-            });
-        } else if (hasSevereShortage && (rng.next() < 0.45 || (Number(state.camp.consecutiveStarvationDays) || 0) >= 2)) {
+        const recovery = settleLightInjury(member, hasSevereShortage);
+        if (recovery) healed.push(recovery);
+        if (hasSevereShortage && (rng.next() < 0.45 || (Number(state.camp.consecutiveStarvationDays) || 0) >= 2)) {
             const added = (Number(state.camp.consecutiveStarvationDays) || 0) >= 3 ? 20 : 12;
             member.injury = Math.min(100, wound + added);
             worsened.push({
@@ -662,7 +626,7 @@ function defaultSettleInjury(state, config, bDefs, shortages, rng, nextDay = 1) 
         }
     }
 
-    return { healPower, healed, worsened, deaths };
+    return { healed, worsened, deaths };
 }
 
 function resolveInstalledModsForCustomBuilding(lot, customRegistry) {
@@ -1121,7 +1085,7 @@ export function settleDay(inputState, config, {
     const injuryRng = createSeededRng(`${daySeed}|injury`);
     const injury = typeof callbacks.injury === 'function'
         ? callbacks.injury(state, config, { rng: injuryRng, shortages: consume?.shortages || [], settledDay, nextDay })
-        : defaultSettleInjury(state, config, bDefs, consume?.shortages || [], injuryRng, nextDay);
+        : defaultSettleInjury(state, consume?.shortages || [], injuryRng, nextDay);
     if (vitals.burnoutWorsened.length) {
         injury.worsened = [...(injury.worsened || []), ...vitals.burnoutWorsened];
     }

@@ -84,6 +84,7 @@ import {
     saveRealtimeAnchor,
 } from '../../survival/realtime-clock-engine.js';
 import { getBuildingUseView } from '../../survival/building-use-engine.js';
+import { isUnderTreatment, treatmentJob } from '../../survival/injury-care.js';
 import {
     evaluateSilentThreatPerception,
     getThreatCommandState,
@@ -5828,6 +5829,10 @@ export function createCampPanel({
             }
             return;
         }
+        if (action === 'cancel-treatment') {
+            const jobId = target.dataset.jobId;
+            return enqueueCampOp({ v: 1, op: 'camp-work-cancel', jobId }, '已取消疗伤，伤势不变');
+        }
         if (action === 'survivor-do-action') {
             const busyLock = getProtagonistBusyLock(lastView?.preview);
             if (busyLock) {
@@ -5846,10 +5851,16 @@ export function createCampPanel({
                 ? getSoleWorkerFacilityWarning(preview?.camp, lastView?.config, survivorId)
                 : null;
             const op = { v: 1, op: 'survivor-action', survivorId, action: actKind, ...(resId ? { resource: resId } : {}) };
+            if (actKind === 'treat') {
+                const res = await enqueueCampOp(op);
+                if (!res.ok) return;
+                const job = treatmentJob(lastView.preview.camp);
+                if (job?.targetSurvivorId === survivorId) {
+                    showToast(`已安排 ${surv.name || survivorId} 疗伤，预计 ${job.durationSlots} 时段完成`);
+                }
+                return;
+            }
             const toastMap = {
-                treat: surv.id === 'lead'
-                    ? `已为 ${surv.name} 清创包扎（士气+3）`
-                    : `已为 ${surv.name} 包扎疗伤（好感+4、士气+3）`,
                 gift: `已向 ${surv.name} 发放额外配给（好感+5、次日工效+25%）`,
                 spar: `与 ${surv.name} 完成联合特训（属性+1、好感+3，+1 时段）`,
                 inspire: `已与 ${surv.name} 完成战前动员（士气+4、好感+3）`,
@@ -7754,6 +7765,12 @@ export function createCampPanel({
         return renderPassiveChips(fallback ? { ...member, specialties: fallback } : member, { spotlight });
     }
 
+    function renderCancelTreatment(camp, memberId) {
+        if (!isUnderTreatment(camp, memberId)) return '';
+        return `<button type="button" data-camp-action="cancel-treatment" data-job-id="${escapeHtml(treatmentJob(camp).id)}"
+            style="background:#292b2d;color:#eceae4;border:1px solid #55585b;border-radius:6px;padding:7px 12px;white-space:nowrap">取消疗伤</button>`;
+    }
+
     function renderSurvivorsAndChatTabHtml(view) {
         const preview = view.preview;
         const survs = Object.values(preview?.survivors?.byId || {});
@@ -7778,10 +7795,12 @@ export function createCampPanel({
         const recruitSupplyImpact = formatRecruitSupplyImpact(preview?.camp, lastView?.config, preview?.startConfig?.difficulty);
         // R32：所有受伤成员卡片 / 聚焦卡直接给「包扎」，药品不足时禁用并写明原因（不再藏在互动菜单里）
         const renderTreatBtn = (surv, { size = 'sm', variant = '' } = {}) => {
+            const cancel = renderCancelTreatment(preview.camp, surv.id);
+            if (cancel) return cancel;
             const noMed = medCount < 1;
             const treatTip = noMed
                 ? '药品不足：需 药品×1'
-                : (surv.id === 'lead' ? '耗 药品×1 · 治愈伤势 · 士气+3' : '耗 药品×1 · 治愈伤势 · 好感+4');
+                : '耗 药品×1 · 安排清创包扎，完成后结算伤势';
             return `<button type="button" class="igs-camp-btn" ${variant ? `data-variant="${variant}" ` : ''}${size ? `data-size="${size}" ` : ''}data-camp-action="survivor-do-action" data-survivor-id="${escapeHtml(surv.id)}" data-action-kind="treat" data-resource-id="${escapeHtml(medResId)}" data-camp-treat="${escapeHtml(surv.id)}" title="${treatTip}" ${noMed || leadAway ? 'disabled' : ''}>${noMed ? '包扎（药品不足）' : '包扎 · 药1'}</button>`;
         };
 
@@ -9558,7 +9577,8 @@ export function createCampPanel({
         const stock = camp.resources || {};
         const med = resolveCampResourceId(camp, view.config, ['medicine', 'meds'], '药品');
         const food = (stock.food || 0) >= (stock.water || 0) ? 'food' : 'water';
-        const wounded = member.wounds?.length || member.injury > 0;
+        const cancel = renderCancelTreatment(camp, member.id);
+        const wounded = !cancel && (member.wounds?.length || member.injury > 0);
         const tired = member.status === 'member' && Math.min(member.energy ?? 100, member.stamina ?? 100) < 80;
         const action = (kind, label, resource = '') => {
             const used = member.actionLog?.[`${kind}Day`] === (clock?.day || 1);
@@ -9566,8 +9586,9 @@ export function createCampPanel({
             return `<button type="button" data-camp-action="survivor-do-action" data-survivor-id="${escapeHtml(member.id)}"
                 data-action-kind="${kind}" data-resource-id="${escapeHtml(resource)}" ${disabled ? 'disabled' : ''}>${label}</button>`;
         };
-        if (member.id === 'lead' && !wounded && !tired) return '';
+        if (member.id === 'lead' && !wounded && !tired) return cancel ? `<footer class="igs-member-actions">${cancel}</footer>` : '';
         return `<footer class="igs-member-actions">
+            ${cancel}
             <details name="camp-member-actions"><summary>${chatIcon('chat')}日常${chatIcon('down', 12)}</summary>
                 <div class="igs-member-menu">
                     ${wounded ? action('treat', '包扎', med) : ''}

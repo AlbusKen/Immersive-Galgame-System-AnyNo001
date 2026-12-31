@@ -6,6 +6,7 @@ import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/surviv
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
 import { createDraftsStore } from '../src/survival/turn-journal/drafts-store.js';
 import { replayJournal } from '../src/survival/turn-journal/replay.js';
+import { applyCampAssign } from '../src/survival/camp-engine.js';
 import { saveRealtimeAnchor } from '../src/survival/realtime-clock-engine.js';
 import {
     aggregateShortages,
@@ -75,6 +76,43 @@ function makePanelHarness(cfg, { initialOps = [], mutatePreview = null, body = '
     });
     return { dom, draftsStore, scope, panel };
 }
+
+test('成员卡按作业时长提示疗伤，取消等待期间防重入，保留伤势并恢复派工', async t => {
+    const cfg = getConfig();
+    cfg.starterMembers = [{ id: 'guard', name: '柯林' }];
+    cfg.lots[1].initialBuilding = { buildingId: 'clinic', level: 1 };
+    const { dom, panel } = makePanelHarness(cfg, {
+        initialOps: [{ v: 1, op: 'onboarding-gift', resources: { food: 2, water: 2 } }],
+        body: '[surv:injury|柯林|重伤|碎石]',
+    });
+    t.after(() => { panel.destroy(); dom.window.close(); });
+    await panel.open();
+    const query = selector => dom.window.document.querySelector(selector);
+    const view = () => panel.getState().lastView;
+    const assign = () => applyCampAssign(view().preview.camp, cfg, {
+        survivorId: 'guard', post: cfg.lots[1].id,
+    }, view().preview);
+    query('[data-camp-action="interact-survivor"][data-survivor-id="guard"]').click();
+    await new Promise(resolve => setImmediate(resolve));
+    query('.igs-member-actions summary').click();
+    query('.igs-member-actions [data-action-kind="treat"]').click();
+    await new Promise(resolve => setImmediate(resolve));
+    const [job] = view().preview.camp.workQueue;
+    assert.equal(job.targetSurvivorId, 'guard');
+    assert.equal(query('[data-camp-toast]').textContent, `已安排 柯林 疗伤，预计 ${job.durationSlots} 时段完成`);
+    assert.equal(assign().reason, 'under-treatment');
+    const cancel = query('[data-camp-action="cancel-treatment"]');
+    assert.equal(cancel.textContent, '取消疗伤');
+    cancel.click();
+    assert.equal(cancel.disabled, true);
+    assert.equal(cancel.getAttribute('aria-busy'), 'true');
+    cancel.click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(view().pendingOps.slice(1), [{ v: 1, op: 'camp-work-cancel', jobId: job.id }]);
+    assert.equal(query('[data-camp-action="cancel-treatment"]'), null);
+    assert.equal(view().preview.survivors.byId.guard.injury, 68);
+    assert.equal(assign().ok, true);
+});
 
 test('剧情创意关闭不打开抽屉，同一片段刷新后不再提示', async t => {
     const { dom, panel } = makePanelHarness(getConfig(), { body: '把这间铁皮屋改造成温室。' });
