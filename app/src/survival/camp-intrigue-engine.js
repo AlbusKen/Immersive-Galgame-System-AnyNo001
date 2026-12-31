@@ -1,5 +1,6 @@
 // 营地秩序与暗线。与其他结算器一样只写入调用方持有的重放草稿；所有随机流独立于日结其他阶段。
 import { activeSquadIds, isProtagonistAway } from './camp-presence.js';
+import { isUnderTreatment } from './injury-care.js';
 import { createSeededRng, hashSeed32 } from './seeded-rng.js';
 import { applyResourceChange, getBuildingDefsMap } from './camp-resources.js';
 import { resolveProtagonistStatScore, runCampSkillCheck } from './camp-skill-check.js';
@@ -44,7 +45,7 @@ function ensureIntrigue(camp) {
 }
 
 export function canVolunteerForCamp(state, survivor, away = isProtagonistAway(state)) {
-    return !isDetained(state?.camp, survivor.id)
+    return !isDetained(state?.camp, survivor.id) && !isUnderTreatment(state?.camp, survivor.id)
         && (!away || (!state.camp?.intrigue?.hiddenRoles?.[survivor.id] && trust(survivor) > 20));
 }
 
@@ -149,7 +150,7 @@ export function releaseCampDuty(state, s) {
     if (camp.assignments) delete camp.assignments[s.id];
     delete s.autoRestReturnPost;
     delete s.autoRestUntilDay;
-    if (camp.intrigue.deputyId === s.id) camp.intrigue.deputyId = null;
+    if (camp.intrigue?.deputyId === s.id) camp.intrigue.deputyId = null;
     for (const lot of Object.values(camp.lots || {})) {
         for (const holder of [lot, lot?.project]) {
             if (!holder?.workers?.includes(s.id)) continue;
@@ -532,8 +533,10 @@ export function applyCaseResolveOp(state, config, { caseId, resolution }) {
         adjustTrust(-15);
         morale(-5);
     } else if (truthKind === 'unwell' && resolution === 'care_rest') {
-        actor.wounds?.shift();
-        actor.injury = Math.max(0, (actor.injury || 0) - 10);
+        if (!camp.injuryCare) {
+            actor.wounds?.shift();
+            actor.injury = Math.max(0, (actor.injury || 0) - 10);
+        }
         adjustSurvivorVitals(actor, { staminaDelta: 15, energyDelta: 15 });
         adjustTrust(8);
         actor.dims.好感 = clamp(favor(actor) + 10, -100);
@@ -570,6 +573,7 @@ export function applyCampDeputyOp(state, config, op) {
         const err = targetError(state, state.survivors?.byId?.[id]);
         if (err) return err;
         if (isDetained(state.camp, id)) return rejected('member-detained', '看管中不能代理。');
+        if (isUnderTreatment(state.camp, id)) return rejected('under-treatment', '疗伤中，暂时无法代理。');
     }
     ensureIntrigue(state.camp).deputyId = id;
     return { ok: true, deputyId: id };

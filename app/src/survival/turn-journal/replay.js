@@ -160,6 +160,7 @@ import {
 import {
     applyBuildingUseOp,
     applyBuildingUseWorkStart,
+    startMemberTreatment,
     completeTimedBuildingUseJob,
 } from '../building-use-engine.js';
 import { adjustSurvivorVitals } from '../survivor-vitals.js';
@@ -532,6 +533,7 @@ function applyInjuryTag(state, [name, level, reason]) {
     const member = Object.values(state.survivors.byId).find(s => s.id === id || s.name === name);
     if (!member || member.status !== 'member') return;
     if (level === '恢复') {
+        if (state.camp.injuryCare) return;
         member.wounds.pop();
         member.injury = Math.max(0, (member.injury || 0) - 30);
     } else if (level === '轻伤' || level === '重伤') {
@@ -1105,6 +1107,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             const scen = config.scenarios?.[op.scenario];
             state.clock = createInitialClock(scen?.startingDay ?? 1, 0);
             state.camp = createInitialCampState(config, { scenarioId: op.scenario, difficultyId: op.difficulty });
+            if (op.injuryCare) state.camp.injuryCare = true;
             if (op.prologue === true) {
                 state.camp.established = false;
                 state.camp.baseFound = false;
@@ -1118,6 +1121,11 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
                 rollDailySpecialEvent(state, config, { sessionId, day: state.clock.day });
             }
         }
+    }
+
+    if (op.op === 'injury-care') {
+        state.camp.injuryCare = true;
+        return { ok: true };
     }
 
     if (onOp) {
@@ -1475,7 +1483,10 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             return applySurvivorRecipeEdit(state, op, ctx);
         }
         if (op.op === 'survivor-action') {
-            const res = applySurvivorAction(state, config, op, { ...ctx, sessionId, getAbilityScore });
+            // 成员卡的包扎快捷入口也只能开医疗设施作业。
+            const res = state.camp.injuryCare && op.action === 'treat'
+                ? startMemberTreatment(state, config, op.survivorId)
+                : applySurvivorAction(state, config, op, { ...ctx, sessionId, getAbilityScore });
             if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
             return res;
         }
@@ -1613,7 +1624,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             }
             return res;
         }
-        if (op.op === 'camp-work-complete') {
+        if (op.op === 'camp-work-complete' || op.op === 'camp-work-cancel') {
             const res = applyCampWorkCompleteOp(state, op, {
                 onGearRepairComplete: (st, job) => finalizeArmoryRepairJob(st.camp, job.targetId),
                 onBuildingUseComplete: (st, job) => completeTimedBuildingUseJob(st, config, job, { getAbilityScore, sessionId }),
@@ -2415,7 +2426,7 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
             const hasTurnActivity = Boolean(
                 String(entry.body || '').trim()
                 || String(entry.playerText || entry.input || '').trim()
-                || effectiveValidOps.some((o) => o && o.op !== 'start'),
+                || effectiveValidOps.some((o) => o && o.op !== 'start' && o.op !== 'injury-care'),
             );
             if (!hadStartOpThisTurn && hasTurnActivity && state.started && state.camp && state.camp.established !== true) {
                 advancePrologueHungerTurn(state);

@@ -701,6 +701,7 @@ export function buildSurvivalCombatSetup({
     const allyBindings = [];
     const uniqueAllies = (Array.isArray(allies) ? allies : [])
         .filter((s) => s && s.id !== 'lead' && s.status !== 'dead' && s.status !== 'hostile')
+        .filter(s => !combatBridge?.patientId || s.id !== combatBridge.patientId)
         .slice(0, 2);
     for (let i = 0; i < uniqueAllies.length; i += 1) {
         allyBindings.push(buildAllySkillUnit(uniqueAllies[i], i, cleanDefense, kind, buffHpBonus));
@@ -1226,6 +1227,11 @@ export function createSurvivalCombatSession(config = {}) {
 
     function start({ controlledId } = {}) {
         if (disposed) return { ok: false, reason: 'request-stale' };
+        if (config.combatBridge?.patientId === (config.protagonist?.id || 'lead')) {
+            current = { ...current, status: 'blocked', reason: '疗伤中，暂时无法参战。' };
+            notify();
+            return { ok: false, reason: 'under-treatment', message: current.reason };
+        }
         if (current.status === 'battle' && current.battle) {
             return { ok: true, events: current.events };
         }

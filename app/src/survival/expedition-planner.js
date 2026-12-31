@@ -3,6 +3,7 @@
 
 import { applyCampAssign, applyResourceChange, getBuildingDefsMap, getResourceDefsMap } from './camp-engine.js';
 import { applyCampDeputyOp, isDetained, isProtagonistAway } from './camp-intrigue-engine.js';
+import { isUnderTreatment } from './injury-care.js';
 import { applySurvivorMeet, applySurvivorWounds, attachFixedSpriteDescription, buildSurvivorSkillCharacter, deriveDefaultAbilities, ensureSurvivorRecord, getSpriteKitById } from './survivor-engine.js';
 import {
     computeExtractionAmbushChance, computeSpireTeamFingerprint, evaluateSpireGameOver, generateSpireMap,
@@ -990,6 +991,9 @@ export function applyExpeditionDepart(state, config, op, ctx = {}) {
     }
 
     const squad = Array.from(new Set([op.leader, ...(Array.isArray(op.squad) ? op.squad : [])].filter(Boolean)));
+    if (squad.some(id => isUnderTreatment(state.camp, id))) {
+        return { ok: false, reason: 'under-treatment', message: '队中有人正在疗伤，暂时无法出发。' };
+    }
     if (squad.some(id => isDetained(state.camp, id))) {
         return { ok: false, reason: 'member-detained', message: '被看管的成员不能出征。' };
     }
@@ -1224,13 +1228,14 @@ function spireEncounter(state, exp, node, combat = null) {
         nodeId: node.id, threat: node.threat || danger * 10 };
 }
 
-// 旧存档可能只有伤势百分比。战报、旧伤和休整都从同一份生命值反推伤势。
-function updateSpireHealth(member, deltaRatio, vitals) {
+// 战术生命可以恢复，但休整和战报不能冲销已记入档案的伤势。
+function updateSpireHealth(state, member, deltaRatio, vitals) {
     const maxHp = vitals?.maxHp ?? (member.maxHp > 0 ? member.maxHp : 100);
     const before = member.hp ?? maxHp * (1 - (Number(member.injury) || 0) / 100);
     member.maxHp = maxHp;
     member.hp = clamp(vitals?.hp ?? Math.round(before + maxHp * deltaRatio), 0, maxHp);
-    member.injury = clamp(Math.round((1 - member.hp / maxHp) * 100), 0, 100);
+    const injury = clamp(Math.round((1 - member.hp / maxHp) * 100), 0, 100);
+    member.injury = state.camp?.injuryCare ? Math.max(member.injury || 0, injury) : injury;
 }
 
 function moveSpire(state, config, exp, op, advanceSlot) {
@@ -1394,7 +1399,7 @@ function chooseSpireRoom(state, config, exp, { nodeId, optionId }, advanceSlot) 
     } else if (room.kind === 'rest') {
         if (action === 'rest') {
             for (const member of party) {
-                updateSpireHealth(member, 0.3);
+                updateSpireHealth(state, member, 0.3);
                 adjustSurvivorVitals(member, { staminaDelta: 20, energyDelta: 15 });
             }
         } else if (action === 'upgrade' && validIndex) reward({ action, index });
@@ -1444,7 +1449,7 @@ function chooseSpireRoom(state, config, exp, { nodeId, optionId }, advanceSlot) 
             const packed = packStoryItems(state, exp, item ? [item] : [], effect.resources);
             if (!packed.ok) return packed;
         }
-        if (effect.hp) updateSpireHealth(lead, -effect.hp / 100);
+        if (effect.hp) updateSpireHealth(state, lead, -effect.hp / 100);
         if (effect.stamina) adjustSurvivorVitals(lead, { staminaDelta: -effect.stamina });
         if (effect.points || slot?.kind === 'card') reward({ points: effect.points, slot: item ? null : slot });
         room.result = [effect.text, slot?.name, effect.points && `生存积分 +${effect.points}`].filter(Boolean).join(' · ');
@@ -1932,7 +1937,9 @@ function applyReportWounds(state, wounds, expedition) {
             if (!expedition.squad.includes(id)) return;
             // 实战引擎用「重伤倒地」+ dead:false 表达失去战斗能力，先于急救判定。
             dead ||= downed || isSpireDowned({ wounds: labels });
-            if (severity) labels = labels.map(w => typeof w === 'string' ? { label: w, severity } : w);
+        }
+        if (severity && (expedition?.spire || state.camp?.injuryCare)) {
+            labels = labels.map(w => typeof w === 'string' ? { label: w, severity } : w);
         }
         if (!dead && triageLeft && labels.length && expedition.squad.includes(id)) {
             const first = typeof labels[0] === 'string' ? { label: labels[0], severity } : labels[0];
@@ -1974,12 +1981,12 @@ export function applySpireCombatReport(state, config, exp, op) {
         const vitals = Array.isArray(op.partyVitals) && op.partyVitals.find(v => v?.survivorId === member.id
             && Number.isFinite(v.hp) && Number.isFinite(v.maxHp) && v.maxHp > 0);
         if (vitals) {
-            updateSpireHealth(member, 0, vitals);
+            updateSpireHealth(state, member, 0, vitals);
         } else {
             // 只计算本战经急救处理后实际新增的伤口，不重复扣旧伤或战报已计入的伤害。
             const wounds = member.wounds?.slice(previousWounds.get(member)) || [];
             const heavy = wounds.some(w => w.severity === 'heavy' || /重伤|重创|重度/.test(w.label));
-            if (wounds.length || isSpireDowned(member)) updateSpireHealth(member, isSpireDowned(member) ? -1 : heavy ? -0.45 : -0.22);
+            if (wounds.length || isSpireDowned(member)) updateSpireHealth(state, member, isSpireDowned(member) ? -1 : heavy ? -0.45 : -0.22);
         }
         if (!isSpireDowned(member)) adjustSurvivorVitals(member, { staminaDelta: -6, energyDelta: -4 });
     }

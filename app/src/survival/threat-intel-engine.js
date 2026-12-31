@@ -9,6 +9,7 @@
 import { createSeededRng, hashSeed32 } from './seeded-rng.js';
 import { resolveCampResourceId } from './camp-resources.js';
 import { activeSquadIds } from './camp-presence.js';
+import { isUnderTreatment } from './injury-care.js';
 import { resolveProtagonistStatScore, runCampSkillCheck } from './camp-skill-check.js';
 import { resolveSurvivorSpecialties } from './specialty-bonuses.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
@@ -144,6 +145,7 @@ function threatSkills(npc) {
 function eligibleMember(state, id, away = activeSquadIds(state)) {
     const npc = state?.survivors?.byId?.[id];
     return npc?.status === 'member' && !npc.dead && !npc.away && !npc.detained && !away.has(id)
+        && !isUnderTreatment(state.camp, id)
         && !state.camp?.intrigue?.detainedIds?.includes(id) ? npc : null;
 }
 
@@ -1257,7 +1259,12 @@ export function applyCampWorkCompleteOp(state, op, hooks = {}) {
     const jobId = String(op?.jobId || '').trim();
     const job = camp.workQueue.find((j) => j && j.id === jobId && j.status === 'running');
     if (!job) return { ok: false, reason: 'work-job-not-found' };
-    const result = finalizeWorkJob(state, job, hooks);
+    const cancelled = op.op === 'camp-work-cancel';
+    if (cancelled && (job.actionId !== 'treat_wounded' || !isUnderTreatment(camp, job.targetSurvivorId))) {
+        return { ok: false, reason: 'not-treatment-job' };
+    }
+    if (cancelled) job.status = 'cancelled';
+    const result = cancelled ? null : finalizeWorkJob(state, job, hooks);
     camp.workQueue = camp.workQueue.filter((j) => j && j.status === 'running');
     return { ok: true, result };
 }

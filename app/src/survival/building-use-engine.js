@@ -18,6 +18,9 @@ import {
 } from './camp-skill-check.js';
 import { adjustSurvivorVitals, getSurvivorVitalTier } from './survivor-vitals.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
+import { activeSquadIds } from './camp-presence.js';
+import { releaseCampDuty } from './camp-intrigue-engine.js';
+import { easeInjury, INJURY_CARE, isHeavyWound, isWoundedMember, treatmentTarget } from './injury-care.js';
 
 // 威胁原型 ↔ 设施实地排查对应矩阵（推理排除法：查错方向给排除结论不白送线索，查对方向给真线索！）
 const FACILITY_DEDUCTION_MATRIX = Object.freeze({
@@ -226,13 +229,13 @@ export const BUILDING_USE_CATALOG = Object.freeze({
         {
             id: 'treat_wounded',
             label: '清创包扎',
-            effectTag: '治愈 1 名伤员 · 士气 +3',
+            effectTag: '减轻伤势 · 士气 +1～3',
             cost: { meds: 1 },
             durationSlots: 0.25, // 1.5 小时（现实 30 秒）
             dailyLimit: 2,
             requiresWounded: true,
             check: { stat: 'int', dc: 12, tags: ['medical'] },
-            desc: '用干净敷料替负伤同伴重新清创上药，手法稳妥可彻底愈合。',
+            desc: '清洗创口、上药换绷带。伤势较重时需要多次处理。',
         },
         {
             id: 'audit_meds',
@@ -296,6 +299,26 @@ export function ensureBuildingUseLog(camp) {
     return camp.buildingUseLog;
 }
 
+// 成员卡已指定伤员；选择一处今日仍能接诊的医疗设施，原有扣费和检定不另做一套。
+export function startMemberTreatment(state, config, targetSurvivorId) {
+    const defs = getBuildingDefsMap(config);
+    let result;
+    for (const lot of Object.values(state.camp.lots || {})) {
+        const id = lot.building?.buildingId;
+        if (!id || resolveKind(id, defs.get(id)?.category) !== 'medical') continue;
+        result = applyBuildingUseWorkStart(state, config, {
+            targetId: `${lot.id}:treat_wounded`, targetSurvivorId,
+        });
+        if (result.reason !== 'daily-limit-reached') return result;
+    }
+    return result || { ok: false, reason: 'medical-work-required', message: '请先在据点建造医疗设施。' };
+}
+
+// 设施面板以动作编号回传选择，每名在营伤员一项；队列与每日次数仍共用原动作编号。
+function patientActionId(id) {
+    return `treat_wounded:${id}`;
+}
+
 export function getBuildingUseView(state, config, lotId, { dayMs = DEFAULT_REALTIME_DAY_MS, getAbilityScore = null } = {}) {
     const camp = state?.camp;
     const lot = camp?.lots?.[lotId];
@@ -310,9 +333,10 @@ export function getBuildingUseView(state, config, lotId, { dayMs = DEFAULT_REALT
     const activeLeadBuildingUseJob = runningQueue.find((j) => j.kind === 'building-use') || null;
     const stationedBonus = Array.isArray(lot.workers) && lot.workers.length > 0 ? 1 : 0;
     const levelBonus = (Number(lot.building.level) || 1) >= 2 ? 1 : 0;
-    const woundedMembers = Object.values(state?.survivors?.byId || {}).filter(
-        (s) => s && s.status === 'member' && ((Array.isArray(s.wounds) && s.wounds.length > 0) || (Number(s.injury) || 0) > 0),
-    );
+    const care = camp.injuryCare && kind === 'medical';
+    const away = care ? activeSquadIds(state) : null;
+    const woundedMembers = Object.values(state?.survivors?.byId || {}).filter(s =>
+        isWoundedMember(s) && (!care || !away.has(s.id)));
     const leadSurv = state?.survivors?.byId?.lead || null;
     const leadVitals = leadSurv ? getSurvivorVitalTier(leadSurv) : { stamina: 100, energy: 100, checkMod: 0 };
     const vitalBonus = resolveProtagonistVitalCheckMod(state);
@@ -384,7 +408,19 @@ export function getBuildingUseView(state, config, lotId, { dayMs = DEFAULT_REALT
         level: lot.building.level || 1,
         durability: Number.isFinite(Number(lot.durability)) ? Math.round(Number(lot.durability)) : 100,
         stationedIds: Array.isArray(lot.workers) ? lot.workers.slice() : [],
-        actions,
+        actions: care ? actions.flatMap(a => {
+            if (!a.requiresWounded || !woundedMembers.length) return a;
+            const target = treatmentTarget(camp);
+            return woundedMembers.map(s => ({
+                ...a,
+                id: patientActionId(s.id),
+                targetSurvivorId: s.id,
+                label: `${s.name || s.id} · ${target === s.id ? '疗伤中' : a.label}`,
+                running: a.running && target === s.id,
+                disabledReason: a.running && target !== s.id ? '主角忙碌中' : a.disabledReason,
+            }));
+        }) : actions,
+        ...(care ? { treatment: actions.find(a => a.requiresWounded), leadAway: away.has('lead') } : {}),
         supportsCraft: kind === 'workshop' || kind === 'salvage',
         woundedCount: woundedMembers.length,
     };
@@ -395,15 +431,19 @@ export function applyBuildingUseWorkStart(state, config, op = {}) {
     const camp = state?.camp;
     if (!camp) return { ok: false, reason: 'no-camp' };
     ensureLotsDurability(camp);
-    const targetId = String(op.targetId || '').trim();
-    const sep = targetId.indexOf(':');
-    const lotId = sep > 0 ? targetId.slice(0, sep) : '';
-    const actionId = sep > 0 ? targetId.slice(sep + 1) : '';
+    const raw = String(op.targetId || '').trim();
+    const sep = raw.indexOf(':');
+    const lotId = sep > 0 ? raw.slice(0, sep) : '';
+    const choice = sep > 0 ? raw.slice(sep + 1) : '';
+    const actionId = camp.injuryCare && choice.startsWith('treat_wounded:') ? 'treat_wounded' : choice;
+    const targetId = `${lotId}:${actionId}`;
     if (!lotId || !actionId) return { ok: false, reason: 'invalid-building-use-target', message: '设施使用目标格式无效' };
 
     const view = getBuildingUseView(state, config, lotId);
     if (!view) return { ok: false, reason: 'lot-not-built', message: '该处尚无可用设施。' };
-    const act = view.actions.find((a) => a.id === actionId);
+    const treating = camp.injuryCare && actionId === 'treat_wounded';
+    const act = treating ? view.treatment : view.actions.find((a) => a.id === actionId);
+    const patientId = choice === actionId ? op.targetSurvivorId : choice.slice(actionId.length + 1);
     if (!act) return { ok: false, reason: 'unknown-building-action', message: '未找到该设施的使用功能。' };
     if (act.running) return { ok: false, reason: 'work-already-running', message: `正在进行「${act.label}」` };
     const existingLeadJob = (camp.workQueue || []).find((j) => j && j.status === 'running' && j.kind === 'building-use');
@@ -417,6 +457,16 @@ export function applyBuildingUseWorkStart(state, config, op = {}) {
     if (act.exhausted) return { ok: false, reason: 'daily-limit-reached', message: '今日已操作过该项功能。' };
     if (act.blockedByNoWounded) return { ok: false, reason: 'no-wounded', message: '营地眼下无人负伤。' };
     if (!act.canAfford) return { ok: false, reason: 'insufficient-resources', message: '所需物资不足。' };
+    if (treating) {
+        if (camp.established === false || view.leadAway) {
+            return { ok: false, reason: 'camp-unavailable', message: '请回到据点后再疗伤。' };
+        }
+        if (act.blockedByExhaustedVitals) return { ok: false, reason: 'lead-exhausted', message: '请先休整恢复体力。' };
+        if (!view.actions.some(a => a.targetSurvivorId === patientId && a.requiresWounded)) {
+            return { ok: false, reason: 'invalid-patient', message: '请选择一名在营伤员。' };
+        }
+        releaseCampDuty(state, state.survivors.byId[patientId]);
+    }
 
     deductResources(camp, act.cost);
     const day = Number(state.clock?.day) || 1;
@@ -428,8 +478,8 @@ export function applyBuildingUseWorkStart(state, config, op = {}) {
         targetId,
         lotId,
         actionId,
-        targetSurvivorId: op.targetSurvivorId || null,
-        label: `${bName}·${act.label}`,
+        targetSurvivorId: patientId || null,
+        label: treating ? `${bName}·${state.survivors.byId[patientId].name || patientId}疗伤中` : `${bName}·${act.label}`,
         durationSlots: Math.max(0.05, Number(act.durationSlots) || 0.167),
         progressSlots: 0,
         status: 'running',
@@ -461,7 +511,14 @@ export function applyBuildingUseOp(
     const view = getBuildingUseView(state, config, lotId, { getAbilityScore });
     if (!view) return { ok: false, reason: 'lot-not-built', message: '该处尚无可用设施。' };
 
-    const act = view.actions.find((a) => a.id === actionId);
+    const treating = camp.injuryCare && actionId === 'treat_wounded';
+    if (camp.injuryCare && !fromTimedWork && (treating || actionId.startsWith('treat_wounded:'))) {
+        return { ok: false, reason: 'medical-work-required', message: '请先安排清创包扎。' };
+    }
+    const act = treating ? view.treatment : view.actions.find((a) => a.id === actionId);
+    if (treating && op.targetSurvivorId && !isWoundedMember(state.survivors.byId[op.targetSurvivorId])) {
+        return { ok: false, reason: 'invalid-patient', message: '该伤员已无需处理。' };
+    }
     if (!act) return { ok: false, reason: 'unknown-building-action', message: '未找到该设施的使用功能。' };
     if (act.exhausted) return { ok: false, reason: 'daily-limit-reached', message: '今日已操作过该项功能。' };
     if (act.blockedByNoWounded) return { ok: false, reason: 'no-wounded', message: '营地眼下无人负伤。' };
@@ -564,19 +621,23 @@ export function applyBuildingUseOp(
         message = '探照灯死角已校准，夜防更有把握（士气 +3）。';
     } else if (actionId === 'treat_wounded') {
         if (leadSurv) adjustSurvivorVitals(leadSurv, { staminaDelta: -6, energyDelta: -8 });
-        const members = Object.values(state?.survivors?.byId || {});
-        const isInjured = (s) => s && s.status === 'member' && ((Array.isArray(s.wounds) && s.wounds.length > 0) || (Number(s.injury) || 0) > 0);
-        const patient = (op.targetSurvivorId && isInjured(state.survivors?.byId?.[op.targetSurvivorId]) && state.survivors.byId[op.targetSurvivorId])
-            || members.find(isInjured);
+        // 标记前开工的旧作业可能没有目标，保留其原本的选人方式。
+        const target = op.targetSurvivorId && state.survivors?.byId?.[op.targetSurvivorId];
+        const patient = isWoundedMember(target) ? target : Object.values(state.survivors?.byId || {}).find(isWoundedMember);
         if (patient) {
+            if (treating) easeInjury(patient, checkPassed ? INJURY_CARE.success : INJURY_CARE.failure);
             if (checkPassed) {
-                if (Array.isArray(patient.wounds) && patient.wounds.length > 0) patient.wounds = patient.wounds.slice(1);
-                if ((Number(patient.injury) || 0) > 0) patient.injury = Math.max(0, Number(patient.injury) - 35);
+                const first = patient.wounds?.[0];
+                // 普通战报可能只记录伤口而没有伤势值；单次不能让重伤直接痊愈。
+                if (treating && !patient.injury && isHeavyWound(first)) {
+                    patient.wounds[0] = { label: '包扎后的轻伤', severity: 'light' };
+                } else if (Array.isArray(patient.wounds) && patient.wounds.length > 0) patient.wounds = patient.wounds.slice(1);
+                if (!treating && (Number(patient.injury) || 0) > 0) patient.injury = Math.max(0, Number(patient.injury) - 35);
                 adjustSurvivorVitals(patient, { staminaDelta: 12, energyDelta: 12 });
                 camp.morale = Math.min(100, readMorale(camp.morale) + 3);
                 message = `清创手法稳妥，已替「${patient.name || patient.id}」妥善处理创口与内伤（伤势显著好转、士气 +3）。`;
             } else {
-                if ((Number(patient.injury) || 0) > 0) patient.injury = Math.max(0, Number(patient.injury) - 12);
+                if (!treating && (Number(patient.injury) || 0) > 0) patient.injury = Math.max(0, Number(patient.injury) - 12);
                 camp.morale = Math.min(100, readMorale(camp.morale) + 1);
                 message = `替「${patient.name || patient.id}」止了血并稳住伤情，但创面较深仍需后续再理（士气 +1）。`;
             }

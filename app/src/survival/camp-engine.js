@@ -2,6 +2,7 @@
 // 严禁导入 visual、host、core；全部状态转换均为纯函数，结果完全由回合日志重放得出。
 
 import { applyResourceChange, getBuildingDefsMap, getResourceDefsMap, clamp, round2 } from './camp-resources.js';
+import { isUnderTreatment } from './injury-care.js';
 import { formatDaySettleBrief, settleDay } from './day-settle.js';
 import { readMorale } from './morale.js';
 import { activeSquadIds, checkAwayDisobedience, clearMemberIntrigue, createCampIntrigue, isDetained, isProtagonistAway, readCampOrder, revealsPrivateRole } from './camp-intrigue-engine.js';
@@ -592,7 +593,7 @@ export function applyBuildStart(camp, config, op, context = {}) {
             const activeExpIds = activeSquadIds(context.state || context);
             const candidates = Object.values(survivorsById).filter((s) => {
                 if (!s || s.status !== 'member') return false;
-                if (camp.assignments?.[s.id] || isDetained(camp, s.id)) return false;
+                if (camp.assignments?.[s.id] || isDetained(camp, s.id) || isUnderTreatment(camp, s.id)) return false;
                 if (activeExpIds.has(s.id)) return false;
                 if ((Number(s.injury) || 0) >= 70) return false;
                 const vt = getSurvivorVitalTier(s);
@@ -939,6 +940,7 @@ export function applyBuildDemolish(camp, config, op, context = {}) {
 export function applyCampAssign(camp, config, op, context = {}) {
     const { survivorId, post } = op;
     if (isDetained(camp, survivorId)) return { ok: false, reason: 'member-detained' };
+    if (isUnderTreatment(camp, survivorId)) return { ok: false, reason: 'under-treatment', message: '疗伤中，暂时无法派工。' };
     if (activeSquadIds(context.state || context).has(survivorId)) return { ok: false, reason: 'member-away' };
     // 若已存在幸存者状态机表，校验成员状态
     const surv = context.survivors?.byId?.[survivorId];
