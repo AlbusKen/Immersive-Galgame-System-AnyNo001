@@ -390,13 +390,14 @@ test('P6-3 & P6-4: advance + custom action enter processing with HUD status, con
         assert.equal(campEl.getAttribute('data-open'), '1', 'camp panel opens during processing');
         const procBar = campEl.querySelector('[data-camp-event-status-bar="processing"]');
         assert.ok(procBar, 'HUD status bar shows processing state');
-        assert.match(procBar.textContent, /主角正在进行：摸近盘问/);
+        assert.equal(procBar.querySelector('strong').textContent, '东门铁网异响');
+        assert.equal(procBar.querySelector('em').textContent, '进行中');
         assert.equal(api.concurrentCalls.length, 2, 'advance triggers background segment 2 generation');
         const segmentPrompts = api.concurrentCalls[1].opts.turnPrompts;
         assert.deepEqual(segmentPrompts.filter(p => p.position === 'input').map(p => p.id), ['igs-survival-format-input']);
         assert.ok(segmentPrompts.some(p => p.id === 'igs-survival-event-segment-guide' && p.position === 'system'));
 
-        // 2. 第 2 段生成完成（仍含选项） -> 地图与 HUD 显示「继续观看」
+        // 2. 第 2 段生成完成（仍含选项） -> 地图与 HUD 显示「进行中」
         api.concurrentCalls[1].resolve([
             '[igs-scene:东门外|夜晚|微风]',
             '来者举起双手，掏出一枚旧徽章。',
@@ -407,15 +408,15 @@ test('P6-3 & P6-4: advance + custom action enter processing with HUD status, con
         const readyBar = campEl.querySelector('[data-camp-event-status-bar="segment-ready"]');
         assert.ok(readyBar, 'HUD status bar transitions to segment-ready');
         const continueBtn = readyBar.querySelector('[data-camp-action="open-immersive-event"]');
-        assert.ok(continueBtn, '继续观看 button rendered');
-        assert.match(continueBtn.textContent, /继续观看/);
+        assert.ok(continueBtn, '前往按钮已显示');
+        assert.equal(continueBtn.textContent, '前往');
         const mapBubble = campEl.querySelector('.igs-iso-event-bubble[data-event-id="ev_p6_gate"]');
-        assert.match(mapBubble?.textContent || '', /继续观看/);
+        assert.equal(mapBubble.querySelector('.igs-iso-event-label').textContent, '铁网异响 · 进行中');
 
-        // 3. 点「继续观看」 -> commit 第 2 段并打开阅读器 -> 直接通过底部原生输入框提交自定义行动
+        // 3. 点「前往」 -> commit 第 2 段并打开阅读器 -> 直接通过底部原生输入框提交自定义行动
         continueBtn.click();
         await new Promise((r) => setTimeout(r, 60));
-        assert.equal(api.commitCalls.length, 2, '继续观看 commits segment 2');
+        assert.equal(api.commitCalls.length, 2, '前往提交第 2 段');
         assert.equal(fakeIgsUi.openedReaders[fakeIgsUi.openedReaders.length - 1].messageId, 3);
 
         const customRes = await igs.submitReaderInput('我收下徽章并让他站在灯下说出接头暗号');
@@ -425,7 +426,8 @@ test('P6-3 & P6-4: advance + custom action enter processing with HUD status, con
         assert.equal(api.concurrentCalls.length, 3, 'custom action triggers background segment 3 generation');
         const procBar2 = campEl.querySelector('[data-camp-event-status-bar="processing"]');
         assert.ok(procBar2, 'custom action enters processing state');
-        assert.match(procBar2.textContent, /主角正在进行：我收下徽章/);
+        assert.equal(procBar2.querySelector('strong').textContent, '东门铁网异响');
+        assert.equal(procBar2.querySelector('em').textContent, '进行中');
 
         // 4. 第 3 段输出结案标签 [surv:event-resolve|...] -> 继续观看 -> 末页显示「结束」-> 弹结果并解锁主角
         api.concurrentCalls[2].resolve([
@@ -437,7 +439,7 @@ test('P6-3 & P6-4: advance + custom action enter processing with HUD status, con
         await new Promise((r) => setTimeout(r, 50));
 
         const continueBtn3 = campEl.querySelector('[data-camp-event-status-bar="segment-ready"] [data-camp-action="open-immersive-event"]');
-        assert.ok(continueBtn3, 'conclusion segment ready shows 继续观看');
+        assert.equal(continueBtn3.textContent, '前往');
         continueBtn3.click();
         await new Promise((r) => setTimeout(r, 60));
 
@@ -2079,7 +2081,7 @@ test('P7-1: led departure queues depart and locks protagonist during background 
         assert.equal((await h.igs.replayCampWithDrafts()).preview.expeditions.byId[h.id].status, 'active');
         await h.ready();
         assert.equal((await h.departure).ok, true);
-        assert.match(h.win.document.getElementById(EXPEDITION_PANEL_ROOT_ID).textContent, /继续观看/);
+        assert.equal(h.win.document.getElementById(EXPEDITION_PANEL_ROOT_ID).querySelector('[data-exp-action="read-body"][data-exp-id]').textContent, '前往');
         await h.igs.openImmersiveCampEvent('continue', h.id);
         assert.match(h.api.commitCalls[0].input, /expedition-depart/);
         assert.equal((await h.igs.replayCampWithDrafts({ force: true })).authoritative.expeditions.byId[h.id].status, 'active');

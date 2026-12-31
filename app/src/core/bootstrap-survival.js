@@ -3064,7 +3064,7 @@ export function bootstrapIGS(options = {}) {
         }
         try { await campPanel?.refresh?.(); } catch { /* ignore */ }
         if (res && res.ok) {
-            try { globalObject?.toastr?.success?.('重试成功，段落已就绪', '事件重试'); } catch { /* ignore */ }
+            try { globalObject?.toastr?.success?.('重试成功', '事件重试'); } catch { /* ignore */ }
         } else {
             const errMsg = res?.error?.message || res?.message || res?.reason || '重试失败';
             try { globalObject?.toastr?.error?.(errMsg, '事件重试失败'); } catch { /* ignore */ }
@@ -3406,7 +3406,7 @@ export function bootstrapIGS(options = {}) {
         }
 
         const cur = segmentRunner.getState(targetId);
-        if (!cur) return { ok: false, reason: 'record-not-found', message: '事件尚未准备就绪' };
+        if (!cur) return { ok: false, reason: 'record-not-found', message: '未找到事件记录' };
         const originScope = resolveSyncScopeKey();
         const invalidated = () => state.destroyed || signal?.aborted || originScope !== resolveSyncScopeKey()
             || (mode === 'next' && readerEvent?.id !== targetId);
@@ -3738,7 +3738,7 @@ export function bootstrapIGS(options = {}) {
                     }
                     const openRes = await openImmersiveCampEvent('continue', opts.expeditionId);
                     if (openRes && openRes.ok === false) {
-                        try { campPanel?.showToast?.(openRes.message || '探险现场暂未就绪，请稍候重试', 'bad'); } catch { /* ignore */ }
+                        try { campPanel?.showToast?.(openRes.message || '暂时无法进入探险现场', 'bad'); } catch { /* ignore */ }
                     }
                     return openRes;
                 }
@@ -4283,16 +4283,19 @@ export function bootstrapIGS(options = {}) {
         return next;
     }
 
+    function eventLockText(lock) {
+        const ended = lock.phase === SEGMENT_PHASES.SEGMENT_READY && segmentRunner.getState(lock.id)?.isConclusionSegment;
+        const status = lock.phase === SEGMENT_PHASES.FAILED ? '已中断' : ended ? '已完结' : '进行中';
+        return `${lock.title || lock.badgeLabel || '营地事件'} · ${status}`;
+    }
+
     function resolveSurvivalInputPlaceholder() {
         const segLock = segmentRunner?.getProtagonistLockInfo?.() || null;
         if (segLock) {
             if (segLock.phase === 'viewing') {
                 return `输入你的回应或做法，按 Enter 发送（也可直接点选上方选项）`;
             }
-            if (segLock.phase === 'processing' || segLock.phase === 'generating') {
-                return `「${segLock.badgeLabel || segLock.title || '营地事件'}」正在推进中，请稍候…`;
-            }
-            return `「${segLock.badgeLabel || segLock.title || '营地事件'}」待继续，请返回据点点击「继续观看」`;
+            return eventLockText(segLock);
         }
         const preview = readCachedSurvivalPreview();
         const activeLedExp = Object.values(preview?.expeditions?.byId || {}).find((e) => e && e.status === 'active' && e.mode === 'led') || null;
@@ -4318,7 +4321,7 @@ export function bootstrapIGS(options = {}) {
             return { ...result, routed: 'event-custom' };
         }
         if (segLock) {
-            const msg = `当前营地事件「${segLock.badgeLabel || segLock.title || '营地事件'}」进行中，请先继续观看或处理完毕`;
+            const msg = eventLockText(segLock);
             try { globalObject?.toastr?.info?.(msg, '主角忙碌中'); } catch { /* ignore */ }
             return { ok: false, reason: 'protagonist-locked-by-event', lock: segLock, message: msg };
         }

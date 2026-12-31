@@ -3411,14 +3411,8 @@ export const CAMP_PANEL_CSS = `
   padding: 8px 11px;
   border-radius: 8px;
   background: rgba(255, 255, 255, 0.05);
-  color: #e4ebf5;
-  cursor: pointer;
+  color: #eceae4;
   text-align: left;
-  transition: background 0.14s ease, box-shadow 0.14s ease;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-oil-crew-card:hover {
-  background: rgba(160, 198, 238, 0.14);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.36);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-oil-crew-avatar {
   width: 36px;
@@ -3455,16 +3449,11 @@ export const CAMP_PANEL_CSS = `
   font-family: ${FONT_SERIF};
   font-size: 13px;
   font-weight: 400;
-  color: #edf3fa;
+  color: #eceae4;
 }
 #${CAMP_PANEL_ROOT_ID} .igs-oil-crew-meta span {
   font-size: 10.5px;
-  color: #94a2b4;
-}
-#${CAMP_PANEL_ROOT_ID} .igs-oil-crew-talk {
-  font-size: 11px;
-  font-weight: 700;
-  color: #a6ccf2;
+  color: rgba(236, 234, 228, 0.68);
 }
 #${CAMP_PANEL_ROOT_ID} .igs-oil-crew-empty {
   padding: 9px 11px;

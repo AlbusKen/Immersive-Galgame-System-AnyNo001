@@ -877,7 +877,7 @@ export function createExpeditionPanel({
             ${exp.mode === 'led' ? `
               <div class="igs-exp-actions">
                 ${!isFailed ? `<button type="button" class="igs-exp-btn" data-primary="1" data-exp-action="fast-forward-return" data-exp-id="${escapeHtml(exp.expId)}" ${actionBusy ? 'disabled' : ''}>收队返营</button>` : ''}
-                <button type="button" class="igs-exp-btn" data-exp-action="read-body" data-exp-id="${escapeHtml(exp.expId)}" ${isSubmitting ? 'disabled' : ''}>${runtime?.status === 'ready' ? '继续观看' : '调阅现场'}</button>
+                <button type="button" class="igs-exp-btn" data-exp-action="read-body" data-exp-id="${escapeHtml(exp.expId)}" ${isSubmitting ? 'disabled' : ''}>${runtime?.status === 'ready' ? '前往' : '调阅现场'}</button>
                 ${!confirmingRetreat ? `<button type="button" class="igs-exp-btn" data-danger="1" data-exp-action="retreat-request" data-exp-id="${escapeHtml(exp.expId)}" ${actionBusy ? 'disabled' : ''}>紧急撤回</button>` : ''}
               </div>
             ` : ''}

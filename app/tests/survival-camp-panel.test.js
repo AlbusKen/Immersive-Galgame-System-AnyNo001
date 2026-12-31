@@ -26,7 +26,7 @@ function getConfig() {
     return res.value;
 }
 
-function makePanelHarness(cfg, { initialOps = [], mutatePreview = null, body = '营地已建立。', worldClockSync = null } = {}) {
+function makePanelHarness(cfg, { initialOps = [], mutatePreview = null, body = '营地已建立。', worldClockSync = null, segmentRunner, onOpenImmersiveEvent } = {}) {
     const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://127.0.0.1:8000/' });
     const draftsStore = createDraftsStore({ indexedDB: null });
     const scope = { sessionId: 'sess-camp-opt3', branchId: 'main', headTurnId: 't-1' };
@@ -68,6 +68,8 @@ function makePanelHarness(cfg, { initialOps = [], mutatePreview = null, body = '
     const panel = createCampPanel({
         global: dom.window,
         worldClockSync,
+        segmentRunner,
+        onOpenImmersiveEvent,
         draftsStore,
         replayCampWithDrafts,
     });
@@ -130,6 +132,139 @@ test('地图心跳同步刷新施工/扩建文字和进度，派驻拦截走动�
     preview.camp.assignments.lead = 'lot-1b';
     assert.match(panel.getProtagonistBusyLock(preview).message, /值守（集水井）/);
 });
+
+test('油画建筑抽屉只允许攀谈同伴，撤守实时更新且不关闭抽屉', async t => {
+    const cfg = getConfig();
+    cfg.lots.find(lot => lot.id === 'lot-1a').initialBuilding = { buildingId: 'well', level: 1 };
+    const { dom, panel } = makePanelHarness(cfg, {
+        initialOps: ['lead', 's1'].map(survivorId => ({ v: 1, op: 'assign', survivorId, post: 'lot-1a' })),
+    });
+    t.after(() => { panel.destroy(); dom.window.close(); });
+    await panel.open({ lotId: 'lot-1a' });
+    const root = dom.window.document.getElementById(CAMP_PANEL_ROOT_ID);
+    const drawer = () => root.querySelector('.igs-camp-side-pane[data-open="1"][data-drawer-tab="lot"]');
+    const card = id => drawer().querySelector(`.igs-oil-crew-card[data-survivor-id="${id}"]`);
+    const withdraw = id => card(id).querySelector(`[data-camp-action="unassign-worker"][data-survivor-id="${id}"]`);
+    assert.doesNotMatch(card('lead').textContent, /攀谈/);
+    assert.equal(card('lead').querySelector('[data-camp-action="interact-survivor"]'), null);
+    assert.match(card('s1').querySelector('[data-camp-action="interact-survivor"]').textContent, /攀谈/);
+    assert.equal(withdraw('lead').textContent, '撤守');
+    assert.equal(withdraw('s1').textContent, '撤守');
+    assert.equal(drawer().querySelector('.igs-facility-management [data-camp-action="unassign-worker"]').textContent, '撤回');
+
+    const preview = panel.getState().lastView.preview;
+    preview.camp.workQueue = [{ id: 'use', kind: 'building-use', status: 'running', label: '取水' }];
+    withdraw('lead').click();
+    assert.match(root.querySelector('[data-camp-toast]').textContent, /正在「取水」/);
+    preview.camp.workQueue = [];
+    withdraw('lead').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(panel.getState().lastView.pendingOps, [{ v: 1, op: 'unassign', survivorId: 'lead' }]);
+    assert.equal(card('lead'), null);
+    assert.ok(card('s1'));
+    withdraw('s1').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(panel.getState().lastView.pendingOps, [
+        { v: 1, op: 'unassign', survivorId: 'lead' },
+        { v: 1, op: 'unassign', survivorId: 's1' },
+    ]);
+    assert.equal(drawer().querySelector('.igs-oil-crew-empty').textContent, '此刻无人值守');
+});
+
+test('前往事件立刻禁用入口，段落通知与快照刷新期间只收起一次抽屉', async t => {
+    const ev = { id: 'gate', title: '门外有访客', kind: 'npc_visit', status: 'active' };
+    const seg = { id: ev.id, phase: 'segment-ready', segments: [{ body: '有人敲门。' }] };
+    const flight = Promise.withResolvers();
+    const enter = t.mock.fn(() => flight.promise);
+    let notify;
+    const { dom, panel } = makePanelHarness(getConfig(), {
+        mutatePreview: preview => { preview.events = { byId: { gate: ev } }; },
+        segmentRunner: {
+            getState: () => seg,
+            getProtagonistLockInfo: () => seg.engaged ? seg : null,
+            subscribe: fn => { notify = fn; },
+        },
+        onOpenImmersiveEvent: enter,
+    });
+    t.after(() => { panel.destroy(); dom.window.close(); });
+    await panel.open({ lotId: 'lot-core' });
+    const root = dom.window.document.getElementById(CAMP_PANEL_ROOT_ID);
+    root.querySelector('[data-camp-action="open-special-event"][data-event-id="gate"]').click();
+    const go = root.querySelector('[data-camp-action="trigger-special-event"]');
+    assert.equal(go.textContent, '前往');
+    const states = [root.querySelector('.igs-camp-side-pane').dataset.open];
+    const observer = new dom.window.MutationObserver(records => {
+        for (const record of records) {
+            for (const node of record.addedNodes) {
+                const pane = node.querySelector?.('.igs-camp-side-pane');
+                if (pane && pane.dataset.open !== states.at(-1)) states.push(pane.dataset.open);
+            }
+        }
+    });
+    observer.observe(root, { childList: true });
+    t.after(() => observer.disconnect());
+    go.click();
+    assert.ok(go.disabled);
+    assert.equal(root.querySelector('[data-event-transition]').textContent, '前往中…');
+    assert.equal(root.querySelector('.igs-camp-side-pane').dataset.open, '0');
+    go.click();
+    await panel.refresh();
+    Object.assign(seg, { phase: 'viewing', engaged: true });
+    notify();
+    root.querySelector('[data-camp-action="open-immersive-event"]').click();
+    await panel.refresh();
+    assert.equal(root.querySelector('[data-event-transition]').textContent, '前往中…');
+    assert.equal(enter.mock.callCount(), 1);
+    assert.deepEqual(enter.mock.calls[0].arguments, ['opening', 'gate']);
+    flight.resolve({ ok: false, message: '读档中断' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(root.querySelector('[data-event-transition]'), null);
+    assert.equal(root.querySelector('[data-camp-toast]').textContent, '读档中断');
+    assert.deepEqual(states, ['1', '0']);
+});
+
+for (const [isConclusionSegment, status] of [[false, '进行中'], [true, '已完结']]) {
+    test(`事件状态条显示名称和${status}，前往时立即载入且只进入一次`, async t => {
+        const seg = {
+            id: 'road', title: '废路上的三束手电', badgeLabel: '三束手电', engaged: true,
+            phase: 'segment-ready', isConclusionSegment, segments: [{ body: '路边亮起手电。' }],
+        };
+        const flight = Promise.withResolvers();
+        const enter = t.mock.fn(() => flight.promise);
+        const { dom, panel } = makePanelHarness(getConfig(), {
+            segmentRunner: {
+                getState: () => seg,
+                listActive: () => [seg],
+                getProtagonistLockInfo: () => seg,
+            },
+            onOpenImmersiveEvent: enter,
+        });
+        t.after(() => { panel.destroy(); dom.window.close(); });
+        await panel.open({ lotId: 'lot-core' });
+        const root = dom.window.document.getElementById(CAMP_PANEL_ROOT_ID);
+        const bar = root.querySelector('[data-camp-event-status-bar="segment-ready"]');
+        assert.equal(bar.querySelector('strong').textContent, seg.title);
+        assert.equal(bar.querySelector('em').textContent, status);
+        const pin = root.querySelector('.igs-im-event-pin');
+        assert.equal(pin.title, `${seg.title} · ${status}`);
+        assert.equal(pin.querySelector('.igs-iso-event-label').textContent, `${seg.badgeLabel} · ${status}`);
+        const go = bar.querySelector('[data-camp-action="open-immersive-event"][data-mode="continue"]');
+        assert.equal(go.textContent, '前往');
+        go.click();
+        assert.ok(go.disabled);
+        assert.equal(root.querySelector('[data-event-transition]').textContent, '前往中…');
+        await panel.refresh();
+        const refreshed = root.querySelector('[data-camp-event-status-bar] [data-camp-action="open-immersive-event"]');
+        assert.ok(refreshed.isConnected);
+        refreshed.click();
+        assert.equal(enter.mock.callCount(), 1);
+        assert.deepEqual(enter.mock.calls[0].arguments, ['continue', seg.id]);
+        flight.resolve({ ok: true });
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(root.querySelector('[data-event-transition]'), null);
+        assert.equal(root.querySelector('.igs-camp-side-pane').dataset.open, '0');
+    });
+}
 
 test('T19: formatBattleLedgerLine outputs all non-zero resources (including wood/water) in fixed order and handles all-zero', () => {
     const line1 = formatBattleLedgerLine({ scrap: -4, wood: -6, water: -5, food: -7, medicine: 1 }, -14);
