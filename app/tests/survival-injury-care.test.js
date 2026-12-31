@@ -180,4 +180,3 @@ test('尖塔休整和高生命战报均不能冲销既有伤势', () => {
     assert.equal(lead.injury, 68);
     assert.equal(lead.wounds.length, 1);
 });
-
