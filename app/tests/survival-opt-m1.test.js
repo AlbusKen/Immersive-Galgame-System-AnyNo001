@@ -114,7 +114,7 @@ test('M1-1: applyBuildStart auto-assigns highest-STR idle healthy member and lea
         state.camp,
         config,
         { v: 1, op: 'build-start', lotId: 'lot-1a', buildingId: 'well' },
-        { day: 1, survivors: state.survivors, expeditions: state.expeditions },
+        { state, day: 1, survivors: state.survivors, expeditions: state.expeditions },
     );
     assert.equal(r1.ok, true);
     assert.equal(r1.autoAssignedWorkerId, 's1');
@@ -128,7 +128,7 @@ test('M1-1: applyBuildStart auto-assigns highest-STR idle healthy member and lea
         state.camp,
         config,
         { v: 1, op: 'build-start', lotId: 'lot-1b', buildingId: 'tent', autoAssign: false },
-        { day: 1, survivors: state.survivors, expeditions: state.expeditions },
+        { state, day: 1, survivors: state.survivors, expeditions: state.expeditions },
     );
     assert.equal(r2.ok, true);
     assert.equal(r2.autoAssignedWorkerId, null);
@@ -142,7 +142,7 @@ test('M1-1: applyBuildStart auto-assigns highest-STR idle healthy member and lea
         state.camp,
         config,
         { v: 1, op: 'build-start', lotId: 'lot-1c', buildingId: 'farm' },
-        { day: 1, survivors: state.survivors, expeditions: state.expeditions },
+        { state, day: 1, survivors: state.survivors, expeditions: state.expeditions },
     );
     assert.equal(r3.ok, true);
     assert.equal(r3.autoAssignedWorkerId, null);
@@ -409,7 +409,7 @@ test('M1-5: 16-day deterministic simulation with real doomsday survival_config.j
         state.camp,
         config,
         { v: 1, op: 'build-start', lotId: openLots[0], buildingId: 'well' },
-        { day: 1, survivors: state.survivors, expeditions: state.expeditions },
+        { state, day: 1, survivors: state.survivors, expeditions: state.expeditions },
     );
     assert.equal(buildWell.ok, true);
     assert.ok(buildWell.autoAssignedWorkerId, 'first build should auto-assign an idle healthy member');
@@ -418,7 +418,7 @@ test('M1-5: 16-day deterministic simulation with real doomsday survival_config.j
         state.camp,
         config,
         { v: 1, op: 'build-start', lotId: openLots[1], buildingId: 'garden' },
-        { day: 1, survivors: state.survivors, expeditions: state.expeditions },
+        { state, day: 1, survivors: state.survivors, expeditions: state.expeditions },
     );
     assert.equal(buildGarden.ok, true);
     assert.ok(buildGarden.autoAssignedWorkerId, 'second build should auto-assign the second idle healthy member');
@@ -455,7 +455,7 @@ test('M1-5: 16-day deterministic simulation with real doomsday survival_config.j
                 currentState.camp,
                 config,
                 { v: 1, op: 'build-start', lotId: openLots[2], buildingId: 'tent' },
-                { day, survivors: currentState.survivors, expeditions: currentState.expeditions },
+                { state: currentState, day, survivors: currentState.survivors, expeditions: currentState.expeditions },
             );
             if (tentRes.ok) tentStarted = true;
         }
@@ -464,7 +464,7 @@ test('M1-5: 16-day deterministic simulation with real doomsday survival_config.j
                 currentState.camp,
                 config,
                 { v: 1, op: 'build-start', lotId: openLots[3], buildingId: 'salvage_shed' },
-                { day, survivors: currentState.survivors, expeditions: currentState.expeditions },
+                { state: currentState, day, survivors: currentState.survivors, expeditions: currentState.expeditions },
             );
             if (sRes.ok) shedStarted = true;
         }
@@ -473,7 +473,7 @@ test('M1-5: 16-day deterministic simulation with real doomsday survival_config.j
                 currentState.camp,
                 config,
                 { v: 1, op: 'build-start', lotId: openLots[4], buildingId: 'garden' },
-                { day, survivors: currentState.survivors, expeditions: currentState.expeditions },
+                { state: currentState, day, survivors: currentState.survivors, expeditions: currentState.expeditions },
             );
             if (g2Res.ok) secondGardenStarted = true;
         }

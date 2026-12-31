@@ -95,6 +95,7 @@ export function createInitialCampState(config, { scenarioId = null, difficultyId
         if (Object.prototype.hasOwnProperty.call(resources, resId)) resources[resId] = amt;
     }
 
+    const startingRing = Number.isInteger(scenario?.unlockedRing) ? Math.min(2, scenario.unlockedRing) : 1;
     const lots = {};
     for (const lotDef of config?.lots || []) {
         lots[lotDef.id] = {
@@ -102,7 +103,7 @@ export function createInitialCampState(config, { scenarioId = null, difficultyId
             ring: lotDef.ring,
             label: lotDef.label || lotDef.id,
             angle: lotDef.angle ?? null,
-            unlocked: lotDef.ring <= (scenario?.unlockedRing ?? 1),
+            unlocked: lotDef.ring <= startingRing,
             needsClear: false,
             cleared: true,
             building: lotDef.initialBuilding ? { buildingId: lotDef.initialBuilding.buildingId, level: lotDef.initialBuilding.level } : null,
@@ -126,8 +127,8 @@ export function createInitialCampState(config, { scenarioId = null, difficultyId
         terrainBonuses: {},
         initialSummary: '',
         establishedDay: 1,
-        baseUnlockedRing: Number.isInteger(scenario?.unlockedRing) ? scenario.unlockedRing : 1,
-        unlockedRing: Number.isInteger(scenario?.unlockedRing) ? scenario.unlockedRing : 1,
+        baseUnlockedRing: startingRing,
+        unlockedRing: startingRing,
         resources,
         lots,
         assignments: {}, // survivorId -> post ('lot-1a' 或 'build:lot-1a')
@@ -267,10 +268,10 @@ export function recomputeCampDerived(camp, config, context = {}) {
                 customRegistry,
             );
             if (bDef && lvDef) {
-                if (bDef.id === wallId) wallLevel = Math.max(wallLevel, lot.building.level);
                 const eff = lvDef.effects || {};
-                if (Number.isInteger(eff.unlock?.ring)) {
-                    unlockedRing = Math.max(unlockedRing, eff.unlock.ring);
+                if (bDef.id === wallId) {
+                    wallLevel = Math.max(wallLevel, lot.building.level);
+                    if (Number.isInteger(eff.unlock?.ring)) unlockedRing = Math.max(unlockedRing, eff.unlock.ring);
                 }
                 const biomeRule = getZoneBiomeRule(lot.biome || 'yard');
                 const modBonus = computeLotModBonuses(lot, customRegistry);
@@ -408,7 +409,7 @@ export function recomputeCampDerived(camp, config, context = {}) {
     for (const lot of Object.values(camp.lots || {})) {
         if (lot.needsClear) {
             lot.unlocked = false;
-        } else if (lot.zoneId && lot.zoneId !== 'kiln_yard') {
+        } else if (lot.zoneId && lot.zoneId !== 'kiln_yard' && lot.ring < 3) {
             lot.unlocked = true;
         } else {
             lot.unlocked = lot.ring <= unlockedRing;
@@ -418,8 +419,12 @@ export function recomputeCampDerived(camp, config, context = {}) {
     return camp;
 }
 
-function checkBuildingRequirements(camp, config, lvDef, currentDay = 1) {
+function checkBuildingRequirements(camp, bDef, lvDef, context) {
     const req = lvDef?.requires || {};
+    if (!isBuildingUnlocked(bDef, context.state, lvDef, context.customRegistry)) {
+        return { ok: false, reason: 'building-locked', message: `${bDef.name} 的科技尚未解锁` };
+    }
+    const currentDay = context.day ?? context.state.clock?.day ?? 1;
     if (Number.isInteger(req.wallLevel) && camp.wallLevel < req.wallLevel) {
         return { ok: false, reason: 'requires-wall-level', message: `需要围墙 Lv.${req.wallLevel}（当前 Lv.${camp.wallLevel}）` };
     }
@@ -535,7 +540,6 @@ export function applyBuildStart(camp, config, op, context = {}) {
 
     const bDef = getBuildingDefsMap(config, context.customRegistry).get(op.buildingId);
     if (!bDef) return { ok: false, reason: 'building-not-found', message: `未知建筑：${op.buildingId}` };
-    if (context.state && !isBuildingUnlocked(bDef, context.state)) return { ok: false, reason: 'building-locked' };
     if (bDef.ring !== null && bDef.ring !== undefined && bDef.ring !== lot.ring) {
         return { ok: false, reason: 'building-ring-mismatch', message: `${bDef.name} 只能建造在第 ${bDef.ring} 环` };
     }
@@ -553,7 +557,7 @@ export function applyBuildStart(camp, config, op, context = {}) {
     const lvDef = bDef.levels[0];
     if (!lvDef) return { ok: false, reason: 'building-level-missing', message: '建筑缺少 Lv.1 定义' };
 
-    const reqCheck = checkBuildingRequirements(camp, config, lvDef, context.day || 1);
+    const reqCheck = checkBuildingRequirements(camp, bDef, lvDef, context);
     if (!reqCheck.ok) return reqCheck;
 
     const afford = hasEnoughResources(camp.resources, lvDef.cost);
@@ -658,14 +662,14 @@ export function applyBuildUpgrade(camp, config, op, context = {}) {
         return { ok: false, reason: 'building-mismatch', message: `地块 ${op.lotId} 建筑不匹配` };
     }
 
-    const bDef = getBuildingDefsMap(config).get(op.buildingId);
+    const bDef = getBuildingDefsMap(config, context.customRegistry).get(op.buildingId);
     if (!bDef) return { ok: false, reason: 'building-not-found', message: `未知建筑：${op.buildingId}` };
     const nextLevel = lot.building.level + 1;
     if (op.level !== nextLevel || nextLevel > bDef.levels.length) {
         return { ok: false, reason: 'invalid-upgrade-level', message: `${bDef.name} 无法升级至 Lv.${op.level}` };
     }
     const lvDef = bDef.levels[nextLevel - 1];
-    const reqCheck = checkBuildingRequirements(camp, config, lvDef, context.day || 1);
+    const reqCheck = checkBuildingRequirements(camp, bDef, lvDef, context);
     if (!reqCheck.ok) return reqCheck;
 
     const afford = hasEnoughResources(camp.resources, lvDef.cost);
@@ -727,6 +731,11 @@ export function applyBuildUpgradeBranch(camp, config, op, context = {}) {
     const branchDef = bDef.branches?.[branch];
     if (!branchDef) {
         return { ok: false, reason: 'branch-not-supported', message: `${bDef.name} 暂不支持 Lv.3${branch} 分支` };
+    }
+    for (const level of [bDef.levels?.[2], branchDef]) {
+        if (!level) continue;
+        const reqCheck = checkBuildingRequirements(camp, bDef, level, context);
+        if (!reqCheck.ok) return reqCheck;
     }
 
     ensureV2ResourcesOnCamp(camp);
@@ -853,7 +862,7 @@ export function applyProductionBillSet(camp, config, op, context = {}) {
     if (!recipe) {
         return { ok: false, reason: 'unknown-recipe', message: `未知加工配方：${op.recipeId}` };
     }
-    if (context.state && !isProductionRecipeUnlocked(recipe, context.state)) return { ok: false, reason: 'recipe-locked' };
+    if (!isProductionRecipeUnlocked(recipe, context.state, context.customRegistry)) return { ok: false, reason: 'recipe-locked' };
     const mode = ['keep_stock', 'make_count', 'continuous'].includes(op.mode) ? op.mode : 'keep_stock';
     const targetAmount = Math.max(0, Math.floor(Number(op.targetAmount ?? 10) || 0));
     const entry = {
@@ -906,7 +915,8 @@ export function applyBuildDemolish(camp, config, op, context = {}) {
     const curLv = Math.max(1, Number(lot.building.level) || 1);
     const totalCost = {};
     for (let i = 0; i < curLv; i += 1) {
-        const lvCost = bDef?.levels?.[i]?.cost || {};
+        const branch = i === 2 && lot.building.branch;
+        const lvCost = (branch ? bDef?.branches?.[branch] : bDef?.levels?.[i])?.cost || {};
         for (const [resId, amt] of Object.entries(lvCost)) {
             totalCost[resId] = (totalCost[resId] || 0) + (Number(amt) || 0);
         }
@@ -1564,7 +1574,7 @@ export function applyCampEstablish(state, config, payload = {}) {
     state.camp.terrainId = initialTerrain.terrainId;
     if (terrainNote) state.camp.terrainNote = terrainNote;
     if (initialSummary) state.camp.initialSummary = initialSummary;
-    if (Number.isInteger(payload.unlockedRing) && payload.unlockedRing > state.camp.baseUnlockedRing) {
+    if (Number.isInteger(payload.unlockedRing) && payload.unlockedRing <= 2 && payload.unlockedRing > state.camp.baseUnlockedRing) {
         state.camp.baseUnlockedRing = payload.unlockedRing;
     }
 

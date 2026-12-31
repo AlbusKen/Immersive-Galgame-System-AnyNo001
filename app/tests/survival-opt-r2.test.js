@@ -426,13 +426,13 @@ test('R2-5: 16-day realistic simulation with 2 threat waves, v2 wear/maintenance
         state.camp,
         config,
         { v: 1, op: 'build-start', lotId: openLots[0], buildingId: 'well' },
-        { day: 1, survivors: state.survivors, expeditions: state.expeditions },
+        { state, day: 1, survivors: state.survivors, expeditions: state.expeditions },
     ).ok, true);
     assert.equal(applyBuildStart(
         state.camp,
         config,
         { v: 1, op: 'build-start', lotId: openLots[1], buildingId: 'garden' },
-        { day: 1, survivors: state.survivors, expeditions: state.expeditions },
+        { state, day: 1, survivors: state.survivors, expeditions: state.expeditions },
     ).ok, true);
 
     let currentState = state;
@@ -464,7 +464,7 @@ test('R2-5: 16-day realistic simulation with 2 threat waves, v2 wear/maintenance
                 currentState.camp,
                 config,
                 { v: 1, op: 'build-start', lotId: openLots[2], buildingId: 'tent' },
-                { day, survivors: currentState.survivors, expeditions: currentState.expeditions },
+                { state: currentState, day, survivors: currentState.survivors, expeditions: currentState.expeditions },
             );
             if (r.ok) tentStarted = true;
         }
@@ -473,7 +473,7 @@ test('R2-5: 16-day realistic simulation with 2 threat waves, v2 wear/maintenance
                 currentState.camp,
                 config,
                 { v: 1, op: 'build-start', lotId: openLots[3], buildingId: 'salvage_shed' },
-                { day, survivors: currentState.survivors, expeditions: currentState.expeditions },
+                { state: currentState, day, survivors: currentState.survivors, expeditions: currentState.expeditions },
             );
             if (r.ok) shedStarted = true;
         }
@@ -482,7 +482,7 @@ test('R2-5: 16-day realistic simulation with 2 threat waves, v2 wear/maintenance
                 currentState.camp,
                 config,
                 { v: 1, op: 'build-start', lotId: openLots[4], buildingId: 'garden' },
-                { day, survivors: currentState.survivors, expeditions: currentState.expeditions },
+                { state: currentState, day, survivors: currentState.survivors, expeditions: currentState.expeditions },
             );
             if (r.ok) secondGardenStarted = true;
         }

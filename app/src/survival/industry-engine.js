@@ -311,10 +311,11 @@ export const V2_BUILDING_CATALOG = Object.freeze([
         powerDrawKw: 0,
         noise: 0,
         pollution: 0,
-        description: '工字钢与波纹铁皮构筑的外圈防线，竣工后解锁第 2 环外圈地块。',
+        description: '工字钢与波纹铁皮构筑的外圈防线，升至 2 级解锁第二环，3 级解锁第三环。',
         levels: [
-            { level: 1, cost: { wood: 10, scrap: 8 }, buildDays: 2, workerSlots: 1, effects: { defense: 18, unlock: { ring: 2 } } },
+            { level: 1, cost: { wood: 10, scrap: 8 }, buildDays: 2, workerSlots: 1, effects: { defense: 18 } },
             { level: 2, cost: { wood: 18, scrap: 18 }, buildDays: 3, workerSlots: 2, effects: { defense: 38, unlock: { ring: 2 } } },
+            { level: 3, cost: { wood: 26, scrap: 28 }, buildDays: 4, workerSlots: 3, effects: { defense: 58, unlock: { ring: 3 } } },
         ],
         branches: {
             A: {
@@ -326,7 +327,7 @@ export const V2_BUILDING_CATALOG = Object.freeze([
                 workerSlots: 1,
                 powerDrawKw: 6,
                 noise: 3,
-                effects: { defense: 68, unlock: { ring: 2 } },
+                effects: { defense: 68 },
             },
             B: {
                 id: 'B',
@@ -337,7 +338,7 @@ export const V2_BUILDING_CATALOG = Object.freeze([
                 workerSlots: 2,
                 powerDrawKw: 0,
                 noise: 0,
-                effects: { defense: 60, morale: 4, unlock: { ring: 2 } },
+                effects: { defense: 60, morale: 4 },
             },
         },
     },
@@ -998,18 +999,45 @@ export const V2_BUILDINGS_BY_ID = Object.freeze(
 
 const cachedConfigBuildingMap = new WeakMap();
 
-function hasIndustryAccess(def, state) {
-    if (!def || def.lockedByResearch || state?.customRegistry?.byId?.[def.id]?.lockedByResearch) return false;
-    const unlocked = (state?.tech || state)?.unlockedIds;
-    return !def.requiredTechId || (Array.isArray(unlocked) && unlocked.includes(def.requiredTechId));
+function hasIndustryAccess(def, state, customRegistry, levelTechId) {
+    if (!state || !def || def.lockedByResearch) return false;
+    const entry = customRegistry?.byId?.[def.id] ?? state.customRegistry?.byId?.[def.id];
+    if (entry?.lockedByResearch) return false;
+    const unlocked = (state.tech || state).unlockedIds;
+    const hasTech = (id) => !id || (Array.isArray(unlocked) && unlocked.includes(id));
+    return hasTech(def.requiredTechId) && hasTech(levelTechId);
 }
 
-export function isBuildingUnlocked(def, state) {
-    return hasIndustryAccess(def, state);
+export function isBuildingUnlocked(def, state, level = def?.levels?.[0], customRegistry) {
+    return hasIndustryAccess(def, state, customRegistry, level?.requires?.techId);
 }
 
-export function isProductionRecipeUnlocked(recipe, state) {
-    return hasIndustryAccess(recipe, state);
+export function isProductionRecipeUnlocked(recipe, state, customRegistry) {
+    return hasIndustryAccess(recipe, state, customRegistry);
+}
+
+// 同级只接收卡内数值和文案；门槛、分支、解锁效果及等级编号由目录定义。
+function mergeBuildingConfig(def, card) {
+    const levels = def.levels.slice();
+    const overrides = Array.isArray(card.levels) ? card.levels : [];
+    overrides.forEach((override, i) => {
+        if (!override) return;
+        const base = levels[i];
+        if (!base) {
+            levels[i] = override;
+            return;
+        }
+        const effects = { ...base.effects };
+        for (const key of ['produce', 'capacity', 'defense', 'morale', 'heal']) {
+            if (override.effects?.[key] != null) effects[key] = override.effects[key];
+        }
+        const level = { ...base, effects };
+        for (const key of ['cost', 'buildDays', 'workerSlots', 'upkeep', 'name', 'description']) {
+            if (override[key] != null) level[key] = override[key];
+        }
+        levels[i] = level;
+    });
+    return { ...def, name: card.name ?? def.name, description: card.description ?? def.description, levels };
 }
 
 export function getBuildingDefV2(buildingId, config = null, customRegistry = null) {
@@ -1024,13 +1052,7 @@ export function getBuildingDefV2(buildingId, config = null, customRegistry = nul
             for (const b of config.buildings) {
                 if (!b || !b.id) continue;
                 const v2Def = V2_BUILDINGS_BY_ID[b.id] || null;
-                cfgMap.set(b.id, v2Def ? {
-                    ...v2Def,
-                    ...b,
-                    levels: Array.isArray(b.levels) && b.levels.length ? b.levels : v2Def.levels,
-                    branches: b.branches || v2Def.branches,
-                    maxModSlots: b.maxModSlots ?? v2Def.maxModSlots ?? 2,
-                } : b);
+                cfgMap.set(b.id, v2Def ? mergeBuildingConfig(v2Def, b) : b);
             }
             cachedConfigBuildingMap.set(config, cfgMap);
         }
@@ -1065,7 +1087,11 @@ export function getEffectiveBuildingLevelDef(buildingId, level = 1, branch = nul
     const lvDef = br || bDef.levels?.[lv - 1] || bDef.levels?.at(-1);
     if (!lvDef) return null;
     const effective = { ...lvDef, level: lv, effects: lvDef.effects || {} };
-    if (br) effective.branch = branch;
+    if (br) {
+        effective.branch = branch;
+        const unlock = bDef.levels?.[lv - 1]?.effects?.unlock;
+        if (unlock) effective.effects = { ...effective.effects, unlock };
+    }
     effective.workerSlots = resolveBuildingWorkerSlots(bDef, effective);
     return effective;
 }
@@ -1275,7 +1301,7 @@ export function processProductionBills(camp, bills = null, {
             skipped.push({ id: bill.id, recipeId: bill.recipeId, reason: 'unknown-recipe' });
             continue;
         }
-        if (state && !isProductionRecipeUnlocked(recipe, state)) {
+        if (!isProductionRecipeUnlocked(recipe, state, customRegistry)) {
             skipped.push({ id: bill.id, recipeId: bill.recipeId, reason: 'recipe-locked' });
             continue;
         }

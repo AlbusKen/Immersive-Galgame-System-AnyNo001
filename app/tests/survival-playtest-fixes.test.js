@@ -99,6 +99,7 @@ test('P0-1: turnComposer preserves concurrent camp ops enqueued during in-flight
 
 test('P0-2: build-demolish refunds 50% cost, releases workers, preserves unlocked ring 2, and protects core/active project', () => {
     const cfg = getConfig();
+    cfg.scenarios.shelter.startingResources = { wood: 60, scrap: 60, food: 60, water: 60 };
     const t1 = {
         turnId: 't-1',
         parentTurnId: null,
@@ -109,6 +110,12 @@ test('P0-2: build-demolish refunds 50% cost, releases workers, preserves unlocke
                 { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'p02' },
                 { v: 1, op: 'build-start', lotId: 'lot-1a', buildingId: 'wall' },
                 { v: 1, op: 'assign', survivorId: 'lead', post: 'build:lot-1a' },
+                { v: 1, op: 'clock', advance: 4 },
+                { v: 1, op: 'clock', advance: 4 },
+                { v: 1, op: 'clock', advance: 4 },
+                { v: 1, op: 'build-upgrade', lotId: 'lot-1a', buildingId: 'wall', level: 2 },
+                { v: 1, op: 'assign', survivorId: 'lead', post: 'build:lot-1a' },
+                { v: 1, op: 'clock', advance: 4 },
                 { v: 1, op: 'clock', advance: 4 },
                 { v: 1, op: 'clock', advance: 4 },
                 { v: 1, op: 'clock', advance: 4 },
@@ -130,7 +137,7 @@ test('P0-2: build-demolish refunds 50% cost, releases workers, preserves unlocke
     // 派人驻守 wall 后再拆除：返还 50% 成本、释放驻守人力、且不锁回第 2 环
     const woodBefore = before.camp.resources.wood;
     const scrapBefore = before.camp.resources.scrap;
-    const wallLv1Cost = cfg.buildings.find((b) => b.id === 'wall').levels[0].cost;
+    const [lv1, lv2] = cfg.buildings.find((b) => b.id === 'wall').levels;
 
     const t2 = {
         turnId: 't-2',
@@ -149,8 +156,8 @@ test('P0-2: build-demolish refunds 50% cost, releases workers, preserves unlocke
     assert.equal(after.camp.lots['lot-1a'].building, null, 'lot should be empty after demolish');
     assert.equal(after.camp.assignments.lead, undefined, 'stationed worker should be released');
     assert.equal(after.camp.unlockedRing, 2, 'demolishing wall must not re-lock ring 2');
-    assert.equal(after.camp.resources.wood, woodBefore + Math.floor((wallLv1Cost.wood || 0) * 0.5));
-    assert.equal(after.camp.resources.scrap, scrapBefore + Math.floor((wallLv1Cost.scrap || 0) * 0.5));
+    assert.equal(after.camp.resources.wood, woodBefore + Math.floor((lv1.cost.wood + lv2.cost.wood) * 0.5));
+    assert.equal(after.camp.resources.scrap, scrapBefore + Math.floor((lv1.cost.scrap + lv2.cost.scrap) * 0.5));
 });
 
 test('P0-3 & Directive-2: male companion infers masc base and fixed sprite details are written into character appearance & prompts', () => {

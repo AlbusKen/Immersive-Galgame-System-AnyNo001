@@ -37,18 +37,19 @@ function makeTurn(ordinal, turnId, parentTurnId, ops, body = '风平浪静。') 
 test('camp-engine: ring unlock via wall, build/upgrade/cancel flow, insufficient funds rejection', () => {
     const cfg = getConfig();
     const camp = createInitialCampState(cfg, { scenarioId: 'shelter', difficultyId: 'standard' });
+    let state = { camp, survivors: { byId: { w1: { id: 'w1', status: 'member', injury: 0 } } }, timelineTriggered: [], pendingBriefLines: [] };
 
     // 1. 初始第 2 环未解锁，在 lot-2a 建造被拒（lot-locked）
     assert.equal(camp.unlockedRing, 1);
     assert.equal(camp.lots['lot-2a'].unlocked, false);
-    const lockedRes = applyBuildStart(camp, cfg, { v: 1, op: 'build-start', lotId: 'lot-2a', buildingId: 'tent' });
+    const lockedRes = applyBuildStart(camp, cfg, { v: 1, op: 'build-start', lotId: 'lot-2a', buildingId: 'tent' }, { state });
     assert.equal(lockedRes.ok, false);
     assert.equal(lockedRes.reason, 'lot-locked');
 
     // 2. 在内环 lot-1a 建造围墙 Lv.1（消耗 wood:12, scrap:10，工期 2 天）
     const woodBefore = camp.resources.wood;
     const scrapBefore = camp.resources.scrap;
-    const startWall = applyBuildStart(camp, cfg, { v: 1, op: 'build-start', lotId: 'lot-1a', buildingId: 'wall' });
+    const startWall = applyBuildStart(camp, cfg, { v: 1, op: 'build-start', lotId: 'lot-1a', buildingId: 'wall' }, { state });
     assert.equal(startWall.ok, true);
     assert.equal(camp.resources.wood, woodBefore - 12);
     assert.equal(camp.resources.scrap, scrapBefore - 10);
@@ -61,11 +62,10 @@ test('camp-engine: ring unlock via wall, build/upgrade/cancel flow, insufficient
     assert.equal(camp.resources.wood, woodBefore);
     assert.equal(camp.resources.scrap, scrapBefore);
 
-    // 重新开建围墙并派工人 w1 施工 2 天竣工 -> 自动解锁第 2 环！
-    assert.equal(applyBuildStart(camp, cfg, { v: 1, op: 'build-start', lotId: 'lot-1a', buildingId: 'wall' }).ok, true);
+    // 重新开建围墙并派工人 w1 施工 2 天；一级仍锁定外环。
+    assert.equal(applyBuildStart(camp, cfg, { v: 1, op: 'build-start', lotId: 'lot-1a', buildingId: 'wall' }, { state }).ok, true);
     assert.equal(applyCampAssign(camp, cfg, { v: 1, op: 'assign', survivorId: 'w1', post: 'build:lot-1a' }).ok, true);
 
-    let state = { camp, survivors: { byId: { w1: { id: 'w1', status: 'member', injury: 0 } } }, timelineTriggered: [], pendingBriefLines: [] };
     state = settleCampDay(state, cfg, { sessionId: 's-wall', settledDay: 1, nextDay: 2 }).state;
     assert.equal(state.camp.lots['lot-1a'].building, null, 'after 1 day progress=1 < 2');
     assert.equal(state.camp.lots['lot-1a'].project.progress, 1);
@@ -74,28 +74,25 @@ test('camp-engine: ring unlock via wall, build/upgrade/cancel flow, insufficient
     assert.equal(state.camp.lots['lot-1a'].building?.buildingId, 'wall');
     assert.equal(state.camp.lots['lot-1a'].building?.level, 1);
     assert.equal(state.camp.wallLevel, 1);
-    assert.equal(state.camp.unlockedRing, 2, 'wall Lv.1 must unlock ring 2');
-    assert.equal(state.camp.lots['lot-2a'].unlocked, true);
-
-    // 现在第 2 环 lot-2a 可以建帆布帐篷
-    const buildOuter = applyBuildStart(state.camp, cfg, { v: 1, op: 'build-start', lotId: 'lot-2a', buildingId: 'tent' });
-    assert.equal(buildOuter.ok, true);
+    assert.equal(state.camp.unlockedRing, 1, 'wall Lv.1 must not unlock ring 2');
+    assert.equal(state.camp.lots['lot-2a'].unlocked, false);
 
     // 3. 余额不足拒收（清空木材后尝试建造/升级，余额绝不被扣成负）
     state.camp.resources.wood = 2;
-    const noWood = applyBuildStart(state.camp, cfg, { v: 1, op: 'build-start', lotId: 'lot-1b', buildingId: 'well' });
+    const noWood = applyBuildStart(state.camp, cfg, { v: 1, op: 'build-start', lotId: 'lot-1b', buildingId: 'well' }, { state });
     assert.equal(noWood.ok, false);
     assert.equal(noWood.reason, 'insufficient-resources');
     assert.equal(state.camp.resources.wood, 2);
 
-    const noUpgrade = applyBuildUpgrade(state.camp, cfg, { v: 1, op: 'build-upgrade', lotId: 'lot-1a', buildingId: 'wall', level: 2 });
+    const noUpgrade = applyBuildUpgrade(state.camp, cfg, { v: 1, op: 'build-upgrade', lotId: 'lot-1a', buildingId: 'wall', level: 2 }, { state });
     assert.equal(noUpgrade.ok, false);
     assert.equal(noUpgrade.reason, 'insufficient-resources');
 
     // 4. 动工后（progress > 0）取消只退 50%
     state.camp.resources.wood = 50;
     state.camp.resources.scrap = 50;
-    assert.equal(applyBuildUpgrade(state.camp, cfg, { v: 1, op: 'build-upgrade', lotId: 'lot-1a', buildingId: 'wall', level: 2 }).ok, true);
+    const upgrade = { v: 1, op: 'build-upgrade', lotId: 'lot-1a', buildingId: 'wall', level: 2 };
+    assert.equal(applyBuildUpgrade(state.camp, cfg, upgrade, { state }).ok, true);
     assert.equal(applyCampAssign(state.camp, cfg, { v: 1, op: 'assign', survivorId: 'w1', post: 'build:lot-1a' }).ok, true);
     state = settleCampDay(state, cfg, { sessionId: 's-wall', settledDay: 3, nextDay: 4 }).state;
     assert.equal(state.camp.lots['lot-1a'].project.progress, 1);
@@ -104,12 +101,23 @@ test('camp-engine: ring unlock via wall, build/upgrade/cancel flow, insufficient
     assert.equal(cancelHalf.ok, true);
     assert.equal(cancelHalf.refundRate, 0.5);
     assert.equal(state.camp.resources.wood, woodBeforeHalf + 10); // cost.wood=20 -> 50% = 10
+
+    // 升到二级才开第二环，并且可以真正开工。
+    assert.equal(applyBuildUpgrade(state.camp, cfg, upgrade, { state }).ok, true);
+    assert.equal(applyCampAssign(state.camp, cfg, { survivorId: 'w1', post: 'build:lot-1a' }).ok, true);
+    for (let day = 4; day <= 7; day++) {
+        state = settleCampDay(state, cfg, { sessionId: 's-wall', settledDay: day, nextDay: day + 1 }).state;
+    }
+    assert.equal(state.camp.unlockedRing, 2);
+    assert.equal(state.camp.lots['lot-2a'].unlocked, true);
+    const buildOuter = applyBuildStart(state.camp, cfg, { v: 1, op: 'build-start', lotId: 'lot-2a', buildingId: 'tent' }, { state });
+    assert.equal(buildOuter.ok, true);
 });
 
 test('camp-engine: worker shortage delays build without resetting progress, and 6-ability score scales post efficiency', () => {
     const cfg = getConfig();
     const camp = createInitialCampState(cfg, { scenarioId: 'shelter', difficultyId: 'standard' });
-    assert.equal(applyBuildStart(camp, cfg, { v: 1, op: 'build-start', lotId: 'lot-1a', buildingId: 'well' }).ok, true);
+    assert.equal(applyBuildStart(camp, cfg, { v: 1, op: 'build-start', lotId: 'lot-1a', buildingId: 'well' }, { state: { camp } }).ok, true);
     assert.equal(applyCampAssign(camp, cfg, { v: 1, op: 'assign', survivorId: 'w1', post: 'build:lot-1a' }).ok, true);
 
     let state = {

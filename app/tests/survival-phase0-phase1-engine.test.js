@@ -110,8 +110,9 @@ test('旧配置工位扩容、首人满效、贡献排序递减、无人低效�
     lot.building.level = 2;
     assert.ok(assign('third').ok);
     assert.equal(lot.efficiencyMult, 2.4);
-    well.levels[1].workerSlots = 4;
-    assert.ok(assign('fourth').ok);
+    const expanded = structuredClone(cfg);
+    expanded.buildings.find(b => b.id === 'well').levels[1].workerSlots = 4;
+    assert.ok(applyCampAssign(camp, expanded, { post: lot.id, survivorId: 'fourth' }, ctx).ok);
     assert.equal(lot.efficiencyMult, 2.7);
 });
 
@@ -305,7 +306,9 @@ test('Phase 1A: Lv.3A/3B branch upgrade, facility mod install/remove transfer, a
     camp.lots['lot-1c'].building = { buildingId: 'machine_shop', level: 1 };
 
     // 1. Lv.2 → Lv.3B 分支专精升级（低噪循环熔炉）
-    const brRes = applyBuildUpgradeBranch(camp, cfg, { lotId: 'lot-1a', branch: 'B', instant: true });
+    const state = { camp, tech: { unlockedIds: ['eng_dc_microgrid', 'eng_precision_machining'] } };
+    const ctx = { state };
+    const brRes = applyBuildUpgradeBranch(camp, cfg, { lotId: 'lot-1a', branch: 'B', instant: true }, ctx);
     assert.equal(brRes.ok, true);
     assert.equal(camp.lots['lot-1a'].building.level, 3);
     assert.equal(camp.lots['lot-1a'].building.branch, 'B');
@@ -330,21 +333,21 @@ test('Phase 1A: Lv.3A/3B branch upgrade, facility mod install/remove transfer, a
     assert.equal(camp.resources.scrap, scrapBeforeTransfer);
 
     // 3. 自动化生产工单：keep_stock / make_count / continuous
-    assert.equal(applyProductionBillSet(camp, cfg, { billId: 'b_alloy', recipeId: 'smelt_alloy', mode: 'keep_stock', targetAmount: 34 }).ok, true);
-    assert.equal(applyProductionBillSet(camp, cfg, { billId: 'b_ration', recipeId: 'cook_ration', mode: 'make_count', targetAmount: 2 }).ok, true);
-    assert.equal(applyProductionBillSet(camp, cfg, { billId: 'b_comp', recipeId: 'craft_component', mode: 'continuous', targetAmount: 0 }).ok, true);
+    assert.equal(applyProductionBillSet(camp, cfg, { billId: 'b_alloy', recipeId: 'smelt_alloy', mode: 'keep_stock', targetAmount: 34 }, ctx).ok, true);
+    assert.equal(applyProductionBillSet(camp, cfg, { billId: 'b_ration', recipeId: 'cook_ration', mode: 'make_count', targetAmount: 2 }, ctx).ok, true);
+    assert.equal(applyProductionBillSet(camp, cfg, { billId: 'b_comp', recipeId: 'craft_component', mode: 'continuous', targetAmount: 0 }, ctx).ok, true);
 
     recomputeCampDerived(camp, cfg);
     assert.equal(camp.lots['lot-1a'].efficiencyMult, 0);
     assert.equal(camp.lots['lot-1c'].efficiencyMult, 0);
     const beforeIdle = { ...camp.resources };
-    const idle = processProductionBills(camp, camp.productionBills.filter(b => b.id !== 'b_ration'));
+    const idle = processProductionBills(camp, camp.productionBills.filter(b => b.id !== 'b_ration'), ctx);
     assert.equal(idle.executed.length, 0);
     assert.equal(idle.skipped.length, 2);
     assert.deepEqual(camp.resources, beforeIdle);
     camp.assignments = { lead: 'lot-1a', s1: 'lot-1c' };
     recomputeCampDerived(camp, cfg);
-    const billRes = processProductionBills(camp, camp.productionBills, { powerScale: 1, workerEfficiency: 1, maxBatchesPerBill: 3 });
+    const billRes = processProductionBills(camp, camp.productionBills, { state, powerScale: 1, workerEfficiency: 1, maxBatchesPerBill: 3 });
     assert.equal(billRes.executed.length, 3);
     assert.ok((billRes.totalOutputs.alloy || 0) >= 4);
     assert.ok((billRes.totalOutputs.ration || 0) >= 6);
