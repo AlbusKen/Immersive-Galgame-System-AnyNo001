@@ -53,12 +53,12 @@ import { buildCombatBridgePayload, normalizeTacticalItemId } from '../survival/c
 import { evaluatePowerGrid } from '../survival/grid-thermal-engine.js';
 import { getVehicleExpeditionBonuses } from '../survival/outpost-vehicle-engine.js';
 import { computeKeepsakeScripPrice } from '../survival/faction-diplomacy-engine.js';
-import { buildSurvivalHeroInventoryView, buildSpireLedgerEntries, spireDeckChoices } from '../survival/survival-combat-rewards.js';
+import { buildSurvivalHeroInventoryView, buildSpireLedgerEntries, hydrateOfferWithLlmCards, planSpireLlmCardNames, spireDeckChoices } from '../survival/survival-combat-rewards.js';
 import { SURVIVAL_POINTS_ECONOMY } from '../combat/points.js';
 import { buildSurvivorRelationshipProfile, buildSurvivorSkillCharacter, isPromptExampleGhostSurvivor, joinSurvivorNarrativeTable } from '../survival/survivor-engine.js';
 import { buildRaidCombatEncounter, CAMP_EDICTS, listPendingRaids } from '../survival/edict-raid-engine.js';
 import { planSpireStories } from '../survival/spire-events.js';
-import { resolveDestinationById, activeSpire, buildLedExpeditionDepartPrompt, buildLedExpeditionCommandPrompt, formatExpeditionScopedBrief, getAvailableDestinations } from '../survival/expedition-planner.js';
+import { resolveDestinationById, activeSpire, applySpireLlmCardNames, planDepartureSpire, buildLedExpeditionDepartPrompt, buildLedExpeditionCommandPrompt, formatExpeditionScopedBrief, getAvailableDestinations } from '../survival/expedition-planner.js';
 import { computeExpeditionCarryState, computeSpireTeamFingerprint, isSpireDowned } from '../survival/spire-map-engine.js';
 import { listUnlockedQuestDestinations } from '../survival/quest-chain-engine.js';
 import { inferGenderFromText, normalizeSpriteGender } from '../survival/sprite/recipe.js';
@@ -772,7 +772,20 @@ export function bootstrapIGS(options = {}) {
         const host = resolveTavernContext();
         return { tavernUserName: host?.name1, tavernUserBio: host?.powerUserSettings?.persona_description };
     }
-    const replayConfig = config => ({ ...config, ...tavernExclusion() });
+    // 出发 op 已入队后不能追改。只缓存本聊天分支最近一趟的命名，重放时按地图种子核对；
+    // 缓存丢失仍按本地模板开店，已经购买的完整牌面以零层 ledger 为准。
+    const spireNameKey = scope => `igs.spire.names:${JSON.stringify([scope.sessionId, scope.branchId])}`;
+    let spireNameCache = null;
+    function replayConfig(config) {
+        const scope = logicalSource.getCached();
+        const key = scope?.sessionId && scope.branchId ? spireNameKey(scope) : null;
+        if (key && spireNameCache?.key !== key) {
+            let value = null;
+            try { value = JSON.parse(storageLike?.getItem(key) || 'null'); } catch { /* 离线默认 */ }
+            spireNameCache = { key, value };
+        }
+        return { ...config, ...tavernExclusion(), spireCardNames: key ? spireNameCache.value : null };
+    }
     const buildAutoSurvivalBrief = (snap, allOps) => {
         const loaded = resolveActiveSurvivalConfig();
         if (!loaded || loaded.ok !== true || !loaded.config) return '';
@@ -1980,8 +1993,16 @@ export function bootstrapIGS(options = {}) {
             || encounter?.danger === 'extreme'
             || Number(encounter?.threat || encounter?.effectiveStrength || 0) >= 28;
 
+        const dest = run?.spireMap || (run?.destId && resolveDestinationById(preview, view.config, run.destId));
+        const ring = Number(encounter?.ring ?? run?.ring ?? dest?.ring ?? preview?.camp?.unlockedRing);
+        const biome = encounter?.biome || dest?.biome || preview?.camp?.biome || 'urban_ruin';
         const result = await survivalCombatHost.open({
             kind: effectiveKind,
+            llm: secondaryLlm,
+            ring: [1, 2, 3].includes(ring) ? ring : 1,
+            biome,
+            resolveRewardCards: ({ offer, archetype, biome: region = biome, encounterTitle, signal }) =>
+                hydrateOfferWithLlmCards(offer, { archetype, biome: region, encounterTitle, llm: secondaryLlm, signal }),
             difficulty: preview?.startConfig?.difficulty || state?.startConfig?.difficulty || 'standard',
             combatId: encounter?.combatId || `cbt_${Date.now()}`,
             encounterTitle: encounter?.encounterTitle || encounter?.title || '',
@@ -3480,6 +3501,21 @@ export function bootstrapIGS(options = {}) {
         }),
     });
 
+    async function acceptSpireNames(cards, scope, op, current) {
+        if (!cards || !current()) return;
+        const view = await publicApi.replayCampWithDrafts();
+        if (!view.ok || !current()) return;
+        const exp = activeSpire(view.preview);
+        if (!exp || exp.expId !== op.expId || exp.destId !== op.destId) return;
+        for (const tx of exp.spireRewards) delete cards[tx.slot?.card?.id];
+        if (!applySpireLlmCardNames(exp, cards)) return;
+        const key = spireNameKey(scope);
+        const value = { seed: exp.seed, destId: exp.destId, cards };
+        spireNameCache = { key, value };
+        try { storageLike?.setItem(key, JSON.stringify(value)); } catch { /* 仍有本次会话缓存 */ }
+        if (exp.pendingRoom?.kind === 'merchant' && spirePanel.isOpen?.()) await spirePanel.refresh(view);
+    }
+
     // 两个规划入口共用同一出发草稿；重放、代行及续行不发请求。
     const expeditionDrafts = {
         ...draftsStore,
@@ -3494,9 +3530,16 @@ export function bootstrapIGS(options = {}) {
                 if (!preview?.camp) return { ok: false, reason: 'camp-view-not-ready' };
                 const dest = resolveDestinationById(preview, resolveActiveSurvivalConfig().config, op.destId);
                 const carriedSupplies = op.carriedSupplies || expeditionSupplies(preview.camp, op.squad);
+                const naming = dest && planSpireLlmCardNames({
+                    ...planDepartureSpire(preview, dest, `${scope.sessionId}|${op.expId}`),
+                    biome: dest.biome, destName: dest.name, llm: secondaryLlm,
+                });
                 const spireStories = dest && await planSpireStories(secondaryLlm, dest, current);
                 if (!current()) return { ok: false, reason: 'scope-changed' };
                 op = { ...op, spire: true, carriedSupplies, ...(spireStories ? { spireStories } : {}) };
+                const result = await draftsStore.enqueueOp(scope, op, meta);
+                if (result.ok && naming) void naming.then(cards => acceptSpireNames(cards, scope, op, current)).catch(() => {});
+                return result;
             }
             return draftsStore.enqueueOp(scope, op, meta);
         },

@@ -10,7 +10,7 @@ import {
     computeExpeditionCarryState, checkSpireLoad, SPIRE_LOAD_LIMIT, spireWeight,
 } from './spire-map-engine.js';
 import { drawSpireEvents, resolveSpireEvent } from './spire-events.js';
-import { spireBagItem, spireReward } from './survival-combat-rewards.js';
+import { namedTemplateSlot, spireBagItem, spireReward } from './survival-combat-rewards.js';
 import { resolveSurvivalStarterSpec } from './survival-starter-deck.js';
 import { rallyAwayCampRaid } from './edict-raid-engine.js';
 import { adjustSurvivorVitals, getSurvivorVitalTier } from './survivor-vitals.js';
@@ -946,6 +946,37 @@ function spireArchetype(state) {
     return resolveSurvivalStarterSpec(state.protagonist || state.survivors?.byId?.lead).archetype;
 }
 
+// 出发前的后台规划和正式重放必须使用完全相同的地图与职业。
+export function planDepartureSpire(state, dest, seed) {
+    const archetype = spireArchetype(state);
+    const spireMap = generateSpireMap({
+        seed, destId: dest.id, destName: dest.name, biome: dest.biome, ring: Number(dest.ring) || 1, archetype,
+    });
+    return { archetype, spireMap };
+}
+
+// pendingRoom 的商品是进入房间时的独立快照，购买后只在这份快照标 sold。
+export function applySpireLlmCardNames(exp, namedMap) {
+    if (!namedMap || !exp?.spireMap) return false;
+    const bought = new Set(exp.spireRewards?.map(tx => tx.slot?.card?.id));
+    let changed = false;
+    for (const node of exp.spireMap.floors.flat()) {
+        if (node.kind !== 'merchant') continue;
+        const room = exp.pendingRoom?.nodeId === node.id ? exp.pendingRoom.stock : null;
+        node.stock.goods.forEach((good, i, goods) => {
+            const live = room?.goods[i];
+            const slot = good.slot;
+            if (!slot.templateRandom || good.sold || live?.sold || bought.has(slot.card.id)) return;
+            const updated = namedTemplateSlot(slot, namedMap[slot.card.id]);
+            if (updated === slot || goods.some(other => other !== good && other.slot.name === updated.name)) return;
+            good.slot = updated;
+            if (live?.slot.templateRandom && live.slot.card.id === slot.card.id) live.slot = structuredClone(updated);
+            changed = true;
+        });
+    }
+    return changed;
+}
+
 // 1. expedition-depart: 主角亲征（立即进入节点流）或小队代行（登记 ETA 到期程序结算）
 export function applyExpeditionDepart(state, config, op, ctx = {}) {
     if (!state.expeditions) state.expeditions = { byId: {}, ops: [] };
@@ -1073,13 +1104,12 @@ export function applyExpeditionDepart(state, config, op, ctx = {}) {
         // 旧剧本可能只有主角档案而没有成员记录，参战前补入同一伤亡名册。
         if (!state.survivors.byId.lead) ensureSurvivorRecord(state, 'lead', { ...state.protagonist, status: 'member' });
         Object.assign(record, {
-            spire: true, spireMap: generateSpireMap({
-                seed, destId: dest.id, destName: dest.name, biome: dest.biome, ring: record.ring,
-                archetype: spireArchetype(state),
-            }),
+            spire: true, spireMap: planDepartureSpire(state, dest, seed).spireMap,
             currentFloor: 0, currentNodeId: null, currentNodeIndex: -1, bagLoot: {}, bagItems: [],
             pendingStory: null, pendingAmbush: null, pendingRoom: null, spireRewards: [],
         });
+        const naming = config?.spireCardNames;
+        if (naming?.seed === seed && naming.destId === dest.id) applySpireLlmCardNames(record, naming.cards);
         if (op.spireStories) {
             const rooms = record.spireMap.floors.flat().filter(n => n.kind === 'event');
             op.spireStories.slice(0, rooms.length).forEach((story, i) => { rooms[i].story = story; });
