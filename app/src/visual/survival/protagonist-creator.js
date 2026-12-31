@@ -323,6 +323,10 @@ const CREATOR_CSS = `
   #${PROTAGONIST_CREATOR_ROOT_ID} { overflow: auto; padding: 16px; }
   #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-shell { height: auto; display: block; }
   #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-head { flex-wrap: wrap; }
+  #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-preview-actions { flex-wrap: wrap; }
+  #${PROTAGONIST_CREATOR_ROOT_ID} :is(.igs-pc-head, .igs-pc-foot) button { min-width: 40px; min-height: 40px; }
+  #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-radar { max-height: 230px; }
+  #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-radar tspan { font-size: 12px; }
   #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-step-tag { display: none; }
   #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-body { display: block; }
   #${PROTAGONIST_CREATOR_ROOT_ID} .igs-pc-form-col > .igs-pc-section { flex: auto; }
