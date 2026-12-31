@@ -25,6 +25,7 @@ export const SURVIVAL_COMBAT_HOST_STYLE_ID = 'igs-survival-combat-host-style';
 export const SURVIVAL_COMBAT_CORE_STYLE_ID = 'igs-survival-combat-core-style';
 
 // 仅由生存宿主注入，原版面板不引用废土素材。
+const KO_NOISE = new URL('../../../assets/survival-camp/noise-gray.webp', import.meta.url).href;
 const DOG_ART = Object.freeze({
     idle: new URL('../../../assets/survival-camp/dog-idle.webp', import.meta.url).href,
     guard: new URL('../../../assets/survival-camp/dog-guard.webp', import.meta.url).href,
@@ -33,6 +34,17 @@ const DOG_ART = Object.freeze({
     offline: new URL('../../../assets/survival-camp/mark-dog-offline.webp', import.meta.url).href,
     bite: new URL('../../../assets/survival-camp/bite-scar.webp', import.meta.url).href,
 });
+
+// 只认本场已分配的非人立绘。登记幸存者、人类兵种和未知立绘不凭名字推断。
+const FOE_VOICES = new Map([
+    ['growl', 'medium', 'feral-hound'], ['growl', 'small', 'rad-ratpack'],
+    ['screech', 'small', 'carrion-flock'], ['chitter', 'medium', 'mutant-crawler'],
+    ['hiss', 'medium', 'sewer-leecher'], ['growl', 'giant', 'brood-behemoth'],
+    ['mech', 'small', 'shock-drone'], ['mech', 'medium', 'rogue-drone', 'rail-turret'],
+    ['mech', 'large', 'zero-juggernaut'],
+    ['groan', 'medium', 'acid-ghoul', 'blind-stalker', 'lab-aberration'],
+    ['groan', 'large', 'fused-specimen'], ['whisper', 'medium', 'ash-anomaly', 'signal-wraith'],
+].flatMap(([kind, size, ...ids]) => ids.map(id => [`enemy-${id}`, { kind, size }])));
 
 const MONSTER_ENEMY_ART_KEYS = new Set([
     'beast', 'undead', 'demon', 'giant', 'golem', 'swarm', 'dragon', 'wyvern', 'serpent', 'basilisk',
@@ -448,6 +460,7 @@ export function createSurvivalCombatHost({
     let destroyed = false;
     const portraitMap = new Map();
     const knownPortraitNames = new Set();
+    const foeVoices = new Map();
     const portraitSubscribers = new Set();
 
     function doc() {
@@ -557,10 +570,14 @@ export function createSurvivalCombatHost({
             (d.documentElement || d.body).appendChild(hostEl);
         }
         if (!controller) {
+            const motion = global.matchMedia?.('(prefers-reduced-motion: reduce)');
             controller = createCombatPanelController(d, {
                 global,
                 minionArt: DOG_ART,
                 survivalFeedback: true,
+                koNoise: KO_NOISE,
+                creatureVoiceOf: name => foeVoices.get(name),
+                reducedMotion: motion && (() => motion.matches),
                 playSfx,
                 getSession: () => activeSession,
                 skin: () => resolveCombatSkin(),
@@ -601,6 +618,7 @@ export function createSurvivalCombatHost({
 
     async function prewarmPortraits({ protagonist, allies, foeUnits, slots, signal }) {
         knownPortraitNames.clear();
+        foeVoices.clear();
         const tasks = [];
         const resolveOne = (name, emotion, ctx = {}) => {
             const key = String(name || '').trim();
@@ -626,6 +644,8 @@ export function createSurvivalCombatHost({
                 resolveOne(foe.name, '愤怒', { survivor });
             } else {
                 knownPortraitNames.add(foe.name);
+                const voice = FOE_VOICES.get(foe.portraitId);
+                if (voice) foeVoices.set(foe.name, voice);
                 portraitMap.set(foe.name, SURVIVAL_ENEMY_PORTRAITS[foe.portraitId]);
             }
         }

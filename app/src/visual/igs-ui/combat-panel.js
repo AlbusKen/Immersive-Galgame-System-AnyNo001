@@ -9,7 +9,7 @@ import { createMinionStage } from './combat-panel-minion.js';
 import { hudFrame, paintHud, showHeldHud, stepHud } from './combat-panel-hud.js';
 import { createAimArc } from './combat-panel-aim.js';
 import { BATTLE_SFX_PARTIALS, battleSfxKind } from './fx-battle-sfx.js';
-import { KO_FALL_SFX_DELAY_MS, koFallKind, koFallSfx, playKoFall } from './combat-ko-fall.js';
+import { KO_DISSOLVE_MS, KO_FALL_MOTION_DELAY_MS, KO_FALL_SFX_DELAY_MS, dissolveKo, koFallKind, koFallMs, koFallSfx, playKoFall, prepareKoMasks } from './combat-ko-fall.js';
 import { creatureSfxKind } from './creature-battle-model.js';
 import { createCombatLines } from './combat-lines.js';
 import { createIntimateDuelFx } from './intimate-duel-fx.js';
@@ -235,6 +235,7 @@ export function createCombatPanelController(doc, options = {}) {
             return;
         }
         try { options.playSfx(kind); } catch (error) { return; }
+        if (!survivalFeedback && kind.startsWith('creature-')) return;
         const partials = BATTLE_SFX_PARTIALS[kind];
         if (!partials) return;
         voices += 1;
@@ -305,7 +306,11 @@ export function createCombatPanelController(doc, options = {}) {
             lines.prefetch(units.map((u) => ({ name: u.name, isHero: u.id === heroId || u.controlled === true })), { userName: userNameOf() });
         }
     };
-    // 敌人倒下的动作与音效：非登记颤抖、登记踉跄跪落；音效比命中音晚一点出；减少动态效果只留终态（静态样式），不出声。
+    // 只延后换画面，不延后行动交棒或会话判胜。鞭尸推迟的击倒也从此处起算。
+    const falling = new Set();
+    let waitingResult = null;
+    const crying = new Set();
+    // 非登记颤抖、登记踉跄跪落；减动只留终态和倒地声。
     const koFallCue = (unitId) => {
         const cur = session()?.state();
         const u = cur?.battle?.units?.[unitId];
@@ -313,8 +318,31 @@ export function createCombatPanelController(doc, options = {}) {
         if (!cur.challengeSetup?.challenge?.intimate) unitSay(unitId, 'down');
         if (u.side !== 'enemy') return;
         const kind = koKindOf(u);
-        if (!reduced()) playKoFall(unitEl(unitId), kind, { schedule: later });
         later(() => sfx(koFallSfx(kind)), KO_FALL_SFX_DELAY_MS);
+        if (reduced()) return;
+        const current = () => unitEl(unitId);
+        if (!playKoFall(current(), kind, { schedule: later, current: survivalFeedback ? current : undefined })) return;
+        if (!survivalFeedback) return;
+        falling.add(unitId);
+        const done = () => {
+            falling.delete(unitId);
+            if (!falling.size && waitingResult !== null) settle(waitingResult);
+        };
+        later(() => {
+            const el = current();
+            if (!el?.classList.contains('is-down')) { done(); return; }
+            el.removeAttribute('data-igs-ko-move');
+            el.removeAttribute('data-igs-ko-tone');
+            if (reduced()) { done(); return; }
+            const node = dissolveKo(el, lowQuality() || !options.koNoise, later);
+            trackBurst(node);
+            later(() => {
+                node.remove();
+                const index = bursts.indexOf(node);
+                if (index >= 0) bursts.splice(index, 1);
+                done();
+            }, KO_DISSOLVE_MS);
+        }, KO_FALL_MOTION_DELAY_MS + koFallMs(kind));
     };
     // 敌人倒下那一下的命中音按普通命中出，倒地声由 koFallCue 另出，免得两声击倒叠在一起。
     const koSfxResult = (event, battle) => {
@@ -323,15 +351,17 @@ export function createCombatPanelController(doc, options = {}) {
         return target && target.side === 'enemy' ? { ...event, result: 'hit' } : event;
     };
     // 非人敌人挨打时跟着命中音叫一声，倒下时再出一声消散；人类敌人与宿主没给 creatureVoiceOf 时不出声。
-    const creatureCry = (event, battle) => {
-        if (!event || !['hit', 'crit', 'ko'].includes(event.result) || typeof options.creatureVoiceOf !== 'function') return;
-        const target = Object.values(battle?.units || {}).find((u) => u.name === event.target);
-        if (!target || target.side !== 'enemy') return;
+    const creatureCry = (target, ko = false) => {
+        if (target?.side !== 'enemy' || typeof options.creatureVoiceOf !== 'function' || crying.has(target.id)) return;
         let voice = null;
         try { voice = options.creatureVoiceOf(target.name); } catch (error) { voice = null; }
         if (!voice) return;
+        if (survivalFeedback) {
+            crying.add(target.id);
+            later(() => crying.delete(target.id), 720);
+        }
         later(() => sfx(creatureSfxKind('hurt', voice.size, voice.kind)), 60);
-        if (event.result === 'ko') later(() => sfx(creatureSfxKind('fade', voice.size, voice.kind)), KO_FALL_SFX_DELAY_MS + 250);
+        if (ko) later(() => sfx(creatureSfxKind('fade', voice.size, voice.kind)), KO_FALL_SFX_DELAY_MS + 250);
     };
     // 影子卡：复制手牌节点，供出牌、抽牌与弃牌飞行演出使用。
     const ghostOf = (el) => cloneCardGhost(el);
@@ -524,7 +554,7 @@ export function createCombatPanelController(doc, options = {}) {
     // 整块重绘会换掉单位块：重绘前把单位块上还在播的演出（飘字、受击形态）与受击反馈收起来，重绘后挂回同一单位的新节点，
     // 并按挪动前的播放进度接上（样式动画换了位置会从头再播）；连续出牌时上一张牌的演出不被下一张的重绘清掉。
     const UNIT_FX = '.igs-combat-float, .igs-combat-rarity-fx, .igs-combat-heavy-burst, .igs-minion-bite, '
-        + '.igs-impact-burst, .igs-shield-break, .igs-status-fx, .igs-combat-pulse';
+        + '.igs-impact-burst, .igs-shield-break, .igs-status-fx, .igs-combat-pulse, .igs-ko-dissolve';
     const animationsOf = (n, subtree) => { try { return (subtree ? n?.getAnimations?.({ subtree: true }) : n?.getAnimations?.()) || []; } catch (error) { return []; } };
     function liftUnitFx() {
         const out = [];
@@ -532,12 +562,15 @@ export function createCombatPanelController(doc, options = {}) {
             if (!id) continue;
             const nodes = [...(el.querySelectorAll?.(UNIT_FX) || [])].filter((n) => n.parentNode === el);
             const react = el.getAttribute?.(COMBAT_HIT_REACT_ATTR) || '';
-            if (!nodes.length && !react) continue;
+            const tone = survivalFeedback && el.getAttribute('data-igs-ko-tone');
+            const move = tone && el.getAttribute('data-igs-ko-move');
+            const fade = survivalFeedback && nodes.some(n => n.classList.contains('igs-ko-dissolve') && n.classList.contains('is-fade'));
+            if (!nodes.length && !react && !tone) continue;
             const inside = (t) => nodes.some((n) => n === t || n.contains?.(t));
             out.push({
-                id, react,
+                id, react, tone, move,
                 nodes: nodes.map((n) => ({ n, times: animationsOf(n, true).map((a) => a.currentTime) })),
-                own: react ? animationsOf(el, true).filter((a) => a.animationName && !inside(a.effect?.target)).map((a) => [a.animationName, a.currentTime]) : [],
+                own: react || move || fade ? animationsOf(el, true).filter((a) => a.animationName && !inside(a.effect?.target)).map((a) => [a.animationName, a.currentTime]) : [],
             });
         }
         return out;
@@ -547,11 +580,10 @@ export function createCombatPanelController(doc, options = {}) {
         for (const item of list) {
             const el = unitEl(item.id);
             if (!el) continue;
+            if (item.tone) el.setAttribute('data-igs-ko-tone', item.tone);
+            if (item.move) el.setAttribute('data-igs-ko-move', item.move);
             if (item.react) {
                 el.setAttribute?.(COMBAT_HIT_REACT_ATTR, item.react);
-                const saved = new Map();
-                for (const [name, t] of item.own) { if (!saved.has(name)) saved.set(name, []); saved.get(name).push(t); }
-                for (const a of animationsOf(el, true)) if (saved.get(a.animationName)?.length) resume(a, saved.get(a.animationName).shift());
                 const react = item.react;
                 later(() => { if (el.getAttribute?.(COMBAT_HIT_REACT_ATTR) === react) el.removeAttribute?.(COMBAT_HIT_REACT_ATTR); }, COMBAT_HIT_REACT_MS);
             }
@@ -559,7 +591,34 @@ export function createCombatPanelController(doc, options = {}) {
                 el.appendChild(n);
                 animationsOf(n, true).forEach((a, i) => resume(a, times[i]));
             }
+            if (item.own.length) {
+                const saved = new Map();
+                for (const [name, t] of item.own) { if (!saved.has(name)) saved.set(name, []); saved.get(name).push(t); }
+                for (const a of animationsOf(el, true)) if (saved.get(a.animationName)?.length) resume(a, saved.get(a.animationName).shift());
+            }
         }
+    }
+
+    // 第一拍只画标题。下一拍起逐槽显牌，最后一张出现才挂载可操作的奖励与发送控件。
+    // 计数记在本次结算上，素材刷新不会重排计时；牌面尚在读取也不阻塞后续更新。
+    function resultBeat(view, shown) {
+        if (reduced()) shown.ready = true;
+        if (shown.ready) return;
+        if (shown.count === undefined) {
+            shown.count = 0;
+            const reveal = () => {
+                if (shown !== resultShown || !root) return;
+                const state = session()?.state();
+                if (state?.status !== 'ended') return;
+                const count = state.flip?.cards?.length || 0;
+                shown.count += 1;
+                shown.ready = reduced() || shown.count >= count;
+                if (!shown.ready) later(reveal, 100);
+                render();
+            };
+            later(reveal, COMBAT_RESULT_BEAT_MS);
+        }
+        view.rewardCount = shown.count;
     }
 
     function render(hudAction) {
@@ -590,11 +649,15 @@ export function createCombatPanelController(doc, options = {}) {
         if (view.status === 'ended' && view.battle && view.end && !view.settling) {
             const key = `${session()?.state().combatId || ''}|${view.end.outcome}`;
             if (resultShown?.key !== key) resultShown = { key, at: Date.now() };
-            const t = Math.max(0, Date.now() - resultShown.at);
+            if (survivalFeedback) resultBeat(view, resultShown);
+            const t = Math.max(0, Date.now() - resultShown.at) * (survivalFeedback ? fxSpeed : 1);
             root.style?.setProperty?.('--igs-cb-result-t', `${-t}ms`);
-            if (!reduced() && t < COMBAT_RESULT_INTRO_MS) root.setAttribute?.('data-igs-combat-result-in', '');
+            if (!reduced() && t < COMBAT_RESULT_INTRO_MS && (!survivalFeedback || view.rewardCount === 0)) root.setAttribute?.('data-igs-combat-result-in', '');
             else root.removeAttribute?.('data-igs-combat-result-in');
-        } else root.removeAttribute?.('data-igs-combat-result-in');
+        } else {
+            if (survivalFeedback) resultShown = null;
+            root.removeAttribute?.('data-igs-combat-result-in');
+        }
         drawnStatus = view.status;
         try { syncLines(view); } catch (error) { /* 台词失败不影响面板 */ }
         if (view.battle) {
@@ -748,7 +811,7 @@ export function createCombatPanelController(doc, options = {}) {
         }
         const outcome = view.end?.outcome || view.report?.result || '';
         const isFleeResult = (view.status === 'ended' || view.status === 'send-failed') && (outcome === 'flee' || outcome === 'escape');
-        if (isFleeResult) {
+        if (isFleeResult && view.rewardCount !== 0) {
             const finishBtn = body.querySelector?.('[data-combat-act="finish"]');
             if (finishBtn && view.pending !== 'send') {
                 finishBtn.textContent = '确认撤退返回';
@@ -983,6 +1046,9 @@ export function createCombatPanelController(doc, options = {}) {
         for (const timer of cutinTimers) clear(timer);
         cutinTimers.clear();
         voices = 0; backlog.length = 0;
+        falling.clear();
+        crying.clear();
+        waitingResult = null;
         bursts.length = 0;
         particles.length = 0;
         live = 0;
@@ -1425,7 +1491,10 @@ export function createCombatPanelController(doc, options = {}) {
             const span = Math.max(cuts.span, i === 0 ? fly : 0, rarity.life ? lead + lastHit + rarity.hold + rarity.life : 0);
             const sound = event => {
                 sfx(battleSfxKind(koSfxResult(event, cur.battle), String(skin.worldview || '')));
-                creatureCry(event, cur.battle);
+                // 原版按主击对象走既有声线；生存群攻则逐单位认领实际掉血。
+                if (!survivalFeedback && options.creatureVoiceOf && ['hit', 'crit', 'ko'].includes(event.result)) {
+                    creatureCry(Object.values(cur.battle.units).find(u => u.name === event.target), event.result === 'ko');
+                }
             };
             const hit = () => {
                 if (my !== token || stage !== host) return;
@@ -1736,6 +1805,7 @@ export function createCombatPanelController(doc, options = {}) {
                         later(() => cutinNodes.delete(node), tier.life);
                     }
                     // 倒下（鞭尸推迟的由 revealDowns 出）：敌方按登记与否出两类姿态与倒地声、说倒下台词；其余掉血的单位说受击台词（同单位节流）。
+                    if (survivalFeedback && dmgMarks.length) creatureCry(units[unitId]);
                     if (isKo) koFallCue(unitId);
                     else if (dmgMarks.length) unitSay(unitId, 'hit');
                     if (struck && !reduced()) rarityNodes(el, rarity, 'hit');
@@ -1770,6 +1840,8 @@ export function createCombatPanelController(doc, options = {}) {
     // 结算等待结束（时间轴走完，或这次动作没有演出可播）：换成结算画面；只认结束战斗那次动作的时间轴（gen），更早动作的收尾不提前换。
     function settle(gen) {
         if (!settling || gen !== hitGen) return;
+        if (falling.size) { waitingResult = gen; return; }
+        waitingResult = null;
         settling = false;
         render();
     }
@@ -2355,6 +2427,7 @@ export function createCombatPanelController(doc, options = {}) {
         if (name === 'speed') return root ? toggleSpeed() : { ok: false, reason: 'combat-panel-closed' };
         const s = session();
         if (!root || !s) return { ok: false, reason: root ? 'combat-session-unavailable' : 'combat-panel-closed' };
+        if (survivalFeedback && (settling || (resultShown && !resultShown.ready))) return { ok: false, reason: 'combat-busy' };
         // 单位详情（点头像）只看不动，不受演出锁与待选阶段限制。
         if (name === 'unit-info') return toggleUnitTip(id);
         if (autoGen >= 0 && autoGen === hitGen) return { ok: false, reason: 'combat-busy' };
@@ -2865,7 +2938,10 @@ export function createCombatPanelController(doc, options = {}) {
         root.setAttribute('aria-label', cur0.kind === 'challenge' ? '挑战' : '战斗');
         root.setAttribute('tabindex', '-1');
         root.setAttribute('data-igs-combat-skin', skinOf());
-        if (survivalFeedback) root.setAttribute('data-survival-feedback', '');
+        if (survivalFeedback) {
+            root.setAttribute('data-survival-feedback', '');
+            if (options.koNoise && !lowQuality() && !reduced()) prepareKoMasks(root, options.koNoise);
+        }
         const body = doc.createElement('div');
         body.className = 'igs-combat-body';
         stage = doc.createElement('div');

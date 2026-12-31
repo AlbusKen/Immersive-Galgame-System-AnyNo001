@@ -543,7 +543,7 @@ function lootCardHtml(c, f, fresh, struck, pending) {
     const isFresh = fresh.has(pos);
     const fx = lootTier(c, fresh, struck);
     // 未选定时：未翻开的牌（含透视亮出的）可翻；再翻两张都翻开后只能在翻开的两张里选。
-    const act = f.done ? '' : f.needChoice ? (c.flipped ? 'choose' : '') : (c.flipped ? '' : 'flip');
+    const act = f.done || f.revealing ? '' : f.needChoice ? (c.flipped ? 'choose' : '') : (c.flipped ? '' : 'flip');
     const cls = `igs-combat-loot-card${s ? ' is-face' : ''}${c.chosen ? ' is-chosen' : ''}${f.done && !c.chosen ? ' is-dim' : ''}${isFresh ? ' is-fresh' : ''}${isFresh && !c.flipped ? ' is-later' : ''}`;
     const attrs = `class="${cls}"${s?.rarity ? ` data-rarity="${esc(s.rarity)}"` : ''}${fx ? ` data-fx="${fx}"` : ''}`;
     const back = !s || isFresh ? '<span class="igs-combat-loot-back" aria-hidden="true"></span>' : '';
@@ -746,9 +746,11 @@ function lootHtml(v) {
     const flipRuleHint = !f.done
         ? `<span class="igs-combat-loot-rule">${f.flips > 1 ? `（翻开 ${f.flips} 张后选 1 张获得）` : '（翻开即获得）'}</span>`
         : '';
+    const cards = f.cards.slice(0, v.rewardCount);
+    const row = v.rewardCount === undefined ? f : { ...f, revealing: true };
     return `<section class="igs-combat-loot" data-n="${f.cards.length}"${pause ? ' data-pause' : ''}>${survivalVictorySummaryHtml(f)}<div class="igs-combat-loot-cap">战利品${flipRuleHint}</div>`
-        + `<div class="igs-combat-loot-row" style="--n:${f.cards.length}">${f.cards.map((c) => lootCardHtml(c, f, fresh, struck, pending)).join('')}</div>`
-        + `${traitSourceHtml(f)}${choices}${!singlePending && tools ? `<div class="igs-combat-loot-tools">${tools}</div>` : ''}</section>`;
+        + `<div class="igs-combat-loot-row" style="--n:${f.cards.length}">${cards.map((c) => lootCardHtml(c, row, fresh, struck, pending)).join('')}</div>`
+        + (row.revealing ? '</section>' : `${traitSourceHtml(f)}${choices}${!singlePending && tools ? `<div class="igs-combat-loot-tools">${tools}</div>` : ''}</section>`);
 }
 // P54：列出尚未完成的战利品待办（翻牌 / 选卡 / 删牌 / 免费升级）；发送按钮始终可见，未完成时置为禁用并写明缺什么。
 function lootMissingItems(f) {
@@ -791,13 +793,16 @@ function resultHtml(v) {
     const arts = v.enemyArt || {};
     const won = e.outcome === 'victory';
     const fx = won ? `<span class="igs-combat-result-rays" aria-hidden="true"></span><span class="igs-combat-result-sparks" aria-hidden="true">${Array.from({ length: RESULT_SPARK_COUNT }, (_, i) => `<i style="--i:${i}"></i>`).join('')}</span>` : '';
+    const head = `<section class="igs-combat-result" data-outcome="${esc(e.outcome)}"><div class="igs-combat-result-head">${fx}<div class="igs-combat-result-title">${esc(e.label)}</div></div>`;
+    if (v.rewardCount === 0) return `${head}</section>`;
     const n = b.enemies.length || 1;
     const foes = won ? '' : `<div class="igs-combat-side is-enemy" data-n="${n}" style="--n:${n}">${b.enemies.map((u) => unitHtml({ ...u, intent: null }, { portrait: pics[u.name] || '', art: arts[u.name] || null })).join('')}</div>`;
     const team = e.allies.map((a) => `<figure class="igs-combat-result-figure">${portraitHtml(a.name, 'ally', pics[a.name] || '')}<figcaption><span>${esc(a.name)}</span><span>${esc(a.injury)}</span></figcaption></figure>`).join('');
     const sendCtl = sendReportControlsHtml('finish', v.pending === 'send' ? '发送中' : '发送战报', v);
-    return `<section class="igs-combat-result" data-outcome="${esc(e.outcome)}"><div class="igs-combat-result-head">${fx}<div class="igs-combat-result-title">${esc(e.label)}</div></div>${featsHtml(e.feats)}${foes}`
+    return `${head}${featsHtml(e.feats)}${foes}`
         + `<div class="igs-combat-result-team" style="--n:${e.allies.length || 1}">${team}</div>`
-        + `${harvestHtml(e)}${lootHtml(v)}${sendCtl.hint}<div class="igs-combat-actions">${!won && v.canRestart ? btn('restart', v.pending === 'restart' ? '重开中' : '重新开始', { disabled: Boolean(v.pending) }) : ''}${sendCtl.button}</div></section>`;
+        + `${harvestHtml(e)}${lootHtml(v)}`
+        + (v.rewardCount !== undefined ? '</section>' : `${sendCtl.hint}<div class="igs-combat-actions">${!won && v.canRestart ? btn('restart', v.pending === 'restart' ? '重开中' : '重新开始', { disabled: Boolean(v.pending) }) : ''}${sendCtl.button}</div></section>`);
 }
 // 对局中的「重新开始」：标题栏图标钮，点一次换成「确认重新开始 / 取消」，再点才放弃本局从头打。
 const restartCtl = (v) => (v.restartArmed
