@@ -7,10 +7,13 @@ export function isWoundedMember(s) {
     return s?.status === 'member' && (s.injury > 0 || (Array.isArray(s.wounds) && s.wounds.length > 0));
 }
 
-// 旧楼层也可能有带目标的设施作业，不能反过来改变当时的派工结果。
+export function treatmentJob(camp) {
+    return camp?.workQueue?.find(job => job?.status === 'running'
+        && job.kind === 'building-use' && job.actionId === 'treat_wounded');
+}
+
 export function treatmentTarget(camp) {
-    return camp?.injuryCare ? camp.workQueue?.find(job => job?.status === 'running'
-        && job.kind === 'building-use' && job.actionId === 'treat_wounded')?.targetSurvivorId : undefined;
+    return treatmentJob(camp)?.targetSurvivorId;
 }
 
 export function isUnderTreatment(camp, id) {

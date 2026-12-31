@@ -333,7 +333,7 @@ export function getBuildingUseView(state, config, lotId, { dayMs = DEFAULT_REALT
     const activeLeadBuildingUseJob = runningQueue.find((j) => j.kind === 'building-use') || null;
     const stationedBonus = Array.isArray(lot.workers) && lot.workers.length > 0 ? 1 : 0;
     const levelBonus = (Number(lot.building.level) || 1) >= 2 ? 1 : 0;
-    const care = camp.injuryCare && kind === 'medical';
+    const care = kind === 'medical';
     const away = care ? activeSquadIds(state) : null;
     const woundedMembers = Object.values(state?.survivors?.byId || {}).filter(s =>
         isWoundedMember(s) && (!care || !away.has(s.id)));
@@ -435,13 +435,13 @@ export function applyBuildingUseWorkStart(state, config, op = {}) {
     const sep = raw.indexOf(':');
     const lotId = sep > 0 ? raw.slice(0, sep) : '';
     const choice = sep > 0 ? raw.slice(sep + 1) : '';
-    const actionId = camp.injuryCare && choice.startsWith('treat_wounded:') ? 'treat_wounded' : choice;
+    const actionId = choice.startsWith('treat_wounded:') ? 'treat_wounded' : choice;
     const targetId = `${lotId}:${actionId}`;
     if (!lotId || !actionId) return { ok: false, reason: 'invalid-building-use-target', message: '设施使用目标格式无效' };
 
     const view = getBuildingUseView(state, config, lotId);
     if (!view) return { ok: false, reason: 'lot-not-built', message: '该处尚无可用设施。' };
-    const treating = camp.injuryCare && actionId === 'treat_wounded';
+    const treating = actionId === 'treat_wounded';
     const act = treating ? view.treatment : view.actions.find((a) => a.id === actionId);
     const patientId = choice === actionId ? op.targetSurvivorId : choice.slice(actionId.length + 1);
     if (!act) return { ok: false, reason: 'unknown-building-action', message: '未找到该设施的使用功能。' };
@@ -511,12 +511,13 @@ export function applyBuildingUseOp(
     const view = getBuildingUseView(state, config, lotId, { getAbilityScore });
     if (!view) return { ok: false, reason: 'lot-not-built', message: '该处尚无可用设施。' };
 
-    const treating = camp.injuryCare && actionId === 'treat_wounded';
-    if (camp.injuryCare && !fromTimedWork && (treating || actionId.startsWith('treat_wounded:'))) {
+    const treating = actionId === 'treat_wounded';
+    if (!fromTimedWork && (treating || actionId.startsWith('treat_wounded:'))) {
         return { ok: false, reason: 'medical-work-required', message: '请先安排清创包扎。' };
     }
     const act = treating ? view.treatment : view.actions.find((a) => a.id === actionId);
-    if (treating && op.targetSurvivorId && !isWoundedMember(state.survivors.byId[op.targetSurvivorId])) {
+    const patient = treating ? state.survivors?.byId?.[op.targetSurvivorId] : null;
+    if (treating && !isWoundedMember(patient)) {
         return { ok: false, reason: 'invalid-patient', message: '该伤员已无需处理。' };
     }
     if (!act) return { ok: false, reason: 'unknown-building-action', message: '未找到该设施的使用功能。' };
@@ -619,28 +620,21 @@ export function applyBuildingUseOp(
         camp.morale = Math.min(100, readMorale(camp.morale) + 3);
         if (leadSurv) adjustSurvivorVitals(leadSurv, { staminaDelta: -5, energyDelta: -8 });
         message = '探照灯死角已校准，夜防更有把握（士气 +3）。';
-    } else if (actionId === 'treat_wounded') {
+    } else if (treating) {
         if (leadSurv) adjustSurvivorVitals(leadSurv, { staminaDelta: -6, energyDelta: -8 });
-        // 标记前开工的旧作业可能没有目标，保留其原本的选人方式。
-        const target = op.targetSurvivorId && state.survivors?.byId?.[op.targetSurvivorId];
-        const patient = isWoundedMember(target) ? target : Object.values(state.survivors?.byId || {}).find(isWoundedMember);
-        if (patient) {
-            if (treating) easeInjury(patient, checkPassed ? INJURY_CARE.success : INJURY_CARE.failure);
-            if (checkPassed) {
-                const first = patient.wounds?.[0];
-                // 普通战报可能只记录伤口而没有伤势值；单次不能让重伤直接痊愈。
-                if (treating && !patient.injury && isHeavyWound(first)) {
-                    patient.wounds[0] = { label: '包扎后的轻伤', severity: 'light' };
-                } else if (Array.isArray(patient.wounds) && patient.wounds.length > 0) patient.wounds = patient.wounds.slice(1);
-                if (!treating && (Number(patient.injury) || 0) > 0) patient.injury = Math.max(0, Number(patient.injury) - 35);
-                adjustSurvivorVitals(patient, { staminaDelta: 12, energyDelta: 12 });
-                camp.morale = Math.min(100, readMorale(camp.morale) + 3);
-                message = `清创手法稳妥，已替「${patient.name || patient.id}」妥善处理创口与内伤（伤势显著好转、士气 +3）。`;
-            } else {
-                if (!treating && (Number(patient.injury) || 0) > 0) patient.injury = Math.max(0, Number(patient.injury) - 12);
-                camp.morale = Math.min(100, readMorale(camp.morale) + 1);
-                message = `替「${patient.name || patient.id}」止了血并稳住伤情，但创面较深仍需后续再理（士气 +1）。`;
-            }
+        easeInjury(patient, checkPassed ? INJURY_CARE.success : INJURY_CARE.failure);
+        if (checkPassed) {
+            const first = patient.wounds?.[0];
+            // 普通战报可能只记录伤口而没有伤势值；单次不能让重伤直接痊愈。
+            if (!patient.injury && isHeavyWound(first)) {
+                patient.wounds[0] = { label: '包扎后的轻伤', severity: 'light' };
+            } else if (Array.isArray(patient.wounds) && patient.wounds.length > 0) patient.wounds = patient.wounds.slice(1);
+            adjustSurvivorVitals(patient, { staminaDelta: 12, energyDelta: 12 });
+            camp.morale = Math.min(100, readMorale(camp.morale) + 3);
+            message = `清创手法稳妥，已替「${patient.name || patient.id}」妥善处理创口与内伤（伤势显著好转、士气 +3）。`;
+        } else {
+            camp.morale = Math.min(100, readMorale(camp.morale) + 1);
+            message = `替「${patient.name || patient.id}」止了血并稳住伤情，但创面较深仍需后续再理（士气 +1）。`;
         }
     } else if (FACILITY_DEDUCTION_MATRIX[actionId]) {
         if (leadSurv) adjustSurvivorVitals(leadSurv, { staminaDelta: -7, energyDelta: -8 });

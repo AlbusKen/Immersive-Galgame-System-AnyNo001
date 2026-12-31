@@ -532,11 +532,7 @@ function applyInjuryTag(state, [name, level, reason]) {
     const id = ['主角', '我'].includes(name) ? 'lead' : name;
     const member = Object.values(state.survivors.byId).find(s => s.id === id || s.name === name);
     if (!member || member.status !== 'member') return;
-    if (level === '恢复') {
-        if (state.camp.injuryCare) return;
-        member.wounds.pop();
-        member.injury = Math.max(0, (member.injury || 0) - 30);
-    } else if (level === '轻伤' || level === '重伤') {
+    if (level === '轻伤' || level === '重伤') {
         member.injury = Math.max(Number(member.injury) || 0, level === '重伤' ? 68 : 22);
         applySurvivorWounds(state, member.id, [{ label: level, severity: level === '重伤' ? 'heavy' : 'light', reason }]);
     }
@@ -1134,11 +1130,6 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
         }
     }
 
-    if (op.op === 'injury-care' || op.injuryCare === true) {
-        state.camp.injuryCare = true;
-        if (op.op === 'injury-care') return { ok: true };
-    }
-
     if (onOp) {
         const handled = onOp(state, op, ctx);
         if (handled && handled.ok === false) return handled;
@@ -1495,7 +1486,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
         }
         if (op.op === 'survivor-action') {
             // 成员卡的包扎快捷入口也只能开医疗设施作业。
-            const res = state.camp.injuryCare && op.action === 'treat'
+            const res = op.action === 'treat'
                 ? startMemberTreatment(state, config, op.survivorId)
                 : applySurvivorAction(state, config, op, { ...ctx, sessionId, getAbilityScore });
             if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
@@ -2437,7 +2428,7 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
             const hasTurnActivity = Boolean(
                 String(entry.body || '').trim()
                 || String(entry.playerText || entry.input || '').trim()
-                || effectiveValidOps.some((o) => o && o.op !== 'start' && o.op !== 'injury-care'),
+                || effectiveValidOps.some((o) => o && o.op !== 'start'),
             );
             if (!hadStartOpThisTurn && hasTurnActivity && state.started && state.camp && state.camp.established !== true) {
                 advancePrologueHungerTurn(state);

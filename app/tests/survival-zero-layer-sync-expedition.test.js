@@ -218,10 +218,8 @@ test('T02-IGS: bootstrap registers ACU zero-layer input transform, packs pending
         assert.equal(api.transforms.size, 1, 'bootstrap must register zero-layer input transform');
         assert.equal(api.promptTransforms.size, 1, 'bootstrap must register zero-layer prompt input transform');
 
-        // 1. 升级旧档首发仅携带疗伤规则标记；未发布时下次仍须携带。
-        const upgrade = parseTurnBlock(await api.runNativeInputTransform('巡查营地四周'));
-        assert.equal(upgrade.playerText, '巡查营地四周');
-        assert.deepEqual(upgrade.ops, [{ v: 1, op: 'injury-care' }]);
+        // 1. 没有草稿时不附加程序块。
+        assert.equal(await api.runNativeInputTransform('巡查营地四周'), '巡查营地四周');
 
         // 2. 入队待同步草稿后，原生输入自动打包 <surv-turn>
         const scope = { sessionId: 'sess-opt2', branchId: 'main', headTurnId: 't-1' };
@@ -233,7 +231,7 @@ test('T02-IGS: bootstrap registers ACU zero-layer input transform, packs pending
         const parsed = parseTurnBlock(packed);
         assert.equal(parsed.ok, true);
         assert.equal(parsed.hasBlock, true);
-        assert.deepEqual(parsed.ops[0], upgrade.ops[0]);
+        assert.deepEqual(parsed.ops, [{ v: 1, op: 'edict', edictId: 'rest_ration' }]);
         assert.ok(parsed.ops.some((o) => o.op === 'edict' && o.edictId === 'rest_ration'));
 
         // 2b. 发模投影只剥离 <surv-turn> 原始 ops JSON，保留玩家文本与中文摘要，不修改 packed 原文
@@ -265,7 +263,7 @@ test('T02-IGS: bootstrap registers ACU zero-layer input transform, packs pending
 
         // 6. 再打包并发操作并发布 -> 待同步计数彻底归零
         const packed2 = await api.runNativeInputTransform('推进时间');
-        assert.equal(parseTurnBlock(packed2).ops.some(o => o.op === 'injury-care'), false);
+        assert.deepEqual(parseTurnBlock(packed2).ops, [{ v: 1, op: 'clock', advance: 1 }]);
         api.publishTurn(packed2, '夜幕降临。');
         await new Promise((r) => setTimeout(r, 30));
         const finalSummary = await igs.turnComposer.getPendingSummary();

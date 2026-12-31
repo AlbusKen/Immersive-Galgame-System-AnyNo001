@@ -1,10 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
-import { collectPendingDraftsForSnapshot, composeTurnInput } from '../src/survival/turn-composer.js';
-import { parseTurnBlock } from '../src/survival/turn-journal/block.js';
-import { createDraftsStore } from '../src/survival/turn-journal/drafts-store.js';
+import { composeTurnInput } from '../src/survival/turn-composer.js';
 import { validateOp } from '../src/survival/turn-journal/ops-schema.js';
 import { replayJournal, replayWithPendingDrafts } from '../src/survival/turn-journal/replay.js';
 import { applyBuildingUseWorkStart, getBuildingUseView, completeTimedBuildingUseJob } from '../src/survival/building-use-engine.js';
@@ -15,13 +12,14 @@ import { buildSurvivalCombatSetup, createSurvivalCombatSession } from '../src/su
 import { applyRaidRespondOp, applyWoundToMember } from '../src/survival/edict-raid-engine.js';
 import { isUnderTreatment } from '../src/survival/injury-care.js';
 
-// 在 f8bf781a 的原始代码上用同一配置重放生成，包含实战伤口、医务岗、跨日和轮休。
-const legacy = JSON.parse(readFileSync(new URL('./survival-injury-care.f8bf781a.json', import.meta.url)));
 const config = validateSurvivalConfig(buildSampleSurvivalConfig()).value;
 config.starterMembers = [{ id: 'guard', name: '柯林' }];
 config.lots[1].initialBuilding = { buildingId: 'clinic', level: 1 };
 const lotId = config.lots[1].id;
-const [start, report, assign] = parseTurnBlock(legacy.turns[0].input).ops;
+const start = { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'care' };
+const report = { v: 1, op: 'combat-report', reportId: 'r1', combatId: 'c1', outcome: 'victory',
+    wounds: [{ survivorId: 'guard', label: '重伤', severity: 'heavy' }] };
+const assign = { v: 1, op: 'assign', survivorId: 'guard', post: lotId };
 const depart = { v: 1, op: 'expedition-depart', leader: 'guard', squad: [], destId: 'ruined-gas', expId: 'out' };
 const care = { v: 1, op: 'camp-work-start', kind: 'building-use', targetId: `${lotId}:treat_wounded`, targetSurvivorId: 'lead', jobId: 'care' };
 const clock = advance => ({ v: 1, op: 'clock', advance });
@@ -30,30 +28,11 @@ function turn(ops, body = '', n = 1) {
     assert.ok(composed.ok, composed.message);
     return { input: composed.input, turnId: `t${n}`, parentTurnId: n === 1 ? null : `t${n - 1}`, ordinal: n, body };
 }
-const turns = [turn([start, report, assign], legacy.turns[0].body), legacy.turns[1]];
+const turns = [
+    turn([start, report, assign], '[surv:injury|主角|重伤|碎石]'),
+    turn([clock(4), { v: 1, op: 'survivor-action', action: 'rest', survivorId: 'lead' }], '[surv:injury|主角|恢复|休整]', 2),
+];
 const pending = (ops, handlers) => replayWithPendingDrafts(turns, ops, config, handlers);
-
-test('旧存档重放与 f8bf781a 深度相等；升级仅在本次提交起生效，投影不写旧草稿', async () => {
-    const { survivors, camp, chronicles } = replayJournal(legacy.turns, config);
-    assert.deepEqual({ survivors, camp, chronicles }, legacy.expected);
-    assert.equal(survivors.byId.lead.injury, 60);
-    const store = createDraftsStore({ indexedDB: null });
-    const collect = async history => (await collectPendingDraftsForSnapshot(store, {
-        ok: true, turns: history,
-    })).items.map(item => item.op);
-    const marker = await collect(legacy.turns);
-    assert.deepEqual(marker, [{ v: 1, op: 'injury-care' }]);
-    const upgrade = [...marker, clock(4)];
-    const next = [...legacy.turns, turn(upgrade, '[surv:injury|主角|恢复|休整]', 3)];
-    assert.equal(replayJournal(next, config).survivors.byId.lead.injury, 60);
-    assert.equal(replayWithPendingDrafts(legacy.turns, upgrade, config).preview.survivors.byId.lead.injury, 60);
-    assert.deepEqual(await collect(next), []);
-    assert.equal(parseTurnBlock(turns[0].input).ops[0].injuryCare, true);
-    assert.equal(start.injuryCare, undefined);
-    assert.deepEqual(await collect(turns), []);
-    assert.equal(validateOp({ ...start, injuryCare: 'yes' }).ok, false);
-    assert.equal(validateOp({ ...marker[0], extra: 1 }).ok, false);
-});
 
 test('有医务岗也不每日疗伤；轻伤每三次日结仅减一档，重伤和轮休不自愈', () => {
     const heavy = replayJournal(turns, config);
