@@ -347,7 +347,14 @@ test('Gal uses native controls and centered frosted choices; only cinema gets th
     assert.doesNotMatch(WELCOME_CSS + css, /border-(?:left|inline-start)\s*:/);
     assert.doesNotMatch(WELCOME_CSS, /igs-wlc-(?:reel|start-arrow|diff-mult|status-dot|nav-btn--quiet)/);
     assert.match(WELCOME_CSS, /\.igs-wlc-start-btn::before\s*\{[^}]*width: 5px; height: 5px;/);
-    assert.doesNotMatch(css, /html\.igs-survival-active #igs-overlay|\.igs-sh-caption|#igs-dialog-bar|#igs-ctrl-bar|\.igs-option-bubble/);
+    assert.doesNotMatch(css, /\.igs-sh-caption|\.igs-option-bubble/);
+    const mobileReader = 'html.igs-survival-active #igs-overlay:is(.igs-mode-fullscreen, .igs-mode-web)';
+    for (const line of css.split('\n').filter(line => /#igs-(dialog|ctrl)-bar/.test(line))) {
+        assert.ok(line.trim().startsWith(mobileReader), line);
+    }
+    assert.ok(css.includes(`${mobileReader} #igs-dialog-layer { box-sizing:border-box; padding:0; }`));
+    assert.match(css, /:not\(\.igs-toolbar-expanded\) #igs-dialog-bar .*#igs-btn-skip-end.*display:none/);
+    assert.match(css, /\.igs-sh-galgame-choices\s*\{[^}]*grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
     assert.match(css, /#igs-status-hud \.igs-hud-metrics\s*\{[^}]*display:grid/);
     assert.match(css, /#igs-survival-event-dock-slot\[data-layout="galgame"\]\s*\{[^}]*left: 50%;[^}]*translateX\(-50%\)[^}]*width: min\(548px,/);
     assert.match(css, /\[data-sh-galgame="1"\]\) \.igs-sh-galgame-bar\s*\{[^}]*backdrop-filter: blur\(11px\) saturate\(112%\)/);
