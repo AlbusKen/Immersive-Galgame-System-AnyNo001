@@ -1952,16 +1952,13 @@ export function bootstrapIGS(options = {}) {
             }
             return { ok: false, reason: 'reader-not-open' };
         };
-        const direct = tryOpen();
-        if (direct && direct.ok !== false) return direct;
-        if (publicApi && typeof publicApi.openLatestAvailable === 'function') {
+        let result = await tryOpen();
+        if ((!result || result.ok === false) && typeof publicApi?.openLatestAvailable === 'function') {
             const opened = await publicApi.openLatestAvailable('web', { skipTitle: true }).catch(() => ({ ok: false }));
-            if (opened && opened.ok !== false) {
-                try { campPanel?.close?.(); } catch { /* ignore */ }
-                return tryOpen();
-            }
+            if (opened && opened.ok !== false) result = await tryOpen();
         }
-        return direct;
+        if (result && result.ok !== false) campPanel?.close?.();
+        return result || { ok: false, reason: 'reader-not-open' };
     }
 
     async function openLocalCombatForEncounter(encounter, kind = 'expedition') {

@@ -33,6 +33,7 @@ const CSS = `
 }
 #${ROOT} button {appearance:none; border:none; box-shadow:none; background:none; text-shadow:inherit; color:inherit; font:14px/1.4 var(--song); letter-spacing:2px; cursor:pointer}
 #${ROOT} button:disabled {cursor:default}
+#${ROOT}[aria-busy="true"] button {opacity:.45; cursor:progress}
 #${ROOT} button:enabled:hover, #${ROOT} button:focus-visible {color:var(--ivory); text-shadow:0 0 12px #eceae4aa}
 #${ROOT} button:focus-visible {outline:none; filter:drop-shadow(0 0 4px #eceae478)}
 #${ROOT} .scene {position:absolute; inset:0; z-index:-2; width:100%; height:100%; object-fit:cover; object-position:50% 42%; filter:saturate(.22) contrast(1.14) brightness(.50); transform:scale(1.02)}
@@ -561,6 +562,7 @@ export function createSpirePanel({
         menu = '';
         selectedId = discard = null;
         packOpen = false;
+        root.style.visibility = '';
         render(true);
         return { ok: true };
     }
@@ -571,6 +573,8 @@ export function createSpirePanel({
         const { spireAction: action, nodeId, key, item } = btn.dataset;
         if (storyRequest && action === 'advance') return;
         busy = true;
+        btn.disabled = true;
+        root.setAttribute('aria-busy', 'true');
         try {
             if (action === 'new' || action === 'load') {
                 const result = await (action === 'load' ? onLoadGame() : onNewGame());
@@ -623,7 +627,11 @@ export function createSpirePanel({
             if (result?.ok === false) notice(result.message || '暂时失去联络，请重试');
         } catch {
             notice('行动受阻，请重试');
-        } finally { busy = false; }
+        } finally {
+            busy = false;
+            btn.disabled = false;
+            root?.removeAttribute('aria-busy');
+        }
     }
 
     async function open(opts = {}) {
@@ -641,8 +649,15 @@ export function createSpirePanel({
             root.addEventListener('click', handleClick);
             doc.documentElement.appendChild(root);
         }
+        // 首次回放期间仍由来源面板显示过场，不让空白或上次的地图提前盖住它。
+        if (!isOpen()) root.style.visibility = 'hidden';
         root.dataset.open = '1';
-        const result = await refresh(opts);
+        let result;
+        try {
+            result = await refresh(opts);
+        } catch {
+            result = { ok: false, reason: 'replay-unavailable', message: '尖塔地图载入失败' };
+        }
         if (!result.ok && result.reason !== 'superseded') close();
         if (result.ok && exp?.pendingStory && !exp.pendingAmbush && !state.gameOver?.gameOver) await enterStory();
         return result;
