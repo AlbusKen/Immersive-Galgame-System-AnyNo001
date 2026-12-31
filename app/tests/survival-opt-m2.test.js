@@ -22,6 +22,8 @@ import {
     WASTELAND_SHIELD_SVG,
     applyBattleFxToDom,
 } from '../src/visual/igs-ui/fx-battle.js';
+import { getBattleTheme, getDialogThemeBattleFxStyleText } from '../src/visual/igs-ui/fx-battle-themes.js';
+import { DIALOG_SKIN_WASTELAND_RUST, WASTELAND_HAZARD } from '../src/visual/igs-ui/dialog-theme-wasteland.js';
 import { COMBAT_PANEL_STYLE_TEXT } from '../src/visual/igs-ui/combat-panel-style.js';
 import { renderCombatPanelHtml } from '../src/visual/igs-ui/combat-panel-render.js';
 
@@ -199,6 +201,25 @@ test('M2.2 legacy wasteland-v2 recipes remain deterministic; host renders painte
         host.destroy();
         dom.window.close();
     }
+});
+
+test('废土战斗使用骨白细线，非战斗界面借用的锈铁主题仍保留警示色', t => {
+    const { dom, doc, root } = createFxStageDom();
+    t.after(() => dom.window.close());
+    const css = getDialogThemeBattleFxStyleText(DIALOG_SKIN_WASTELAND_RUST);
+    assert.equal(getBattleTheme(DIALOG_SKIN_WASTELAND_RUST).accent, WASTELAND_HAZARD);
+    assert.doesNotMatch(css, /#e3ae2f|repeating-linear-gradient|mask:/i);
+    doc.head.appendChild(doc.createElement('style')).textContent = BATTLE_FX_STYLE_TEXT + css;
+    applyBattleFxToDom(root, {
+        identity: { messageId: 1, swipeId: 0, page: 0 },
+        events: [{ type: 'encounter', at: 0, life: 1200, foe: '荒原拾荒贼' }],
+    }, { worldview: 'apocalypse', schedule: fn => fn, clear: () => {} });
+    const encounter = root.querySelector('.igs-fx-battle-encounter.is-apocalypse');
+    const accent = () => dom.window.getComputedStyle(encounter).getPropertyValue('--igs-battle-accent');
+    root.dataset.igsDialogSkin = DIALOG_SKIN_WASTELAND_RUST;
+    assert.equal(accent(), '#eceae4');
+    delete root.dataset.igsDialogSkin;
+    assert.notEqual(accent(), '#eceae4');
 });
 
 test('M2.3 wasteland guard VFX uses dark-iron riveted riot shield while standard fantasy IGS keeps original shield', () => {
