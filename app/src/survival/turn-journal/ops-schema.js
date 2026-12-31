@@ -250,13 +250,12 @@ function isDynamicRegionShape(value) {
 
 const BASE_OP_SPECS = Object.freeze({
     start: {
-        allowed: ['v', 'op', 'scenario', 'difficulty', 'seed', 'protagonist', 'prologue', 'injuryCare'],
+        allowed: ['v', 'op', 'scenario', 'difficulty', 'seed', 'protagonist', 'prologue'],
         validate(raw) {
             if (!isNonEmptyString(raw.scenario, 64)) return 'scenario';
             if (!isNonEmptyString(raw.difficulty, 64)) return 'difficulty';
             if (!isNonEmptyString(String(raw.seed ?? ''), 128)) return 'seed';
             if (raw.protagonist !== undefined && !isProtagonistShape(raw.protagonist)) return 'protagonist';
-            if (raw.injuryCare !== undefined && raw.injuryCare !== true) return 'injuryCare';
             if (raw.prologue !== undefined && typeof raw.prologue !== 'boolean') return 'prologue';
             return null;
         },
@@ -1228,6 +1227,8 @@ export function validateOp(raw) {
     }
 
     const allowedSet = new Set(spec.allowed);
+    // 新开局或升级首批操作携带的只写一次标记，不接受关闭或任意值。
+    if (raw.injuryCare === true && opName !== 'injury-care') allowedSet.add('injuryCare');
     for (const key of Object.keys(raw)) {
         if (!allowedSet.has(key)) {
             return {

@@ -319,17 +319,18 @@ export async function collectPendingDraftsForSnapshot(draftsStore, snapshot) {
     const { sessionId, branchId, headTurnId, turns = [] } = snapshot;
     const ancestorOrder = new Map([['root', 0]]);
     // 复用祖先排序遍历，只解析可能包含开局或升级标记的程序块。
-    let needsCare;
+    // 营地视图只提供读接口，不把升级指令当成玩家草稿，也不改变草稿序号。
+    let needsCare = typeof draftsStore.ensureBatchId === 'function' ? undefined : false;
     for (let i = 0; i < turns.length; i += 1) {
         const t = turns[i];
         if (t && t.turnId) ancestorOrder.set(String(t.turnId), i + 1);
         if (needsCare === false) continue;
-        if (!t?.input?.includes(needsCare ? '"injury-care"' : '"start"')) continue;
+        if (!t?.input || (needsCare ? !/"injury-care"|"injuryCare"/.test(t.input) : !t.input.includes('"start"'))) continue;
         const block = parseTurnBlock(t.input);
         if (!block.ok) continue;
         for (const op of block.ops) {
             if (needsCare === undefined && op?.op === 'start' && validateOp(op).ok) needsCare = !op.injuryCare;
-            if (needsCare && op?.op === 'injury-care' && validateOp(op).ok) needsCare = false;
+            if (needsCare && (op?.op === 'injury-care' || op?.injuryCare === true) && validateOp(op).ok) needsCare = false;
         }
     }
 
@@ -350,7 +351,7 @@ export async function collectPendingDraftsForSnapshot(draftsStore, snapshot) {
         });
 
         const matchedScopes = [];
-        // 仅投影到本次提交与预览，既不写入草稿库，也不参与草稿回执清理。
+        // 仅投影到本次提交，既不写入草稿库，也不参与草稿回执清理。
         const items = needsCare ? [{ op: { v: 1, op: 'injury-care' } }] : [];
         const itemsByScopeKey = new Map();
         let reusableBatchId = null;
@@ -700,6 +701,12 @@ export function createTurnComposer({
             const pending = await collectPendingDraftsForSnapshot(draftsStore, snap);
             const rawDraftOps = pending.ok ? pending.items.map((item) => item.op) : [];
             const allOps = compactPendingDraftOps([...rawDraftOps, ...(Array.isArray(extraOps) ? extraOps : [])]);
+            // 普通提交已有业务操作时，让首条操作携带开局同款标记，保留原操作数及序号。
+            // 没有业务操作仍用独立指令；不回写草稿。
+            if (allOps.length > 1 && allOps[0].op === 'injury-care') {
+                allOps.shift();
+                allOps[0] = { ...allOps[0], injuryCare: true };
+            }
 
             const resolvedBrief = brief || (typeof getBrief === 'function' ? String(await getBrief(snap, allOps) || '') : '');
             const hasProgramPayload = allOps.length > 0 || Boolean(String(resolvedBrief || '').trim());
