@@ -1033,11 +1033,14 @@ test('P6a-1: abandon produces identical replay state diff to 不管了 (includin
             const beforeSnap = pickConsequenceStateSnapshot(beforeView.preview, 'ev_p6a_gate');
 
             // 推进第 2 段并模拟失败
+            // 测试阅读器不发翻页通知，首次播放需模拟读至末页，推进后也不再自动返回据点。
+            igs.survivalIgsHud.setReaderLastPage(true);
             win.document.querySelector(`#${IGS_EVENT_DOCK_SLOT_ID} [data-choice-type="advance"]`).click();
             await new Promise((r) => setTimeout(r, 30));
             api.concurrentCalls[1].fail('llm-timeout', '模型超时');
             await new Promise((r) => setTimeout(r, 50));
 
+            await igs.openCampMain({ tab: 'build' });
             const campEl = win.document.getElementById(CAMP_PANEL_ROOT_ID);
             campEl.querySelector('[data-camp-event-status-bar="failed"] [data-camp-action="abandon-immersive-event"]').click();
             await new Promise((r) => setTimeout(r, 60));
@@ -1128,6 +1131,7 @@ test('P6a-1: abandon produces identical replay state diff to 不管了 (includin
                 api.concurrentCalls[0].resolve(autoSegTurn.body);
                 await p1;
                 await igs.openImmersiveCampEvent('opening', 'ev_p6a_gate');
+                igs.survivalIgsHud.setReaderLastPage(true);
                 win.document.querySelector(`#${IGS_EVENT_DOCK_SLOT_ID} [data-choice-type="advance"]`).click();
                 await new Promise((r) => setTimeout(r, 30));
                 api.concurrentCalls[1].fail('llm-timeout', '超时');
@@ -1189,6 +1193,7 @@ test('P6a-2: abandon in failed, force-resolve-pending (HUD + camp), and processi
             await igs.openImmersiveCampEvent('opening', 'ev_p6a_gate');
 
             // 推进到第 2/2 段未结案 -> force-resolve-pending
+            igs.survivalIgsHud.setReaderLastPage(true);
             win.document.querySelector(`#${IGS_EVENT_DOCK_SLOT_ID} [data-choice-type="advance"]`).click();
             await new Promise((r) => setTimeout(r, 30));
             api.concurrentCalls[1].resolve('第2段仍未结案[surv:event-choices|净水箱渗漏告警|净水渗漏|advance::再查::再查::再查]');
@@ -1255,12 +1260,14 @@ test('P6a-2: abandon in failed, force-resolve-pending (HUD + camp), and processi
             await igs.openImmersiveCampEvent('opening', 'ev_p6a_gate');
 
             // 触发推进进入 processing / generating 在途态
+            igs.survivalIgsHud.setReaderLastPage(true);
             win.document.querySelector(`#${IGS_EVENT_DOCK_SLOT_ID} [data-choice-type="advance"]`).click();
             await new Promise((r) => setTimeout(r, 40));
 
             assert.equal(api.concurrentCalls.length, 2, 'segment 2 generation is in flight');
             assert.equal(igs.segmentRunner.isProtagonistLocked(), true);
 
+            await igs.openCampMain({ tab: 'build' });
             const campEl = win.document.getElementById(CAMP_PANEL_ROOT_ID);
             const procAbandonBtn = campEl.querySelector('[data-camp-event-status-bar="processing"] [data-camp-action="abandon-immersive-event"]');
             assert.ok(procAbandonBtn, 'processing status bar exposes abandon button');
@@ -1340,6 +1347,7 @@ test('P6a-3: rapid double-click, repeated abandon calls, and page reload never d
             api.concurrentCalls[0].resolve('第1段[surv:event-choices|净水箱渗漏告警|净水渗漏|advance::拆阀::拆阀::拆阀]');
             await p1;
             await igs.openImmersiveCampEvent('opening', 'ev_p6a_gate');
+            igs.survivalIgsHud.setReaderLastPage(true);
             win.document.querySelector(`#${IGS_EVENT_DOCK_SLOT_ID} [data-choice-type="advance"]`).click();
             await new Promise((r) => setTimeout(r, 30));
             api.concurrentCalls[1].fail('llm-timeout', '超时');
@@ -1533,6 +1541,7 @@ test('P6a-5: abandon auto-resolved feedback matches 不管了 toast (even when c
                 api.concurrentCalls[0].resolve(autoSegTurn.body);
                 await p1;
                 await igs.openImmersiveCampEvent('opening', 'ev_p6a_gate');
+                igs.survivalIgsHud.setReaderLastPage(true);
                 win.document.querySelector(`#${IGS_EVENT_DOCK_SLOT_ID} [data-choice-type="advance"]`).click();
                 await new Promise((r) => setTimeout(r, 30));
                 api.concurrentCalls[1].fail('llm-timeout', '超时');
@@ -1608,9 +1617,11 @@ test('P6a-6: failed settleCampEventIgnore leaves processing/failed event recover
             await p1;
 
             await igs.openImmersiveCampEvent('opening', 'ev_p6a_gate');
+            igs.survivalIgsHud.setReaderLastPage(true);
             win.document.querySelector(`#${IGS_EVENT_DOCK_SLOT_ID} [data-choice-type="advance"]`).click();
             await new Promise((r) => setTimeout(r, 40));
 
+            await igs.openCampMain({ tab: 'build' });
             const campEl = win.document.getElementById(CAMP_PANEL_ROOT_ID);
             const firstAbandonBtn = campEl.querySelector('[data-camp-event-status-bar="processing"] [data-camp-action="abandon-immersive-event"]');
             assert.ok(firstAbandonBtn, 'processing status bar exposes abandon button');
@@ -1706,6 +1717,7 @@ test('P6a-6: failed settleCampEventIgnore leaves processing/failed event recover
             );
             await p1;
             await igs.openImmersiveCampEvent('opening', 'ev_p6a_gate');
+            igs.survivalIgsHud.setReaderLastPage(true);
             win.document.querySelector(`#${IGS_EVENT_DOCK_SLOT_ID} [data-choice-type="advance"]`).click();
             await new Promise((r) => setTimeout(r, 30));
             api.concurrentCalls[1].resolve('第2段仍未结案[surv:event-choices|净水箱渗漏告警|净水渗漏|advance::再查::再查::再查]');
@@ -1848,6 +1860,7 @@ test('FX1-B1: mismatched narrative tag leaves linked event active; failed fallba
     try {
         await igs.openImmersiveCampEvent('opening', 'ev_p6_gate');
         assert.equal((await igs.replayCampWithDrafts({ force: true })).preview.events.byId.ev_p6_gate.status, 'active');
+        igs.survivalIgsHud.setReaderLastPage(true);
         win.document.querySelector('[data-sh-action="confirm-event-outcome"]').click();
         await new Promise((resolve) => setTimeout(resolve, 60));
         assert.equal(runner.getState('ev_p6_gate').phase, 'viewing');
@@ -1893,6 +1906,7 @@ test('FX1-B2: bootstrap upgrades staged opening and committed outcome with settl
                 assert.equal(igs.segmentRunner.getState('ev_p6_gate').phase, 'resolved');
                 assert.equal((await igs.replayCampWithDrafts({ force: true })).preview.events.byId.ev_p6_gate.status, 'resolved');
             } else {
+                igs.survivalIgsHud.setReaderLastPage(true);
                 assert.ok(win.document.querySelector('[data-sh-action="pick-event-choice"]'));
             }
         } finally { await igs.shutdown(); dom.window.close(); }

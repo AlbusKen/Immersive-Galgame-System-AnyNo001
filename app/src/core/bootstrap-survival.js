@@ -3607,6 +3607,7 @@ export function bootstrapIGS(options = {}) {
     };
     const campPanel = options.campPanel || createCampPanel({
         global: globalObject,
+        autoAttachCampLauncher: options.autoAttachCampLauncher !== false,
         logicalSource,
         draftsStore: expeditionDrafts,
         replayCampWithDrafts: (opts) => (publicApi && typeof publicApi.replayCampWithDrafts === 'function'
@@ -3949,6 +3950,7 @@ export function bootstrapIGS(options = {}) {
     const welcomePanel = createSurvivalWelcomePanel({
         global: globalObject,
         protagonistCreator,
+        onContinue: continueFromWelcome,
         survivalBgCache,
         spriteProvider,
     });
@@ -4868,7 +4870,17 @@ export function bootstrapIGS(options = {}) {
     publicApi.isBootPreloadReady = () => welcomePanel.isBootPreloadReady();
     publicApi.openWelcome = (opts = {}) => {
         welcomeChecked = true;
-        return welcomePanel.open(opts);
+        const epoch = welcomeChatEpoch;
+        const snap = logicalSource.getCached();
+        const cached = entryView && (!entryView.ok || (snap?.ok && entryView.scope.sessionId === snap.sessionId
+            && entryView.scope.branchId === snap.branchId && entryView.scope.headTurnId === (snap.headTurnId ?? null)));
+        const result = welcomePanel.open(opts, cached ? forEntry(entryView) : null);
+        if (!cached && !state.destroyed) {
+            void Promise.resolve(result).then(() => readEntryView()).then(view => {
+                if (!state.destroyed && epoch === welcomeChatEpoch) welcomePanel.setEntry(view);
+            });
+        }
+        return result;
     };
     publicApi.survivalIgsHud = survivalIgsHud;
     publicApi.survivalCombatHost = survivalCombatHost;
@@ -4953,7 +4965,22 @@ export function bootstrapIGS(options = {}) {
             }),
         };
     };
-    publicApi.replayCampWithDrafts = async ({ config = null, cardOverride = null, handlers = {}, force = false } = {}) => {
+    // 欢迎页只复用当前聊天的回放结论，不在渲染或按钮刷新时遍历存档。
+    let entryView = null;
+    publicApi.replayCampWithDrafts = async (opts = {}) => {
+        const epoch = welcomeChatEpoch;
+        const view = await replayCamp(opts).catch(error => ({ ok: false, reason: error?.message || 'replay-failed' }));
+        if (epoch !== welcomeChatEpoch || state.destroyed) return { ok: false, reason: 'scope-changed' };
+        if (!opts.config && !opts.cardOverride && view.reason !== 'request-stale') {
+            entryView = {
+                ok: view.ok, scope: view.scope, campUnlocked: view.campUnlocked, reason: view.reason,
+                pendingReadError: view.pendingReadError,
+            };
+        }
+        return view;
+    };
+
+    async function replayCamp({ config = null, cardOverride = null, handlers = {}, force = false }) {
         const epoch = welcomeChatEpoch;
         const cached = !force ? logicalSource.getCached() : null;
         const snap = cached && cached.ok === true ? cached : await logicalSource.read({ force: Boolean(force) });
@@ -4976,8 +5003,33 @@ export function bootstrapIGS(options = {}) {
             resolvedConfig = loaded.config;
             configDiagnostic = loaded.diagnostic || null;
         }
-        const pending = await collectPendingDraftsForSnapshot(draftsStore, snap);
+        // 在本次枚举和读取中记录失败，保留其余草稿和已发布回合，不重复访问存储。
+        let pendingReadError = null;
+        function noteReadError({ reason }) {
+            pendingReadError ??= { reason, count: 0 };
+            pendingReadError.count++;
+        }
+        const pending = await collectPendingDraftsForSnapshot({
+            async listScopes() {
+                try {
+                    return await draftsStore.listScopes(noteReadError);
+                } catch {
+                    noteReadError({ reason: 'draft-list-failed' });
+                    return [];
+                }
+            },
+            async load(scope) {
+                let loaded;
+                try {
+                    loaded = await draftsStore.load(scope);
+                } catch { /* 与存储层返回读取失败一致，跳过本条 */ }
+                if (loaded?.ok && Array.isArray(loaded.draft?.items)) return loaded;
+                noteReadError({ reason: loaded?.reason || 'draft-read-failed' });
+                return { ok: false };
+            },
+        }, snap);
         if (epoch !== welcomeChatEpoch || state.destroyed) return { ok: false, reason: 'scope-changed' };
+        if (!pending.ok) noteReadError({ reason: pending.reason || 'draft-read-failed' });
         const pendingItems = pending.ok ? pending.items : [];
         const pendingOps = pendingItems.map((item) => item.op);
         const replayed = replayWithPendingDrafts(snap.turns, pendingOps, replayConfig(resolvedConfig), {
@@ -4997,6 +5049,7 @@ export function bootstrapIGS(options = {}) {
                 headTurnId: snap.headTurnId ?? null,
             },
             snapshot: snap,
+            ...(pendingReadError && { pendingReadError }),
             pendingItems,
             pendingOps,
             authoritative: replayed.authoritative,
@@ -5005,7 +5058,7 @@ export function bootstrapIGS(options = {}) {
             pendingAccepted: replayed.pendingAccepted,
             pendingRejected: replayed.pendingRejected,
         };
-    };
+    }
     publicApi.setPendingFloorNoteQueue = (queue) => {
         zeroLayerRuntime.pendingFloorNoteQueue = queue && typeof queue.enqueue === 'function' ? queue : null;
     };
@@ -5031,18 +5084,43 @@ export function bootstrapIGS(options = {}) {
     const attemptedAutoHealKeys = new Set();
     let welcomeChecked = false;
 
-    function maybeAutoOpenWelcome() {
-        if (state.destroyed || welcomeChecked || globalObject.__IGS_SURVIVAL_LOADER__?.loading === true) return;
+    // 只有入口需要区分“确无营地”和“草稿未读全”；已确认建营时仍可继续。
+    function forEntry(view) {
+        if (view?.ok && !view.campUnlocked && view.pendingReadError) {
+            return { ok: false, reason: view.pendingReadError.reason };
+        }
+        return typeof view?.ok === 'boolean' ? view : { ok: false, reason: 'replay-failed' };
+    }
+
+    async function readEntryView(force = false) {
+        try {
+            return forEntry(await publicApi.replayCampWithDrafts({ force }));
+        } catch (error) {
+            return { ok: false, reason: error?.message || 'replay-failed' };
+        }
+    }
+
+    async function continueFromWelcome(retry) {
         const epoch = welcomeChatEpoch;
-        void Promise.resolve().then(async () => {
-            if (state.destroyed || epoch !== welcomeChatEpoch) return;
-            const view = await publicApi.replayCampWithDrafts();
-            if (state.destroyed || epoch !== welcomeChatEpoch) return;
-            if (view.ok) welcomeChecked = true;
-            welcomePanel.autoOpen(view, Boolean(pendingProtagonist || protagonistCreator.getState?.().open));
-        }).catch((error) => {
-            console.error('[IGS Survival] welcome replay failed:', error);
-        });
+        const view = retry ? await readEntryView(true) : forEntry(entryView);
+        if (state.destroyed || epoch !== welcomeChatEpoch) return;
+        if (view?.ok && view.campUnlocked) {
+            const opened = await publicApi.openCampMain();
+            if (opened?.ok || campPanel.getState?.()?.open) return { ok: true };
+            if (epoch === welcomeChatEpoch) welcomePanel.setEntry(opened);
+            return;
+        }
+        if (view?.ok && (view.preview?.started || view.preview?.protagonist)) {
+            return publicApi.openLatestAvailable('web', { skipTitle: true });
+        }
+        welcomePanel.setEntry(view);
+    }
+
+    function showEntryFailure(view) {
+        if (state.destroyed || options.autoEnterSurvivalUi === false || noChatOpen(globalObject)
+            || globalObject.__IGS_SURVIVAL_LOADER__?.loading || globalObject.__IGS_SURVIVAL_BOOT_UI__?.isDismissed?.()) return;
+        welcomeChecked = true;
+        welcomePanel.open({}, { ok: false, reason: view?.reason || 'storage-read-failed' });
     }
 
     function resolveZeroLayerCarrierFloor(doc) {
@@ -5072,70 +5150,73 @@ export function bootstrapIGS(options = {}) {
         }
     }
 
-    const maybeAutoEnterSurvivalIgs = (snap, attempt = 0) => {
-        if (state.destroyed || options.autoEnterSurvivalUi === false || pendingProtagonist) return;
-        if (globalObject.__IGS_SURVIVAL_LOADER__?.loading === true) return;
-        if (!snap || snap.ok !== true || !Array.isArray(snap.turns)) return;
-        if (snap.turns.length < 1) {
-            clearAutoEnterRetry();
-            autoEnteredScopeKey = null;
-            if (isReaderCurrentlyOpen()) {
-                try { app?.igsUi?.closeReader?.({ silent: true }); } catch { /* ignore */ }
-            }
-            campPanel.close();
-            void campPanel.refresh?.().catch(() => {});
-            return;
-        }
+    const maybeAutoEnterSurvivalIgs = async (snap) => {
+        if (state.destroyed || autoEnterInFlight || globalObject.__IGS_SURVIVAL_LOADER__?.loading) return;
+        if (!snap?.ok || !Array.isArray(snap.turns)) return;
         const scopeKey = `${snap.sessionId || ''}|${snap.branchId || ''}`;
-        if (autoEnteredScopeKey === scopeKey || autoEnterInFlight) return;
-        const hasCarrierFloor = Boolean(resolveZeroLayerCarrierFloor(globalObject && globalObject.document));
-        if (!hasCarrierFloor && options.forceAutoEnter !== true) {
-            // 酒馆切换聊天或首次刷新时 #chat 楼层可能晚几十毫秒挂载；仅当存在 #chat 容器时短重试几次
-            const hasChatRoot = Boolean(globalObject?.document?.querySelector?.('#chat'));
-            if (hasChatRoot && attempt < 4) {
-                clearAutoEnterRetry();
-                const delays = [150, 350, 700, 1200];
-                autoEnterRetryTimer = setTimer(() => {
-                    autoEnterRetryTimer = null;
-                    maybeAutoEnterSurvivalIgs(logicalSource.getCached() || snap, attempt + 1);
-                }, delays[attempt] || 500);
-                autoEnterRetryTimer?.unref?.();
-            }
-            return;
-        }
-        clearAutoEnterRetry();
-        if (isReaderCurrentlyOpen() || campPanel.getState?.()?.open) {
-            autoEnteredScopeKey = scopeKey;
-            return;
-        }
+        const autoEnter = options.autoEnterSurvivalUi !== false && !pendingProtagonist;
+        if (welcomeChecked && (!autoEnter || autoEnteredScopeKey === scopeKey)) return;
+        const epoch = welcomeChatEpoch;
         autoEnterInFlight = true;
-        autoEnteredScopeKey = scopeKey;
-        void Promise.resolve()
-            .then(async () => {
-                const view = await publicApi.replayCampWithDrafts();
-                if (state.destroyed || pendingProtagonist) return;
-                if (view.preview?.gameOver?.gameOver) return openSpireMap(view);
-                const campUnlocked = view?.ok && view.campUnlocked;
-                // 序章尚未解锁据点时：直接进入全屏 IGS（绝不出现据点界面）；
-                // 已建立据点后默认进入角色卡：后台将开场白楼层切为内嵌 IGS（方便退出据点时无缝承接），并优先直接打开据点主界面！
-                const targetMode = campUnlocked ? 'embedded' : 'web';
-                if (view?.ok && view.preview?.survivors?.byId) {
-                    for (const s of Object.values(view.preview.survivors.byId)) {
-                        void spriteProvider.resolveAsync(s.name || s.id, '平和', survivorSpriteContext(s)).catch(() => {});
-                    }
+        try {
+            // 欢迎页和自动回营共享同一次判定；零层尚无已发布回合时也要检查草稿。
+            const view = await readEntryView();
+            if (state.destroyed || epoch !== welcomeChatEpoch) return;
+            if (!view.ok) {
+                if (view.reason !== 'request-stale') showEntryFailure(view);
+                return;
+            }
+            if (!welcomeChecked) {
+                welcomeChecked = true;
+                welcomePanel.autoOpen(view, Boolean(pendingProtagonist || protagonistCreator.getState?.().open));
+            }
+            if (!autoEnter || pendingProtagonist || welcomePanel.getState().open) return;
+            if (!view.campUnlocked && !snap.turns.length) {
+                autoEnteredScopeKey = null;
+                if (isReaderCurrentlyOpen()) app?.igsUi?.closeReader?.({ silent: true });
+                campPanel.close();
+                return;
+            }
+            if (isReaderCurrentlyOpen() || campPanel.getState?.()?.open) {
+                autoEnteredScopeKey = scopeKey;
+                return;
+            }
+            if (view.preview?.gameOver?.gameOver) {
+                autoEnteredScopeKey = scopeKey;
+                return await openSpireMap(view);
+            }
+            for (const s of Object.values(view.preview?.survivors?.byId || {})) {
+                void spriteProvider.resolveAsync(s.name || s.id, '平和', survivorSpriteContext(s)).catch(() => {});
+            }
+            const hasCarrier = Boolean(resolveZeroLayerCarrierFloor(globalObject.document));
+            // 据点不依赖开场白楼层，内嵌阅读器无法挂载也不能阻断恢复。
+            if (view.campUnlocked) {
+                if (hasCarrier && snap.turns.length) {
+                    await publicApi.openLatestAvailable('embedded', { skipTitle: true }).catch(() => {});
                 }
-                if (publicApi && typeof publicApi.openLatestAvailable === 'function') {
-                    await publicApi.openLatestAvailable(targetMode, { skipTitle: true });
-                }
-                if (campUnlocked && !state.destroyed && !pendingProtagonist && campPanel && typeof campPanel.open === 'function') {
-                    await campPanel.open({ primaryMode: true }).catch(() => {});
-                }
-                void survivalIgsHud?.refresh?.().catch(() => {});
-                void campPanel?.refresh?.().catch(() => {});
-            })
-            .catch(() => {})
-            .finally(() => { autoEnterInFlight = false; });
+                if (state.destroyed || epoch !== welcomeChatEpoch || pendingProtagonist) return;
+                await campPanel.open({ primaryMode: true });
+            } else {
+                openPrologueWhenReady();
+            }
+            if (epoch === welcomeChatEpoch) autoEnteredScopeKey = scopeKey;
+        } catch (error) {
+            if (epoch === welcomeChatEpoch) showEntryFailure({ reason: error?.message });
+        } finally {
+            if (epoch === welcomeChatEpoch) autoEnterInFlight = false;
+        }
     };
+
+    function openPrologueWhenReady(attempt = 0) {
+        if (state.destroyed || pendingProtagonist || isReaderCurrentlyOpen() || campPanel.getState?.()?.open) return;
+        if (options.forceAutoEnter === true || resolveZeroLayerCarrierFloor(globalObject.document)) {
+            void publicApi.openLatestAvailable('web', { skipTitle: true }).catch(() => {});
+        } else if (globalObject.document?.querySelector?.('#chat') && attempt < 4) {
+            clearAutoEnterRetry();
+            autoEnterRetryTimer = setTimer(() => openPrologueWhenReady(attempt + 1), [150, 350, 700, 1200][attempt]);
+            autoEnterRetryTimer?.unref?.();
+        }
+    }
 
     const maybeAutoHealRecovery = (snap) => {
         if (state.destroyed || autoHealInFlight) return;
@@ -5229,7 +5310,6 @@ export function bootstrapIGS(options = {}) {
                     }
                     lastObservedTurnCount = count;
                     maybeAutoEnterSurvivalIgs(snap);
-                    maybeAutoOpenWelcome();
                 }
             }
         }
@@ -5245,13 +5325,16 @@ export function bootstrapIGS(options = {}) {
                 if (Array.isArray(snap.turns)) {
                     lastObservedTurnCount = snap.turns.length;
                     maybeAutoEnterSurvivalIgs(snap);
-                    maybeAutoOpenWelcome();
                 }
                 void campPanel.refresh?.().catch(() => {});
                 void survivalIgsHud.refresh?.().catch(() => {});
                 return;
             }
             const hasChatRoot = Boolean(globalObject?.document?.querySelector?.('#chat'));
+            if (snap?.reason === 'storage-read-failed' || snap?.reason === 'corrupt-data') {
+                showEntryFailure(snap);
+                return;
+            }
             if (hasChatRoot && attempt < 10) {
                 clearAutoEnterRetry();
                 autoEnterRetryTimer = setTimer(() => {
@@ -5259,8 +5342,10 @@ export function bootstrapIGS(options = {}) {
                     probeInitialSnapshotAndAutoEnter(attempt + 1);
                 }, attempt < 4 ? 400 : 900);
                 autoEnterRetryTimer?.unref?.();
-            }
-        }).catch(() => {});
+            } else if (hasChatRoot) showEntryFailure(snap);
+        }).catch(error => {
+            if (epoch === welcomeChatEpoch) showEntryFailure({ reason: error?.message });
+        });
     };
     probeInitialSnapshotAndAutoEnter(0);
     if (options.autoAttachExplorationPill === true && globalObject?.document?.body) {
@@ -6229,6 +6314,9 @@ export function bootstrapIGS(options = {}) {
             clearAutoEnterRetry();
             if (embeddedDockTimer) { clearTimer(embeddedDockTimer); embeddedDockTimer = null; }
             autoEnteredScopeKey = null;
+            autoEnterInFlight = false;
+            entryView = null;
+            campPanel.resetLauncher?.();
             lastObservedTurnCount = -1;
             cachedHudPreview = null;
             cachedHudScope = null;
