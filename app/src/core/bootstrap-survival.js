@@ -25,7 +25,7 @@ import { createDraftsStore, createPendingFloorNoteQueue, draftScopeKey } from '.
 import { replayJournal, replayWithPendingDrafts, extractVisibleStoryExcerpt, parseBodySurvivalTags, prepareCompanionsForCommit, takeEventRecruits } from '../survival/turn-journal/replay.js';
 import { getCampUnlockStatus, getPrologueHungerStatus } from '../survival/camp-engine.js';
 import { recallChroniclesForNpc } from '../survival/camp-chronicles.js';
-import { generateBatchId, stripSurvTurnTags } from '../survival/turn-journal/block.js';
+import { generateBatchId, parseTurnBlock, stripSurvTurnTags } from '../survival/turn-journal/block.js';
 import { hasBatchInTurns } from '../survival/turn-journal/lineage.js';
 import { loadSurvivalConfig } from '../survival/config/load.js';
 import { collectPendingDraftsForSnapshot, compactPendingDraftOps, composeTurnInput, createTurnComposer, mergeTurnPrompts, projectSurvivalPromptInput } from '../survival/turn-composer.js';
@@ -309,6 +309,20 @@ export function parseRegionClueBodyTags(bodyText, { state = null, config = null,
         if (ops.length >= 2) break;
     }
     return ops;
+}
+
+// 只在新正文提交前附同层回执。保留原批号和简报，不改写历史楼层，也不另读草稿。
+function withEventAfterword(input, body) {
+    if (!/surv:event-resolve[|｜]/i.test(body)) return input;
+    const ids = new Set(parseBodySurvivalTags(body).filter(tag => tag.kind === 'event-resolve')
+        .map(tag => tag.parts[0]).filter(id => id && id.length <= 96));
+    if (!ids.size) return input;
+    const parsed = parseTurnBlock(input);
+    if (!parsed.ok) throw new Error('剧情记录读取失败');
+    const ops = [...parsed.ops, ...Array.from(ids, eventId => ({ v: 1, op: 'event-afterword', eventId }))];
+    const composed = composeTurnInput({ playerText: parsed.playerText, ops, batchId: parsed.batchId, brief: parsed.brief });
+    if (!composed.ok) throw new Error('剧情记录生成失败');
+    return composed.input;
 }
 
 function protagonistGenderFact(state) {
@@ -1224,6 +1238,7 @@ export function bootstrapIGS(options = {}) {
             const clean = takeEventRecruits(String(res.body || '')).body;
             if (!clean.trim()) return { ok: false, reason: 'empty-story' };
             const body = await prepareCompanionsForCommit(clean, () => publicApi.replayCampWithDrafts());
+            input = withEventAfterword(input, body);
             if (state.destroyed || epoch !== welcomeChatEpoch || opts.signal?.aborted || !origin?.ok
                 || draftScopeKey(origin) !== draftScopeKey(logicalSource.getCached())
                 || (res.sessionId && res.sessionId !== origin.sessionId) || (res.branchId && res.branchId !== origin.branchId)) {
@@ -1650,6 +1665,7 @@ export function bootstrapIGS(options = {}) {
                 if (!composed.ok) return composed;
                 input = composed.input;
             }
+            if (kind === 'camp-event') input = withEventAfterword(input, body);
             const prepared = {
                 input: input || `[营地沉浸事件·第${segmentIndex}段｜${id}]`,
                 body,
@@ -2693,6 +2709,7 @@ export function bootstrapIGS(options = {}) {
                 const opPayload = {
                     v: 1,
                     op: 'event-resolve',
+                    remember: true,
                     eventId: linkedEv.id,
                     choiceId: preset.choiceId,
                     ...(preset.presetChoice ? { presetChoice: preset.presetChoice } : {}),
@@ -2904,7 +2921,7 @@ export function bootstrapIGS(options = {}) {
             if (!pending) {
                 const choiceId = `immersive_res_${rec.id}`;
                 const enqueued = await draftsStore.enqueueOp(scope, {
-                    v: 1, op: 'event-resolve', eventId: id, choiceId,
+                    v: 1, op: 'event-resolve', eventId: id, choiceId, remember: true,
                     presetChoice: { id: choiceId, label, desc: '', outcomeText: summary, cost: {}, effects: {} },
                 }, { source });
                 if (!enqueued?.ok) return { ok: false, reason: enqueued?.reason || 'resolution-enqueue-failed' };

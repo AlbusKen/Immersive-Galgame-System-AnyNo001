@@ -1408,6 +1408,7 @@ export function recallCampMemories({
     acuRecords = [],
     allowedEntityNames = null,
     limit = null,
+    sourceChronicleId = null,
     minMainScore = 1.65,
     mmrPenalty = DEFAULT_MMR_PENALTY,
     mmrJaccardThreshold = DEFAULT_MMR_JACCARD_THRESHOLD,
@@ -1731,6 +1732,11 @@ export function recallCampMemories({
         }
         return taken;
     };
+
+    // 指定往事在现有六条配额内优先，仍经同一去重、保密与多样性链路。
+    if (mode === 'event' && sourceChronicleId) {
+        take(scored.find(c => c.rec.id === sourceChronicleId), 'anchor');
+    }
 
     if (mode === 'npc' || mode === 'event') {
         // 配额 1：针对 target 的高显著度/关键经历保底槽（最多 2 槽，防宿怨/救命/心愿被日常聊水淹没）
