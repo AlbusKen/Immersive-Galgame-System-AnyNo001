@@ -1,6 +1,8 @@
 // 战斗面板打击感的 DOM 小件：血条落笔、伤害 / 格挡 / 治疗飘字、受击反馈、出牌飞行卡。
 // 只改单位块内少量节点与属性，不重绘面板；数字只经 textContent 写入。减少动态效果时飘字静止、不加受击反馈。
 import { cardStrike } from './combat-strike.js';
+import { isWasteland } from './combat-vfx-themes.js';
+import { startWastelandHit } from './combat-impact-fx.js';
 export const COMBAT_HIT_FLOAT_MS = 1100;
 export const COMBAT_HIT_REACT_MS = 420;
 export const COMBAT_CARD_FLY_MS = 380;
@@ -62,6 +64,17 @@ const FLOAT_TEXT = Object.freeze({
 export function showHitFloats(doc, unitEl, marks, { reduced = false, schedule, rarity, heavy = 0, hitIndex = 0 } = {}) {
     if (!unitEl || !doc?.createElement) return [];
     const nodes = [];
+    const waste = isWasteland(unitEl);
+    const low = waste && (rarity?.low ?? !!unitEl.closest('[data-igs-quality="low"]'));
+    const still = reduced || low;
+    if (waste) {
+        const damage = marks?.filter(m => (m.kind === 'damage' && m.damageKind !== 'poison') || m.kind === 'overkill');
+        if (damage?.length) {
+            // 面板只给敌方传重击档；我方按同一阈值取档。读已落笔的纯文本，不量布局。
+            const hp = Number(unitEl.querySelector('.igs-combat-hp-value')?.textContent.split('/')[1]);
+            startWastelandHit(unitEl, marks, heavy || heavyHitRank(damage, hp), { reduced, low, schedule, rarity });
+        }
+    }
     for (const m of marks || []) {
         const text = FLOAT_TEXT[m.kind];
         if (!text) continue;
@@ -69,15 +82,16 @@ export function showHitFloats(doc, unitEl, marks, { reduced = false, schedule, r
         const isPoisonDmg = m.kind === 'damage' && m.damageKind === 'poison';
         const statusCls = (m.kind === 'buff' || m.kind === 'debuff') && m.status ? ` is-status-${m.status}` : '';
         // heavy（对敌大伤害档，见 heavyHitRank）：掉血飘字加 is-heavy-1 / is-heavy-2，放大并砸落。
-        el.className = `igs-combat-float is-${m.kind}${isPoisonDmg ? ' is-poison' : ''}${statusCls}${reduced ? ' is-reduced' : ''}${m.kind === 'damage' && !isPoisonDmg && heavy ? ` is-heavy-${heavy}` : ''}`;
+        const metal = waste && (m.kind === 'guard' || m.kind === 'shield-break') && m.amount;
+        el.className = `igs-combat-float is-${m.kind}${isPoisonDmg ? ' is-poison' : ''}${statusCls}${still ? ' is-reduced' : ''}${metal ? ' is-metal' : ''}${m.kind === 'damage' && !isPoisonDmg && heavy ? ` is-heavy-${heavy}` : ''}`;
         el.setAttribute?.('aria-hidden', 'true');
         el.style?.setProperty?.('--i', String(nodes.length));
         const spreadIdx = hitIndex + nodes.length;
-        if (!reduced && (hitIndex > 0 || nodes.length > 0)) {
+        if (!still && (hitIndex > 0 || nodes.length > 0)) {
             const dx = spreadIdx % 2 === 1 ? -18 : spreadIdx % 4 === 2 ? 20 : -8;
             el.style?.setProperty?.('--dx', `${dx}px`);
         }
-        el.textContent = text(m);
+        el.textContent = metal ? `${text(m)} ${m.amount}` : text(m);
         if (rarity?.rank && !isPoisonDmg && m.kind !== 'buff' && m.kind !== 'debuff') {
             el.style?.setProperty('--igs-float-scale', String(rarity.floatScale));
             el.style?.setProperty('--igs-float-color', rarity.color);
@@ -108,6 +122,8 @@ export function reactUnit(unitEl, marks, { reduced = false, schedule, heavy = fa
     let react = REACT_KIND[top];
     if (top === 'damage' && list.filter((m) => m.kind === 'damage').every((m) => m.damageKind === 'poison')) react = 'poison';
     else if (heavy && react === 'hit') react = 'heavy';
+    // 废土的白闪与回弹独立计时，不受原版全局暂停和强制回流影响。
+    if (['hit', 'heavy', 'guard'].includes(react) && isWasteland(unitEl)) return '';
     // 先摘再挂并强制一次回流，连续命中同一单位时动画从头再播。
     unitEl.removeAttribute?.(COMBAT_HIT_REACT_ATTR);
     void unitEl.offsetWidth;
@@ -134,7 +150,7 @@ export function heavyHitRank(marks, maxHp = 0) {
 // 大伤害爆点：受击单位块里挂一个冲击光圈（低画质不出火花），到时移除；减少动态效果时不出。返回挂上的节点。
 export function showHeavyBurst(doc, unitEl, rank, { reduced = false, low = false, schedule } = {}) {
     const tier = COMBAT_HEAVY_HIT[rank];
-    if (!tier || reduced || !unitEl || !doc?.createElement) return [];
+    if (!tier || reduced || !unitEl || !doc?.createElement || isWasteland(unitEl)) return [];
     const el = doc.createElement('span');
     el.className = `igs-combat-heavy-burst is-rank-${rank}`;
     el.setAttribute?.('aria-hidden', 'true');
@@ -255,6 +271,7 @@ export const COMBAT_BASE_STRIKE_MS = 520;
 // 减少动态效果与低画质：稀有及以上只挂静态光晕，不画形态与火花；基础命中不挂。都不增加时间轴等待。
 export function showRarityFx(doc, host, fx, phase, { schedule } = {}) {
     const base = !fx?.rank;
+    if (phase === 'hit' && isWasteland(host)) return [];
     if (!host || (base ? phase !== 'hit' || !fx?.strike || fx.reduced || fx.low : !(phase === 'hit' || (phase === 'play' && fx.banner)))) return [];
     const life = base ? COMBAT_BASE_STRIKE_MS : fx.life || 600;
     const el = doc.createElement('span');
@@ -307,7 +324,7 @@ export function showWindupFx(doc, host, windup, { angle = -90, reach = 0, rays =
     el.className = `igs-combat-windup is-${windup.kind}${windup.aoe ? ' is-aoe' : ''} is-rank-${windup.rank}`;
     el.setAttribute('aria-hidden', 'true');
     el.setAttribute('data-strike', windup.form);
-    el.style?.setProperty('--strike', windup.color);
+    el.style?.setProperty('--strike', isWasteland(host) ? '#dedbd0' : windup.color);
     // 多段射击各道弹道按段错开，节点总时长加上最晚一道的错开时长。
     const aimed = windup.kind === 'shot' && Array.isArray(rays) ? rays.filter((r) => Number.isFinite(r?.angle)).slice(0, 6) : [];
     const tail = Math.max(0, ...aimed.map((r) => (r.delay > 0 ? Math.round(r.delay) : 0)));

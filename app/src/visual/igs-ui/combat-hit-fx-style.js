@@ -1,4 +1,5 @@
 import { COMBAT_HIT_FLOAT_MS, COMBAT_HIT_FLOAT_STAGGER_MS, COMBAT_HIT_REACT_ATTR, COMBAT_HIT_REACT_MS } from './combat-hit-fx.js';
+import { WASTELAND_FX, WASTELAND_HOST } from './combat-vfx-themes.js';
 
 const C = '#igs-combat-panel';
 const R = COMBAT_HIT_REACT_ATTR;
@@ -8,6 +9,7 @@ const S = `${C} .igs-combat-strike`;
 const F = (form) => `${K}[data-strike="${form}"] .igs-combat-strike`;
 // 前摇节点（吟唱 / 射击 / 横扫）。
 const W = `${C} .igs-combat-windup`;
+const D = `${WASTELAND_HOST} ${C}`;
 
 // 打击感样式：受击抖动 / 格挡与治疗泛光（单位块 data-igs-combat-react）、飘字（.igs-combat-float）、血条残影、出牌飞行卡（.igs-combat-card.is-flying）。
 // 只动立绘容器的 translate / scale / filter，不占我方头像裁切用的 transform 与呼吸用的内层 scale。
@@ -146,4 +148,66 @@ ${W}.is-sweep[data-strike="blunt"]::before{width:60%;height:auto;aspect-ratio:1;
 @keyframes igs-windup-sweep{0%{opacity:0;clip-path:inset(0 100% 0 0);}20%{opacity:1;}60%{opacity:1;clip-path:inset(0 0 0 0);}100%{opacity:0;clip-path:inset(0 0 0 0);}}
 #igs-overlay[data-igs-quality="low"] ${W},${C}[data-igs-combat-reduced] ${W}{display:none;}
 @media(prefers-reduced-motion:reduce){${W}{display:none;}}
+
+/* 战斗面板出现即预取这五张小图，命中热路径只切换样式，不设图片地址。 */
+${D}::before{content:"";position:absolute;width:1px;height:1px;opacity:0;pointer-events:none;background-image:${Object.values(WASTELAND_FX).map(url => `url("${url}")`).join(',')};}
+${D}::after{background:radial-gradient(ellipse,transparent 46%,#260a0db5 100%);}
+${D}[data-igs-combat-shake]:not([data-igs-combat-shake="awaken"]){animation:none;}
+${D} [data-waste-stop] .igs-combat-portrait :is(img,svg,.igs-combat-art),${D} [data-waste-stop][data-igs-return]>.igs-combat-step{animation-play-state:paused!important;}
+${D}[data-igs-combat-hold] .waste-fx,${D}[data-igs-combat-hold] .waste-fx *{animation-play-state:running!important;}
+${D} .igs-combat-pulse.is-block,${D} .igs-fx-battle-shield{display:none;}
+${D} .igs-combat-fx #igs-fx-front{position:absolute;inset:0;pointer-events:none;}
+${D} .igs-combat-windup{filter:grayscale(1);}
+${D} .igs-combat-windup.is-shot::before{display:none;}
+${D} .igs-combat-windup.is-shot .igs-combat-windup-ray::before,${D} .igs-combat-windup.is-shot .igs-combat-windup-ray::after{box-shadow:none;}
+${D} .igs-combat-windup.is-shot .igs-combat-windup-lock{filter:none;}
+${D} .igs-combat-unit-badges>.igs-combat-block{color:#d6dce1;}
+${D} .igs-combat-float:is(.is-damage:not(.is-poison),.is-block,.is-metal,.is-shield-break,.is-guard){z-index:53;color:#e1e6e9;text-shadow:0 2px 3px #050607,1px 0 2px #050607,-1px 0 2px #050607;scale:1;}
+/* 数字层高于立绘与碎盾；错峰等待时隐藏，起跳首帧即实色，避免白闪透过字面。 */
+${D} .igs-combat-float.is-damage:not(.is-poison){top:14%;color:#f2e9d6;font-weight:950;paint-order:stroke fill;-webkit-text-stroke:.095em #23090b;text-shadow:0 3px #631e23,0 4px 5px #100406,1px -1px 2px #23090b;}
+${D} .igs-combat-float.is-damage:not(.is-poison,.is-reduced){opacity:0;animation-fill-mode:forwards;animation-name:waste-number;animation-timing-function:ease-out;}
+${D} .igs-combat-float.is-metal{top:64%;font-size:clamp(13px,2.5cqmin,18px);letter-spacing:.04em;}
+${D} .igs-combat-float.is-block{top:5%;}
+${D} .igs-combat-unit .igs-combat-float.is-reduced{animation-name:igs-combat-float-still;}
+@keyframes waste-number{0%{opacity:1;transform:scale(.55);}7%{opacity:1;transform:translateY(-4px) scale(1.38);}15%{transform:scale(.93);}23%,65%{opacity:1;transform:translateY(-5px);}100%{opacity:0;transform:translateY(-23px);}}
+
+/* 斩、枪沿受力轴，锤击碎石与爆破保留径向读形。接触帧先出刀，再放出余势。 */
+${D} .igs-impact-burst.waste-fx{width:clamp(104px,118%,320px);height:auto;aspect-ratio:1;rotate:var(--angle);}
+${D} .igs-impact-burst.waste-fx.is-slash{--mark:url("${WASTELAND_FX.slash}");}
+${D} .igs-impact-burst.waste-fx.is-gun{--mark:url("${WASTELAND_FX.gun}");}
+${D} .igs-impact-burst.waste-fx.is-blunt{--mark:url("${WASTELAND_FX.blunt}");}
+${D} .igs-impact-burst.waste-fx.is-blast{--mark:url("${WASTELAND_FX.blast}");}
+${D} .igs-impact-burst.waste-fx:not(.is-guard)::before{content:"";position:absolute;inset:0;background:var(--mark) center/contain no-repeat;scale:1 var(--flip);animation:waste-contact 24ms linear var(--lead) backwards,waste-follow 290ms ease-out var(--release) forwards;}
+${D} .igs-impact-burst.waste-fx:not(.is-force-0)::after,${D} .igs-status-fx.waste-fx::after{content:"";position:absolute;inset:6%;border-radius:50%;box-shadow:inset 0 0 0 2px #efeee1aa,inset 0 0 14px #bdc7c633;animation:waste-wave 320ms cubic-bezier(.14,.68,.24,1) var(--release) both;}
+@keyframes waste-contact{from{opacity:0;clip-path:inset(0 88% 0 0);}to{opacity:1;clip-path:inset(0);}}
+@keyframes waste-follow{from{opacity:1;}to{opacity:0;transform:translateX(10%) scale(1.16);}}
+@keyframes waste-wave{0%{opacity:0;scale:.24;}16%{opacity:1;}100%{opacity:0;scale:1.32;}}
+${D} .waste-fx .vfx-mote,${D} .waste-fx .sb-glint{position:absolute;left:50%;top:50%;width:11px;height:5px;border-radius:0;box-shadow:none;background:#801f22;clip-path:polygon(0 22%,67% 0,100% 78%,30% 100%);rotate:calc(-55deg + var(--i) * 31deg);animation:waste-chip 310ms ease-out var(--release,0ms) both;}
+${D} .waste-fx .vfx-mote:nth-child(2n){background:#e2dbcb;width:6px;}
+${D} .waste-fx .sb-glint{width:clamp(16px,28%,36px);height:3px;background:linear-gradient(90deg,#ae6939,#efb473 57%,#fff4df);rotate:calc(-106deg + var(--i) * 49deg);clip-path:polygon(0 48%,85% 0,100% 58%,87% 100%);animation:waste-spark 270ms cubic-bezier(.15,.56,.46,.96) calc(var(--i) * 9ms) both;}
+@keyframes waste-spark{0%{opacity:0;transform:translateX(4px) scaleX(.15);}22%{opacity:1;transform:translateX(25px);}54%{opacity:1;}100%{opacity:0;transform:translateX(calc(56px + var(--i) * 9px)) scaleX(.18);}}
+@keyframes waste-chip{0%{opacity:0;transform:translateX(7px) scale(.5);}18%{opacity:1;transform:translateX(28px);}100%{opacity:0;transform:translateX(calc(53px + var(--i) * 7px)) scale(.24);}}
+
+/* 盾徽锚点是角标本身。角标缺席时回退到单位块右下角。 */
+${D} .igs-combat-unit{anchor-scope:--waste-badge;}
+${D} .igs-combat-block svg{anchor-name:--waste-badge;}
+${D} .igs-combat-block[data-waste-count]{position:relative;color:transparent;text-shadow:none;}
+${D} .igs-combat-block[data-waste-count] svg{color:#e5ebec;}
+${D} .igs-combat-block[data-waste-count]::after{position:absolute;right:-4px;bottom:calc(100% + 20px);content:attr(data-waste-count);color:#f1ede1;font-size:18px;font-weight:800;text-shadow:0 2px 3px #000,0 0 3px #000;animation:waste-roll 180ms ease-out 240ms both;}
+@keyframes waste-roll{from{opacity:0;transform:translateY(8px);}20%,100%{opacity:1;}to{transform:translateY(-3px);}}
+${D} .igs-impact-burst.is-guard.waste-fx,${D} .igs-shield-break.waste-fx,${D} .igs-status-fx.is-block.waste-fx{--shield:url("${WASTELAND_FX.shield}");width:clamp(60px,70%,128px);height:auto;aspect-ratio:1;rotate:none;}
+${D} .igs-status-fx.is-block.waste-fx{--release:240ms;position-anchor:--waste-badge;left:calc(100% - 20px);top:calc(100% - 49px);left:anchor(center,calc(100% - 20px));top:anchor(center,calc(100% - 49px));animation:waste-seat 240ms cubic-bezier(.58,.02,.65,.96) both;}
+${D} .igs-impact-burst.is-guard.waste-fx::before,${D} .igs-status-fx.is-block.waste-fx::before,${D} .waste-shard{content:"";position:absolute;inset:0;background:var(--shield) center/contain no-repeat;filter:drop-shadow(0 3px 4px #050709ae);}
+${D} .igs-status-fx.is-block.waste-fx::before{background-image:linear-gradient(112deg,transparent 42%,#fffef1e6 50%,transparent 58%),var(--shield);background-size:280% 100%,contain;mask:var(--shield) center/contain no-repeat;animation:waste-sheen 390ms ease-out 240ms both;}
+${D} .igs-impact-burst.is-guard.waste-fx::before{animation:waste-parry 340ms ease-out both;}
+@keyframes waste-seat{0%,40%{opacity:1;transform:translate(calc(-.5 * var(--u-w) + 26px),calc(-.44 * var(--u-w) + 8px)) rotate(-12deg) scale(1.18);}100%{transform:scale(.52);}}
+@keyframes waste-sheen{0%{background-position:100% 50%,center;}45%,57%{opacity:1;background-position:0 50%,center;}100%{opacity:0;scale:.5;background-position:0 50%,center;}}
+@keyframes waste-parry{0%{transform:rotate(-15deg) scale(1.04);}25%{transform:rotate(6deg) scale(.9);opacity:1;}100%{opacity:0;transform:scale(.75);}}
+${D} .waste-shard{animation:waste-split 460ms ease-out both;}
+${D} .waste-shard:nth-child(1){clip-path:polygon(0 0,61% 0,45% 30%,53% 46%,0 27%);--flight:-52% -49%;}
+${D} .waste-shard:nth-child(2){clip-path:polygon(61% 0,100% 0,100% 50%,53% 46%,45% 30%);--flight:56% -58%;}
+${D} .waste-shard:nth-child(3){clip-path:polygon(0 27%,53% 46%,27% 74%,0 77%);--flight:-77% 19%;}
+${D} .waste-shard:nth-child(4){clip-path:polygon(53% 46%,100% 50%,100% 100%,69% 92%,57% 72%);--flight:74% 40%;}
+${D} .waste-shard:nth-child(5){clip-path:polygon(0 77%,27% 74%,53% 46%,57% 72%,69% 92%,100% 100%,0 100%);--flight:-18% 64%;}
+@keyframes waste-split{0%,9%{translate:0 0;rotate:0deg;opacity:1;}36%{opacity:1;}100%{translate:var(--flight);rotate:calc(var(--i) * 30deg - 54deg);opacity:0;scale:.52;}}
 `;

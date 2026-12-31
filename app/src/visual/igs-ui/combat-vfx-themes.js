@@ -2,6 +2,17 @@
 // 初始方案（initial）的特效模型（去除卡通与手绘 SVG 几何风），直接引用 app/assets/combat-vfx/<套组>/<部位>.webp 光栅纹理；initial 使用 veil 套组与 common 通用纹理。
 // 必须保留完整字面量路径，供 app/scripts/build.js 识别并同步输出至 dist/combat-vfx/。
 
+// 生存宿主也返回 initial，不能用皮肤键区分。只在废土容器内使用营地美术包。
+export const WASTELAND_HOST = '[data-combat-theme="wasteland"]';
+export const isWasteland = (el) => Boolean(el?.closest?.(WASTELAND_HOST));
+export const WASTELAND_FX = Object.freeze({
+    slash: new URL('../../../assets/survival-camp/fx-slash.webp', import.meta.url).href,
+    blunt: new URL('../../../assets/survival-camp/fx-blunt.webp', import.meta.url).href,
+    gun: new URL('../../../assets/survival-camp/fx-gun.webp', import.meta.url).href,
+    blast: new URL('../../../assets/survival-camp/fx-blast.webp', import.meta.url).href,
+    shield: new URL('../../../assets/survival-camp/fx-shield.webp', import.meta.url).href,
+});
+
 export const COMBAT_VFX_PACKS = Object.freeze({
     veil: Object.freeze({
         slash: new URL('../../../assets/combat-vfx/veil/slash.webp', import.meta.url).href,

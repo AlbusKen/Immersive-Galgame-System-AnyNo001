@@ -1,7 +1,7 @@
 // 战斗核心打击感与主题光栅特效演出（伤害命中、破盾爆碎、卡肉顿帧、增益 Buff / 减益 Debuff、血条延迟残影）：
 // 全面去除卡通化与手绘 SVG 几何图形，改为按初始方案主题模型驱动的透明通道光栅美术纹理（RGBA Alpha WebP，零黑框融合）。
 // 纯视觉演出，只挂载临时演出节点与属性，不改任何战斗数值或重放结果；自动适配 1x/2x 倍速、低画质与减少动态效果。
-import { resolveVfxTheme, vfxTextureUrl } from './combat-vfx-themes.js';
+import { isWasteland, resolveVfxTheme, vfxTextureUrl } from './combat-vfx-themes.js';
 
 export const COMBAT_IMPACT_TIERS = Object.freeze({
     1: Object.freeze({ hold: 38, shake: 2.2, vignette: '', motes: 4, life: 520, sfx: '' }),
@@ -210,9 +210,158 @@ function makeTexImg(doc, src, cls, filter = '') {
     return img;
 }
 
+// 废土按实伤分档，不让出牌稀有度、旧版全局暂停或连击缩时改变接触帧。
+const HIT_BEATS = [
+    { hold: 60, kick: 7, shake: 2 },
+    { hold: 80, kick: 12, shake: 4 },
+    { hold: 100, kick: 17, shake: 7 },
+];
+const contacts = new WeakMap();
+const camera = new WeakMap();
+const laterOf = schedule => schedule || ((fn, ms) => setTimeout(fn, ms));
+
+// 旧宿主可能只支持部分关键帧或不支持伪元素动画，不让演出异常中止落点。
+function animate(el, frames, timing) {
+    try { return el?.animate?.(frames, timing); } catch { return null; }
+}
+
+// 同步落下的范围攻击只取最强一次。面板仍负责出手、声音、推镜与清场。
+function shakeOnce(panel, beat, x, y, delay) {
+    const prev = camera.get(panel);
+    if (prev?.pending && prev.beat.shake >= beat.shake) return;
+    prev?.animation?.cancel();
+    prev?.vignette?.cancel();
+    const move = k => `${x * beat.shake * k}px ${y * beat.shake * k}px`;
+    const wave = { beat, pending: true, animation: animate(panel,
+        [0, 1, -.5, .23, 0].map(k => ({ translate: move(k) })), { delay, duration: 220, easing: 'ease-out' }) };
+    if (beat !== HIT_BEATS[0]) {
+        wave.vignette = animate(panel, [{ opacity: 0 }, { opacity: 1, offset: .16 }, { opacity: 0 }], {
+            pseudoElement: '::after', duration: 350, delay: delay - beat.hold,
+        });
+    }
+    camera.set(panel, wave);
+    queueMicrotask(() => { wave.pending = false; });
+}
+
+// 近战取出手单位已算好的冲刺向量；多发射击按本波目标顺序取弹道。只读内联值，不量布局。
+function hitDirection(panel, unit, marks, rarity) {
+    const lunging = panel.querySelector('.igs-combat-unit[data-igs-lunge]');
+    if (lunging && lunging !== unit && (!rarity?.unitId || lunging.dataset.unit === rarity.unitId)) {
+        const x = Number(lunging.style.getPropertyValue('--igs-step-x'));
+        const y = Number(lunging.style.getPropertyValue('--igs-step-y'));
+        if (x || y) return { actor: lunging, x, y };
+    }
+    const shot = panel.querySelector('.igs-combat-windup.is-shot');
+    if (shot) {
+        const wave = marks.find(m => m.wave?.targets)?.wave;
+        const index = wave ? [...wave.targets.keys()].filter(id => id !== rarity?.unitId).indexOf(unit.dataset.unit) : 0;
+        const ray = shot.children[index];
+        const angle = parseFloat(ray?.style.getPropertyValue('--aim') || shot.style.getPropertyValue('--aim')) * Math.PI / 180;
+        if (Number.isFinite(angle)) return { x: Math.cos(angle), y: Math.sin(angle) };
+    }
+    const side = unit.dataset.side === 'ally' ? -1 : 1;
+    return { x: .6 * side, y: -.8 * side };
+}
+
+// 飘字入口能同时拿到本波所有标记、攻击者和画质。这里只同步演出，不阻塞下一波或等待引擎。
+export function startWastelandHit(unit, marks, rank, { reduced, low, schedule, rarity }) {
+    const panel = unit.closest('#igs-combat-panel');
+    const portrait = unit.querySelector('.igs-combat-portrait');
+    const prev = contacts.get(unit);
+    prev?.flash?.cancel();
+    prev?.kick?.cancel();
+    const beat = HIT_BEATS[rank] || HIT_BEATS[0];
+    const moving = !reduced && !low;
+    const lead = moving && marks.some(m => m.kind === 'shield-break') ? 100 : 0;
+    const delay = lead + (moving ? beat.hold : 0);
+    const contact = { rank, delay, lead };
+    contacts.set(unit, contact);
+    // 只闪立绘内容，不把我方头像底板也刷白。先显碰撞帧，停住，最后反弹。
+    const art = portrait?.querySelector('img,svg,.igs-combat-art') || portrait;
+    const white = { filter: 'brightness(0) invert(1)' };
+    contact.flash = animate(art, [white, white], { delay: lead, duration: 16 });
+    if (!moving || !panel) return;
+    const { actor, x, y } = hitDirection(panel, unit, marks, rarity);
+    const recoil = (k, offset) => ({ translate: `${x * beat.kick * k}px ${y * beat.kick * k}px`, offset, easing: 'ease-out' });
+    contact.angle = Math.atan2(y, x) * 180 / Math.PI;
+    contact.kick = animate(portrait, [recoil(0, 0), recoil(1, .19), recoil(-.28, .52), recoil(.11, .76), recoil(0, 1)], { delay, duration: 260 });
+    shakeOnce(panel, beat, x, y, delay);
+    // 接触时冻结呼吸与攻击者返程，清理只认本次挂载，连续出手不会提前解冻。
+    const later = laterOf(schedule);
+    const freeze = () => {
+        if (contacts.get(unit) !== contact) return;
+        for (const el of [actor, unit]) {
+            if (!el) continue;
+            el.removeAttribute('data-waste-stop');
+            el.setAttribute('data-waste-stop', '');
+            const stop = el.getAttributeNode('data-waste-stop');
+            later(() => { if (el.getAttributeNode('data-waste-stop') === stop) el.removeAttribute('data-waste-stop'); }, beat.hold);
+        }
+    };
+    if (lead) later(freeze, lead); else freeze();
+}
+
+function wasteNode(doc, unit, cls, life, schedule) {
+    const el = doc.createElement('span');
+    el.className = `${cls} waste-fx`;
+    el.setAttribute('aria-hidden', 'true');
+    unit.appendChild(el);
+    laterOf(schedule)(() => el.remove(), life);
+    return el;
+}
+
+// 粒子都作为直接子项交给面板的十二粒上限；碎盾各片复用同一张带透明的钢盾。
+function pieces(doc, el, cls, count) {
+    for (let i = 0; i < count; i++) {
+        const piece = doc.createElement('i');
+        piece.className = cls;
+        piece.style.setProperty('--i', i);
+        el.appendChild(piece);
+    }
+}
+
+function wasteImpact(doc, unit, spec, schedule) {
+    const guard = spec.kind === 'guard';
+    const form = spec.form || spec.kind;
+    const shape = guard ? 'guard' : ['slash', 'blast', 'gun', 'blunt'].includes(form) ? form : 'blunt';
+    const { rank = 0, lead = 0, delay = 0, angle = -53 } = guard ? {} : contacts.get(unit) || {};
+    const el = wasteNode(doc, unit, `igs-impact-burst is-${shape} is-force-${rank}`, delay + 350, schedule);
+    el.style.setProperty('--lead', `${lead}ms`);
+    el.style.setProperty('--release', `${delay}ms`);
+    el.style.setProperty('--angle', `${angle + (shape === 'slash' ? 25 : 0)}deg`);
+    el.style.setProperty('--flip', spec.hitIndex % 2 ? -1 : 1);
+    pieces(doc, el, guard ? 'sb-glint' : 'vfx-mote', guard ? 5 : 3 + rank);
+    return el;
+}
+
+function wasteBlock(doc, unit, marks, schedule) {
+    const el = wasteNode(doc, unit, 'igs-status-fx is-block', 650, schedule);
+    const badge = unit.querySelector('.igs-combat-block');
+    if (badge) {
+        // 真值和无障碍标签不改，覆盖层只在落定后播放最多六步滚数。
+        const final = Number(badge.lastChild?.textContent);
+        const gain = marks.reduce((sum, m) => sum + (m.kind === 'block' ? Number(m.amount) : 0), 0);
+        const steps = Math.min(6, final, gain);
+        if (steps > 0) {
+            const later = laterOf(schedule);
+            const start = Math.max(0, final - gain);
+            badge.removeAttribute('data-waste-count');
+            badge.setAttribute('data-waste-count', start);
+            const counter = badge.getAttributeNode('data-waste-count');
+            for (let i = 1; i <= steps; i++) later(() => {
+                if (badge.getAttributeNode('data-waste-count') !== counter) return;
+                if (i === steps) badge.removeAttribute('data-waste-count');
+                else badge.setAttribute('data-waste-count', Math.round(start + (final - start) * i / steps));
+            }, 240 + Math.round(180 * i / steps));
+        }
+    }
+    return el;
+}
+
 // 挂载按皮肤主题模型定制的光栅命中特效：无任何 SVG，多段连击自动交替翻转斩向并微偏落点。
 export function showImpactBurst(doc, unitEl, spec = {}, { reduced = false, low = false, schedule } = {}) {
     if (reduced || !unitEl || !doc?.createElement) return [];
+    if (isWasteland(unitEl) && spec.kind !== 'poison') return low ? [] : [wasteImpact(doc, unitEl, spec, schedule)];
     const theme = resolveVfxTheme(spec.skin);
     const kind = spec.isKo ? 'ko' : (spec.kind || spec.form || 'slash');
     const level = Math.max(1, Math.min(4, Number(spec.level) || 1));
@@ -293,6 +442,13 @@ export function showImpactBurst(doc, unitEl, spec = {}, { reduced = false, low =
 // 破盾（格挡被打碎）主题光栅晶盾爆碎特效：加载当前皮肤专属碎盾美术纹理 + 双层景深回响 + 细碎高光微尘。
 export function showShieldBreak(doc, unitEl, { skin = '', reduced = false, low = false, schedule } = {}) {
     if (reduced || !unitEl || !doc?.createElement) return [];
+    if (isWasteland(unitEl)) {
+        if (low) return [];
+        const shield = wasteNode(doc, unitEl, 'igs-shield-break', 480, schedule);
+        pieces(doc, shield, 'waste-shard', 5);
+        pieces(doc, shield, 'sb-glint', 5);
+        return [shield];
+    }
     const theme = resolveVfxTheme(skin);
     const life = 700;
     const el = doc.createElement('span');
@@ -407,7 +563,12 @@ export function showStatusFx(doc, unitEl, marks, { skin = '', reduced = false, l
                 spawn({ cls: 'is-debuff', key: 'debuff', slot: 'aura', color: theme.palette.debuff, filter: theme.filters.debuff, life: 820 });
             }
         } else if (m.kind === 'block') {
-            spawn({ cls: 'is-block', key: 'block', slot: 'shield', color: theme.palette.guard, filter: 'saturate(1.08) brightness(1.06)', life: 760 });
+            if (isWasteland(unitEl)) {
+                if (!low && !seen.has('block')) nodes.push(wasteBlock(doc, unitEl, marks, schedule));
+                seen.add('block');
+            } else {
+                spawn({ cls: 'is-block', key: 'block', slot: 'shield', color: theme.palette.guard, filter: 'saturate(1.08) brightness(1.06)', life: 760 });
+            }
         } else if (m.kind === 'heal') {
             spawn({ cls: 'is-heal', key: 'heal', slot: 'aura', color: theme.palette.heal, filter: theme.filters.heal, life: 860 });
         } else if (m.kind === 'artifact') {
@@ -422,6 +583,7 @@ export function showStatusFx(doc, unitEl, marks, { skin = '', reduced = false, l
 // 面板边缘暗角闪震（重击 / 巨创 / 击倒 / 主角受创）。
 export function pulseVignette(root, kind, { reduced = false, low = false, schedule } = {}) {
     if (!root || !kind || reduced || low) return false;
+    if (isWasteland(root)) return false;
     root.removeAttribute?.(COMBAT_IMPACT_VIGNETTE_ATTR);
     void root.offsetWidth;
     root.setAttribute?.(COMBAT_IMPACT_VIGNETTE_ATTR, kind);
