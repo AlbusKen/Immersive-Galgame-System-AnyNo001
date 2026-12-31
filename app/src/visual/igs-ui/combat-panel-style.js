@@ -50,6 +50,7 @@ export const combatUiCard = (selector) => `${selector}{border-radius:var(--igs-c
 
 const C = '#igs-combat-panel';
 const P = '#igs-overlay #igs-combat-panel';
+const SURVIVAL = `${C}[data-survival-feedback]`;
 const N = IGS_UI_NIGHT_RGB;
 
 // 觉醒情绪色：怒火红焰、守护盾光、悲恸冷蓝、决意金光、羁绊光丝、极限雷光、复仇暗红、不屈白焰。按钮与特写共用 --aw。
@@ -959,4 +960,29 @@ ${TARGET_PICKER_STYLE_TEXT}
 ${INTIMATE_DUEL_STYLE_TEXT}
 ${INTIMATE_DUEL_FX_STYLE_TEXT}
 ${COMBAT_IMPACT_FX_STYLE_TEXT}
+/* 面板已有逐波定向震屏，关闭通用演出层叠加的第二次震动。 */
+${C} #igs-stage-motion[data-igs-fx-battle-shake]{animation:none!important;}
+/* 生存版：短字幕与招式共用顶栏左槽，避开行动条、立绘、目标与手牌。 */
+${SURVIVAL} .igs-combat-turn-banner,${SURVIVAL} .igs-combat-fx .igs-fx-battle-skill{
+ position:absolute;left:6px;top:5px;width:clamp(100px,32cqw,300px);min-width:0;height:30px;box-sizing:border-box;
+ display:flex;flex-direction:row;align-items:center;justify-content:center;gap:6px;padding:0 6px;pointer-events:none;
+ background:linear-gradient(90deg,transparent,#181b21 14% 86%,transparent);color:#eceae4;font:600 clamp(13px,1.6cqw,18px)/1.2 'Songti SC','SimSun',serif;
+ white-space:nowrap;letter-spacing:.1em;transform:none;animation:none;}
+${SURVIVAL}:has(.igs-combat-turn-banner,.igs-fx-battle-skill) :is(.igs-combat-title,.igs-combat-round){visibility:hidden;}
+${SURVIVAL} .igs-combat-turn-banner{z-index:8;}
+${SURVIVAL} .igs-combat-turn-banner.is-slide{animation:igs-turn-fade .68s both,igs-turn-slide .68s both;}
+${SURVIVAL} .igs-combat-turn-banner.is-fade{animation:igs-turn-fade .68s both;}
+${SURVIVAL} .igs-combat-fx .igs-fx-battle-skill-name{font:inherit;overflow:hidden;text-overflow:ellipsis;}
+${SURVIVAL} .igs-fx-battle-skill-who{display:none;}
+${SURVIVAL} .igs-ally-plan{position:relative;}
+${SURVIVAL} .igs-combat-pulse{position:absolute;z-index:3;inset:0;pointer-events:none;background:radial-gradient(ellipse,#eceae46b,transparent 70%);animation:igs-battle-pulse .26s ease-out both;}
+${SURVIVAL} .igs-combat-pulse:is(.is-order,.is-status,.is-block){inset:auto 0 0;height:2px;background:linear-gradient(90deg,transparent,#eceae4,transparent);}
+${SURVIVAL} .igs-combat-pulse.is-status{bottom:4px;}
+${SURVIVAL} .igs-combat-aim{position:absolute;inset:0;width:100%;height:100%;z-index:7;pointer-events:none;fill:none;stroke:#eceae4;stroke-width:1.4;stroke-linecap:round;stroke-dasharray:5 5;}
+${SURVIVAL} .igs-combat-aim.is-flowing path{animation:igs-aim-flow .55s linear infinite;}
+${SURVIVAL}[data-igs-combat-reduced] .igs-combat-card.is-flying.is-held{transition:none;}
+@keyframes igs-turn-fade{0%,100%{opacity:0}16%,75%{opacity:1}}
+@keyframes igs-turn-slide{from{translate:-12px 0}24%,100%{translate:0 0}}
+@keyframes igs-battle-pulse{0%,100%{opacity:0}24%{opacity:1}}
+@keyframes igs-aim-flow{to{stroke-dashoffset:-20}}
 `;

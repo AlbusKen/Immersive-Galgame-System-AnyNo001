@@ -209,20 +209,24 @@ export function tintTriplet(value) {
 }
 
 // 敌方意图：逐组显示每段伤害与段数，各皮肤共用数值与图标内容。
-function intentHtml(it) {
+export function intentHtml(it) {
     const value = intentDamageText(it);
     const head = value ? `<b class="igs-combat-intent-value">${esc(value)}</b>` : `<span class="igs-combat-intent-kind">${esc(it.label)}</span>`;
     return `<div class="igs-combat-intent" data-intent="${esc(it.kind)}" title="${esc(intentTip(it))}"><span class="igs-combat-intent-icon">${intentIconsHtml(it)}</span>${head}<span class="igs-combat-intent-name">${esc(it.name)}</span></div>`;
 }
 
 // 单位块：敌人是站立立绘、意图浮在上方；我方是圆框头像（样式层按 size 裁成主战者半身 / 队友头肩）。名字 / 格挡 / 血条 / 状态在下方。size 为 sm（队友）/ md（敌人）/ lg（主战者）。
-// 不在选目标时点头像弹出该单位的被动、技能与阶段（助手 10-28）；选目标时整块是目标。
-function unitHtml(u, { targetable = false, portrait = '', art = null, size = 'md' } = {}) {
-    const intent = u.intent ? intentHtml(u.intent) : '';
+export function unitBadgesHtml(u, size) {
     const block = u.block ? `<span class="igs-combat-block" role="img" aria-label="格挡 ${u.block}">${RECORD_ICONS.armor}${u.block}</span>` : '';
     const statuses = statusesHtml(u.statuses);
     const powers = powerBadgesHtml(u, { compact: size === 'sm' });
-    const badges = block || statuses || powers ? `<div class="igs-combat-unit-badges">${block}${statuses}${powers}</div>` : '';
+    return block || statuses || powers ? `<div class="igs-combat-unit-badges">${block}${statuses}${powers}</div>` : '';
+}
+
+// 不在选目标时点头像弹出该单位的被动、技能与阶段（助手 10-28）；选目标时整块是目标。
+function unitHtml(u, { targetable = false, portrait = '', art = null, size = 'md' } = {}) {
+    const intent = u.intent ? intentHtml(u.intent) : '';
+    const badges = unitBadgesHtml(u, size);
     const attrs = targetable ? ` data-combat-act="target" data-combat-id="${esc(u.id)}" role="button" tabindex="0"` : '';
     const info = targetable ? '' : ` data-combat-act="unit-info" data-combat-id="${esc(u.id)}" data-unit-info="${esc(u.id)}" role="button" tabindex="0" aria-label="${esc(`查看${u.name}的技能与被动`)}"`;
     // 场外补位：退场（out）/ 入场（in）中的格子带 data-swap，--swap-t 为负的已过时长（重绘时动画接着播）。
@@ -470,9 +474,7 @@ function battleHtml(v) {
     const skillHtml = ended ? '' : traitsHtml(b.traits || (b.heroSkill ? [{ ...b.heroSkill, kind: 'active', innate: true }] : []), v.selected);
     // 能量球是装着暖色液体的圆槽：液面高度 = 当前 / 每回合（--fill），用掉多少液面就降多少，液面有波纹；「能量 x/y」只在 aria-label。
     // 能量圆标叠在主战者头像左上角；主动特性按钮在主战者头像右上方外侧（挂在头像框节点里，窄面板停靠时控制器移到停靠区）；牌堆数量在右下角回合组上方。
-    const fill = Number(b.energyPerTurn) > 0 ? Math.min(1, Math.max(0, Number(b.energy) / Number(b.energyPerTurn))) : 0;
-    const energy = ended ? '' : `<div class="igs-combat-energy${Number(b.energy) > 0 ? '' : ' is-empty'}" role="img" aria-label="${esc(`${v.challenge ? CHALLENGE_LABELS.energy : '能量'} ${b.energy}/${b.energyPerTurn}`)}">`
-        + `<span class="igs-combat-energy-orb" style="--fill:${fill.toFixed(3)}"><i class="igs-combat-energy-liquid" aria-hidden="true"></i><b>${esc(b.energy)}</b></span></div>`;
+    const energy = ended ? '' : energyHtml(b, v.challenge);
     // 觉醒与道具都没有时不出空的控件列。
     const ctrl = ended ? '' : `${awakenHtml(b.awaken)}${itemsHtml(b.items, v.itemsOpen)}`;
     const controls = ctrl ? `<div class="igs-combat-controls">${ctrl}</div>` : '';
@@ -497,6 +499,12 @@ function battleHtml(v) {
     // --n / data-n 是敌人数量（纯数字）：样式层按面板宽度与数量限制每个敌人的宽度，宽屏 1–2 名敌人按面板高度放大，竖屏多敌人时不换行溢出。
     const n = b.enemies.length || 1;
     return `<section class="igs-combat-field" data-turn="${b.turn}"><div class="igs-combat-side is-enemy" data-n="${n}" style="--n:${n}">${foes}</div></section>${foot}`;
+}
+
+export function energyHtml(b, challenge) {
+    const fill = Number(b.energyPerTurn) > 0 ? Math.min(1, Math.max(0, Number(b.energy) / Number(b.energyPerTurn))) : 0;
+    return `<div class="igs-combat-energy${Number(b.energy) > 0 ? '' : ' is-empty'}" role="img" aria-label="${esc(`${challenge ? CHALLENGE_LABELS.energy : '能量'} ${b.energy}/${b.energyPerTurn}`)}">`
+        + `<span class="igs-combat-energy-orb" style="--fill:${fill.toFixed(3)}"><i class="igs-combat-energy-liquid" aria-hidden="true"></i><b>${esc(b.energy)}</b></span></div>`;
 }
 
 // 结算画面：大标题置顶；胜利时隐藏敌方，标题带放射光芒与金色粒子；败北、撤退保留敌人（不再显示意图）。我方队伍立绘一律等大，名字下是伤势，最下方「发送战报」。
