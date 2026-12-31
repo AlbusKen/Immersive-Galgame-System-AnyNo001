@@ -23,6 +23,8 @@ import {
     applyBattleFxToDom,
 } from '../src/visual/igs-ui/fx-battle.js';
 import { COMBAT_PANEL_STYLE_TEXT } from '../src/visual/igs-ui/combat-panel-style.js';
+import { COMBAT_HIT_STYLE_TEXT as COMBAT_HIT_FX_STYLE_TEXT } from '../src/visual/igs-ui/combat-hit-fx-style.js';
+import { WASTELAND_HOST } from '../src/visual/igs-ui/combat-vfx-themes.js';
 import { renderCombatPanelHtml } from '../src/visual/igs-ui/combat-panel-render.js';
 
 function createFxStageDom({ id = 'igs-overlay', combatTheme = '' } = {}) {
@@ -247,7 +249,8 @@ test('M2.3 wasteland guard VFX uses dark-iron riveted riot shield while standard
     }
 
     assert.ok(BATTLE_FX_STYLE_TEXT.includes('.igs-fx-battle-shield.is-wasteland'));
-    assert.ok(COMBAT_PANEL_STYLE_TEXT.includes('[data-combat-theme="wasteland"] #igs-combat-panel .igs-impact-burst.is-guard'));
+    assert.equal(WASTELAND_HOST, '[data-combat-theme="wasteland"]');
+    assert.ok(COMBAT_HIT_FX_STYLE_TEXT.includes(`${WASTELAND_HOST} #igs-combat-panel .igs-impact-burst.is-guard.waste-fx::before{animation:waste-parry`));
 });
 
 test('M2.4 hand fan spacing, escapeArmed inline dual buttons, and high-contrast lobby tier badge', () => {

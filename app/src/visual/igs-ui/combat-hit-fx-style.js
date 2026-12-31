@@ -163,12 +163,13 @@ ${D} .igs-combat-windup.is-shot .igs-combat-windup-ray::before,${D} .igs-combat-
 ${D} .igs-combat-windup.is-shot .igs-combat-windup-lock{filter:none;}
 ${D} .igs-combat-unit-badges>.igs-combat-block{color:#d6dce1;}
 ${D} .igs-combat-float:is(.is-damage:not(.is-poison),.is-block,.is-metal,.is-shield-break,.is-guard){z-index:53;color:#e1e6e9;text-shadow:0 2px 3px #050607,1px 0 2px #050607,-1px 0 2px #050607;scale:1;}
-${D} .igs-combat-float.is-damage:not(.is-poison){top:14%;color:#f2e9d6;font-weight:950;text-shadow:0 3px #631e23,0 4px 5px #100406,1px -1px 2px #23090b;}
-${D} .igs-combat-float.is-damage:not(.is-poison,.is-reduced){animation-name:waste-number;animation-timing-function:ease-out;}
+/* 数字层高于立绘与碎盾；错峰等待时隐藏，起跳首帧即实色，避免白闪透过字面。 */
+${D} .igs-combat-float.is-damage:not(.is-poison){top:14%;color:#f2e9d6;font-weight:950;paint-order:stroke fill;-webkit-text-stroke:.095em #23090b;text-shadow:0 3px #631e23,0 4px 5px #100406,1px -1px 2px #23090b;}
+${D} .igs-combat-float.is-damage:not(.is-poison,.is-reduced){opacity:0;animation-fill-mode:forwards;animation-name:waste-number;animation-timing-function:ease-out;}
 ${D} .igs-combat-float.is-metal{top:64%;font-size:clamp(13px,2.5cqmin,18px);letter-spacing:.04em;}
 ${D} .igs-combat-float.is-block{top:5%;}
 ${D} .igs-combat-unit .igs-combat-float.is-reduced{animation-name:igs-combat-float-still;}
-@keyframes waste-number{0%{opacity:0;transform:scale(.55);}7%{opacity:1;transform:translateY(-4px) scale(1.38);}15%{transform:scale(.93);}23%,65%{opacity:1;transform:translateY(-5px);}100%{opacity:0;transform:translateY(-23px);}}
+@keyframes waste-number{0%{opacity:1;transform:scale(.55);}7%{opacity:1;transform:translateY(-4px) scale(1.38);}15%{transform:scale(.93);}23%,65%{opacity:1;transform:translateY(-5px);}100%{opacity:0;transform:translateY(-23px);}}
 
 /* 斩、枪沿受力轴，锤击碎石与爆破保留径向读形。接触帧先出刀，再放出余势。 */
 ${D} .igs-impact-burst.waste-fx{width:clamp(104px,118%,320px);height:auto;aspect-ratio:1;rotate:var(--angle);}
