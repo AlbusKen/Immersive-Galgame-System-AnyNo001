@@ -234,6 +234,10 @@ const HOST_WRAPPER_CSS = `
   ${PANEL} .igs-combat-card-type { font-size:11px; line-height:1; }
   ${PANEL} .igs-combat-card-emblem svg { height:18px; width:18px; }
 }
+@media (orientation:landscape) and (max-width:600px) and (max-height:340px) {
+  ${PANEL} .igs-combat-main:has(.igs-combat-side.is-ally) { --team-width:160px; }
+  ${PANEL} .igs-combat-hand .igs-combat-card { padding-inline:2px; }
+}
 ${PANEL} .igs-ally-orders {
   display:flex; flex:none; justify-content:center; align-items:center;
   background:linear-gradient(90deg,transparent,rgba(7,12,17,.72) 36% 64%,transparent);

@@ -551,7 +551,6 @@ const HUD_CSS = `
   }
   ${READER} #igs-dialog :is(#igs-input,#igs-send-btn) { min-height:40px; }
   ${READER} #igs-dialog-bar { flex-wrap:nowrap; overflow-x:auto; justify-content:safe center; }
-  ${READER}:not(.igs-toolbar-expanded) #igs-dialog-bar .igs-icon-btn:not(#igs-btn-prev,#igs-btn-next,#igs-btn-skip-end,#igs-btn-auto-play) { display:none; }
   ${READER} #igs-dialog-bar .igs-icon-btn,
   ${READER} #igs-ctrl-bar :is(.igs-icon-btn,.igs-st-btn),
   ${READER} #igs-status-hud :is(.igs-hud-entry-item,.igs-hud-entry-arrow,.igs-hud-toggle) {

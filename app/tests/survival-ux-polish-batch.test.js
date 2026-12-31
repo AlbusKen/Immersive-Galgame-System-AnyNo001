@@ -353,7 +353,6 @@ test('Gal uses native controls and centered frosted choices; only cinema gets th
         assert.ok(line.trim().startsWith(mobileReader), line);
     }
     assert.ok(css.includes(`${mobileReader} #igs-dialog-layer { box-sizing:border-box; padding:0; }`));
-    assert.match(css, /:not\(\.igs-toolbar-expanded\) #igs-dialog-bar .*#igs-btn-skip-end.*display:none/);
     assert.match(css, /\.igs-sh-galgame-choices\s*\{[^}]*grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
     assert.match(css, /#igs-status-hud \.igs-hud-metrics\s*\{[^}]*display:grid/);
     assert.match(css, /#igs-survival-event-dock-slot\[data-layout="galgame"\]\s*\{[^}]*left: 50%;[^}]*translateX\(-50%\)[^}]*width: min\(548px,/);
