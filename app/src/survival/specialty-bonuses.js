@@ -26,13 +26,14 @@ function normalizeSpecialty(raw) {
 // 与人际关系面板的职业关键字和优先级一致；未知职业不套用主角保底擅长。
 function roleTemplate(s) {
     const role = s.roleTitle || s.occupation || s.role || s.occupationLabel || '';
+    const direct = getOccupationProfileTemplate(role);
+    if (direct !== DEFAULT_PROTAGONIST_PROFILE) return direct;
     const text = `${role} ${s.bio || ''}`.trim();
     if (/医|药|诊|护|卫生/.test(text)) return getOccupationProfileTemplate('战地医护');
     if (/工兵|机械|机修|修理|电工|焊工|工程|铁匠|兵工|军|警/.test(text)) return getOccupationProfileTemplate('退役工兵');
     if (/斥候|侦察|猎|狙|哨|向导|拾荒客/.test(text)) return getOccupationProfileTemplate('荒原斥候');
     if (/木工|泥瓦|木匠|工匠|建筑|农|厨|后勤/.test(text)) return getOccupationProfileTemplate('拾荒木工');
-    const direct = getOccupationProfileTemplate(role);
-    return direct === DEFAULT_PROTAGONIST_PROFILE ? null : direct;
+    return null;
 }
 
 export function resolveSurvivorSpecialties(survivor) {

@@ -161,6 +161,106 @@ export const PROTAGONIST_OCCUPATION_PROFILES = Object.freeze({
         traits: Object.freeze(['巧手木匠', '节俭持家']),
         profileSummary: '手艺扎实的拾荒木工，善于化废为宝与快速搭棚立灶，是白手起家建营的能手。',
     }),
+    暗巷猎手: Object.freeze({
+        occupation: '暗巷猎手',
+        abilities: Object.freeze({ str: 11, dex: 14, con: 11, int: 12, wis: 14, cha: 10 }),
+        starterResources: Object.freeze({ food: 2, water: 2 }),
+        specialties: Object.freeze([
+            Object.freeze({
+                id: 'spec_alley_step', name: '无声穿巷', category: 'stealth',
+                desc: '贴着墙根绕过碎玻璃，趁换哨时穿过封锁线。',
+                tags: Object.freeze(['stealth', 'breakout']), bonusLabel: '突围检定 +2',
+            }),
+            Object.freeze({
+                id: 'spec_alley_trace', name: '辨迹寻人', category: 'exploration',
+                desc: '从门缝的灰痕和余温辨认有人落脚的屋子。',
+                tags: Object.freeze(['recon', 'survivor']), bonusLabel: '遇人与线索 +20%',
+            }),
+            Object.freeze({
+                id: 'spec_alley_strip', name: '静拆门锁', category: 'scavenge',
+                desc: '用薄钢片卸下锁舌，连门轴一起带走。',
+                tags: Object.freeze(['scavenge', 'scrap']), bonusLabel: '废铁搜刮 +20%',
+            }),
+        ]),
+        skills: Object.freeze(['潜行摸哨', '痕迹辨识', '撬锁拆件', '短刃格斗']),
+        traits: Object.freeze(['夜行客', '耳聪目明']),
+        profileSummary: '沿旧城小巷搜寻补给的独行客，擅长追踪、潜入与近身突围。',
+    }),
+    磁暴电工: Object.freeze({
+        occupation: '磁暴电工',
+        abilities: Object.freeze({ str: 10, dex: 12, con: 12, int: 14, wis: 14, cha: 10 }),
+        starterResources: Object.freeze({ scrap: 3, power: 1 }),
+        specialties: Object.freeze([
+            Object.freeze({
+                id: 'spec_grid_repair', name: '电网抢修', category: 'engineering',
+                desc: '绕过烧毁的配电柜，沿残墙架起临时线路。',
+                tags: Object.freeze(['engineering']), bonusLabel: '工程检定 +2',
+            }),
+            Object.freeze({
+                id: 'spec_circuit_test', name: '故障排查', category: 'maintenance',
+                desc: '听电机的杂音找出短路点。',
+                tags: Object.freeze(['maintenance', 'repair']), bonusLabel: '设施建造 +20%',
+            }),
+            Object.freeze({
+                id: 'spec_coil_recovery', name: '线圈回收', category: 'scavenge',
+                desc: '拆下变压器里的铜线和硅钢片。',
+                tags: Object.freeze(['salvage', 'scrap']), bonusLabel: '废铁搜刮 +20%',
+            }),
+        ]),
+        skills: Object.freeze(['电路检修', '线圈绕制', '绝缘防护', '脉冲放电']),
+        traits: Object.freeze(['心细手稳', '带电作业']),
+        profileSummary: '守过变电站的抢修工，靠回收线圈修复电网，也能让废旧电容迸出电弧。',
+    }),
+    机犬驯手: Object.freeze({
+        occupation: '机犬驯手',
+        abilities: Object.freeze({ str: 12, dex: 11, con: 14, int: 11, wis: 10, cha: 14 }),
+        starterResources: Object.freeze({ food: 2, scrap: 2 }),
+        specialties: Object.freeze([
+            Object.freeze({
+                id: 'spec_hound_watch', name: '机犬巡防', category: 'defense',
+                desc: '沿墙根布下巡逻路线，轮换封住缺口。',
+                tags: Object.freeze(['defense', 'wall']), bonusLabel: '防线值守 +15%',
+            }),
+            Object.freeze({
+                id: 'spec_hound_fetch', name: '废件衔回', category: 'scavenge',
+                desc: '让机犬钻进塌陷的车底衔出零件。',
+                tags: Object.freeze(['salvage', 'scrap']), bonusLabel: '废铁搜刮 +20%',
+            }),
+            Object.freeze({
+                id: 'spec_hound_track', name: '热源追踪', category: 'exploration',
+                desc: '从机犬传回的热斑分辨藏身者与余烬。',
+                tags: Object.freeze(['recon', 'survivor']), bonusLabel: '遇人与线索 +20%',
+            }),
+        ]),
+        skills: Object.freeze(['口令指挥', '巡逻布防', '残骸回收', '热源辨识']),
+        traits: Object.freeze(['耐力过人', '人犬默契']),
+        profileSummary: '带着旧式巡防机犬守过物资站，能调度犬群护卫、寻人和回收零件。',
+    }),
+    短波联络员: Object.freeze({
+        occupation: '短波联络员',
+        abilities: Object.freeze({ str: 10, dex: 11, con: 11, int: 12, wis: 14, cha: 14 }),
+        starterResources: Object.freeze({ food: 2, medicine: 1 }),
+        specialties: Object.freeze([
+            Object.freeze({
+                id: 'spec_radio_parley', name: '空中交涉', category: 'social',
+                desc: '用旧呼号和暗语让陌生人放下戒心。',
+                tags: Object.freeze(['social', 'recruit']), bonusLabel: '招募检定 +2',
+            }),
+            Object.freeze({
+                id: 'spec_radio_bearing', name: '短波测向', category: 'exploration',
+                desc: '比对信号强弱，圈出求救者的位置。',
+                tags: Object.freeze(['recon', 'survivor']), bonusLabel: '遇人与线索 +20%',
+            }),
+            Object.freeze({
+                id: 'spec_radio_relay', name: '哨点联防', category: 'defense',
+                desc: '串联各处哨岗，及时通报防线空缺。',
+                tags: Object.freeze(['defense', 'wall']), bonusLabel: '防线值守 +15%',
+            }),
+        ]),
+        skills: Object.freeze(['频段监听', '电码破译', '远程交涉', '哨点调度']),
+        traits: Object.freeze(['沉着播音', '过耳不忘']),
+        profileSummary: '在短波噪声里守听求救信号的联络员，擅长寻找失散者和协调防线。',
+    }),
 });
 
 export const DEFAULT_PROTAGONIST_PROFILE = Object.freeze({
@@ -203,17 +303,27 @@ const OCCUPATION_ALIASES = Object.freeze({
     scout: '荒原斥候',
     木工: '拾荒木工',
     carpenter: '拾荒木工',
+    刺客: '暗巷猎手',
+    assassin: '暗巷猎手',
+    法师: '磁暴电工',
+    mage: '磁暴电工',
+    召唤师: '机犬驯手',
+    summoner: '机犬驯手',
+    乐师: '短波联络员',
+    吟游诗人: '短波联络员',
+    bard: '短波联络员',
 });
 
 export function getOccupationProfileTemplate(occupation = '') {
     const raw = cleanText(occupation, 48);
-    const direct = PROTAGONIST_OCCUPATION_PROFILES[raw];
-    if (direct) return direct;
+    if (Object.hasOwn(PROTAGONIST_OCCUPATION_PROFILES, raw)) return PROTAGONIST_OCCUPATION_PROFILES[raw];
     const lower = raw.toLowerCase();
     const aliasKey = OCCUPATION_ALIASES[raw] || OCCUPATION_ALIASES[lower];
     if (aliasKey && PROTAGONIST_OCCUPATION_PROFILES[aliasKey]) {
         return PROTAGONIST_OCCUPATION_PROFILES[aliasKey];
     }
+    // 旧档中这些泛称由专精规则判定，不因新职业名的子串而改成新模板。
+    if (/^(电工|猎手|猎)$/.test(raw)) return DEFAULT_PROTAGONIST_PROFILE;
     for (const key of STARTER_OCCUPATION_IDS) {
         if (raw && (raw.includes(key) || key.includes(raw))) {
             return PROTAGONIST_OCCUPATION_PROFILES[key];

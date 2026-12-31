@@ -5,7 +5,9 @@ import { JSDOM } from 'jsdom';
 import {
     buildSurvivalStarterCombatRecords,
     describeOccupationStarterPreview,
+    resolveSurvivalStarterSpec,
 } from '../src/survival/survival-starter-deck.js';
+import { STARTER_OCCUPATION_IDS, getOccupationProfileTemplate } from '../src/survival/protagonist-profile.js';
 import { createLogicalChatSource } from '../src/survival/logical-chat-source.js';
 import { toLogicalChatList } from '../src/survival/logical-message-view.js';
 import { createDraftsStore } from '../src/survival/turn-journal/drafts-store.js';
@@ -239,8 +241,13 @@ test('生存版：零层仍拒绝同 ID 不同技能值的草稿，不把真实�
     assert.deepEqual(rt.protagonistLookup()('林野').sheet.strong, []);
 });
 
-test('survival-starter-deck: all 4 preset occupations + custom occupation produce valid 20-card starter deck, class & attributes', () => {
-    for (const occ of ['退役工兵', '战地医护', '荒原斥候', '拾荒木工', '流浪机械师']) {
+test('survival-starter-deck: all 8 occupations + custom occupation produce valid 20-card starter deck, class & attributes', () => {
+    const expected = {
+        退役工兵: ['guardian', '坚守'], 战地医护: ['priest', '辉源'], 荒原斥候: ['ranger', '追猎'], 拾荒木工: ['warrior', '战意'],
+        暗巷猎手: ['assassin', '先觉'], 磁暴电工: ['mage', '雷蕴'], 机犬驯手: ['summoner', '契灵'], 短波联络员: ['bard', '灵感'],
+    };
+    assert.deepEqual(STARTER_OCCUPATION_IDS, Object.keys(expected));
+    for (const occ of [...STARTER_OCCUPATION_IDS, '流浪机械师']) {
         const res = buildSurvivalStarterCombatRecords({
             v: 1,
             op: 'start',
@@ -254,6 +261,13 @@ test('survival-starter-deck: all 4 preset occupations + custom occupation produc
         assert.equal(res.profiles.length, 2);
         assert.equal(res.attributes.length, 1);
         assert.equal(res.profiles[0].kind, 'class');
+        const [archetype, passive] = expected[occ] || expected.拾荒木工;
+        const cls = res.profiles[0].definition;
+        assert.equal(cls.archetype, archetype);
+        assert.equal(cls.classPassive.name, passive);
+        assert.deepEqual(res.attributes[0].payload.scores, getOccupationProfileTemplate(occ).abilities);
+        assert.ok(res.profiles[1].definition.heroSkill.effects.length);
+        assert.ok(res.profiles[1].definition.personalPassive.effects.length);
         assert.equal(res.profiles[1].kind, 'deck-character');
         assert.equal(res.profiles[1].definition.starterDeck.length, 20);
         assert.equal(res.profiles[1].definition.personalPool.length, 8);
@@ -261,10 +275,15 @@ test('survival-starter-deck: all 4 preset occupations + custom occupation produc
         assert.ok(res.profiles[1].definition.aliases.includes('主角'));
 
         const preview = describeOccupationStarterPreview(occ);
+        assert.equal(preview.hp, res.profiles[1].definition.base.hp);
         assert.equal(preview.deckSize, 20);
         assert.equal(preview.cards.length, 8);
         assert.ok(preview.heroSkillName.length > 0);
-        assert.ok(preview.classPassiveName.length > 0);
+        assert.equal(preview.classPassiveName, passive);
+        assert.ok(preview.cards.every(c => c.effects.length));
+    }
+    for (const [roleTitle, archetype] of [['老城刺客', 'assassin'], ['磁暴技师', 'mage'], ['机犬教官', 'summoner'], ['短波哨兵', 'bard'], ['荒野猎人', 'ranger']]) {
+        assert.equal(resolveSurvivalStarterSpec({ roleTitle }).archetype, archetype);
     }
 });
 

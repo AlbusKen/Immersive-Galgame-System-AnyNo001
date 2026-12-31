@@ -11,6 +11,7 @@ import {
 } from './spire-map-engine.js';
 import { drawSpireEvents, resolveSpireEvent } from './spire-events.js';
 import { spireBagItem, spireReward } from './survival-combat-rewards.js';
+import { resolveSurvivalStarterSpec } from './survival-starter-deck.js';
 import { rallyAwayCampRaid } from './edict-raid-engine.js';
 import { adjustSurvivorVitals, getSurvivorVitalTier } from './survivor-vitals.js';
 import { resolveProtagonistStatScore, runCampSkillCheck } from './camp-skill-check.js';
@@ -941,6 +942,10 @@ function computeSquadPower(state, squadIds, getAbilityScore) {
     return Math.round(total);
 }
 
+function spireArchetype(state) {
+    return resolveSurvivalStarterSpec(state.protagonist || state.survivors?.byId?.lead).archetype;
+}
+
 // 1. expedition-depart: 主角亲征（立即进入节点流）或小队代行（登记 ETA 到期程序结算）
 export function applyExpeditionDepart(state, config, op, ctx = {}) {
     if (!state.expeditions) state.expeditions = { byId: {}, ops: [] };
@@ -1068,7 +1073,10 @@ export function applyExpeditionDepart(state, config, op, ctx = {}) {
         // 旧剧本可能只有主角档案而没有成员记录，参战前补入同一伤亡名册。
         if (!state.survivors.byId.lead) ensureSurvivorRecord(state, 'lead', { ...state.protagonist, status: 'member' });
         Object.assign(record, {
-            spire: true, spireMap: generateSpireMap({ seed, destId: dest.id, destName: dest.name, biome: dest.biome, ring: record.ring }),
+            spire: true, spireMap: generateSpireMap({
+                seed, destId: dest.id, destName: dest.name, biome: dest.biome, ring: record.ring,
+                archetype: spireArchetype(state),
+            }),
             currentFloor: 0, currentNodeId: null, currentNodeIndex: -1, bagLoot: {}, bagItems: [],
             pendingStory: null, pendingAmbush: null, pendingRoom: null, spireRewards: [],
         });
@@ -1400,7 +1408,7 @@ function chooseSpireRoom(state, config, exp, { nodeId, optionId }, advanceSlot) 
         if ((lead.stamina ?? 100) < effect.stamina || 100 - (lead.injury || 0) <= effect.hp) {
             return { ok: false, reason: 'spire-exhausted', message: '体力或生命不足' };
         }
-        const slot = effect.reward && spireReward(effect.reward, seed);
+        const slot = effect.reward && spireReward(effect.reward, seed, 0, 'rare', spireArchetype(state));
         const item = spireBagItem(slot);
         if (item || effect.resources) {
             const packed = packStoryItems(state, exp, item ? [item] : [], effect.resources);

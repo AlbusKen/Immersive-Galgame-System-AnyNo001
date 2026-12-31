@@ -46,6 +46,19 @@ test('显式擅长优先；普通成员与在野访客的职业擅长和人际�
     assert.equal(buildAllySpecialtyCombatPassive({}), null);
 });
 
+test('职业名优先于履历和模糊关键词，原有电工与猎手称呼仍匹配旧专精', () => {
+    for (const [roleTitle, tags] of [
+        ['暗巷猎手', ['stealth', 'recon', 'breakout']], ['磁暴电工', ['engineering', 'maintenance', 'salvage']],
+        ['机犬驯手', ['defense', 'salvage', 'recon']], ['短波联络员', ['social', 'recruit', 'recon']],
+    ]) {
+        const specs = resolveSurvivorSpecialties({ roleTitle, bio: '曾在军医院工作' });
+        assert.deepEqual(specs.map(s => s.id), buildProtagonistProfile({ occupation: roleTitle }).specialties.map(s => s.id));
+        for (const tag of tags) assert.ok(specs.some(s => s.tags.includes(tag)), `${roleTitle}: ${tag}`);
+    }
+    for (const roleTitle of ['电工', '老电工']) assert.equal(resolveSurvivorSpecialties({ roleTitle })[0].name, '工程抢修');
+    for (const roleTitle of ['猎手', '流浪猎手']) assert.equal(resolveSurvivorSpecialties({ roleTitle })[0].name, '荒原侦察');
+});
+
 test('六维和专精按人叠乘一次：施工、医疗、驻防和日结产出', () => {
     const camp = createInitialCampState(config);
     const builder = { ...member('b', '木匠'), abilities: { str: 14 } };

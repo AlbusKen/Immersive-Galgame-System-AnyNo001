@@ -3,7 +3,7 @@ import { createSeededRng } from './seeded-rng.js';
 import { COMBAT_RULES, cardCopyLimit } from '../combat/rules.js';
 import { planRewardSlots } from '../combat/rewards.js';
 import { planRewardMarks, settleRewardOffer } from '../combat/reward-cards.js';
-import { fixedCard, FIXED_GENERAL_CARDS, fixedClassPool } from '../combat/fixed-cards/index.js';
+import { FIXED_GENERAL_CARDS, fixedClassPool } from '../combat/fixed-cards/index.js';
 import { resolveRelic, relicText } from '../combat/relics/draw.js';
 import { upgradedCardFace } from '../combat/card-upgrade.js';
 import { SURVIVAL_COMBAT_TAG_HASH, upgradableRows } from '../combat/ledger.js';
@@ -140,13 +140,13 @@ function cloneCardForSlot(card) {
 function materializeCardSlot(slot, seed, heroView) {
     const archetype = slot.archetype || heroView?.classProfile?.archetype || 'warrior';
     const classPool = fixedClassPool(archetype);
-    const generalPool = FIXED_GENERAL_CARDS;
-    const allPool = [...classPool, ...generalPool];
+    // 原版候选可能含中立牌；单槽按顺序取本职业候选，缺额仍从同一池补齐。
+    const pool = classPool.length ? classPool : FIXED_GENERAL_CARDS;
     const lootRarities = new Set(['common', 'uncommon', 'rare']);
 
     let primary = null;
     for (const id of Array.isArray(slot.fixedIds) ? slot.fixedIds : []) {
-        const c = fixedCard(id);
+        const c = pool.find(card => card.id === id);
         if (c && lootRarities.has(c.rarity)) {
             primary = cloneCardForSlot(c);
             break;
@@ -154,11 +154,11 @@ function materializeCardSlot(slot, seed, heroView) {
     }
 
     if (!primary) {
-        const rarityFirst = allPool.filter((c) => c.rarity === slot.rarity && lootRarities.has(c.rarity));
-        const fallbackPool = allPool.filter((c) => lootRarities.has(c.rarity));
-        const pool = rarityFirst.length ? rarityFirst : fallbackPool;
-        if (pool.length) {
-            primary = cloneCardForSlot(pool[hash32(`${seed}|card-single|${slot.index}`) % pool.length]);
+        const fallbackPool = pool.filter((c) => lootRarities.has(c.rarity));
+        const rarityFirst = fallbackPool.filter((c) => c.rarity === slot.rarity);
+        const candidates = rarityFirst.length ? rarityFirst : fallbackPool;
+        if (candidates.length) {
+            primary = cloneCardForSlot(candidates[hash32(`${seed}|card-single|${slot.index}`) % candidates.length]);
         }
     }
 
@@ -512,15 +512,15 @@ export function buildSurvivalCombatLedgerEntries({
 }
 
 // 商店与奇遇使用同一批可在战斗账本重放的真实卡牌、装备和战术道具。
-export function spireReward(kind, seed, index = 0, rarity = 'rare') {
-    if (kind === 'card') return materializeCardSlot({ index, rarity }, seed);
+export function spireReward(kind, seed, index = 0, rarity = 'rare', archetype = 'warrior') {
+    if (kind === 'card') return materializeCardSlot({ index, rarity, archetype }, seed);
     if (kind === 'keepsake') return materializeKeepsakeSlot({ index, rarity, junk: true }, seed);
     return materializeGearSlot({ index, gearSlot: kind, rarity }, seed, '荒野');
 }
 
-export function createMerchantStock(seed) {
+export function createMerchantStock(seed, archetype = 'warrior') {
     const rng = createSeededRng(seed);
-    const cards = ['common', 'uncommon', 'rare'].map((rarity, i) => spireReward('card', seed, i, rarity));
+    const cards = ['common', 'uncommon', 'rare'].map((rarity, i) => spireReward('card', seed, i, rarity, archetype));
     const gear = ['weapon', 'armor', 'accessory'];
     gear.splice(rng.int(0, 2), 1);
     const equipment = gear.map((kind, i) => spireReward(kind, seed, i, 'uncommon'));

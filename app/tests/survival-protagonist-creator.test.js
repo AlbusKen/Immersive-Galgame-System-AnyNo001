@@ -31,6 +31,22 @@ test('性别首屏唯一；切换保留职业，按当前性别、骨架展示�
     assert.equal(all('.igs-pc-form-col [aria-label="性别"] [data-gender]').length, 2);
     assert.equal(all('#igs-pc-body [data-gender]').length, 0);
     assert.equal(preview.gender, 'masc');
+    const occupations = all('[data-pc-action="pick-occ"]').map(b => b.dataset.occ);
+    assert.equal(occupations.length, 8);
+    for (const gender of ['fem', 'masc']) {
+        click(`[data-gender="${gender}"]`);
+        for (const occupation of occupations.slice(4)) {
+            click(`[data-occ="${occupation}"]`);
+            assert.equal(preview.gender, gender);
+            assert.deepEqual(validateRecipeConstraints(kit, preview).conflicts, []);
+            for (const layer of ['hair', 'outfit']) {
+                assert.ok(parts(layer).some(p => p.id === preview.picks[layer] && p.meta.gender === gender));
+            }
+            assert.equal(all('.igs-pc-deck-card').length, 8);
+            assert.equal(all('.igs-pc-radar [data-ability]').length, 6);
+            assert.equal(all('[data-specialty-id]').length, 3);
+        }
+    }
     click('[data-occ="战地医护"]');
     click('#igs-pc-body summary');
     for (const gender of ['fem', 'masc']) {
