@@ -10,6 +10,7 @@ import {
 } from '../../survival/sprite/recipe.js';
 import { buildProtagonistProfile } from '../../survival/protagonist-profile.js';
 import { describeOccupationStarterPreview } from '../../survival/survival-starter-deck.js';
+import { localizeCombatCardName, localizeCombatText } from '../igs-ui/combat-terminology.js';
 import { describeEffects } from '../igs-ui/combat-card-art.js';
 import { IGS_UI_FONT_SANS, IGS_UI_FONT_SERIF } from '../../styles/ui-material.js';
 import { getWelcomeHeroUrl, shelterCrestImg } from './camp-panel-icons.js';
@@ -485,7 +486,10 @@ export function createProtagonistCreatorPanel({
             id: part.id,
             gender: resolvePartGender(part, 'base'),
             rig: resolvePartRig(part),
-            shortLabel: pm?.shortLabel || builtin?.shortLabel || part.label || part.id,
+            // 两套旧素体以职业命名，选择器直接用其已有的五官特征，保留立绘 ID。
+            shortLabel: ['暗巷刺客', '废土女战士'].includes(pm?.shortLabel) && pm.faceShape
+                ? pm.faceShape
+                : pm?.shortLabel || builtin?.shortLabel || part.label || part.id,
             ageGroup: pm?.ageGroup || builtin?.ageGroup || part.label || '青年',
             faceShape: pm?.faceShape || builtin?.faceShape || '标准脸型',
             defaultHeight: pm?.defaultHeight || builtin?.defaultHeight || 'average',
@@ -585,7 +589,7 @@ export function createProtagonistCreatorPanel({
             bio: form.bio,
         });
         const starterDeckPreview = describeOccupationStarterPreview(form.occupation);
-        const heroSkillSummary = describeEffects(starterDeckPreview.heroSkillEffects || []);
+        const heroSkillSummary = describeEffects(starterDeckPreview.heroSkillEffects, 'wasteland');
 
         const openGroup = el.querySelector('.igs-pc-appearance details[open]')?.id;
         const scrollTop = el.querySelector('.igs-pc-appearance details[open] .igs-pc-section')?.scrollTop;
@@ -785,17 +789,17 @@ export function createProtagonistCreatorPanel({
                 </div>
                   <div class="igs-pc-deck-preview" data-pc-starter-deck>
                     <div class="igs-pc-deck-head">
-                      <span>初始卡组 · ${escapeHtml(starterDeckPreview.archetypeLabel)} (${starterDeckPreview.deckSize})</span>
+                      <span>初始卡组 (${starterDeckPreview.deckSize})</span>
                       <span>基础生命 ${starterDeckPreview.hp}</span>
                     </div>
                     <div class="igs-pc-deck-meta">
-                      被动：<strong>${escapeHtml(starterDeckPreview.classPassiveName)}</strong> ｜ 技能：<strong>${escapeHtml(starterDeckPreview.heroSkillName)}</strong>${heroSkillSummary ? `（${escapeHtml(heroSkillSummary)}）` : ''}
+                      被动：<strong>${escapeHtml(localizeCombatText(starterDeckPreview.classPassiveName, 'wasteland'))}</strong> ｜ 技能：<strong>${escapeHtml(localizeCombatText(starterDeckPreview.heroSkillName, 'wasteland'))}</strong>${heroSkillSummary ? `（${escapeHtml(heroSkillSummary)}）` : ''}
                     </div>
                     <div class="igs-pc-deck-cards">
                       ${starterDeckPreview.cards.map((c) => `
-                        <span class="igs-pc-deck-card" data-type="${escapeHtml(c.type)}" title="${escapeHtml(describeEffects(c.effects || []))}">
+                        <span class="igs-pc-deck-card" data-type="${escapeHtml(c.type)}" title="${escapeHtml(describeEffects(c.effects, 'wasteland'))}">
                           <span class="igs-pc-deck-cost">${escapeHtml(c.cost)}费</span>
-                          <span>${escapeHtml(c.name)}</span>
+                          <span>${escapeHtml(localizeCombatCardName(c, 'wasteland'))}</span>
                           <span class="igs-pc-deck-qty">×${c.copies}</span>
                         </span>
                       `).join('')}

@@ -7,6 +7,7 @@ import { describeRegistered, statusLabel } from '../../combat/mechanics/registry
 import { ABILITY_LABELS } from '../../combat/abilities.js';
 import { STATUS_CARD_TEXT } from '../../combat/mechanics/status-cards.js';
 import { INSCRIPTION_LABELS, INSCRIPTION_VALUES as IV, isInscription } from '../../combat/mechanics/inscription.js';
+import { localizeCombatText } from './combat-terminology.js';
 import { markTip } from './combat-status-tips.js';
 
 // 卡面与立绘占位的纯函数：效果与关键字说明（含可点注释的片段）、卡图纹样（combat-card-motifs.js）、无立绘时的 SVG 剪影。
@@ -130,8 +131,9 @@ function effectText(e, fmt = plainNum, kw = plainWord, path = '') {
     }
 }
 
-export function describeEffects(effects) {
-    return (Array.isArray(effects) ? effects : []).map((e) => effectText(e)).filter(Boolean).join('。');
+export function describeEffects(effects, theme) {
+    const text = (Array.isArray(effects) ? effects : []).map((e) => effectText(e)).filter(Boolean).join('。');
+    return localizeCombatText(text, theme);
 }
 
 // 被动的触发时机说明（人物特性详情用）；未知时机原样返回。
@@ -149,7 +151,11 @@ const PASSIVE_WHEN = Object.freeze({
 const ORB_LABEL = Object.freeze({ lightning: '雷珠', frost: '霜珠', dark: '蚀珠', plasma: '源珠', glass: '晶珠' });
 const CAUSE_LABEL = Object.freeze({ attack: '被攻击击倒', poison: '因中毒倒下', doom: '因灾厄倒下', orb: '被法珠击倒', minion: '被随从击倒', thorns: '被荆棘击倒', self: '自损倒下' });
 const statusText = (key) => STATUS[key] || statusLabel(key) || key;
-export function describeTrigger(trigger, cardType, filters = {}) {
+export function describeTrigger(trigger, cardType, filters = {}, theme) {
+    return localizeCombatText(triggerText(trigger, cardType, filters), theme);
+}
+
+function triggerText(trigger, cardType, filters) {
     if (trigger === 'card-played') return `每次打出${typed(cardType)}时`;
     if (trigger === 'foe-card-played') return `对方每次打出${typed(cardType)}时`;
     if (trigger === 'status-gained' && filters.status) return `每次获得${statusText(filters.status)}后`;
@@ -162,9 +168,14 @@ export function describeTrigger(trigger, cardType, filters = {}) {
 // 卡牌关键字与被丢弃时效果的说明片段（排在效果说明前）：[{ text, tip? }]，有注释的关键字带 tip；没有关键字时为空数组。
 export function describeKeywordParts(card, numberOptions) {
     const groups = [];
-    const word = (key, text) => groups.push([KEYWORD_TIPS[key] ? { text, tip: KEYWORD_TIPS[key] } : { text }]);
+    const theme = numberOptions?.theme;
+    const word = (key, label) => {
+        const text = localizeCombatText(label, theme);
+        const tip = localizeCombatText(KEYWORD_TIPS[key], theme);
+        groups.push([tip ? { text, tip } : { text }]);
+    };
     if (card?.unplayable) word('unplayable', '不能打出');
-    if (STATUS_CARD_TEXT[card?.id]) groups.push([{ text: STATUS_CARD_TEXT[card.id] }]);
+    if (STATUS_CARD_TEXT[card?.id]) groups.push([{ text: localizeCombatText(STATUS_CARD_TEXT[card.id], theme) }]);
     for (const [flag, label] of [['innate', '固有'], ['retain', '保留'], ['ethereal', '虚无']]) if (card?.[flag]) word(flag, label);
     if (card?.sly) word('sly', '狡黠');
     if (Number.isInteger(card?.replay) && card.replay > 0) word('replay', `重演 ${card.replay}`);
@@ -176,8 +187,8 @@ export function describeKeywordParts(card, numberOptions) {
 }
 
 // 关键字说明整句（读屏与旧调用方）；没有关键字时为空串。
-export function describeKeywords(card) {
-    return describeKeywordParts(card).map((p) => p.text).join('');
+export function describeKeywords(card, theme) {
+    return describeKeywordParts(card, theme ? { theme } : undefined).map((p) => p.text).join('');
 }
 
 export function attributeScalingTip(mark) {
@@ -205,7 +216,7 @@ export function attributeNumberOptions(card) {
 }
 
 // numberPart 接收字段路径与显示值；marks/base 仅服务历史整牌缩放。
-export function describeEffectParts(effects, marks, base, { root = 'effects', offset = 0, numberPart } = {}) {
+export function describeEffectParts(effects, marks, base, { root = 'effects', offset = 0, numberPart, theme } = {}) {
     const tokens = [];
     const words = [];
     let legacyIndex = 0;
@@ -216,12 +227,13 @@ export function describeEffectParts(effects, marks, base, { root = 'effects', of
     const kw = (key, word) => { words.push([key, word]); return `\u0003${words.length - 1}\u0004`; };
     const text = (Array.isArray(effects) ? effects : []).map((e, index) => effectText(e, fmt, kw, `${root}.${index + offset}`)).filter(Boolean).join('。');
     const parts = [];
-    for (const piece of text.split(/(\u0001\d+\u0002|\u0003\d+\u0004)/)) {
+    for (const piece of localizeCombatText(text, theme).split(/(\u0001\d+\u0002|\u0003\d+\u0004)/)) {
         if (!piece) continue;
         const w = piece.match(/^\u0003(\d+)\u0004$/);
         if (w) {
-            const [key, word] = words[Number(w[1])];
-            const tip = markTip(key) ?? KEYWORD_TIPS[key];
+            const [key, label] = words[Number(w[1])];
+            const word = localizeCombatText(label, theme);
+            const tip = markTip(key, theme) ?? localizeCombatText(KEYWORD_TIPS[key], theme);
             parts.push(tip ? { text: word, tip } : { text: word });
             continue;
         }

@@ -1,5 +1,6 @@
 // 状态与职业资源的注释：牌面状态名、单位状态片与资源条共用 data-scale-tip；没有条目的状态只显示名称。
 import { COMBAT_RULES } from '../../combat/rules.js';
+import { localizeCombatText } from './combat-terminology.js';
 import { esc } from './reader-value-utils.js';
 
 export const STATUS_TIPS = Object.freeze({
@@ -172,16 +173,16 @@ export const RESOURCE_TIPS = Object.freeze({
 });
 
 // 牌面关键字标记（describeEffectParts 的 kw 键）：status:键 取状态注释，res:键 取资源注释。
-export function markTip(key) {
-    if (key.startsWith('status:')) return STATUS_TIPS[key.slice(7)];
-    if (key.startsWith('res:')) return RESOURCE_TIPS[key.slice(4)];
+export function markTip(key, theme) {
+    if (key.startsWith('status:')) return localizeCombatText(STATUS_TIPS[key.slice(7)], theme);
+    if (key.startsWith('res:')) return localizeCombatText(RESOURCE_TIPS[key.slice(4)], theme);
     return undefined;
 }
 
 // 单位状态片的属性：data-status 与悬停注释（标题用面板显示名与当前层数，机制说明取 STATUS_TIPS）；没有注释的状态只带 data-status。
-export function statusTipText(s) {
+export function statusTipText(s, theme) {
     const tip = STATUS_TIPS[s?.key];
-    return tip ? `${s.label} ${s.stacks} 层：${tip.slice(tip.indexOf('：') + 1)}` : '';
+    return tip ? localizeCombatText(`${s.label} ${s.stacks} 层：${tip.slice(tip.indexOf('：') + 1)}`, theme) : '';
 }
 export function statusChipAttrs(s) {
     const tip = statusTipText(s);

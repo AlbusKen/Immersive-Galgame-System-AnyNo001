@@ -11,6 +11,7 @@ import { projectSurvivalPromptInput } from '../src/survival/turn-composer.js';
 import { parseTurnBlock } from '../src/survival/turn-journal/block.js';
 import { replayJournal } from '../src/survival/turn-journal/replay.js';
 import { createProtagonistCreatorPanel } from '../src/visual/survival/protagonist-creator.js';
+import { getCombatTerminologyTheme } from '../src/visual/igs-ui/combat-terminology.js';
 
 const kit = buildWastelandV3Kit();
 const parts = id => kit.layers.find(l => l.id === id).parts;
@@ -35,8 +36,16 @@ test('性别首屏唯一；切换保留职业，按当前性别、骨架展示�
     assert.equal(occupations.length, 8);
     for (const gender of ['fem', 'masc']) {
         click(`[data-gender="${gender}"]`);
-        for (const occupation of occupations.slice(4)) {
+        for (const occupation of occupations) {
             click(`[data-occ="${occupation}"]`);
+            const deck = doc.querySelector('[data-pc-starter-deck]');
+            assert.equal(deck.querySelector('.igs-pc-deck-head span').textContent, '初始卡组 (20)');
+            assert.doesNotMatch(doc.querySelector('#igs-survival-protagonist-creator').textContent, /法师|战士|游侠|牧师|守护|刺客|召唤师|吟游|乐师|祈司/);
+            assert.doesNotMatch(deck.innerHTML, /雷珠|法珠|圣辉|召唤|随从|心境|乐势|雷蕴|契灵|辉源/);
+            if (occupation === '磁暴电工') {
+                assert.match(deck.textContent, /被动：电弧蓄能/);
+                assert.match(deck.textContent, /充入 1 枚电弧电容/);
+            }
             assert.equal(preview.gender, gender);
             assert.deepEqual(validateRecipeConstraints(kit, preview).conflicts, []);
             for (const layer of ['hair', 'outfit']) {
@@ -92,7 +101,12 @@ for (const [gender, label] of [['masc', '男'], ['fem', '女']]) {
             async submitZeroLayerInput(input) { inputs.push(input); return { ok: false, reason: 'not-published' }; },
         };
         const igs = bootstrapSurvivalIGS({ global: win, indexedDB: null, survivalConfig: config, startupDelayMs: 60000, autoEnterSurvivalUi: false });
-        t.after(async () => { await igs.shutdown(); win.close(); });
+        t.after(async () => {
+            await igs.shutdown();
+            win.close();
+            assert.equal(getCombatTerminologyTheme(), 'classic');
+        });
+        assert.equal(getCombatTerminologyTheme(), 'wasteland');
         igs.openLatestAvailable = async () => ({ ok: true });
         await igs.logicalSource.read();
         await igs.openProtagonistCreator();

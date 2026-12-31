@@ -9,6 +9,7 @@ import { readMorale } from '../survival/morale.js';
 import { formatPrivateIntrigue } from '../survival/camp-intrigue-engine.js';
 import { createLogicalChatSource } from '../survival/logical-chat-source.js';
 import { stripCotBlocks, toLogicalChatList, toLogicalMessageView, toOpeningSeedView } from '../survival/logical-message-view.js';
+import { setCombatTerminologyTheme } from '../visual/igs-ui/combat-terminology.js';
 import { normalizeCombatExpansionSettings } from '../visual/igs-ui/combat-settings.js';
 import {
     createZeroLayerDiagnostics,
@@ -5185,6 +5186,7 @@ export function bootstrapIGS(options = {}) {
             throw error;
         });
 
+    setCombatTerminologyTheme('wasteland');
     attachPublicApi(globalObject, publicApi);
     if (options.autoPrefetchSurvivalBg !== false) {
         survivalBgCache.schedulePrefetch();
@@ -6202,6 +6204,7 @@ export function bootstrapIGS(options = {}) {
         if (state.destroyed) return { ok: true, reason: 'already-destroyed' };
         state.destroyed = true;
         state.status = 'destroyed';
+        setCombatTerminologyTheme('classic');
         let finish;
         destroying = new Promise(resolve => { finish = resolve; });
         const tasks = [];

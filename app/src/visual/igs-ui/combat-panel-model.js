@@ -1,3 +1,4 @@
+import { combatRoleLabel, localizeCombatCardName, localizeCombatText } from './combat-terminology.js';
 import { canPlay, cardView, computeBlock, computeDamage, describeIntent, effectsNeedTarget, livingIds, opposite } from '../../combat/battle-state.js';
 import { actionProgress, isWhipping, targetSpec, upcomingActors } from '../../combat/engine.js';
 import { combatFeats } from '../../combat/feats.js';
@@ -90,7 +91,7 @@ function effectBrief(e) {
         case 'heal-pct': return `回血${e.pct}%`;
         case 'grow': return `成长${e.amount}`;
         // 规则 v5 已登记机制的算子取其 brief；未登记的仍为空串。
-        default: return briefRegistered(e, { statusName });
+        default: return localizeCombatText(briefRegistered(e, { statusName }));
     }
 }
 
@@ -193,7 +194,7 @@ export function cardKeywordNames(card) {
     for (const [flag, label] of [['innate', '固有'], ['retain', '保留'], ['ethereal', '虚无']]) if (card?.[flag]) names.push(label);
     if (card?.sly) names.push('狡黠');
     if (Number.isInteger(card?.replay) && card.replay > 0) names.push('重演');
-    if (card?.radiance !== undefined) names.push('圣辉');
+    if (card?.radiance !== undefined) names.push(localizeCombatText('圣辉'));
     if (card?.temp) names.push('临时');
     // 规则 v5 E19 牌面附着（加费体现在费用上，附加虚无已并入虚无）。
     for (const [mark, label] of [['bound', '绑定'], ['pain', '痛刺'], ['scar', '受创']]) if (card?.marks?.includes(mark)) names.push(label);
@@ -209,7 +210,7 @@ export function cardKeywordNames(card) {
 export const COMBAT_STATUS_NAMES = Object.freeze({ vulnerable: '易伤', weak: '虚弱', strength: '攻击力', dexterity: '防御力', poison: '中毒', regen: '再生', thorns: '荆棘', intangible: '无形', 'no-draw': '禁抽', endure: '不屈', artifact: '人工制品', frail: '脆弱' });
 // 状态显示名：内置名表优先，其次规则 v5 登记的 label，最后回落到键名。
 function statusName(key) {
-    return COMBAT_STATUS_NAMES[key] || statusLabel(key) || key;
+    return localizeCombatText(COMBAT_STATUS_NAMES[key] || statusLabel(key) || key);
 }
 export const COMBAT_INTENT_LABELS = Object.freeze({
     attack: '攻击', defend: '防御', buff: '强化', debuff: '削弱', heal: '治疗', special: '特殊',
@@ -277,7 +278,7 @@ function intentView(state, id, challenge = false) {
     const names = labels ? labels.intents : challenge ? CHALLENGE_INTENT_LABELS : COMBAT_INTENT_LABELS;
     const kinds = intent.kinds || [intent.intent];
     return {
-        name: intent.name, kind: intent.intent, kinds,
+        name: localizeCombatText(intent.name), kind: intent.intent, kinds,
         label: kinds.map((kind) => names[kind] || COMBAT_INTENT_LABELS[kind] || kind).join('、'),
         ...(challenge ? { unit: labels ? labels.damage : CHALLENGE_LABELS.damage } : {}),
         damage: intent.damage, attacks: intent.attacks,
@@ -346,7 +347,7 @@ export function activePowers(state, unitId) {
             add(source.ownerId, source.cardId, '生效中', [{ op: 'apply-status', status, stacks: source.stacks, target: 'self' }], existing ? 0 : 1);
         }
     }
-    return [...grouped.values()].map(({ details, ...item }) => ({ ...item, text: details.join('；') }));
+    return [...grouped.values()].map(({ details, ...item }) => ({ ...item, name: localizeCombatCardName(item), text: details.join('；') }));
 }
 
 export function unitView(state, id, challenge = false) {
@@ -373,7 +374,7 @@ function pileCardSummary(state, inst) {
         id: inst,
         inst,
         cardId: card.id,
-        name: card.name || card.id || inst,
+        name: localizeCombatCardName(card) || card.id || inst,
         cost: card.cost,
         ...(card.baseCost !== undefined ? { baseCost: card.baseCost } : {}),
         upgraded: card.upgraded === true,
@@ -405,7 +406,7 @@ function traitOrbs(state, hero, legal) {
     const list = Array.isArray(hero.traits) ? hero.traits
         : hero.heroSkill ? [{ id: hero.heroSkill.id, kind: 'active', innate: true, name: hero.heroSkill.name }] : [];
     return list.filter((t) => t.kind === 'active').map((t) => {
-        const base = { id: t.id, kind: t.kind, name: t.name || '', rarity: t.rarity || '', innate: t.innate === true, origin: t.origin || '' };
+        const base = { id: t.id, kind: t.kind, name: localizeCombatText(t.name) || '', rarity: t.rarity || '', innate: t.innate === true, origin: t.origin || '' };
         const skill = t.skill || hero.heroSkill;
         if (!skill) return null;
         const skillId = t.skill ? t.skill.id : undefined;
@@ -423,9 +424,9 @@ function traitOrbs(state, hero, legal) {
 // 单位详情（助手 10-28：点头像阅读）：卡组角色的被动按人物特性（个人被动与抽到的被动特性）/ 职业 / 装备分组（setup 的被动带 source；旧战斗没有时归入「被动」），
 // 非操控的卡组角色另列主动；技能角色与敌人列技能（意图、绝招、冷却）、被动与常驻效果（source 为 affix），另列尚未触发的阶段。rarity 为 innate（固有）或特性稀有度。
 const PASSIVE_SOURCES = Object.freeze(['personal', 'trait', 'class', 'gear']);
-const passiveItem = (p, t) => ({ name: p.name || t?.name || '', meta: describeTrigger(p.trigger, p.cardType, p), text: describeEffects(p.effects),
+const passiveItem = (p, t) => ({ name: localizeCombatText(p.name || t?.name || ''), meta: describeTrigger(p.trigger, p.cardType, p), text: describeEffects(p.effects),
     ...(t ? { rarity: t.innate ? 'innate' : t.rarity || '' } : {}) });
-const skillItem = (s) => ({ name: s.name || '', text: describeEffects(s.effects),
+const skillItem = (s) => ({ name: localizeCombatText(s.name) || '', text: describeEffects(s.effects),
     meta: [COMBAT_INTENT_LABELS[s.intent] || '', s.ultimate ? '绝招' : '', s.cooldown ? `冷却 ${s.cooldown} 回合` : ''].filter(Boolean).join(' · ') });
 export function unitDetailView(state, unitId) {
     const u = state?.units?.[unitId];
@@ -452,7 +453,7 @@ export function unitDetailView(state, unitId) {
     add('持续能力', activePowers(state, unitId).map(power => ({ name: power.name, meta: power.count > 1 ? `叠加 ${power.count} 份` : '', text: power.text })));
     const phases = (u.phases || []).slice(u.phasesApplied || 0);
     add('阶段', phases.map((ph) => ({ name: ph.hpAtMostPct !== undefined ? `生命不高于 ${ph.hpAtMostPct}%` : `生命低于 ${ph.hpBelowPct}%`, meta: '',
-        text: [...(ph.addSkills || []), ...(ph.passives || [])].map((x) => x.name).filter(Boolean).join('、') })));
+        text: [...(ph.addSkills || []), ...(ph.passives || [])].map((x) => localizeCombatText(x.name)).filter(Boolean).join('、') })));
     return { id: u.id, name: u.name, side: u.side, groups };
 }
 
@@ -471,7 +472,7 @@ export function battleView(state, legal = [], { challenge = false } = {}) {
         const keywordParts = describeKeywordParts(card, attributeNumberOptions(card));
         const keywords = keywordParts.map((p) => p.text).join('');
         return {
-            inst, id: card.id, name: card.name, type: card.type, cost: card.cost, upgraded: card.upgraded, rarity: card.rarity || '',
+            inst, id: card.id, name: localizeCombatCardName(card), type: card.type, cost: card.cost, upgraded: card.upgraded, rarity: card.rarity || '',
             typeLabel: CARD_TYPE_LABELS[card.type] || '', text: describeEffects(card.effects), art: cardArtSvg(card), moodArtUrl: cardMoodArtUrl(card),
             // 规则 v5 出牌限制（E18 等）与引擎共用 canPlay；v3/v4 与原 canAfford 相同。
             affordable: canPlay(state, hero, card), needsTarget: effectsNeedTarget(card.effects),
@@ -500,7 +501,7 @@ export function battleView(state, legal = [], { challenge = false } = {}) {
     const hs = hero.heroSkill;
     const skillTargets = skillActs.map((a) => a.targetId).filter((t) => t !== undefined);
     const heroSkill = hs ? {
-        id: hs.id, name: hs.name, cost: COMBAT_RULES.heroSkillCost, text: describeEffects(hs.effects),
+        id: hs.id, name: localizeCombatText(hs.name), cost: COMBAT_RULES.heroSkillCost, text: describeEffects(hs.effects),
         used: hero.heroSkillUsed === true, needsTarget: effectsNeedTarget(hs.effects),
         targets: skillTargets, affects: skillTargets.length ? [] : affectedIds(state, hero, hs.effects), usable: skillActs.length > 0,
     } : null;
@@ -620,7 +621,7 @@ export function lobbyView(session) {
     if (!lobby) return null;
     // 开战生命（持续伤势与难度上限已计入）：会话没有 vitals（旧会话）时不带字段。
     const vitalsOf = (id) => { const x = lobby.vitals?.[id]; return x ? { hp: x.hp, maxHp: x.maxHp } : {}; };
-    const allies = lobby.allies.map((v) => ({ id: v.id, name: v.name, level: v.level, kind: v.kind, className: v.className || '', controllable: lobby.controllable.includes(v.id), ...vitalsOf(v.id) }));
+    const allies = lobby.allies.map((v) => ({ id: v.id, name: v.name, level: v.level, kind: v.kind, className: combatRoleLabel(v.className || ''), controllable: lobby.controllable.includes(v.id), ...vitalsOf(v.id) }));
     // 敌人外观格位：与开战后 session 的 enemyUnits 同一规则（档案 art 优先，否则按原名与档位推断）。
     const profileOf = (name) => (lobby.enemies instanceof Map ? lobby.enemies.get(name) : null);
     // 每个敌人带自己的档位（档案优先，否则取开战标签的档位）：战前首领档放大只看这一项。
@@ -661,7 +662,7 @@ export function endView(state, events = [], { challenge = false, summary = null,
 // 圆满后的收获：奖金只写档位词，经验牌给名称与说明；没有收获时为 null。
 function harvestView(summary) {
     if (!summary || (!summary.prize && !summary.card)) return null;
-    return { prize: summary.prize || '', card: summary.card ? { name: summary.card.name, rarity: summary.card.rarity, cost: summary.card.cost, text: challengeWordsOf(describeEffects(summary.card.effects)) } : null };
+    return { prize: summary.prize || '', card: summary.card ? { name: localizeCombatCardName(summary.card), rarity: summary.card.rarity, cost: summary.card.cost, text: challengeWordsOf(describeEffects(summary.card.effects)) } : null };
 }
 
 // 日常挑战的战前视图：主角与难关各一名，结构与 lobbyView 对齐（面板复用同一套对阵画面）；难关不用敌人图集，只显示名称与难度。
@@ -695,7 +696,7 @@ export function combatFxSource(events, state, { start = false, foe = '', title =
     const units = state?.units || {};
     const rank = { ko: 3, hit: 2, guard: 1, heal: 0 };
     const raise = (h, result) => { if (rank[result] > rank[h.result]) h.result = result; };
-    const entry = (target, result) => ({ owner: action, attacker: units[action.actor]?.name || '', target: units[target]?.name || '', skill: action.name, result });
+    const entry = (target, result) => ({ owner: action, attacker: units[action.actor]?.name || '', target: units[target]?.name || '', skill: localizeCombatCardName(action.name), result });
     const push = (target, result) => {
         if (!action) return;
         const prev = hits.find((h) => h.owner === action && !h.strikes && h.id === target);
@@ -796,7 +797,7 @@ export function combatCutins(events, state, limit = 2) {
         if (e.type !== 'hero-skill' && e.type !== 'skill') continue;
         const u = units[e.unitId];
         if (u?.side !== 'ally' || !u.name || out.some((c) => c.unitId === e.unitId)) continue;
-        out.push({ unitId: e.unitId, name: u.name, skill: e.name || '' });
+        out.push({ unitId: e.unitId, name: u.name, skill: localizeCombatText(e.name) || '' });
     }
     return out;
 }
@@ -847,7 +848,7 @@ export function combatHitMarks(events, beforeBattle = null) {
         } else if (e.type === 'artifact' && e.target) add(e.target, { kind: 'artifact', status: e.status || '', label: e.status ? statusName(e.status) : '' });
         else if (e.type === 'cleanse' && e.target) add(e.target, { kind: 'cleanse', count: Array.isArray(e.statuses) ? e.statuses.length : 1 });
         else if (e.type === 'defeated') add(e.unitId, { kind: 'ko' }, lastStrike.get(e.unitId));
-        else if (e.type === 'power-trigger' || e.type === 'buff-trigger') add(e.unitId, { kind: 'power', text: e.name || e.cardId || e.buffId });
+        else if (e.type === 'power-trigger' || e.type === 'buff-trigger') add(e.unitId, { kind: 'power', text: localizeCombatCardName(e.name) || e.cardId || e.buffId });
     }
     return [...groups].map(([unitId, marks]) => ({ unitId, marks }));
 }
@@ -860,7 +861,7 @@ export function rewardHandView(card, marks = {}) {
     const keywordParts = describeKeywordParts(face, attributeNumberOptions(face));
     const keywords = keywordParts.map((p) => p.text).join('');
     return {
-        inst: 'reward', id: face.id, name: face.name, type: face.type, cost: face.cost, upgraded: face.upgraded, rarity: face.rarity || '',
+        inst: 'reward', id: face.id, name: localizeCombatCardName(face), type: face.type, cost: face.cost, upgraded: face.upgraded, rarity: face.rarity || '',
         typeLabel: CARD_TYPE_LABELS[face.type] || '', text: describeEffects(face.effects), art: cardArtSvg(face), moodArtUrl: cardMoodArtUrl(face),
         affordable: true, needsTarget: false, targets: [], affects: [], playable: true,
         ...(keywords ? { keywords, keywordParts } : {}), ...(face.temp ? { temp: true } : {}),
