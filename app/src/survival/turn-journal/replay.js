@@ -4,7 +4,7 @@
 // 并支持 replayWithPendingDrafts 叠加本地待提交草稿供建设页纯程序即时演算部署（2026-11-25 助手裁决）。
 
 import { extractJournalLineage } from './lineage.js';
-import { validateOp } from './ops-schema.js';
+import { parseEventCheckParts, validateOp } from './ops-schema.js';
 import {
     advanceCampOrderBySlots, applyCampDeputyOp, applyCampIntrigueActionOp, checkAwayDisobedience,
     applyCaseDiscoverOp, applyCaseResolveOp, clearMemberIntrigue, isProtagonistAway, registerCampRecruits, revealsPrivateRole, validChatClue,
@@ -202,7 +202,7 @@ import {
     resolveMegaprojectCrisisOp,
 } from '../megaproject-engine.js';
 
-const SURV_TAG_RE = /(?:\[|【)surv:(time|res|injury|favor|trust|intrigue-clue|check|morale|incident|camp-establish|companion|meet|recruit|exp-return|chronicle|event-resolve|event-choices|clue)(?:\||｜)([^\]】]+)(?:\]|】)/gi;
+const SURV_TAG_RE = /(?:\[|【)surv:(time|res|injury|favor|trust|intrigue-clue|check|morale|incident|camp-establish|companion|meet|recruit|exp-return|chronicle|event-resolve|event-choices|event-check|clue)(?:\||｜)([^\]】]+)(?:\]|】)/gi;
 
 const DEFAULT_STARTER_COMPANIONS = Object.freeze([
     {
@@ -554,7 +554,10 @@ export function parseBodySurvivalTags(body) {
             raw: match[0],
             parts,
         };
-        if (kind === 'event-choices') {
+        if (kind === 'event-check') {
+            tag.parsed = parseEventCheckParts(parts);
+            if (!tag.parsed) continue;
+        } else if (kind === 'event-choices') {
             tag.parsed = parseEventChoicesParts(parts);
         }
         tags.push(tag);
@@ -1067,6 +1070,15 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
     if (onOp) {
         const handled = onOp(state, op, ctx);
         if (handled && handled.ok === false) return handled;
+        return { ok: true };
+    }
+
+    if (op.op === 'chronicle-add' && op.eventCheck) {
+        // 同一事件同一段只接受第一份程序结果，重放不读当前角色属性，也不重新掷骰。
+        state.eventChecks ??= {};
+        if (state.eventChecks[op.chronicleId]) return { ok: true, duplicate: true };
+        state.eventChecks[op.chronicleId] = op.eventCheck;
+        // 程序纪要不进入营地纪要卡、可见简报或记忆召回。
         return { ok: true };
     }
 
@@ -1946,6 +1958,7 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                 continue;
             }
 
+            if (res?.duplicate && op.eventCheck) continue;
             state.acceptedOps.push({
                 turnId: entry.turnId,
                 ordinal: entry.ordinal,
@@ -2398,6 +2411,7 @@ export function replayWithPendingDrafts(lineageOrTurns, pendingOps = [], config 
         const op = raw && raw.op ? raw : (raw?.op?.op ? raw.op : null);
         if (!op) continue;
         if (op.op === 'camp-deputy' || op.op === 'camp-intrigue-action'
+            || (op.op === 'chronicle-add' && op.eventCheck)
             || op.op === 'camp-case-discover' || op.op === 'camp-case-resolve' || op.op === 'expedition-depart'
             || (op.op === 'survivor-action' && op.action === 'chat-favor')) {
             const check = validateOp(op);

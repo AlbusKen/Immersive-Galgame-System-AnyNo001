@@ -158,6 +158,12 @@ export function logicalFloorText(body, inferSpeakers, sourceFilter = null) {
     return text === display ? body : text;
 }
 
+// 回执仅用于日志重放；用户楼层、输入回显和聊天列表都只看叙事文本。
+export function projectLogicalInput(input) {
+    const raw = String(input ?? '');
+    return raw.includes('"eventCheck"') ? stripSurvTurnTags(raw) : raw;
+}
+
 export function toLogicalMessageView(turn, fallbackOrdinal = null, inferSpeakers = null, sourceFilter = null) {
     if (!turn || typeof turn !== 'object' || typeof turn.turnId !== 'string' || !turn.turnId.trim()) {
         return null;
@@ -165,7 +171,7 @@ export function toLogicalMessageView(turn, fallbackOrdinal = null, inferSpeakers
     const rawOrdinal = turn.ordinal == null && Number.isInteger(fallbackOrdinal) ? fallbackOrdinal : turn.ordinal;
     const ordinal = Number(rawOrdinal);
     if (!Number.isInteger(ordinal) || ordinal < 1) return null;
-    const input = String(turn.input ?? '');
+    const input = projectLogicalInput(turn.input);
     const body = String(turn.body ?? '');
     return Object.freeze({
         ordinal,

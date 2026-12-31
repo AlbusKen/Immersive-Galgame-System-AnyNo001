@@ -2,6 +2,7 @@
 // 覆盖设计 7.2 节全部 op；严格校验 v === 1，未知高版本 fail-closed，未知字段一律拒收。
 
 import { validSpireStories } from '../spire-events.js';
+import { SKILL_STAT_LABELS, passedCampSkillCheck } from '../camp-skill-check.js';
 import { normalizeSpriteGender } from '../sprite/recipe.js';
 import { SUPPORTED_CRAFT_IDS } from '../camp-arsenal.js';
 import { CASE_RESOLUTIONS, INTRIGUE_ACTIONS, validChatClue } from '../camp-intrigue-engine.js';
@@ -32,6 +33,34 @@ function isPlainObject(value) {
 
 function isNonEmptyString(value, maxLen = 256) {
     return typeof value === 'string' && value.trim().length > 0 && value.trim().length <= maxLen;
+}
+
+const EVENT_CHECK_DC = Object.freeze({ 简单: 10, 普通: 12, 困难: 15, 极难: 18 });
+
+// 正文只接收五个提议字段，不接受骰面、加值、结算指令或额外字段。
+export function parseEventCheckParts(parts) {
+    if (parts.length !== 5) return null;
+    const [skill, difficulty, intent, success, failure] = parts;
+    const stat = Object.keys(SKILL_STAT_LABELS).find(key => key === skill.toLowerCase() || SKILL_STAT_LABELS[key] === skill);
+    if (!stat || !Object.hasOwn(EVENT_CHECK_DC, difficulty)) return null;
+    if (![intent, success, failure].every(text => isNonEmptyString(text, 100) && !/[\r\n<>\[【]/.test(text))) return null;
+    return { stat, difficulty, dc: EVENT_CHECK_DC[difficulty], intent, success, failure };
+}
+
+// 只有程序输入的事件纪要能携带骰面；读档只验形状和算式，不重新掷骰。
+function validEventCheckResult(result) {
+    if (!isPlainObject(result)) return false;
+    const { eventId, segmentIndex, stat, dc, roll, modifier, passed } = result;
+    return Object.keys(result).length === 7
+        && isNonEmptyString(eventId, 96) && isPosInt(segmentIndex)
+        && typeof stat === 'string' && Object.hasOwn(SKILL_STAT_LABELS, stat)
+        && Object.values(EVENT_CHECK_DC).includes(dc)
+        && isPosInt(roll, 1, 20) && Number.isInteger(modifier) && modifier >= -5 && modifier <= 12
+        && passed === passedCampSkillCheck(roll, roll + modifier, dc);
+}
+
+export function eventCheckId(eventId, segmentIndex) {
+    return `check_${segmentIndex}_${eventId}`;
 }
 
 function isOptionalString(value, maxLen = 512) {
@@ -419,9 +448,12 @@ const BASE_OP_SPECS = Object.freeze({
         },
     },
     'chronicle-add': {
-        allowed: ['v', 'op', 'chronicleId', 'kind', 'title', 'overview', 'details', 'impact', 'summary', 'participants', 'location', 'outcome', 'tags'],
+        allowed: ['v', 'op', 'chronicleId', 'kind', 'title', 'overview', 'details', 'impact', 'summary', 'participants', 'location', 'outcome', 'tags', 'eventCheck'],
         validate(raw) {
-            if (!isNonEmptyString(raw.chronicleId, 96)) return 'chronicleId';
+            if (raw.eventCheck !== undefined) {
+                if (raw.kind !== 'event' || !validEventCheckResult(raw.eventCheck)) return 'eventCheck';
+                if (raw.chronicleId !== eventCheckId(raw.eventCheck.eventId, raw.eventCheck.segmentIndex)) return 'chronicleId';
+            } else if (!isNonEmptyString(raw.chronicleId, 96)) return 'chronicleId';
             if (raw.kind !== undefined && !['expedition', 'interaction', 'event', 'note'].includes(raw.kind)) return 'kind';
             if (!isNonEmptyString(raw.title, 100)) return 'title';
             if (!isOptionalString(raw.overview, 260)) return 'overview';

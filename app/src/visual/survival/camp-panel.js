@@ -27,6 +27,7 @@ import {
 } from '../../survival/camp-interaction.js';
 import { recallChroniclesForNpc, sortChroniclesChronologically } from '../../survival/camp-chronicles.js';
 import { listActiveSpecialEvents, settleCampEventIgnore } from '../../survival/camp-events.js';
+import { eventDisplayText } from '../../survival/camp-event-runner.js';
 import { isLedExpeditionStoryEntry } from '../../survival/turn-journal/replay.js';
 import { parseTurnBlock } from '../../survival/turn-journal/block.js';
 import { buildEventSpawnOp } from '../../survival/camp-event-director.js';
@@ -7521,9 +7522,10 @@ export function createCampPanel({
                     ? '同伴自主处置'
                     : (c.kind === 'expedition' ? '探险纪要' : (c.kind === 'interaction' ? '互动纪要' : '事件纪要'));
                 const kindTone = isAuto ? 'good' : (c.kind === 'expedition' ? 'good' : (c.outcome === 'ignored' ? 'bad' : 'accent'));
-                const overviewText = c.overview || c.summary || c.title;
-                const detailsText = c.details && c.details !== overviewText ? c.details : '';
-                const impactText = c.impact || '';
+                const display = c.kind === 'event' ? eventDisplayText : String;
+                const overviewText = display(c.overview || c.summary || c.title);
+                const detailsText = c.details && c.details !== overviewText ? display(c.details) : '';
+                const impactText = display(c.impact || '');
                 const metaBits = [
                     c.day ? `第${c.day}天${c.slotName ? `·${c.slotName}` : ''}` : '',
                     c.location ? c.location : '',
@@ -7547,6 +7549,7 @@ export function createCampPanel({
                     collapse: '结构险情',
                 };
                 const tagsHtml = (Array.isArray(c.tags) ? c.tags : []).slice(0, 4)
+                    .map(display).filter(Boolean)
                     .map((t) => `<span class="igs-camp-chr-chip">${escapeHtml(CHRONICLE_TAG_ZH[t] || t)}</span>`)
                     .join('');
                 return `

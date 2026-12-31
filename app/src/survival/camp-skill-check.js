@@ -128,13 +128,17 @@ export function previewCampSkillCheck({
     };
 }
 
+export function passedCampSkillCheck(roll, total, dc) {
+    return roll === 20 || (roll !== 1 && total >= dc);
+}
+
 // 执行确定性属性过判定（回放完全一致，且掷点不依赖 score 以保证属性越高严格单调更稳）
 export function runCampSkillCheck({ seed = '', ...options } = {}) {
     const prev = previewCampSkillCheck(options);
     const h = hashFnv1a(`${seed}|${prev.stat}|${prev.dc}`);
     const roll = (h % 20) + 1;
     const total = roll + prev.mod + prev.bonus + (prev.specialtyBonus || 0);
-    const passed = roll === 20 || (roll !== 1 && total >= prev.dc);
+    const passed = passedCampSkillCheck(roll, total, prev.dc);
     const tier = roll === 20
         ? 'crit_pass'
         : (roll === 1 ? 'crit_fail' : (passed ? 'pass' : 'fail'));
@@ -149,4 +153,12 @@ export function runCampSkillCheck({ seed = '', ...options } = {}) {
         tier,
         outcomeBadge,
     };
+}
+
+// 悬念段提交后调用；只保存重放需要的程序事实，不生成可见徽标。
+export function runEventCheck({ eventId, segmentIndex, check, state, getAbilityScore }) {
+    const { stat, dc } = check;
+    const score = resolveProtagonistStatScore(state, stat, getAbilityScore);
+    const { roll, total, passed } = runCampSkillCheck({ state, stat, dc, score, seed: `${eventId}|${segmentIndex}` });
+    return { eventId, segmentIndex, stat, dc, roll, modifier: total - roll, passed };
 }

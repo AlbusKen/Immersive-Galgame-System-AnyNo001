@@ -11,6 +11,9 @@
 //   - 存储 JSON 损坏时返回结构化可诊断错误，不静默伪装为空状态，也不隐式覆盖损坏数据。
 
 import { parseBodySurvivalTags, parseEventChoicesTag } from './turn-journal/replay.js';
+import { eventCheckId } from './turn-journal/ops-schema.js';
+import { runEventCheck } from './camp-skill-check.js';
+import { buildEventCheckOutcomePrompt } from './camp-event-runner.js';
 import { extractCombatStart } from '../scene/combat-directives.js';
 
 export const SEGMENT_RUNNER_STORAGE_PREFIX = 'igs.survival.segmentRunner.v1:';
@@ -109,8 +112,25 @@ function withLegacyCombat(choices, body) {
     }];
 }
 
-export function parseSegmentOutcome(bodyText, { kind = null, id = '', title = '' } = {}) {
+// 悬念段和回执段都不能由模型直接结算。只在新生成的正文接入前收口，不改写历史楼层。
+function eventStoryBody(body, outcomeEventId) {
+    return body.replace(/(?:\[|【)(surv:[\w-]+|igs-fx:item|igs-combat:start)[|｜]([^\]】]*)(?:\]|】)/gi, (raw, name, args) => {
+        const tag = name.toLowerCase();
+        if (outcomeEventId && tag === 'surv:event-choices') return raw;
+        if (outcomeEventId && tag === 'surv:event-resolve' && args.split(/[|｜]/)[0].trim() === outcomeEventId) return raw;
+        return '';
+    });
+}
+
+export function parseSegmentOutcome(bodyText, { kind = null, id = '', title = '', allowCheck = true } = {}) {
     const tags = parseBodySurvivalTags(bodyText || '');
+    const check = kind === 'camp-event' && allowCheck && tags.find(t => t.kind === 'event-check')?.parsed;
+    if (check) {
+        return {
+            check, concluded: false, pendingResolution: null, title: '', badgeLabel: '',
+            choices: [], settlementTags: [], diagnostics: [], hasChoicesTag: false,
+        };
+    }
     const diagnostics = [];
     const settlementTags = [];
 
@@ -221,6 +241,8 @@ export function parseSegmentOutcome(bodyText, { kind = null, id = '', title = ''
 export function createImmersiveSegmentRunner({
     submitSegment = null,
     commitSegment = null,
+    getEventCheckContext = null,
+    saveEventCheck = null,
     storage = null,
     getScope = null,
     getScopeKey = null,
@@ -256,6 +278,7 @@ export function createImmersiveSegmentRunner({
     let lastStorageWriteError = null;
     let runSeq = 0;
 
+    const openingChecks = new WeakSet();
     const inFlight = new Map(); // `${scopeKey}::${id}` -> { controller, runId, scopeKey }
     const invalidationEpoch = new Map(); // `${scopeKey}::${id}` -> 递增作废纪元，用于丢弃放弃/清理后的晚到结果
     const listeners = new Set();
@@ -380,7 +403,7 @@ export function createImmersiveSegmentRunner({
 
             const currentSeg = rec.segments.find((s) => s && s.segmentIndex === rec.segmentIndex) || null;
             const hasCurrentBody = Boolean(currentSeg && typeof currentSeg.body === 'string' && currentSeg.body.trim().length > 0);
-            if (hasCurrentBody && !rec.isConclusionSegment && rec.phase !== SEGMENT_PHASES.RESOLVED) {
+            if (hasCurrentBody && !currentSeg.eventCheck && !rec.isConclusionSegment && rec.phase !== SEGMENT_PHASES.RESOLVED) {
                 // 旧段落原文原样保留，仅恢复当前决策，避免每次阅读器渲染重扫正文。
                 rec.choices = withLegacyCombat(rec.choices, currentSeg.body);
             }
@@ -671,6 +694,37 @@ export function createImmersiveSegmentRunner({
         return { ok: true, scopeKey: scope.scopeKey, storageKey: key };
     }
 
+    async function prepareEventCheck(scope, rec, requestSpec, isInvalidated) {
+        const { checkId } = requestSpec.action;
+        const source = rec.segments.at(-1);
+        const check = source.eventCheck;
+        const context = getEventCheckContext ? await getEventCheckContext() : {};
+        const stale = () => isInvalidated() || records[rec.id] !== rec || scope.scopeKey !== resolveScope().scopeKey;
+        if (stale()) throw new Error('剧情存档已变化');
+        if (!context || context.ok === false || context.pendingReadError) throw new Error('营地记录读取失败');
+
+        // 重试与重载优先采用日志或原段回执。先保存原段和重试快照，再写草稿，最后才能请求模型。
+        const saved = context.preview?.eventChecks?.[checkId];
+        const result = saved || source.checkResult || runEventCheck({
+            eventId: rec.meta?.linkedEventId || rec.id, segmentIndex: source.segmentIndex,
+            check, state: context.preview, getAbilityScore: context.getAbilityScore,
+        });
+        source.checkResult = result;
+        const op = { v: 1, op: 'chronicle-add', chronicleId: checkId, kind: 'event',
+            title: rec.title || '营地事件', summary: check.intent, eventCheck: result };
+        requestSpec.turnPrompts = [{ id: 'igs-survival-event-outcome', role: 'system', position: 'system',
+            content: buildEventCheckOutcomePrompt(check, result) }];
+        rec.retrySnapshot = structuredClone(requestSpec);
+        const written = persistCurrent(scope.scopeKey);
+        if (!written.ok) throw Object.assign(new Error(written.error.message), written.error);
+        if (!saved && saveEventCheck) {
+            const enqueued = await saveEventCheck(context.scope, op);
+            if (!enqueued?.ok) throw new Error(enqueued?.message || '剧情记录保存失败');
+        }
+        if (stale()) throw new Error('剧情存档已变化');
+        return op;
+    }
+
     async function executeGeneration({ scope, originRecords, rec, requestSpec, externalSignal = null, expectedEpoch = null }) {
         const flightKey = `${scope.scopeKey}::${rec.id}`;
         const myEpoch = expectedEpoch != null ? expectedEpoch : getFlightEpoch(flightKey);
@@ -710,8 +764,14 @@ export function createImmersiveSegmentRunner({
 
         try {
             let res;
+            let checkOp;
             try {
+                if (requestSpec.action?.checkId) {
+                    checkOp = await prepareEventCheck(scope, rec, requestSpec, isInvalidated);
+                    if (isInvalidated()) return discardedResult();
+                }
                 res = await submitSegment({
+                    ...(checkOp ? { checkOp } : {}),
                     kind: rec.kind,
                     id: rec.id,
                     segmentIndex: rec.segmentIndex,
@@ -776,7 +836,14 @@ export function createImmersiveSegmentRunner({
                 };
             }
 
-            const body = typeof res?.body === 'string' ? res.body : '';
+            const rawBody = typeof res?.body === 'string' ? res.body : '';
+            const eventId = rec.meta?.linkedEventId || rec.id;
+            const story = checkOp ? eventStoryBody(rawBody, eventId) : rawBody;
+            const outcome = parseSegmentOutcome(story, {
+                kind: rec.kind, id: rec.id, title: rec.title,
+                allowCheck: !checkOp && !requestSpec.action?.reportId,
+            });
+            const body = outcome.check ? eventStoryBody(story) : story;
             if (!res || res.ok === false || !body.trim()) {
                 const code = String(res?.code || res?.reason || (body.trim() ? 'segment-generation-failed' : 'segment-body-empty'));
                 const message = normalizeText(res?.message || (body.trim() ? '段落生成失败' : '模型返回正文为空'), 240);
@@ -802,6 +869,8 @@ export function createImmersiveSegmentRunner({
             const segment = {
                 segmentIndex: rec.segmentIndex,
                 ...(requestSpec.action?.reportId ? { reportId: requestSpec.action.reportId } : {}),
+                ...(outcome.check ? { eventCheck: outcome.check } : {}),
+                ...(checkOp ? { checkId: checkOp.chronicleId } : {}),
                 markerId: requestSpec.markerId,
                 input: String(res.input ?? requestSpec.input ?? requestSpec.playerText ?? ''),
                 playerText: String(requestSpec.playerText ?? ''),
@@ -820,12 +889,6 @@ export function createImmersiveSegmentRunner({
             if (existingIdx >= 0) rec.segments[existingIdx] = segment;
             else rec.segments.push(segment);
 
-            const outcome = parseSegmentOutcome(body, {
-                kind: rec.kind,
-                id: rec.id,
-                title: rec.title,
-            });
-
             if (!rec.title && outcome.title) rec.title = outcome.title;
             if (!rec.badgeLabel && outcome.badgeLabel) rec.badgeLabel = outcome.badgeLabel;
             for (const d of outcome.diagnostics) {
@@ -843,7 +906,7 @@ export function createImmersiveSegmentRunner({
                 rec.choices = [];
                 rec.forceResolveRequired = false;
                 rec.forceResolveDiagnostic = null;
-            } else if (rec.isFinalSegment) {
+            } else if (rec.isFinalSegment && !outcome.check && !checkOp) {
                 const droppedAdvanceChoices = outcome.choices.filter((c) => c.type === 'advance');
                 const settleChoices = outcome.choices.filter((c) => c.type === 'settle');
                 const expectedTag = rec.kind === 'expedition' ? 'exp-return' : 'event-resolve';
@@ -871,7 +934,9 @@ export function createImmersiveSegmentRunner({
                 rec.phase = SEGMENT_PHASES.SEGMENT_READY;
                 rec.isConclusionSegment = false;
                 rec.pendingResolution = null;
-                rec.choices = outcome.choices;
+                rec.choices = checkOp && rec.isFinalSegment
+                    ? outcome.choices.filter(choice => choice.type !== 'advance')
+                    : outcome.choices;
                 rec.forceResolveRequired = false;
                 rec.forceResolveDiagnostic = null;
             }
@@ -1067,6 +1132,29 @@ export function createImmersiveSegmentRunner({
 
     async function openSegment(id, opts = {}) {
         const scope = ensureLoaded();
+        const rec = records[String(id || '').trim()];
+        const source = rec?.segments?.at(-1);
+        if (!source?.eventCheck && !source?.checkId) return commitReadySegment(id, opts);
+        if (openingChecks.has(source) || rec.segmentIndex !== source.segmentIndex) return { ok: true, duplicate: true };
+        openingChecks.add(source);
+        try {
+            const opened = source.committed && rec.phase === SEGMENT_PHASES.VIEWING
+                ? { ok: true, ordinal: source.ordinal, record: structuredClone(rec) }
+                : await commitReadySegment(id, opts);
+            if (!opened.ok || source.checkId) return opened;
+            if (scope.scopeKey !== resolveScope().scopeKey || records[rec.id] !== rec) return discardedResult();
+            const checkId = eventCheckId(rec.meta?.linkedEventId || rec.id, source.segmentIndex);
+            const outcomeFlight = advanceWithAction(scope, rec, {
+                stage: 'event-outcome', action: { kind: 'event-outcome', checkId, text: '我静待事态发展。', label: rec.title },
+            });
+            return { ...opened, outcomeFlight };
+        } finally {
+            openingChecks.delete(source);
+        }
+    }
+
+    async function commitReadySegment(id, opts) {
+        const scope = ensureLoaded();
         const blocked = guardCorruptStorage();
         if (blocked) return blocked;
 
@@ -1133,6 +1221,7 @@ export function createImmersiveSegmentRunner({
                 id: rec.id,
                 segmentIndex: seg.segmentIndex,
                 reportId: seg.reportId,
+                checkId: seg.checkId,
                 input: opts.input != null ? String(opts.input) : seg.input,
                 body: seg.body,
                 markerId: opts.markerId || seg.markerId,
@@ -1233,11 +1322,18 @@ export function createImmersiveSegmentRunner({
             return { ok: false, reason: 'submit-segment-unavailable', message: '未注入 submitSegment 回调' };
         }
         const postCombat = Boolean(action.reportId);
+        if (action.checkId && (rec.pendingAction?.checkId === action.checkId || rec.segments.at(-1)?.checkId === action.checkId)) {
+            return { ok: true, duplicate: true };
+        }
+
         if (postCombat && (rec.pendingAction?.reportId === action.reportId || rec.segments.some(s => s.reportId === action.reportId))) {
             return { ok: true, duplicate: true };
         }
-        // 上限段的旧开战标签仍须容纳战报结局，不放开普通行动的段数限制。
-        if (!postCombat && (rec.phase === SEGMENT_PHASES.FORCE_RESOLVE_PENDING || rec.segmentIndex >= rec.maxSegments)) {
+        if (!action.checkId && rec.segments.at(-1)?.eventCheck) {
+            return { ok: false, reason: 'event-outcome-pending' };
+        }
+        // 上限段仍须容纳战报或悬念结局，不放开普通行动的段数限制。
+        if (!postCombat && !action.checkId && (rec.phase === SEGMENT_PHASES.FORCE_RESOLVE_PENDING || rec.segmentIndex >= rec.maxSegments)) {
             return {
                 ok: false,
                 reason: 'segment-limit-reached',
@@ -1311,7 +1407,7 @@ export function createImmersiveSegmentRunner({
         if (!processingSaved.ok) return snapshotWriteFailed(scope, rec, processingSaved, stage, nextSegmentIndex);
         notify('processing', rec, scope.scopeKey);
 
-        if (typeof buildTurnRequest === 'function' && (opts.playerText == null || opts.turnPrompts == null)) {
+        if (!action.checkId && typeof buildTurnRequest === 'function' && (opts.playerText == null || opts.turnPrompts == null)) {
             try {
                 const built = await buildTurnRequest({
                     kind: rec.kind,
@@ -1411,6 +1507,7 @@ export function createImmersiveSegmentRunner({
             return { ok: false, reason: 'record-not-found', message: `未找到运行记录：${entityId}` };
         }
 
+        if (rec.segments.at(-1)?.eventCheck) return { ok: false, reason: 'event-outcome-pending' };
         let option = null;
         if (typeof optionOrChoiceId === 'string') {
             option = rec.choices.find((c) => c && c.id === optionOrChoiceId) || null;
