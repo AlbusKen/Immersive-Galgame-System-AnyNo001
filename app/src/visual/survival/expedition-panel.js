@@ -164,6 +164,8 @@ export const EXPEDITION_PLAN_CSS = `
   .igs-exp-plan { grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(380px,1fr) auto; height: auto; min-height: 100%; }
   .igs-exp-lower, .igs-exp-command { min-width: 0; }
   .igs-exp-command { max-height: none; overflow: visible; overflow-wrap: anywhere; }
+  .igs-exp-plan details[open] { position: static; order: -1; max-height: none; overflow: visible; padding: 0 12px; }
+  .igs-exp-plan details[open] summary { position: static; }
   .igs-exp-people { flex: auto; overflow-x: auto; overflow-y: hidden; }
   .igs-exp-member .igs-exp-figure { min-height: 112px; }
   .igs-exp-plan :is(.igs-exp-ring-tab,.igs-exp-passive-chip,.igs-exp-command button,.igs-exp-deputy select) { min-width: 40px; min-height: 40px; }
