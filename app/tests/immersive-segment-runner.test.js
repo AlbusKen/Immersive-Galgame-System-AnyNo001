@@ -34,6 +34,60 @@ function createMemStorage(initial = {}) {
     };
 }
 
+test('combat choice replay retains encounter data; invalid armies are not settle choices', () => {
+    const body = '铁桶被踢倒。\n[surv:event-choices|闸口|勒索|advance::交涉::先问来意|combat::拔枪迎战::掩护门卫::闸口激战::探子*2::精英|settle::撤离::退守::关门]';
+    const replayed = replayJournal([{ turnId: 't1', parentTurnId: null, ordinal: 1, input: 'hi', body }]);
+    const parsed = replayed.bodyTags[0].parsed.choices;
+    assert.deepEqual(parsed.map(c => c.type), ['advance', 'combat', 'settle']);
+    assert.deepEqual(parsed[1].encounter, { encounter: '闸口激战', enemies: [{ name: '探子', count: 2 }], allies: [], tier: 'elite' });
+    assert.equal(parseEventChoiceSegment('combat::开战::迎敌::门口::探子*99::首领'), null);
+    assert.deepEqual(parseSegmentOutcome(`${body}[igs-combat:start|旧标签|斥候||普通]`).choices, parsed);
+});
+
+for (const kind of ['camp-event', 'expedition']) {
+    test(`${kind}: old combat tag is offered at the dock, including on restore`, async () => {
+        const storage = createMemStorage();
+        const body = '闸口。\n[igs-combat:start|夜袭|狼*2||首领]\n[surv:event-choices|营门|勒索|advance::交涉::询问]';
+        const opts = { storage, getScopeKey: () => 'old|main', submitSegment: async () => ({ ok: true, body }),
+            commitSegment: async () => ({ ok: true, turnId: 't2', ordinal: 2 }) };
+        const runner = createImmersiveSegmentRunner(opts);
+        await runner.start(kind, 'gate', { title: '营门' });
+        await runner.openSegment('gate');
+        const choices = runner.getState('gate').choices;
+        assert.deepEqual(choices.map(c => c.type), ['advance', 'combat']);
+        const key = SEGMENT_RUNNER_STORAGE_PREFIX + 'old|main';
+        const snapshot = JSON.parse(storage.getItem(key));
+        snapshot.records.gate.choices.pop();
+        storage.setItem(key, JSON.stringify(snapshot));
+        const restored = createImmersiveSegmentRunner(opts);
+        const choice = restored.getState('gate').choices[1];
+        assert.equal(choice.encounter.tier, 'boss');
+        assert.equal((await restored.chooseOption('gate', choice.id)).mode, 'combat');
+        assert.equal(restored.getState('gate').phase, 'viewing');
+        assert.equal(restored.getState('gate').segments[0].body, body);
+    });
+}
+
+for (const outcome of ['victory', 'defeat', 'flee']) {
+    test(`camp combat ${outcome}: a report advances once, including concurrent delivery and reload`, async () => {
+        const storage = createMemStorage();
+        const reports = [];
+        const opts = { storage, getScopeKey: () => 'camp|main', submitSegment: async ({ action }) => {
+            if (action) reports.push(action.reportId);
+            return { ok: true, body: action ? `[surv:event-resolve|gate|${outcome}]` : '[igs-combat:start|闸口|探子||普通]' };
+        }, commitSegment: async () => ({ ok: true, ordinal: 2, turnId: 't2' }) };
+        const runner = createImmersiveSegmentRunner(opts);
+        await runner.start('camp-event', 'gate', { title: '闸口' });
+        await runner.openSegment('gate');
+        const advance = target => target.submitCustomAction('gate', '战后续写', { reportId: `rep_${outcome}` });
+        await Promise.all([advance(runner), advance(runner)]);
+        const restored = createImmersiveSegmentRunner(opts);
+        assert.equal((await advance(restored)).duplicate, true);
+        assert.deepEqual(reports, [`rep_${outcome}`]);
+        assert.equal(restored.getState('gate').pendingResolution.summary, outcome);
+    });
+}
+
 test('replay.js: backward-compatible event-choices parsing (legacy formats default to settle, new formats parse advance/settle & aliases)', () => {
     // 1. 旧格式 2 字段（无类型前缀）→ 缺省为 settle
     const legacy2 = '[igs-scene:药棚|夜晚|微雨]\n争执爆发。\n[surv:event-choices|药箱前的争执|药箱争执|按伤势优先分药::先救重伤员并给老陶补记功劳|平分并封存暗格::各自留一半，由营长统一看管]';

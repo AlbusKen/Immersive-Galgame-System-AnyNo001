@@ -778,7 +778,7 @@ export function renderEventStageDockHtml(eventStageOverlay, { campResources = nu
     const RES_LABELS = { wood: '木材', food: '口粮', water: '净水', scrap: '废铁', medicine: '药品', meds: '药品', power: '电力' };
 
     const renderChoicesHtml = (choices = [], { galgame = false } = {}) => (Array.isArray(choices) ? choices : []).map((c, idx) => {
-        const choiceType = c?.type === 'advance' ? 'advance' : 'settle';
+        const choiceType = c?.type === 'combat' ? 'combat' : c?.type === 'advance' ? 'advance' : 'settle';
         let canAfford = true;
         const costBits = [];
         for (const [rk, rawNeed] of Object.entries(c?.cost || {})) {
@@ -873,6 +873,18 @@ export function renderEventStageDockHtml(eventStageOverlay, { campResources = nu
     return '';
 }
 
+export function buildStoryCombatEncounter(start, combatId, activeLedExp = null) {
+    const threat = start.tier === 'boss' ? 38 : start.tier === 'elite' ? 26 : 18;
+    const enemies = start.enemies.flatMap(({ name, count }) => Array.from({ length: count }, () => ({ name, threat })));
+    return {
+        kind: activeLedExp ? 'expedition' : 'incident', combatId,
+        encounterTitle: start.encounter, enemyTier: start.tier, allies: start.allies,
+        enemyName: enemies[0].name, enemies, threat,
+        expId: activeLedExp?.expId || null, squad: activeLedExp?.squad || ['lead'],
+        destName: activeLedExp?.destName || '',
+    };
+}
+
 export function extractPendingStoryCombat(view, activeLedExp = null) {
     const body = String(view?.snapshot?.currentBody || '');
     const reports = view?.preview?.combatLedger?.reports || view?.authoritative?.combatLedger?.reports || [];
@@ -890,9 +902,9 @@ export function extractPendingStoryCombat(view, activeLedExp = null) {
             const tierRaw = start?.tier || parts[3] || parts[2] || 'normal';
             const combatId = `story_${turnId}_${title.slice(0, 16)}`;
             if (!settledIds.has(combatId)) {
+                if (start) return { ...buildStoryCombatEncounter(start, combatId, activeLedExp), kind: 'expedition' };
                 const threat = /boss|首领/i.test(tierRaw) ? 38 : (/elite|精英/i.test(tierRaw) ? 26 : 18);
-                const enemyList = start ? start.enemies.flatMap(({ name, count }) => Array.from({ length: count }, () => ({ name, threat })))
-                    : enemyRaw.split(/[、,，+]/).map((seg) => seg.trim()).filter(Boolean).flatMap((seg) => {
+                const enemyList = enemyRaw.split(/[、,，+]/).map((seg) => seg.trim()).filter(Boolean).flatMap((seg) => {
                     const mc = /^(.+?)[×xX*]\s*(\d+)$/.exec(seg);
                     const name = (mc ? mc[1] : seg).trim();
                     const count = mc ? Math.min(3, Math.max(1, Number(mc[2]) || 1)) : 1;
@@ -903,7 +915,7 @@ export function extractPendingStoryCombat(view, activeLedExp = null) {
                     combatId,
                     encounterTitle: title,
                     enemyTier: threat === 38 ? 'boss' : threat === 26 ? 'elite' : 'normal',
-                    allies: start?.allies || [],
+                    allies: [],
                     enemyName: enemyList[0]?.name || enemyRaw,
                     enemies: enemyList.length ? enemyList : null,
                     threat,
@@ -981,6 +993,7 @@ export function createSurvivalIgsHud({
     regionDirector = null,
     survivalBgCache = null,
     resolveActiveEventStageOverlay = null,
+    isEventSegmentFloor = null,
     onOpenCampMain = null,
     onEnterFullscreen = null,
     onCloseReader = null,
@@ -1241,7 +1254,8 @@ export function createSurvivalIgsHud({
         const zlStatus = lastView?.snapshot?.status || 'published';
         const isRecovery = zlStatus === 'recovery-required';
         const activeLedExp = Object.values(auth?.expeditions?.byId || {}).find((e) => e && e.status === 'active' && e.mode === 'led') || null;
-        const pendingStoryCombat = extractPendingStoryCombat(lastView, activeLedExp);
+        const pendingStoryCombat = !eventStageOverlay && !isEventSegmentFloor?.(turnCount, lastView?.snapshot?.headTurnId)
+            && extractPendingStoryCombat(lastView, activeLedExp);
 
         const buttons = [];
         if (pendingStoryCombat && typeof onStartCombat === 'function') {
@@ -1319,13 +1333,12 @@ export function createSurvivalIgsHud({
             }
 
             const activeLedExp = Object.values(auth?.expeditions?.byId || {}).find((e) => e && e.status === 'active' && e.mode === 'led') || null;
-            const pendingStoryCombat = extractPendingStoryCombat(lastView, activeLedExp);
             // 若玩家经内嵌阅读器切全屏或刷新后重进且当前无活跃浮层，自动从 segmentRunner 恢复活跃事件/亲征选项停靠栏，杜绝输入框禁用但无选项的软锁
             if (ov && !isEmbeddedOverlay(ov) && typeof resolveActiveEventStageOverlay === 'function') {
                 const liveOverlay = resolveActiveEventStageOverlay();
                 if (liveOverlay && !eventStageOverlay) {
                     eventStageOverlay = liveOverlay;
-                } else if (!liveOverlay && eventStageOverlay && eventStageOverlay.mode !== 'conclusion' && eventStageOverlay.mode !== 'failed') {
+                } else if (!liveOverlay && eventStageOverlay && !['conclusion', 'failed', 'waiting'].includes(eventStageOverlay.mode)) {
                     eventStageOverlay = null;
                 }
             }
@@ -1343,8 +1356,10 @@ export function createSurvivalIgsHud({
             );
             const eventOrdinalOk = eventStageOverlay?.targetOrdinal == null
                 || currentReaderMessageId == null
-                || Number(currentReaderMessageId) >= Number(eventStageOverlay.targetOrdinal);
-            const showEventDock = Boolean(!readerSubModalOpen && !(eventStageOverlay?.kind === 'expedition' && pendingStoryCombat) && eventStageOverlay && ov && !isEmbeddedOverlay(ov) && readerIsLastPage && eventOrdinalOk);
+                || Number(currentReaderMessageId) === Number(eventStageOverlay.targetOrdinal);
+            const pendingStoryCombat = !eventStageOverlay && !isEventSegmentFloor?.(lastView?.snapshot?.turns?.length, lastView?.snapshot?.headTurnId)
+                && extractPendingStoryCombat(lastView, activeLedExp);
+            const showEventDock = Boolean(!readerSubModalOpen && eventStageOverlay && ov && !isEmbeddedOverlay(ov) && readerIsLastPage && eventOrdinalOk);
             const showCombatPrompt = Boolean(
                 !readerSubModalOpen
                 && pendingStoryCombat
@@ -1757,11 +1772,15 @@ export function createSurvivalIgsHud({
             const choice = prevOverlay?.choices?.[idx] || null;
             const fn = prevOverlay?.onSubmitAction;
             if (choice && typeof fn === 'function') {
-                eventStageOverlay = null;
-                render();
+                // 战斗只盖在剧情上，未结算关闭时仍停在当前页与同一组决策。
+                if (choice.type !== 'combat') {
+                    eventStageOverlay = null;
+                    render();
+                }
                 const res = await fn({
                     kind: 'choice',
-                    type: choice.type === 'advance' ? 'advance' : 'settle',
+                    type: choice.type || 'settle',
+                    ...(choice.type === 'combat' ? { segmentIndex: prevOverlay.segmentIndex } : {}),
                     choiceIdx: idx,
                     choiceId: choice.id,
                     linkedChoiceId: choice.linkedChoiceId || null,
@@ -2018,7 +2037,7 @@ export function createSurvivalIgsHud({
     function setEventStageOverlay(next) {
         eventStageOverlay = next && typeof next === 'object' ? { ...next } : null;
         if (eventStageOverlay) {
-            readerIsLastPage = true;
+            readerIsLastPage = eventStageOverlay.startAtEnd !== false;
             if (eventStageOverlay.targetOrdinal != null) {
                 currentReaderMessageId = Number(eventStageOverlay.targetOrdinal);
             }

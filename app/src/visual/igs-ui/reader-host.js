@@ -937,6 +937,16 @@ export function createIgsReaderHost(options = {}) {
             rerenderSettings();
         },
         closeReader,
+        // 独立段落不走宿主流式消息观察器。只用原版发送栏，正文与翻页仍留在现场。
+        setSegmentWaiting(waiting) {
+            const current = state.activeReader;
+            if (!current || isEmbeddedReaderMode(current.mode)) return;
+            if (waiting) {
+                current.inputValue = '';
+                if (current.dom?.input) current.dom.input.value = '';
+            }
+            setReplyIndicator(current, waiting);
+        },
         refreshCurrentScene: () => (state.activeReader ? rerenderActiveReader() : null),
         openRecord(type) {
             const current = state.activeReader;
@@ -2136,6 +2146,12 @@ export function createIgsReaderHost(options = {}) {
     }
 
     // observed：观察器自己报的活动，本轮生命周期已武装；再 prepareForReply 会抹掉刚记下的活动与结束标记，等待层就退不掉。
+    function setReplyIndicator(current, waiting) {
+        current.awaitingReply = waiting;
+        const classes = current.dom?.overlay?.classList;
+        if (classes) classes[waiting ? 'add' : 'remove']('igs-awaiting-reply');
+    }
+
     function enterReplyWait(current, { observed = false } = {}) {
         if (!current) return;
         if (current.streamPhase !== 'streaming') {
@@ -2149,9 +2165,7 @@ export function createIgsReaderHost(options = {}) {
             if (!observed && !zeroLayerMode) streamObserver.prepareForReply();
         }
         current.streamPhase = 'streaming';
-        current.awaitingReply = true;
-        const overlay = current.dom && current.dom.overlay;
-        if (overlay && overlay.classList) overlay.classList.add('igs-awaiting-reply');
+        setReplyIndicator(current, true);
         mountWaitStage(current);
         if (!zeroLayerMode) startReplyWatchdog();
     }
@@ -2213,9 +2227,7 @@ export function createIgsReaderHost(options = {}) {
         current.replyBaselineMessageId = null;
         current.streamPhase = 'idle';
         wakeRecoveringOperations(options.global || globalThis);
-        current.awaitingReply = false;
-        const waitingOverlay = current.dom && current.dom.overlay;
-        if (waitingOverlay && waitingOverlay.classList) waitingOverlay.classList.remove('igs-awaiting-reply');
+        setReplyIndicator(current, false);
         if (moodAutoFloorWaiting && moodAutoFloorWaiting !== moodAutoFloorSent) {
             moodAutoFloorSent = moodAutoFloorWaiting;
             moodAutoFloorWaiting = '';
@@ -6939,7 +6951,10 @@ ${row.key}`;
             setIntimateGate(floor.chatId, Number(messageId), gate);
             try { intimate = options.getIntimateGate(Number(messageId)); } catch (error) { intimate = null; }
         }
-        const floorEntry = floor ? resolveCombatEntry({ readerSettings: snapshot.readerSettings, floor, lastPage: true, sourceFilter, challengeQuota: quota, intimate }) : null;
+        // 生存事件（包括旧标签）由选项栏统一交给生存战斗宿主，不能再建一份通用战斗会话。
+        const eventFloor = runtimeMode === 'survival' && floor && options.isEventSegmentFloor?.(messageId, floor.turnId);
+        const floorEntry = floor && !eventFloor
+            ? resolveCombatEntry({ readerSettings: snapshot.readerSettings, floor, lastPage: true, sourceFilter, challengeQuota: quota, intimate }) : null;
         const entry = lastPage ? floorEntry : null;
         state.combatAutoOpened ||= new Set();
         const combatSettings = normalizeCombatExpansionSettings(snapshot.readerSettings && snapshot.readerSettings.combatExpansion);
@@ -6952,7 +6967,7 @@ ${row.key}`;
             entry: entry ? { key: entry.key, name: entry.encounter || entry.event || '' } : null,
             start: null, seen: Boolean(entry && state.combatAutoOpened.has(entry.key)), returnTag: Boolean(entry && state.combatReturnKey === entry.key), opened: null,
         };
-        if (floor && !entry) {
+        if (floor && !entry && !eventFloor) {
             try { probe.start = probeCombatStart(floor.text, sourceFilter); } catch (error) { probe.start = { error: String(error && error.message || error) }; }
         }
         state.combatEntryProbe = probe;
@@ -6973,7 +6988,7 @@ ${row.key}`;
         syncIntimateLaunch(overlay, launchable ? { skin, onLaunch: () => launchIntimate(current, snapshot, floor, Number(messageId)) } : null);
         // 悬浮「返回战斗」：有未打完的战斗、没有面板开着、原位置没有小标签时显示（小标签与它指向同一件事，不重复）。
         // 本楼有更晚的开战标签时，旧的未发送战斗会被新战斗顶替，不再提示返回。
-        const unfinishedRaw = combatSettings.enabled && !showTag && !anyPanelOpen(current.dom)
+        const unfinishedRaw = !eventFloor && combatSettings.enabled && !showTag && !anyPanelOpen(current.dom)
             ? unfinishedCombatState(typeof options.getCombatSession === 'function' ? options.getCombatSession() : null) : null;
         const unfinished = unfinishedRaw && floorEntry && Number(floorEntry.messageId) > Number(unfinishedRaw.anchor.messageId) ? null : unfinishedRaw;
         syncCombatResume(overlay, unfinished ? { kind: unfinished.kind, skin, onResume: () => resumeCombatFromReader() } : null);

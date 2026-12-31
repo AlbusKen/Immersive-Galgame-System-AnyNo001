@@ -147,7 +147,7 @@ function parseAllies(value) {
 }
 
 // 开战标签字段：遭遇名|敌人|友军|阶级。
-function parseStartFields(fields) {
+export function parseStartFields(fields) {
     if (fields.length > 4) return fail('fields', 'too-many-fields');
     const encounter = textField('encounter', fields[0], NAME_MAX, true);
     if (!encounter.ok) return encounter;
