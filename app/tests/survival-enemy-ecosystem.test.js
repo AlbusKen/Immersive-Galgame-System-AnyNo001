@@ -4,6 +4,7 @@ import sharp from 'sharp';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
 import { buildSurvivalCombatSetup, createSurvivalCombatSession, planSurvivalEnemies } from '../src/survival/survival-combat-session.js';
+import { hydrateOfferWithLlmCards } from '../src/survival/survival-combat-rewards.js';
 import { SURVIVAL_ENEMY_PORTRAIT_IDS, resolveSurvivalEnemyPortrait, survivalEnemyRoster,
     survivalEnemySpriteOptions, survivalEnemySpriteRecipe } from '../src/survival/survival-enemy-assets.js';
 import { createSurvivalCombatHost, requestSurvivalEnemies } from '../src/visual/survival/survival-combat-host.js';
@@ -62,6 +63,54 @@ test('缝合池按档位编码物化且可用真实引擎开战', async () => {
         assert.ok(session.start().ok);
         assert.ok(session.act({ type: 'end-turn' }).ok);
         session.dispose();
+    }
+});
+
+test('开战预取战术卡，胜利翻牌显示副模型命名和来历，超时沿用本地卡', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let request;
+    let timeout = false;
+    const session = createSurvivalCombatSession({
+        combatId: 'reward_1', enemyThreat: 1, biome: 'lab', encounterTitle: '废站突围',
+        heroLedgerView: { kind: 'deck-character', classProfile: { archetype: 'mage' } },
+        resolveRewardCards(input) {
+            request = input;
+            if (timeout) return new Promise(() => {});
+            return hydrateOfferWithLlmCards(input.offer, { ...input, llm: { request({ user }) {
+                return JSON.stringify({ cards: JSON.parse(user).cards.map(({ key }) => ({
+                    key, name: '断轨突袭', origin: '从废站回收',
+                })) });
+            } } });
+        },
+    });
+    t.after(() => session.dispose());
+    for (timeout of [false, true]) {
+        assert.ok(session.start().ok);
+        await Promise.resolve();
+        const { offer, archetype, biome, encounterTitle, signal } = request;
+        assert.deepEqual([archetype, biome, encounterTitle, signal.aborted], ['mage', 'lab', '废站突围', false]);
+        const local = offer.slots.find(s => s.templateRandom);
+        assert.ok(local);
+        assert.ok(session.autoPlay().ok);
+        assert.equal(session.state().battle.outcome, 'victory');
+        assert.equal(session.state().flip.status, 'loading');
+        if (timeout) {
+            t.mock.timers.tick(1499);
+            assert.equal(signal.aborted, false);
+            t.mock.timers.tick(1);
+        }
+        assert.ok((await session.loadFlip()).ok);
+        assert.equal(session.state().flip.status, 'ready');
+        assert.ok((await session.flip(0)).ok);
+        const slot = session.state().flip.cards.find(c => c.slot?.templateRandom).slot;
+        if (timeout) {
+            assert.equal(signal.aborted, true);
+            assert.deepEqual(slot, local);
+        } else {
+            assert.deepEqual([slot.name, slot.card.name, slot.origin], ['断轨突袭', '断轨突袭', '从废站回收']);
+            session.reset();
+            assert.equal(signal.aborted, true);
+        }
     }
 });
 

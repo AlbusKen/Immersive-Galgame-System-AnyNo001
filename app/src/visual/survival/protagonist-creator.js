@@ -82,7 +82,7 @@ const OCCUPATIONS = Object.freeze([
         label: '机犬驯手',
         perk: '体质/魅力 +3 · 口粮2 废铁2',
         desc: '指挥机犬巡防、搜救与合围。',
-        defaultBio: '我的铁狗从不咬好人，被它咬过的事后我都补发了通缉令。'
+        defaultBio: '我的铁狗从不咬好人，被它咬过的事后我都补发了通缉令。',
         preset: { outfit: 'guard_uniform', gear: 'headset', hair: 'short' },
         v3Preset: { outfit: 'masc_biker_leather', hair: 'masc_textured_crop' },
         femPreset: { outfit: 'work_overalls', gear: 'headset', hair: 'ponytail' },

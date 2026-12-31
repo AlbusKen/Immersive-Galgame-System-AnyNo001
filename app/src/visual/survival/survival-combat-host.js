@@ -188,22 +188,6 @@ ${PANEL} .igs-ally-plan {
   color:#c4d6e3; font:400 12px/1.5 ${IGS_UI_FONT_SERIF}; text-shadow:0 1px 5px #06101a;
   white-space:nowrap; align-self:center; pointer-events:none;
 }
-#${SURVIVAL_COMBAT_HOST_ID} #igs-combat-panel .igs-combat-hand {
-  position: relative;
-  padding-bottom: 26px;
-}
-#${SURVIVAL_COMBAT_HOST_ID} #igs-combat-panel .igs-combat-hand::after {
-  content: '点击或拖曳卡牌施放 · 选定目标即生效';
-  position: absolute;
-  left: 50%;
-  bottom: 3px;
-  transform: translateX(-50%);
-  font-size: 11px;
-  letter-spacing: 0.08em;
-  color: rgba(214, 224, 238, 0.62);
-  pointer-events: none;
-  white-space: nowrap;
-}
 ${PANEL} .igs-fx-battle-vignette { display: none; }
 ${SETTLEMENT} {
   --igs-cb-ink:#f0ebe1; --igs-cb-ink-soft:#a5b1bd; --igs-cb-warm:#9ec2d8;
@@ -657,7 +641,7 @@ export function createSurvivalCombatHost({
         const llmEnemies = generate ? await requestSurvivalEnemies({ llm, plan: enemyPlan, encounterTitle, kit, signal }) : null;
         if (signal.aborted) return { ok: false, reason: 'request-stale' };
         const session = createSurvivalCombatSession({
-            enemyPlan, llmEnemies, resolveRewardCards,
+            enemyPlan, llmEnemies, biome, resolveRewardCards,
             kind,
             difficulty,
             combatId,

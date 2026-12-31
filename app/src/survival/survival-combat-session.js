@@ -23,6 +23,7 @@ import { characterCombatStats, deckCardLoadout } from '../combat/session.js';
 import { keptInnateKinds } from '../combat/traits.js';
 import { equippedGear } from '../combat/gear-slots.js';
 import { chooseCard, emptyPick, flipCard, flipView, hasCardChoices, lootOf, pickCardChoice, rerollPick } from '../combat/flip.js';
+import { settleRewardOffer } from '../combat/reward-cards.js';
 import { SURVIVAL_COMBAT_TAG_HASH } from '../combat/ledger.js';
 import { SURVIVAL_POINTS_ECONOMY } from '../combat/points.js';
 import { hash32 } from '../combat/random.js';
@@ -976,6 +977,7 @@ export function createSurvivalCombatSession(config = {}) {
     let restarts = 0;
     let flipContext = null;
     let rewardRequest = null;
+    let rewardAbort = null;
     let rewardReady = null;
     const rewardInput = {
         combatId: built.combatId, reportId: built.reportId, tier: built.tier || 'normal', enemyTiers: built.enemyTiers,
@@ -983,14 +985,34 @@ export function createSurvivalCombatSession(config = {}) {
         highDanger: built.highDanger === true, seedKey: config.seedKey || built.combatId,
     };
 
+    function cancelRewards() {
+        rewardAbort?.abort();
+        rewardAbort = null;
+        rewardRequest = null;
+        rewardReady = null;
+    }
+
     async function completeRewards(request, battle) {
         let timer;
         try {
-            const rewardCards = await Promise.race([request, new Promise(resolve => {
+            const hydratedOffer = await Promise.race([request, new Promise(resolve => {
                 timer = setTimeout(() => resolve(null), 1500);
             })]);
             if (disposed || current.battle !== battle) return;
-            if (rewardCards) rewardInput.rewardCards = rewardCards;
+            const ctx = ensureVictoryFlipContext(battle);
+            if (!hydratedOffer) rewardAbort?.abort();
+            if (ctx && hydratedOffer) {
+                const settled = settleRewardOffer(hydratedOffer, ctx.hpLost);
+                // 预取按无伤生成；结算只追加升级，受伤时须还原本地实战刻印。
+                if (ctx.hpLost > 0) {
+                    for (const key of ['slots', 'reserve']) {
+                        settled[key]?.forEach((slot, i) => {
+                            if (slot.upgradeNoDamage) settled[key][i] = { ...slot, marks: ctx.offer[key][i].marks };
+                        });
+                    }
+                }
+                ctx.offer = settled;
+            }
         } finally { clearTimeout(timer); }
         rewardReady = null;
         await loadFlip();
@@ -1210,7 +1232,18 @@ export function createSurvivalCombatSession(config = {}) {
             return { ok: false, reason: current.reason, error: created.error };
         }
         if (!rewardRequest && typeof config.resolveRewardCards === 'function' && heroLedgerView?.kind === 'deck-character') {
-            rewardRequest = Promise.resolve().then(() => config.resolveRewardCards({ ...rewardInput })).catch(() => null);
+            const baseOffer = buildSurvivalFlipContext({ ...rewardInput, hpLost: 0 })?.offer;
+            if (baseOffer) {
+                rewardAbort = new AbortController();
+                const { signal } = rewardAbort;
+                rewardRequest = Promise.resolve().then(() => signal.aborted ? null : config.resolveRewardCards({
+                    offer: baseOffer,
+                    archetype: heroLedgerView.classProfile?.archetype,
+                    biome: config.biome,
+                    encounterTitle: built.title,
+                    signal,
+                })).then(offer => offer === baseOffer ? null : offer).catch(() => null);
+            }
         }
         current = {
             ...current,
@@ -1467,6 +1500,7 @@ export function createSurvivalCombatSession(config = {}) {
             return { ok: false, reason: 'combat-restart-unavailable' };
         }
         committed = false;
+        cancelRewards();
         restarts += 1;
         current = { ...current, status: 'lobby', battle: null, events: [], report: null, final: null };
         return start();
@@ -1493,13 +1527,14 @@ export function createSurvivalCombatSession(config = {}) {
         reset: () => {
             committed = false;
             flipContext = null;
-            rewardReady = null;
+            cancelRewards();
             current = { ...current, status: 'lobby', battle: null, events: [], flip: { status: 'none' }, report: null, final: null };
             notify();
             return { ok: true };
         },
         dispose: () => {
             disposed = true;
+            cancelRewards();
             listeners.clear();
         },
         // 生存版元数据查询

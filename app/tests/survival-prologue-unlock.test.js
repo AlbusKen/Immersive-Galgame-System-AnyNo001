@@ -144,7 +144,7 @@ test('生存版捏脸：同名角色编号不是 lead 时先写入主角，再�
     assert.match(start.protagonist.appearance, /身穿/);
     assert.deepEqual(insert.mock.calls[0].arguments, ['重要角色表', {
         编号: 'lead', 姓名: '林野', 一句话介绍: '退役工兵', 外貌特征: start.protagonist.appearance,
-        当前状态: '主角（在场）', 近期记忆与备注: '灰烬历前在工程抢修队服役，习惯先看水源与承重墙。',
+        当前状态: '主角（在场）', 近期记忆与备注: '拆弹其实没什么压力，剪错了反正也不用写检讨。',
     }]);
     assert.equal(enable.mock.callCount(), 1);
     assert.equal(submit.mock.callCount(), 1);
