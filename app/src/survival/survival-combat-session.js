@@ -5,6 +5,9 @@
 import { applyAction, createBattle, legalActions, seedFor } from '../combat/engine.js';
 import { enemyArtKeyFor } from '../combat/enemy-art.js';
 import { ENEMIES, materializeEnemy } from '../combat/enemies/index.js';
+import { enemyPool } from '../combat/enemies/pool.js';
+import { localizeCombatText } from '../visual/igs-ui/combat-terminology.js';
+import { isSurvivalEnemyName, survivalEnemyRoster, survivalEnemyPortraitId } from './survival-enemy-assets.js';
 import { enemyAffixes } from '../combat/enemy-loadout.js';
 import { KIN_FIELDS } from '../combat/kin.js';
 import { chooseAllyPlay, pickCards } from '../combat/policy.js';
@@ -339,17 +342,20 @@ for (const entry of ENEMIES) {
     if (model.script && model.passives?.length && model.skills.length > 1) enemyPools[entry.tier].push(entry);
 }
 
-function buildSingleEnemyUnit({ id, name, hp, baseDmg, speed, tier }, { seed, difficulty, used }) {
-    const pool = enemyPools[tier];
-    const remaining = pool.filter(entry => !used.has(entry.id));
+function buildSingleEnemyUnit({ id, name, hp, baseDmg, speed, tier, appearance, templateCode }, { seed, difficulty, used, pools }) {
+    const pool = pools[tier];
+    const remaining = pool.filter(item => !used.has(item.enemyId));
     const choices = remaining.length ? remaining : pool;
     const key = [seed, name, tier, id].join('|');
-    const entry = choices[hash32(key) % choices.length];
-    used.add(entry.id);
-    const profile = materializeEnemy(entry, 'original');
-    const { template, script, skills, passives, phases } = profile;
+    const selected = (templateCode && pool.find(item => item.code === templateCode))
+        || choices[hash32(key) % choices.length];
+    used.add(selected.enemyId);
+    const profile = selected.profile;
+    const { template, script, passives } = profile;
+    const skills = profile.skills.map(skill => ({ ...skill, name: localizeCombatText(skill.name, 'wasteland') }));
+    const phases = [...profile.phases];
     // 敌方槽位 id 跨场复用，词缀则按遭遇和模板洗牌。轻松档精英保底一条。
-    const affixes = enemyAffixes({ id: key + '|' + entry.id, tier },
+    const affixes = enemyAffixes({ id: key + '|' + selected.enemyId, tier },
         tier === 'elite' && difficulty === 'easy' ? 'normal' : difficulty);
     // 原库精英没有阶段。无原生阶段的强敌在半血时公示一次本模板攻击，仍由引擎执行。
     if (tier !== 'normal' && !phases.length) {
@@ -369,6 +375,7 @@ function buildSingleEnemyUnit({ id, name, hp, baseDmg, speed, tier }, { seed, di
         template, script, skills, phases, passives: [...passives, ...affixes],
         ...Object.fromEntries(KIN_FIELDS.filter(k => profile[k] !== undefined).map(k => [k, profile[k]])),
         art: enemyArtKeyFor({ name, tier }),
+        ...appearance,
     };
 }
 
@@ -379,6 +386,7 @@ const ENEMY_RAIDER_GROUP_SUFFIX_RE = /(?:掠夺队|突袭队|夜袭队|武装队
 export function normalizeEnemyDisplayName(rawName, threatKind = '') {
     const text = String(rawName || '').trim();
     if (!text) return '废土暴徒';
+    if (isSurvivalEnemyName(text)) return text;
 
     if (/腐狼|狼群|野狼/.test(text)) {
         return '灰皮腐狼王';
@@ -410,39 +418,73 @@ export function normalizeEnemyDisplayName(rawName, threatKind = '') {
     return cleaned || '废土暴徒';
 }
 
-function buildEnemySquad({ enemyName, enemyThreat, kind, allyCount, enemyList, seed, difficulty, tacticalPackage }) {
+// 请求和实际物化共享同一份预算、槽位与编码池，副模型只选名字、外观和编码。
+export function planSurvivalEnemies({ enemyName, enemyThreat, kind = 'expedition', enemyList, seedKey, combatId,
+    tacticalPackage, ring, biome = '', fixedSurvivor = false, generate = false } = {}) {
     const threat = clamp(Number(enemyThreat) || 18, 10, 80);
-    const partyScale = 1 + Math.min(2, allyCount) * 0.24;
     const rawName = String(enemyName || '废土暴徒').trim() || '废土暴徒';
-    const cleanName = normalizeEnemyDisplayName(rawName, kind);
     const tierFor = t => t >= 36 ? 'boss' : (t >= 24 ? 'elite' : 'normal');
-    const context = { seed: [seed, kind, rawName].join('|'), difficulty, used: new Set() };
-    const foes = [];
-    function add(name, tier, hp, baseDmg, speed) {
-        const id = 'foe_' + (foes.length + 1);
-        foes.push(buildSingleEnemyUnit({ id, name, tier, hp: hp * partyScale, baseDmg, speed }, context));
-    }
-    if (Array.isArray(enemyList) && enemyList.length > 0) {
-        enemyList.slice(0, 3).forEach((item, idx) => {
+    const seed = [seedKey ?? combatId, kind, rawName].join('|');
+    const level = [1, 2, 3].includes(Number(ring)) ? Number(ring) : (threat >= 36 ? 3 : threat >= 24 ? 2 : 1);
+    const roster = survivalEnemyRoster({ ring: level, biome, seed });
+    const slots = [];
+    const add = (name, tier, hp, baseDmg, speed) => slots.push({ name, tier, hp, baseDmg, speed });
+    const explicit = Array.isArray(enemyList) && enemyList.length > 0;
+    if (explicit) {
+        for (const item of enemyList.slice(0, 3)) {
             const t = clamp(Number(item?.threat) || threat, 10, 80);
             const tier = Object.hasOwn(enemyPools, item?.tier) ? item.tier : tierFor(t);
-            add(normalizeEnemyDisplayName(item?.name || rawName, kind), tier, 28 + t * 1.15, 5 + t * 0.26, 82 + (idx % 2) * 12);
-        });
-    } else if (threat >= 25 || /队|群|伙|贼|匪|劫掠/.test(rawName)) {
-        const isBeast = /犬|狼|鼠|虫|蛛|蛇|兽|尸|怪|变异/.test(rawName + cleanName);
-        const flankName = isBeast ? (/尸/.test(cleanName) ? '游荡腐尸' : '畸变潜伏犬')
-            : (kind === 'raid' ? '铁锈帮哨兵' : '废土掠夺打手');
-        const flankHp = 22 + threat * 0.78;
-        add(cleanName, tierFor(threat), 30 + threat * 1.05, 6 + threat * 0.25, 90);
-        add(flankName, 'normal', flankHp, 5 + threat * 0.2, 102);
-        if (kind === 'raid' && threat >= 32) add('废土纵火手', 'normal', flankHp * 0.85, 5 + threat * 0.18, 96);
+            const name = fixedSurvivor ? item?.name || rawName : normalizeEnemyDisplayName(item?.name || rawName, kind);
+            add(name, tier, 28 + t * 1.15, 5 + t * 0.26, 82 + (slots.length % 2) * 12);
+        }
     } else {
-        add(cleanName, tierFor(threat), 34 + threat * 1.45, 6 + threat * 0.28, 88);
+        // 旧版具名兽群/尸潮保留领队，其余遭遇按地貌编队。
+        const legacyPack = !ring && !biome && /狼群|尸群|铁锈帮夜袭/.test(rawName);
+        const leader = legacyPack || isSurvivalEnemyName(rawName) ? normalizeEnemyDisplayName(rawName, kind) : roster[0];
+        if (!fixedSurvivor && (threat >= 25 || /队|群|伙|贼|匪|劫掠/.test(rawName))) {
+            const flanks = roster.filter(n => n !== leader);
+            const flankHp = 22 + threat * 0.78;
+            add(leader, tierFor(threat), 30 + threat * 1.05, 6 + threat * 0.25, 90);
+            add(flanks[0], 'normal', flankHp, 5 + threat * 0.2, 102);
+            if (kind === 'raid' && threat >= 32) add(flanks[1], 'normal', flankHp * 0.85, 5 + threat * 0.18, 96);
+        } else {
+            add(fixedSurvivor ? rawName : leader, tierFor(threat), 34 + threat * 1.45, 6 + threat * 0.28, 88);
+        }
     }
-    if (tacticalPackage?.mode === 'disadvantage' && tacticalPackage.enemyCountDelta > 0 && foes.length < 4) {
+    if (tacticalPackage?.mode === 'disadvantage' && tacticalPackage.enemyCountDelta > 0) {
         add('闻声扑来的游荡腐尸', 'normal', 22 + threat * 0.7, 5 + threat * 0.18, 92);
+    } else if (tacticalPackage?.mode === 'advantage' && tacticalPackage.enemyCountDelta < 0) {
+        slots.length = Math.max(1, slots.length + Math.trunc(tacticalPackage.enemyCountDelta));
     }
-    return foes;
+    // 旧明确名单无生成请求时保留原脚本与抽取顺序。
+    const pinned = explicit && !generate && !enemyList.some(item => item?.templateCode);
+    const pools = {};
+    for (const { tier } of slots) {
+        if (pools[tier]) continue;
+        const entries = enemyPools[tier];
+        const pool = pinned ? [] : enemyPool({ tier, seed }, entries);
+        pools[tier] = pool.length ? pool : entries.map(entry => ({ enemyId: entry.id, profile: materializeEnemy(entry, 'original') }));
+    }
+    return { seed, slots, pools, roster, ring: level, biome };
+}
+
+function buildEnemySquad({ allyCount, difficulty, enemyList, llmEnemies, enemyPlan, ...options }) {
+    const plan = enemyPlan || planSurvivalEnemies({ ...options, enemyList, generate: Boolean(llmEnemies?.length) });
+    const context = { seed: plan.seed, pools: plan.pools, difficulty, used: new Set() };
+    const partyScale = 1 + Math.min(2, allyCount) * 0.24;
+    const names = new Set();
+    return plan.slots.map((slot, i) => {
+        const proposal = llmEnemies?.[i];
+        const art = proposal || enemyList?.[i] || {};
+        let name = (proposal?.name?.trim() || slot.name).slice(0, 24);
+        const portraitId = survivalEnemyPortraitId({ name, portraitId: art.portraitId, artMode: art.artMode });
+        // 面板按名字缓存；同名人形仍须逐槽合成，兽群则维持原有计数展示。
+        if (names.has(name) && (!portraitId || proposal)) name = `${name.slice(0, 20)}（${i + 1}）`;
+        names.add(name);
+        const appearance = portraitId ? { artMode: 'portrait', portraitId } : { artMode: 'sprite', sprite: art.sprite };
+        return buildSingleEnemyUnit({ ...slot, id: `foe_${i + 1}`, name, hp: slot.hp * partyScale,
+            appearance, templateCode: art.templateCode }, context);
+    });
 }
 
 export function buildSurvivalCombatSetup({
@@ -454,6 +496,7 @@ export function buildSurvivalCombatSetup({
     enemyName = '废土暴徒',
     enemyThreat = 18,
     enemyList = null,
+    ring, biome, llmEnemies, enemyPlan, fixedSurvivor,
     defenseBonus = 0,
     campDefense = null,
     battleBuff = null,
@@ -693,7 +736,7 @@ export function buildSurvivalCombatSetup({
     }
 
     const foeUnits = buildEnemySquad({
-        seed: seedKey,
+        seedKey, ring, biome, llmEnemies, enemyPlan, fixedSurvivor,
         difficulty: difficulty === 'relaxed' ? 'easy' : difficulty === 'standard' ? 'normal' : difficulty,
         tacticalPackage,
         enemyName,
@@ -729,8 +772,6 @@ export function buildSurvivalCombatSetup({
                     effects: pStatusEffects,
                 });
             }
-            const reduction = Math.trunc(-Number(tacticalPackage.enemyCountDelta));
-            if (reduction > 0 && foeUnits.length > 1) foeUnits.length = Math.max(1, foeUnits.length - reduction);
             const hpPctLoss = Math.max(0, Math.min(0.35, Number(tacticalPackage.enemyStartHpPctLoss) || 0));
             if (hpPctLoss > 0) {
                 for (const foe of foeUnits) {
@@ -934,6 +975,26 @@ export function createSurvivalCombatSession(config = {}) {
     let finishingPromise = null;
     let restarts = 0;
     let flipContext = null;
+    let rewardRequest = null;
+    let rewardReady = null;
+    const rewardInput = {
+        combatId: built.combatId, reportId: built.reportId, tier: built.tier || 'normal', enemyTiers: built.enemyTiers,
+        encounterTitle: built.title, heroView: heroLedgerView, heroName: built.heroName,
+        highDanger: built.highDanger === true, seedKey: config.seedKey || built.combatId,
+    };
+
+    async function completeRewards(request, battle) {
+        let timer;
+        try {
+            const rewardCards = await Promise.race([request, new Promise(resolve => {
+                timer = setTimeout(() => resolve(null), 1500);
+            })]);
+            if (disposed || current.battle !== battle) return;
+            if (rewardCards) rewardInput.rewardCards = rewardCards;
+        } finally { clearTimeout(timer); }
+        rewardReady = null;
+        await loadFlip();
+    }
 
     let current = {
         status: 'lobby',
@@ -982,25 +1043,14 @@ export function createSurvivalCombatSession(config = {}) {
         if (!heroLedgerView || heroLedgerView.kind !== 'deck-character') return null;
         const heroUnit = battleState.units?.hero;
         const hpLost = heroUnit ? Math.max(0, (Number(heroUnit.maxHp) || 0) - Math.max(0, Number(heroUnit.hp) || 0)) : 0;
-        const ctx = buildSurvivalFlipContext({
-            combatId: built.combatId,
-            reportId: built.reportId,
-            tier: built.tier || 'normal',
-            enemyTiers: built.enemyTiers,
-            encounterTitle: built.title,
-            heroView: heroLedgerView,
-            heroName: built.heroName,
-            hpLost,
-            turns: Number(battleState.turn) || null,
-            highDanger: built.highDanger === true,
-            seedKey: config.seedKey || built.combatId,
-        });
+        const ctx = buildSurvivalFlipContext({ ...rewardInput, hpLost, turns: Number(battleState.turn) || null });
         if (!ctx) return null;
         flipContext = { ...ctx, pick: emptyPick() };
         return flipContext;
     }
 
     async function loadFlip() {
+        if (rewardReady) await rewardReady;
         if (disposed) return { ok: false, reason: 'request-stale' };
         if (current.battle?.outcome !== 'victory') {
             current = { ...current, flip: { status: 'none' } };
@@ -1159,6 +1209,9 @@ export function createSurvivalCombatSession(config = {}) {
             notify();
             return { ok: false, reason: current.reason, error: created.error };
         }
+        if (!rewardRequest && typeof config.resolveRewardCards === 'function' && heroLedgerView?.kind === 'deck-character') {
+            rewardRequest = Promise.resolve().then(() => config.resolveRewardCards({ ...rewardInput })).catch(() => null);
+        }
         current = {
             ...current,
             status: 'battle',
@@ -1194,7 +1247,8 @@ export function createSurvivalCombatSession(config = {}) {
         const ended = Boolean(applied.state.outcome);
         const events = [...current.events, ...applied.events];
         const reportOp = ended ? buildCombatReportOp(applied.state, events) : null;
-        const nextFlipCtx = ended && applied.state.outcome === 'victory'
+        const waitForRewards = applied.state.outcome === 'victory' && rewardRequest;
+        const nextFlipCtx = !waitForRewards && ended && applied.state.outcome === 'victory'
             ? ensureVictoryFlipContext(applied.state)
             : null;
         current = {
@@ -1203,9 +1257,10 @@ export function createSurvivalCombatSession(config = {}) {
             record: { ...current.record, actions },
             battle: applied.state,
             events,
-            flip: nextFlipCtx ? viewOfFlip(nextFlipCtx) : current.flip,
+            flip: waitForRewards ? { status: 'loading' } : nextFlipCtx ? viewOfFlip(nextFlipCtx) : current.flip,
             final: reportOp ? { ...reportOp, result: reportOp.outcome === 'victory' ? 'win' : (reportOp.outcome === 'defeat' ? 'lose' : 'escape') } : null,
         };
+        if (waitForRewards) rewardReady = completeRewards(rewardRequest, applied.state);
         notify();
         return { ok: true, events: applied.events };
     }
@@ -1241,6 +1296,7 @@ export function createSurvivalCombatSession(config = {}) {
     }
 
     async function finish({ allowIncompleteFlip = false } = {}) {
+        if (rewardReady) await rewardReady;
         if (disposed) return { ok: false, reason: 'request-stale' };
         if (committed && current.status === 'done') return { ok: true, reportOp: current.report };
         if (finishingPromise) return finishingPromise;
@@ -1437,6 +1493,7 @@ export function createSurvivalCombatSession(config = {}) {
         reset: () => {
             committed = false;
             flipContext = null;
+            rewardReady = null;
             current = { ...current, status: 'lobby', battle: null, events: [], flip: { status: 'none' }, report: null, final: null };
             notify();
             return { ok: true };
