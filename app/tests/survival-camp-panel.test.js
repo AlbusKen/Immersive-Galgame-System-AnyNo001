@@ -7,7 +7,7 @@ import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
 import { createDraftsStore } from '../src/survival/turn-journal/drafts-store.js';
 import { replayJournal } from '../src/survival/turn-journal/replay.js';
 import { applyCampAssign } from '../src/survival/camp-engine.js';
-import { saveRealtimeAnchor } from '../src/survival/realtime-clock-engine.js';
+import { formatSlotsAndRealTime, saveRealtimeAnchor } from '../src/survival/realtime-clock-engine.js';
 import {
     aggregateShortages,
     createCampPanel,
@@ -99,7 +99,8 @@ test('成员卡按作业时长提示疗伤，取消等待期间防重入，保�
     await new Promise(resolve => setImmediate(resolve));
     const [job] = view().preview.camp.workQueue;
     assert.equal(job.targetSurvivorId, 'guard');
-    assert.equal(query('[data-camp-toast]').textContent, `已安排 柯林 疗伤，预计 ${job.durationSlots} 时段完成`);
+    const { gameText } = formatSlotsAndRealTime(job.durationSlots);
+    assert.equal(query('[data-camp-toast]').textContent, `已安排 柯林 疗伤，预计 ${gameText}后完成`);
     assert.equal(assign().reason, 'under-treatment');
     const cancel = query('[data-camp-action="cancel-treatment"]');
     assert.equal(cancel.textContent, '取消疗伤');

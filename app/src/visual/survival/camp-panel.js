@@ -5856,7 +5856,8 @@ export function createCampPanel({
                 if (!res.ok) return;
                 const job = treatmentJob(lastView.preview.camp);
                 if (job?.targetSurvivorId === survivorId) {
-                    showToast(`已安排 ${surv.name || survivorId} 疗伤，预计 ${job.durationSlots} 时段完成`);
+                    const { gameText } = formatSlotsAndRealTime(job.durationSlots, clockSync.getDayMs());
+                    showToast(`已安排 ${surv.name || survivorId} 疗伤，预计 ${gameText}后完成`);
                 }
                 return;
             }
