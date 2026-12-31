@@ -12,6 +12,7 @@ import { TIME_SLOTS } from '../../survival/clock.js';
 import { activeSpire, getAvailableDestinations, getUnlockedRegionRings, resolveDestinationById } from '../../survival/expedition-planner.js';
 import { computeExpeditionCarryState } from '../../survival/spire-map-engine.js';
 import { IGS_UI_FONT_SANS, IGS_UI_FONT_SERIF } from '../../styles/ui-material.js';
+import { mountEventTransition } from './survival-igs-hud.js';
 
 export const EXPEDITION_PANEL_STYLE_ID = 'igs-survival-expedition-panel-style';
 export const EXPEDITION_PANEL_ROOT_ID = 'igs-survival-expedition-panel';
@@ -464,7 +465,7 @@ export function renderExpeditionPlan({
         return `<section class="igs-exp-plan"><div class="igs-exp-scene">
           <div class="igs-exp-landscape"><img ${bgImgSrcAttrs(resolveDestinationBgSpec({ id: running.destId, name: running.destName }).url)} alt=""></div>
           <div class="igs-exp-story"><h2 class="igs-exp-headline">${escapeHtml(running.destName)}</h2>${running.currentFloor} / 10</div>
-        </div><div class="igs-exp-lower"><div></div><div class="igs-exp-command"><div class="igs-exp-launch">
+        </div><div class="igs-exp-lower"><div></div><div class="igs-exp-command">${notice}<div class="igs-exp-launch">
           <button type="button" ${backAction}>返回营地</button>
           <button type="button" data-primary="1" data-camp-action="command-expedition" data-exp-action="resume-spire" data-exp-id="${escapeHtml(running.expId)}">继续推进</button>
         </div></div></div></section>`;
@@ -578,7 +579,34 @@ export function createExpeditionPanel({
         root.querySelector('[data-exp-deputy]')?.focus({ preventScroll: true });
     }
 
-    async function dispatchExpedition(destId, { mode = 'led', squad = [] } = {}) {
+    async function enterSpire(params) {
+        const result = await onEnterSpire(params);
+        if (result?.ok === false) actionNotice = result.message || '暂时无法进入尖塔';
+        // bootstrap 在地图就绪后统一关闭来源；独立面板的回调可能只负责打开地图。
+        else if (isOpen) close();
+        return result;
+    }
+
+    async function withTransition(btn, label, run) {
+        if (actionBusy) return { ok: false, reason: 'dispatch-unavailable' };
+        actionBusy = true;
+        actionNotice = '';
+        if (btn) btn.disabled = true;
+        const layer = isOpen && mountEventTransition(root, label);
+        try {
+            return await run();
+        } catch {
+            actionNotice = '暂时失去联络，请稍后重试';
+            return { ok: false, message: actionNotice };
+        } finally {
+            actionBusy = false;
+            if (btn) btn.disabled = false;
+            if (layer) layer.remove();
+            if (isOpen) render();
+        }
+    }
+
+    async function dispatchExpedition(destId, { mode = 'led', squad = [] } = {}, btn = null) {
         if (!lastView || !lastView.ok) return { ok: false, reason: 'view-not-ready' };
         const dest = resolveDestinationById(lastView.preview, lastView.config, destId);
         if (!dest) return { ok: false, reason: 'destination-not-found' };
@@ -614,10 +642,9 @@ export function createExpeditionPanel({
         }
 
         if (onEnterSpire) {
-            if (actionBusy || !lastView.scope || !draftsStore) return { ok: false, reason: 'dispatch-unavailable' };
-            actionBusy = true;
+            if (!lastView.scope || !draftsStore) return { ok: false, reason: 'dispatch-unavailable' };
             const scope = lastView.scope;
-            try {
+            return withTransition(btn, '小队集结中…', async () => {
                 op.spire = true;
                 op.carriedSupplies = expeditionSupplies(lastView.preview.camp, op.squad);
                 const enqueued = await draftsStore.enqueueOp(scope, op, { source: 'expedition-panel' });
@@ -632,12 +659,8 @@ export function createExpeditionPanel({
                     actionNotice = rejected?.message || '小队未能出发';
                     return { ok: false, reason: rejected?.reason || 'replay-unavailable' };
                 }
-                close();
-                return await onEnterSpire({ expId, destId, squad: op.squad }) ?? enqueued;
-            } finally {
-                actionBusy = false;
-                if (isOpen) render();
-            }
+                return await enterSpire({ expId, destId, squad: op.squad }) ?? enqueued;
+            });
         }
         const enqueued = await draftsStore.enqueueOp(lastView.scope, op, { source: 'expedition-panel' });
         if (!enqueued.ok) return enqueued;
@@ -668,26 +691,21 @@ export function createExpeditionPanel({
         }
         const action = btn.getAttribute('data-exp-action');
         if (action === 'resume-spire' && onEnterSpire) {
-            const { expId, destId, squad } = activeSpire(lastView.preview);
-            close();
-            await onEnterSpire({ expId, destId, squad });
-            return;
+            return withTransition(btn, '正在进入尖塔…', () => {
+                const { expId, destId, squad } = activeSpire(lastView.preview);
+                return enterSpire({ expId, destId, squad });
+            });
         }
         if (action === 'close') {
             close();
             return;
         }
         if (action === 'read-body') {
-            if (typeof onOpenReader === 'function') {
-                const res = await onOpenReader(btn.getAttribute('data-exp-id'));
-                if (res && res.ok === false) {
-                    actionNotice = res.message || '暂无战报';
-                    render();
-                    return;
-                }
-            }
-            close();
-            return;
+            return withTransition(btn, '正在载入剧情…', async () => {
+                const res = await onOpenReader?.(btn.getAttribute('data-exp-id'));
+                if (res?.ok === false) actionNotice = res.message || '暂无战报';
+                else if (isOpen) close();
+            });
         }
         if (action === 'retry-turn') {
             const expId = btn.getAttribute('data-exp-id');
@@ -810,7 +828,7 @@ export function createExpeditionPanel({
                 }
                 squad.push(available[0].id);
             }
-            void dispatchExpedition(destId, { mode: action === 'depart-led' ? 'led' : 'delegated', squad });
+            void dispatchExpedition(destId, { mode: action === 'depart-led' ? 'led' : 'delegated', squad }, btn);
             return;
         }
         if (action === 'start-combat') {
@@ -952,7 +970,7 @@ export function createExpeditionPanel({
 
     if (explorationStatus && typeof explorationStatus.subscribe === 'function') {
         offPill = explorationStatus.subscribe(() => {
-            if (isOpen && !destroyed) render();
+            if (isOpen && !destroyed && !actionBusy) render();
         });
     }
 

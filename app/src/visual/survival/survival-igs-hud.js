@@ -785,6 +785,15 @@ export function renderEventTransitionHtml(label) {
         letter-spacing:.16em;text-align:center;box-shadow:0 12px 36px rgba(0,0,0,.4)">${escapeHtml(label)}</div>`;
 }
 
+// 面板重绘时可重新挂回同一个节点；完成后只摘除此节点，不再重绘整页。
+export function mountEventTransition(parent, label) {
+    const layer = parent.ownerDocument.createElement('div');
+    layer.style.cssText = 'position:absolute;inset:0;display:flex;z-index:1000;background:rgba(12,12,12,.58)';
+    layer.innerHTML = renderEventTransitionHtml(label);
+    parent.appendChild(layer);
+    return layer;
+}
+
 export function renderEventStageDockHtml(eventStageOverlay, { campResources = null } = {}) {
     if (!eventStageOverlay || typeof eventStageOverlay !== 'object') return '';
     const mode = String(eventStageOverlay.mode || '');
@@ -1027,6 +1036,7 @@ export function createSurvivalIgsHud({
     onStateSynced = null,
 } = {}) {
     let root = null;
+    let toolbarTransition = null;
     let toolbarSlot = null;
     let eventDockSlot = null;
     let destroyed = false;
@@ -1495,7 +1505,7 @@ export function createSurvivalIgsHud({
                 && !prologuePending,
             );
             const cinemaOpen = showEstablishStage || showCombatPrompt || outcomeModal || (showEventDock && dockLayout !== 'galgame');
-            const hasTransientOverlay = Boolean(showPrologueHunger || prologuePending || turnPending || establishBanner || outcomeModal);
+            const hasTransientOverlay = Boolean(toolbarTransition || showPrologueHunger || prologuePending || turnPending || establishBanner || outcomeModal);
             const el = hasTransientOverlay ? ensureModalRoot() : root;
             if (!el) return;
             const nextVisible = hasTransientOverlay ? '1' : '0';
@@ -1651,7 +1661,50 @@ export function createSurvivalIgsHud({
                 survivalBgCache?.hydrateContainer?.(el);
             }
         } finally {
+            if (toolbarTransition) {
+                root?.appendChild(toolbarTransition);
+                setToolbarBusy(true);
+            }
             isRendering = false;
+        }
+    }
+
+    function setToolbarBusy(busy) {
+        for (const container of [toolbarSlot, root]) {
+            container?.querySelectorAll('[data-sh-action="go-camp"], [data-sh-action="recover"]').forEach(button => {
+                button.disabled = busy;
+            });
+        }
+    }
+
+    async function runToolbarAction(action) {
+        if (toolbarTransition) return;
+        const camp = action === 'go-camp';
+        const failure = camp ? '暂时无法进入据点' : '恢复失败，请稍后重试';
+        const el = ensureModalRoot();
+        el.dataset.visible = '1';
+        toolbarTransition = mountEventTransition(el, camp ? '返回据点中…' : '恢复中…');
+        setToolbarBusy(true);
+        try {
+            if (camp && autoJumpTimer != null) { clearTimeout(autoJumpTimer); autoJumpTimer = null; }
+            const result = camp ? await onOpenCampMain({ primaryMode: true }) : await onRecoverZeroLayer();
+            if (destroyed) return;
+            if (!camp) await refresh();
+            if (result?.ok === false) {
+                global?.toastr?.error?.(result.message || failure);
+            } else if (camp) {
+                establishBanner = null;
+                eventStageOverlay = null;
+                const ov = getActiveOverlay();
+                if (ov && !isEmbeddedOverlay(ov)) await onCloseReader?.();
+            }
+        } catch {
+            if (!destroyed) global?.toastr?.error?.(failure);
+        } finally {
+            toolbarTransition.remove();
+            toolbarTransition = null;
+            setToolbarBusy(false);
+            render();
         }
     }
 
@@ -1697,23 +1750,7 @@ export function createSurvivalIgsHud({
             render();
             return;
         }
-        if (action === 'go-camp') {
-            if (autoJumpTimer != null) { clearTimeout(autoJumpTimer); autoJumpTimer = null; }
-            establishBanner = null;
-            eventStageOverlay = null;
-            if (typeof onOpenCampMain === 'function') await onOpenCampMain({ primaryMode: true });
-            const ov = getActiveOverlay();
-            if (ov && !isEmbeddedOverlay(ov) && typeof onCloseReader === 'function') {
-                await onCloseReader();
-            }
-            render();
-            return;
-        }
-        if (action === 'recover') {
-            if (typeof onRecoverZeroLayer === 'function') await onRecoverZeroLayer();
-            await refresh();
-            return;
-        }
+        if (action === 'go-camp' || action === 'recover') return runToolbarAction(action);
         if (action === 'open-establish') {
             const auth = lastView?.preview || lastView?.authoritative || null;
             const unlock = getCampUnlockStatus(auth);
