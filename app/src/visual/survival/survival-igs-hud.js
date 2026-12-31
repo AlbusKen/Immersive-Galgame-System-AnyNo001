@@ -563,11 +563,19 @@ const HUD_CSS = `
     position:absolute; top:100%; right:0; width:calc(100vw - 16px); max-width:340px;
     max-height:45dvh; overflow-y:auto; background:rgba(12,13,16,.72); backdrop-filter:blur(18px);
   }
-  ${READER} #igs-status-hud { top:6px; left:6px; max-width:min(40vw,calc(100% - 226px)); }
+  /* 仅在声音弹泡展开时解除舞台 transform，让工具栏层级高于选项 dock。 */
+  ${READER} #igs-stage-motion:has(#igs-survival-audio-ctrl section:not([hidden])) { transform:none; animation:none; }
+  ${READER} #igs-toolbar-layer:has(#igs-survival-audio-ctrl section:not([hidden])) { z-index:65; }
+  html.igs-survival-active #igs-survival-audio-ctrl header button { min-width:40px; min-height:40px; }
+  html.igs-survival-active #igs-survival-audio-ctrl input[type=range] { min-height:32px; }
+  ${READER} #igs-status-hud { top:6px; left:6px; min-width:0; max-width:min(40vw,calc(100% - 226px)); }
+  ${READER} #igs-status-hud .igs-hud-track { min-width:0; }
+  ${READER} #igs-status-hud .igs-hud-entry-anchor:has(.igs-hud-emotion + .igs-hud-location) { display:grid; grid-template-columns:minmax(0,1fr) auto; }
+  ${READER} #igs-status-hud .igs-hud-location + .igs-hud-entry-arrow { grid-column:2; grid-row:1 / span 2; }
   ${READER} #igs-status-hud :is(.igs-hud-emotion,.igs-hud-location-label,.igs-hud-metric-label,.igs-hud-metric-value) { font-size:11px; }
   ${READER} #igs-status-hud .igs-hud-emotion { flex-shrink:1; min-width:0; }
   ${READER} #igs-status-hud .igs-hud-entry-menu {
-    position:absolute; top:100%; right:0; max-width:calc(100vw - 24px);
+    position:absolute; top:100%; left:0; max-width:calc(100vw - 24px);
     background:rgba(12,13,16,.72); backdrop-filter:blur(18px);
   }
   /* 768×960 素体眼线约在 303px、下巴约在 455px。顶对齐后为表情保留上方 36%。 */
