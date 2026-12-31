@@ -8,6 +8,8 @@ import { ENEMIES, materializeEnemy } from '../combat/enemies/index.js';
 import { enemyPool } from '../combat/enemies/pool.js';
 import { localizeCombatText } from '../visual/igs-ui/combat-terminology.js';
 import { isSurvivalEnemyName, survivalEnemyRoster, survivalEnemyPortraitId } from './survival-enemy-assets.js';
+import { activeSquadIds } from './camp-presence.js';
+import { isUnderTreatment } from './injury-care.js';
 import { enemyAffixes } from '../combat/enemy-loadout.js';
 import { KIN_FIELDS } from '../combat/kin.js';
 import { chooseAllyPlay, pickCards } from '../combat/policy.js';
@@ -469,10 +471,12 @@ export function planSurvivalEnemies({ enemyName, enemyThreat, kind = 'expedition
     return { seed, slots, pools, roster, ring: level, biome };
 }
 
+const ALLY_LIMIT = 2;
+
 function buildEnemySquad({ allyCount, difficulty, enemyList, llmEnemies, enemyPlan, portraitNames, ...options }) {
     const plan = enemyPlan || planSurvivalEnemies({ ...options, enemyList, generate: Boolean(llmEnemies?.length) });
     const context = { seed: plan.seed, pools: plan.pools, difficulty, used: new Set() };
-    const partyScale = 1 + Math.min(2, allyCount) * 0.24;
+    const partyScale = 1 + Math.min(ALLY_LIMIT, allyCount) * 0.24;
     const names = new Set(portraitNames);
     const usedPortraits = new Set();
     return plan.slots.map((slot, i) => {
@@ -495,6 +499,34 @@ function buildEnemySquad({ allyCount, difficulty, enemyList, llmEnemies, enemyPl
         return buildSingleEnemyUnit({ ...slot, id: `foe_${i + 1}`, name, hp: slot.hp * partyScale,
             appearance, templateCode: art.templateCode }, context);
     });
+}
+
+// 大厅候选与实际装填共用同一份结果。事件名单必须按 ID 回查营地，不能信任剧情或旧快照里的状态。
+function combatAllies(allies, eventCamp, combatBridge, enemyPlan) {
+    const away = eventCamp && activeSquadIds(eventCamp);
+    const roster = eventCamp ? Object.values(eventCamp.survivors?.byId || {}) : allies;
+    const requested = new Set(allies.map(a => a?.id));
+    const available = new Map();
+    const candidates = [];
+    for (const s of roster) {
+        if (!s?.id || s.id === 'lead') continue;
+        let reason = '';
+        if (s.status === 'dead') reason = '已阵亡';
+        else if (s.status === 'hostile' || (eventCamp && enemyPlan?.slots.some(slot => slot.survivor?.id === s.id))) reason = '敌对';
+        else if (eventCamp && s.status !== 'member') reason = '非营地成员';
+        // 不列出无关访客或故人；若剧情点了他们，说明未能同行的原因。
+        if (reason && !requested.has(s.id)) continue;
+        if (!reason && away?.has(s.id)) reason = '外出中';
+        if (!reason && (eventCamp ? isUnderTreatment(eventCamp.camp, s.id) : combatBridge?.patientId === s.id)) reason = '疗伤中';
+        if (!reason) available.set(s.id, s);
+        if (eventCamp) candidates.push({ id: s.id, name: s.name || s.id, reason });
+    }
+    const picked = [];
+    for (const id of requested) {
+        if (available.has(id)) picked.push(available.get(id));
+        if (picked.length === ALLY_LIMIT) break;
+    }
+    return { picked, candidates };
 }
 
 export function buildSurvivalCombatSetup({
@@ -520,6 +552,7 @@ export function buildSurvivalCombatSetup({
     protagonist = null,
     heroLedgerView = null,
     allies = [],
+    getEventCamp = null,
     medsAvailable = 0,
     canEscape = true,
 } = {}) {
@@ -699,10 +732,9 @@ export function buildSurvivalCombatSetup({
         effects: [{ op: 'draw', amount: 1 }, { op: 'block', amount: 5, target: 'self' }] });
 
     const allyBindings = [];
-    const uniqueAllies = (Array.isArray(allies) ? allies : [])
-        .filter((s) => s && s.id !== 'lead' && s.status !== 'dead' && s.status !== 'hostile')
-        .filter(s => !combatBridge?.patientId || s.id !== combatBridge.patientId)
-        .slice(0, 2);
+    const { picked: uniqueAllies, candidates } = combatAllies(
+        Array.isArray(allies) ? allies : [], getEventCamp ? getEventCamp() || {} : null, combatBridge, enemyPlan,
+    );
     for (let i = 0; i < uniqueAllies.length; i += 1) {
         allyBindings.push(buildAllySkillUnit(uniqueAllies[i], i, cleanDefense, kind, buffHpBonus));
         // Phase 6：信任 ≥ 30 同伴为主角提供专属羁绊被动
@@ -918,6 +950,7 @@ export function buildSurvivalCombatSetup({
     }
 
     const lobby = {
+        ...(getEventCamp && { accompaniment: { candidates, picked: uniqueAllies.map(s => s.id), limit: ALLY_LIMIT } }),
         heroId: 'hero',
         allies: [
             { id: 'hero', name: heroName, level: heroLevel, kind: 'deck', className: heroClassName },
@@ -973,7 +1006,7 @@ export function buildSurvivalCombatSetup({
 }
 
 export function createSurvivalCombatSession(config = {}) {
-    const built = buildSurvivalCombatSetup(config);
+    let built = buildSurvivalCombatSetup(config);
     const onCommitReport = typeof config.onCommitReport === 'function' ? config.onCommitReport : null;
     const combatLedger = config.combatLedger || null;
     const getAnchorTurnId = typeof config.getAnchorTurnId === 'function' ? config.getAnchorTurnId : null;
@@ -1225,6 +1258,26 @@ export function createSurvivalCombatSession(config = {}) {
         };
     }
 
+    // 沿用已生成的敌阵和战斗 ID，一并重算羁绊、敌方血量、战报绑定，不重发生成请求。
+    function equipEventAllies(ids) {
+        built = buildSurvivalCombatSetup({ ...config, combatId: built.combatId, allies: ids.map(id => ({ id })) });
+        current = { ...current, start: built.start, lobby: built.lobby };
+    }
+
+    function toggleEventAlly(id) {
+        const team = current.lobby.accompaniment;
+        if (disposed || current.status !== 'lobby' || !team) return { ok: false, reason: 'not-event-lobby' };
+        const removing = team.picked.includes(id);
+        if (!removing && team.picked.length >= team.limit) return { ok: false, reason: 'combat-ally-full' };
+        equipEventAllies(removing ? team.picked.filter(key => key !== id) : [...team.picked, id]);
+        notify();
+        const next = current.lobby.accompaniment;
+        if (!removing && !next.picked.includes(id)) {
+            return { ok: false, reason: next.candidates.find(c => c.id === id)?.reason || '非营地成员' };
+        }
+        return { ok: true };
+    }
+
     function start({ controlledId } = {}) {
         if (disposed) return { ok: false, reason: 'request-stale' };
         if (config.combatBridge?.patientId === (config.protagonist?.id || 'lead')) {
@@ -1235,6 +1288,7 @@ export function createSurvivalCombatSession(config = {}) {
         if (current.status === 'battle' && current.battle) {
             return { ok: true, events: current.events };
         }
+        if (current.status === 'lobby' && current.lobby.accompaniment) equipEventAllies(current.lobby.accompaniment.picked);
         const seedKey = config.seedKey || `${built.combatId}#${restarts}`;
         const seed = seedFor(seedKey);
         const setup = controlledId && built.setup.units.some((u) => u.id === controlledId && u.kind === 'deck')
@@ -1525,6 +1579,7 @@ export function createSurvivalCombatSession(config = {}) {
         state,
         subscribe,
         prepare: async () => ({ ok: true, session: state() }),
+        toggleEventAlly,
         start,
         act,
         autoPlay,
