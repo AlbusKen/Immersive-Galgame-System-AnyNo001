@@ -140,7 +140,7 @@ export function applyWoundToMember(state, survivorId, amount, reason = 'raid', o
     const hasCap = Number.isFinite(rawCap) && rawCap >= 0 && rawCap < 100;
     const clampedByProtection = hasCap && rawNext > rawCap;
     // 防秒杀上限只能减免本次损伤，不能把已有的危重伤降到上限。
-    const cap = state.camp?.injuryCare ? Math.max(before, rawCap) : rawCap;
+    const cap = Math.max(before, rawCap);
     surv.injury = clampedByProtection ? Math.min(cap, rawNext) : rawNext;
     const actualAdded = clampedByProtection ? Math.max(0, surv.injury - before) : add;
     const died = surv.injury >= 100;

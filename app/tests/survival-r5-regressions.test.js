@@ -474,8 +474,10 @@ test('R7-P1-2 & P1-3 & P1-4 & P1-5 & P1-6: self-treat omits favor, delegated chr
         action: 'treat',
         resource: 'medicine',
     });
-    assert.equal(treatRes.ok, true);
-    assert.ok(!treatRes.summary.includes('好感+4'), 'self treat must not claim favor gain');
+    assert.equal(treatRes.ok, false);
+    assert.equal(treatRes.reason, 'medical-work-required');
+    assert.equal(state.survivors.byId.lead.injury, 34);
+    assert.equal(state.camp.resources.medicine, 3);
     assert.equal(state.survivors.byId.lead.dims.好感, 0);
 
     // 2. Delegated expedition chronicle label

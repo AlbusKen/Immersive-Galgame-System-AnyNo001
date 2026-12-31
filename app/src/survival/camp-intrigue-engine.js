@@ -533,10 +533,6 @@ export function applyCaseResolveOp(state, config, { caseId, resolution }) {
         adjustTrust(-15);
         morale(-5);
     } else if (truthKind === 'unwell' && resolution === 'care_rest') {
-        if (!camp.injuryCare) {
-            actor.wounds?.shift();
-            actor.injury = Math.max(0, (actor.injury || 0) - 10);
-        }
         adjustSurvivorVitals(actor, { staminaDelta: 15, energyDelta: 15 });
         adjustTrust(8);
         actor.dims.好感 = clamp(favor(actor) + 10, -100);

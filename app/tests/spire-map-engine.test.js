@@ -207,7 +207,7 @@ test('草稿与正式回放：10 层含真实战报、剧情停驻、预生成�
     assert.deepEqual(replayJournal(turns, config, context), state);
 });
 
-test('自由 RP 正文过滤、伤势恢复、物资与宝物入袋、丢弃原子性', () => {
+test('自由 RP 正文过滤、恢复标签不治伤、物资与宝物入袋、丢弃原子性', () => {
     const body = '<think>[surv:injury|李明|重伤|误读]</think><content>[surv:injury|李明|轻伤|擦伤][igs-fx:item|获得|铁牌|残缺|宝物|稀有][surv:res|wood|+10|旧棚]</content>';
     const one = turn([start, { ...depart, carriedSupplies: { water: 1 } }], body);
     const state = replayJournal([one], config);
@@ -221,7 +221,7 @@ test('自由 RP 正文过滤、伤势恢复、物资与宝物入袋、丢弃原�
     const after = replayJournal([one, turn([discard], '[surv:injury|李明|恢复|包扎]', 2)], config);
     assert.equal(computeExpeditionCarryState(after, run(after)).status, 'light');
     assert.equal(run(after).bagItems.length, 0);
-    assert.equal(after.survivors.byId.lead.wounds.length, 0);
+    assert.equal(after.survivors.byId.lead.wounds.length, 1);
     assert.equal(replay([], body).protagonist.bagItems[0].rarity, 'rare');
     for (const prompt of [buildLedExpeditionDepartPrompt(), buildLedExpeditionCommandPrompt().turnPrompts[0].content]) {
         assert.match(prompt, /\[igs-combat:start\|[^\]]+\|无\|normal\]/);

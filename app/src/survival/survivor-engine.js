@@ -887,7 +887,7 @@ const ABILITY_LABEL_MAP = Object.freeze({
     cha: '魅力',
 });
 
-// 6b. survivor-action: 成员营地实务多选项互动（包扎疗伤 / 额外配给 / 联合特训 / 战前动员 / 羁绊里程碑）
+// 6b. survivor-action: 成员营地实务多选项互动（额外配给 / 联合特训 / 战前动员 / 羁绊里程碑）
 export function applySurvivorAction(state, config, op, ctx = {}) {
     const id = String(op?.survivorId || '').trim();
     const action = String(op?.action || '').trim();
@@ -901,7 +901,7 @@ export function applySurvivorAction(state, config, op, ctx = {}) {
     if (!surv) return { ok: false, reason: 'survivor-not-found', message: `幸存者不存在：${id}` };
     if (surv.status === 'dead') return { ok: false, reason: 'survivor-dead', message: `${surv.name} 已死亡` };
     if (surv.status === 'hostile') return { ok: false, reason: 'survivor-hostile', message: `${surv.name} 当前处于敌对状态` };
-    if (state.camp?.injuryCare && action === 'treat') {
+    if (action === 'treat') {
         return { ok: false, reason: 'medical-work-required', message: '请到医疗设施清创包扎。' };
     }
 
@@ -933,44 +933,7 @@ export function applySurvivorAction(state, config, op, ctx = {}) {
     };
 
     let summary = '';
-    if (action === 'treat') {
-        const hasWounds = (Array.isArray(surv.wounds) && surv.wounds.length > 0) || (Number(surv.injury) || 0) > 0;
-        if (!hasWounds) return { ok: false, reason: 'no-wound-to-treat', message: `${surv.name} 当前无伤势` };
-        const medId = op.resource || resolveCampResourceId(camp, config, ['medicine', 'meds'], '药品');
-        const spent = spendResource(medId, Math.max(1, Number(op.amount) || 1));
-        if (!spent.ok) return { ok: false, reason: 'insufficient-resources', message: `${spent.resName}不足，无法包扎疗伤` };
-        let curedLabel = '外伤';
-        if (Array.isArray(surv.wounds) && surv.wounds.length > 0) {
-            const removed = surv.wounds.shift();
-            curedLabel = typeof removed === 'string' ? removed : (removed?.label || '战伤');
-        }
-        if ((Number(surv.injury) || 0) > 0) {
-            surv.injury = Math.max(0, Number(surv.injury) - 30);
-        }
-        const isSelfTreat = surv.id === 'lead';
-        if (!isSelfTreat) addFavor(4);
-        addMorale(3);
-        surv.actionLog.treatDay = currentDay;
-        const treatEffectText = isSelfTreat ? '士气+3' : '好感+4、士气+3';
-        summary = `消耗 ${spent.resName}×1 为 ${surv.name} 清创包扎，治愈「${curedLabel}」（${treatEffectText}）`;
-        appendChronicleEntry(state, {
-            id: `chr_act_treat_${surv.id}_d${currentDay}_${ctx.ordinal || 0}`,
-            kind: 'interaction',
-            day: currentDay,
-            title: isSelfTreat ? `第${currentDay}天·${surv.name}自行包扎伤势` : `第${currentDay}天·照料${surv.name}伤势`,
-            overview: isSelfTreat
-                ? `${surv.name}自行取药清创换药，稳住了伤情。`
-                : `营长亲自取药为${surv.name}清创换药，稳住了伤情。`,
-            details: `消耗 1 份${spent.resName}妥善处理了「${curedLabel}」，${surv.name}状态明显好转。`,
-            impact: isSelfTreat
-                ? `${spent.resName}-1、治愈${curedLabel}、士气+3`
-                : `${spent.resName}-1、治愈${curedLabel}、${surv.name}好感+4、士气+3`,
-            participants: [surv.name],
-            location: camp?.name || '据点',
-            outcome: 'treated',
-            tags: ['照料疗伤', '营地实务'],
-        });
-    } else if (action === 'gift') {
+    if (action === 'gift') {
         if (surv.actionLog.giftDay === currentDay) {
             return { ok: false, reason: 'already-gifted-today', message: `今日已给 ${surv.name} 发放过额外配给` };
         }
@@ -1045,9 +1008,6 @@ export function applySurvivorAction(state, config, op, ctx = {}) {
         const sGain = Math.round((hasBed ? 28 : 16) * (hasFood && hasWater ? 1 : 0.55));
         const eGain = Math.round((hasBed ? 26 : 14) * (hasFood && hasWater ? 1 : 0.55));
         const resV = adjustSurvivorVitals(surv, { staminaDelta: sGain, energyDelta: eGain });
-        if (!camp?.injuryCare && (Number(surv.injury) || 0) > 0 && hasFood && hasWater) {
-            surv.injury = Math.max(0, Number(surv.injury) - 6);
-        }
         addFavor(2);
         summary = `已撤下岗位安排 ${surv.name} 歇息回神（体力 +${resV.staminaDelta}、精力 +${resV.energyDelta}${hasBed ? '' : '，缺床位恢复减半'}）`;
     } else if (action === 'inspire') {

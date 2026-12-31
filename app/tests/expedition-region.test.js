@@ -105,7 +105,7 @@ test('尖塔移动和战斗消耗体力精力，战报生命值优先于伤口�
     move('c');
     assert.equal(lead.hp, 60);
     move('c', 'rest');
-    assert.deepEqual([lead.hp, lead.maxHp, lead.injury, lead.stamina, lead.energy], [96, 120, 20, 97, 100]);
+    assert.deepEqual([lead.hp, lead.maxHp, lead.injury, lead.stamina, lead.energy], [96, 120, 50, 97, 100]);
 });
 
 test('旧尖塔战报无生命快照时仅按本次伤势回写生命值', () => {

@@ -177,7 +177,9 @@ test('案件按实际真相奖惩，不能抢先结案、重复领赏或伪造�
     assert.deepEqual([wrong.camp.morale, wrong.actor.dims.信任], [50, 35]);
     const rest = resolve('unwell', 'care_rest').actor;
     assert.deepEqual(rest.dims, { 信任: 58, 好感: 20 });
-    assert.ok(rest.injury < 14 && !rest.wounds.length && rest.energy > 30 && rest.stamina > 30);
+    assert.equal(rest.injury, 14);
+    assert.deepEqual(rest.wounds, [{ label: '轻伤' }]);
+    assert.ok(rest.energy > 30 && rest.stamina > 30);
     assert.equal(resolve('hungry_pilfer', 'gentle_reprimand').camp.resources.food, 12);
     const strict = resolve('hungry_pilfer', 'strict_discipline');
     assert.deepEqual([strict.camp.order, strict.actor.dims.信任], [60, 40]);

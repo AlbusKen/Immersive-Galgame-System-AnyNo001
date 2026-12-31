@@ -378,8 +378,9 @@ test('P2-2: Day 1 ambient chatter never mentions 昨晚 / 昨夜', () => {
     }
 });
 
-test('A+B Survivor Actions: post-establish companion runs persuasion check, treat cures wounds, gift grants buff, and spar boosts formal member ability', () => {
+test('A+B Survivor Actions: post-establish companion runs persuasion check, treat queues work, gift grants buff, and spar boosts formal member ability', () => {
     const cfg = getConfig();
+    cfg.lots[1].initialBuilding = { buildingId: 'clinic', level: 1 };
     const t1 = {
         turnId: 't-1',
         parentTurnId: null,
@@ -428,11 +429,12 @@ test('A+B Survivor Actions: post-establish companion runs persuasion check, trea
     };
     const s2 = replayJournal([t1, t2], cfg, { sessionId: 'sess-ab' });
     const memberAfter = s2.survivors.byId[targetMember.id];
-    assert.equal(memberAfter.wounds.length, 0, 'treat action must cure combat wound');
+    assert.equal(memberAfter.wounds.length, 1, 'treatment must not cure a wound before completion');
+    assert.equal(s2.camp.workQueue[0].targetSurvivorId, targetMember.id);
     assert.equal(s2.camp.resources.meds, medBefore - 1, 'treat must spend 1 meds');
     assert.equal(s2.camp.resources.food, foodBefore - 1, 'gift must spend 1 food');
     assert.ok(memberAfter.motivatedUntilDay >= 2, 'gift must grant motivatedUntilDay buff');
     const sumAbAfter = ['str', 'con', 'dex', 'wis', 'int'].reduce((acc, k) => acc + (memberAfter.abilities[k] || 10), 0);
     assert.equal(sumAbAfter, sumAbBefore + 1, 'spar must permanently raise one ability by +1');
-    assert.ok(memberAfter.dims.好感 >= favorBefore + 12, `treat(+4)+gift(+5)+spar(+3) must raise favor by >=12, got ${memberAfter.dims.好感} (before ${favorBefore})`);
+    assert.equal(memberAfter.dims.好感, favorBefore + 8, 'only gift(+5) and spar(+3) raise favor');
 });
