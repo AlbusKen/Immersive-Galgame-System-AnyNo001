@@ -190,7 +190,7 @@ for (const mode of [{}, { fast: true }, { low: true }, { reduced: true }, { orig
         assert.deepEqual(holds, mode.reduced ? [] : hits.map(([time]) => time));
     });
 
-    test(`${label}：触屏与鼠标拖牌弧线、取消清理`, t => {
+    test(`${label}：触屏与鼠标拖牌跟手、命中高亮和取消清理`, t => {
         const { doc, get, root, panel } = fixture(t, mode);
         const rect = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height });
         get('.igs-combat-fx').getBoundingClientRect = () => rect(0, 0, 900, 600);
@@ -201,32 +201,23 @@ for (const mode of [{}, { fast: true }, { low: true }, { reduced: true }, { orig
             const pointer = (el, type, x, y) => el.dispatchEvent(new doc.defaultView.PointerEvent(type,
                 { pointerType, pointerId: 7, isPrimary: true, bubbles: true, clientX: x, clientY: y }));
             pointer(card, 'pointerdown', 400, 480);
-            pointer(root, 'pointermove', 520, 120);
-            const arc = get('.igs-combat-aim');
-            const ghost = get('.is-flying.is-held');
-            assert.ok(ghost);
-            if (mode.original) assert.equal(arc, null);
-            else {
-                assert.match(arc.querySelector('path').getAttribute('d'), /Q.*520,120$/);
-                assert.equal(arc.classList.contains('is-flowing'), !mode.low && !mode.reduced);
-                assert.notEqual(ghost.style.translate, '120px -360px');
-                const checkArc = (x, y, rightEdge) => {
-                    const [tx, ty] = ghost.style.translate.split(' ').map(parseFloat);
-                    const [sx, sy, qx, qy, ex, ey] = arc.querySelector('path').getAttribute('d')
-                        .match(/-?\d+(?:\.\d+)?/g).map(Number);
-                    // 原牌 (360,420)，尺寸 110×160；缩放和弧线都以朝向指针的一侧为锚点。
-                    assert.equal(ghost.style.transformOrigin, rightEdge ? '100% 50%' : '0% 50%');
-                    assert.deepEqual([sx, sy], [(rightEdge ? 470 : 360) + tx, 500 + ty]);
-                    assert.deepEqual([ex, ey], [x, y]);
-                    assert.ok(rightEdge ? sx < qx && qx <= x : sx > qx && qx >= x);
-                    assert.ok((qy - sy) * (y - qy) >= 0);
-                    return [sx, sy];
-                };
-                const start = checkArc(520, 120, true);
-                pointer(root, 'pointermove', 240, 180);
-                assert.notDeepEqual(checkArc(240, 180, false), start);
+            for (const [x, y] of [[520, 120], [240, 180]]) {
+                pointer(root, 'pointermove', x, y);
+                const ghost = get('.is-flying.is-held');
+                assert.ok(ghost);
+                assert.equal(get('.igs-combat-aim'), null);
+                assert.ok(ghost.classList.contains('is-armed'));
+                assert.ok(get('[data-unit="foe0"].is-drop-hover'));
+                const { left, top, width, height, translate } = ghost.style;
+                const [tx, ty] = translate.split(' ').map(parseFloat);
+                // 按下点偏离牌心 (15,20)，只有原版保留该偏移。
+                assert.deepEqual([
+                    parseFloat(left) + parseFloat(width) / 2 + tx,
+                    parseFloat(top) + parseFloat(height) / 2 + ty,
+                ], mode.original ? [x + 15, y + 20] : [x, y]);
             }
-            pointer(root, 'pointercancel', 520, 120);
+            pointer(root, 'pointercancel', 240, 180);
+            assert.equal(get('.is-drop-hover'), null);
             assert.equal(get('.igs-combat-aim,.is-flying.is-held'), null);
             assert.equal(panel.view().selected, null);
         }

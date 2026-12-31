@@ -1001,8 +1001,6 @@ ${SURVIVAL} .igs-ally-plan{position:relative;}
 ${SURVIVAL} .igs-combat-pulse{position:absolute;z-index:3;inset:0;pointer-events:none;background:radial-gradient(ellipse,#eceae46b,transparent 70%);animation:igs-battle-pulse .26s ease-out both;}
 ${SURVIVAL} .igs-combat-pulse:is(.is-order,.is-status,.is-block){inset:auto 0 0;height:2px;background:linear-gradient(90deg,transparent,#eceae4,transparent);}
 ${SURVIVAL} .igs-combat-pulse.is-status{bottom:4px;}
-${SURVIVAL} .igs-combat-aim{position:absolute;inset:0;width:100%;height:100%;z-index:7;pointer-events:none;fill:none;stroke:#eceae4;stroke-width:1.4;stroke-linecap:round;stroke-dasharray:5 5;}
-${SURVIVAL} .igs-combat-aim.is-flowing path{animation:igs-aim-flow .55s linear infinite;}
 ${SURVIVAL}[data-igs-combat-reduced] .igs-combat-card.is-flying.is-held{transition:none;}
 @keyframes igs-turn-fade{0%,100%{opacity:0}16%,75%{opacity:1}}
 @keyframes igs-turn-slide{from{translate:-12px 0}24%,100%{translate:0 0}}
