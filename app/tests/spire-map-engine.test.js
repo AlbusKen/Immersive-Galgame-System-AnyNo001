@@ -8,13 +8,15 @@ import {
 import { evaluateAwayCampRaidWarning } from '../src/survival/edict-raid-engine.js';
 import { SPIRE_EVENTS, planSpireStories, spireRoomEvent } from '../src/survival/spire-events.js';
 import { fixedCardGroup } from '../src/combat/fixed-cards/index.js';
-import { spireReward } from '../src/survival/survival-combat-rewards.js';
+import { cardArchetypeOf } from '../src/combat/card-origin.js';
+import { normalizeCard } from '../src/combat/schema.js';
+import { planSpireLlmCardNames, spireReward } from '../src/survival/survival-combat-rewards.js';
 import { SURVIVAL_OCCUPATION_STARTERS } from '../src/survival/survival-starter-deck.js';
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
 import { replayJournal, replayWithPendingDrafts } from '../src/survival/turn-journal/replay.js';
 import { validateOp } from '../src/survival/turn-journal/ops-schema.js';
-import { applySpireOp, packStoryItems, buildLedExpeditionCommandPrompt, buildLedExpeditionDepartPrompt } from '../src/survival/expedition-planner.js';
+import { applySpireOp, applySpireLlmCardNames, packStoryItems, buildLedExpeditionCommandPrompt, buildLedExpeditionDepartPrompt } from '../src/survival/expedition-planner.js';
 
 const config = validateSurvivalConfig(buildSampleSurvivalConfig()).value;
 const start = { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'spire-test', protagonist: { name: '李明' } };
@@ -389,14 +391,60 @@ test('八职业亲征：游商三档不重名，密封档案车奇遇与商品�
         const cards = merchant.stock.goods.filter(g => g.slot.kind === 'card').map(g => g.slot.card);
         assert.deepEqual(cards.map(c => c.rarity), ['common', 'uncommon', 'rare']);
         assert.equal(new Set(cards.map(c => c.name)).size, 3);
-        for (const card of cards) assert.equal(fixedCardGroup(card.id), archetype);
+        assert.equal(merchant.stock.goods.filter(g => g.slot.templateRandom).length, 1);
+        assert.equal(cards.filter(card => fixedCardGroup(card.id) === archetype).length, 2);
+        for (const card of cards) assert.equal(cardArchetypeOf(card), archetype);
+        const events = Array.from({ length: 128 }, (_, i) => spireReward('card', `test${i}`, 0, 'rare', archetype));
+        assert.ok(events.every(slot => cardArchetypeOf(slot.card) === archetype));
+        assert.ok(Math.abs(events.filter(slot => slot.templateRandom).length / events.length - 1 / 3) < 0.07);
         exp.spireMap.floors[0] = [{ id: 'archive', floor: 1, kind: 'event', eventId, prevIds: [] }];
         const act = optionId => applySpireOp(state, config, { ...move('archive'), optionId }, () => {});
         assert.ok(act().ok);
         assert.ok(act('event:0').ok);
         const card = exp.spireRewards.at(-1).slot.card;
-        assert.equal(fixedCardGroup(card.id), archetype);
+        assert.equal(cardArchetypeOf(card), archetype);
         assert.equal(card.rarity, 'rare');
+    }
+});
+
+test('游商后台批量命名：仅更新随机牌与当前房间，已购、重名、超时及非法回复安全回退', async () => {
+    const exp = run(replay([depart]));
+    const { spireMap } = exp;
+    const merchants = spireMap.floors.flat().filter(node => node.kind === 'merchant');
+    const merchant = merchants[0];
+    const goods = merchant.stock.goods;
+    const i = goods.findIndex(g => g.slot.templateRandom);
+    const before = structuredClone(goods);
+    const { id, archetype } = goods[i].slot.card;
+    exp.pendingRoom = { kind: 'merchant', nodeId: merchant.id, stock: structuredClone(merchant.stock) };
+    const options = { archetype, spireMap, biome: spireMap.biome, destName: exp.destName };
+    let requests = 0;
+    const named = await planSpireLlmCardNames({ ...options, llm: { request: async prompt => {
+        requests++;
+        const { cards } = JSON.parse(prompt.user);
+        assert.equal(cards.length, merchants.length);
+        return JSON.stringify({ cards: cards.map(c => ({ key: c.key, name: '车队急援', origin: '断桥车队的交换品', template: 'guard' })) });
+    } } });
+    assert.equal(requests, 1);
+    assert.deepEqual(goods, before);
+    assert.equal(applySpireLlmCardNames(exp, { [id]: { name: goods[i === 0 ? 1 : 0].slot.name } }), false);
+    assert.ok(applySpireLlmCardNames(exp, named));
+    assert.equal(applySpireLlmCardNames(exp, named), false);
+    assert.equal(goods[i].slot.name, '车队急援');
+    assert.equal(goods[i].slot.origin, '断桥车队的交换品');
+    assert.equal(goods[i].slot.card.id, id);
+    assert.ok(normalizeCard(goods[i].slot.card).ok);
+    assert.deepEqual(exp.pendingRoom.stock.goods, goods);
+    for (let j = 0; j < goods.length; j++) if (j !== i) assert.deepEqual(goods[j], before[j]);
+    const replayed = replayJournal([turn([start, depart])], { ...config,
+        spireCardNames: { seed: exp.seed, destId: exp.destId, cards: named },
+    }, { sessionId: 'spire' });
+    assert.deepEqual(run(replayed).spireMap, spireMap);
+    exp.pendingRoom.stock.goods[i].sold = true;
+    assert.equal(applySpireLlmCardNames(exp, { [id]: { name: '迟到改名' } }), false);
+    assert.equal(goods[i].slot.name, '车队急援');
+    for (const request of [async () => 'not JSON', () => new Promise(() => {})]) {
+        assert.equal(await planSpireLlmCardNames({ ...options, llm: { request }, timeoutMs: 10 }), null);
     }
 });
 

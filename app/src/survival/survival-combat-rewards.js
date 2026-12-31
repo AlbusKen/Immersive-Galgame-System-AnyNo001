@@ -1,14 +1,19 @@
 // 生存版单层翻牌、探险奖励与主角战斗账本。
 import { createSeededRng } from './seeded-rng.js';
 import { COMBAT_RULES, cardCopyLimit } from '../combat/rules.js';
-import { planRewardSlots } from '../combat/rewards.js';
+import { planRewardSlots, REWARD_RANDOM_CARD_SHARE } from '../combat/rewards.js';
 import { planRewardMarks, settleRewardOffer } from '../combat/reward-cards.js';
-import { localizeCombatCardName } from '../visual/igs-ui/combat-terminology.js';
+import { localizeCombatCardName, localizeCombatText } from '../visual/igs-ui/combat-terminology.js';
+import { solveCardTemplate, templateAllowedFor } from '../combat/card-templates.js';
+import { DOMAIN_STITCH_RIDERS } from '../combat/challenge-cards.js';
+import { forbiddenCombos } from '../combat/combos.js';
+import { normalizeCard } from '../combat/schema.js';
+import { SURVIVAL_OCCUPATION_STARTERS } from './survival-starter-deck.js';
 import { FIXED_GENERAL_CARDS, fixedClassPool } from '../combat/fixed-cards/index.js';
 import { resolveRelic, relicText } from '../combat/relics/draw.js';
 import { upgradedCardFace } from '../combat/card-upgrade.js';
 import { SURVIVAL_COMBAT_TAG_HASH, upgradableRows } from '../combat/ledger.js';
-import { INSCRIPTION_LABELS } from '../combat/mechanics/inscription.js';
+import { INSCRIPTION_LABELS, inscribable } from '../combat/mechanics/inscription.js';
 import { SURVIVAL_POINTS_ECONOMY } from '../combat/points.js';
 import { hash32 } from '../combat/random.js';
 import { reportIdFor } from '../combat/report.js';
@@ -137,6 +142,176 @@ function cloneCardForSlot(card) {
     return JSON.parse(JSON.stringify(card));
 }
 
+// 这里只选废土适配的战术和称谓。职业权限、费用、升级和数值仍由原版模板与预算裁定。
+const TACTICS = {
+    warrior: ['铆锤', 'rampage', 'heavy-blade', 'momentum'],
+    guardian: ['盾墙', 'hunker', 'bodyguard', 'bramble'],
+    ranger: ['哨线', 'quarry-mark', 'snare', 'nock'],
+    assassin: ['暗巷', 'gut', 'venom', 'garrote'],
+    mage: ['脉冲', 'zap', 'chill', 'flare'],
+    priest: ['野战', 'consecrate', 'aftercare', 'mend'],
+    summoner: ['机犬', 'bone-call', 'doom-mark', 'spikes'],
+    bard: ['短波', 'tempo', 'foretell', 'serene'],
+};
+const TACTIC_NAMES = {
+    strike: '突击', guard: '掩护', quick: '快打', bash: '反制', cripple: '压制', rend: '破甲',
+    rampage: '追打', 'heavy-blade': '重砸', momentum: '连击', hunker: '固守', bodyguard: '护送', bramble: '反刺',
+    'quarry-mark': '校射', snare: '绊索', nock: '集火', gut: '补刀', venom: '毒刃', garrote: '绞索',
+    zap: '放电', chill: '冷却', flare: '调谐', consecrate: '补给', aftercare: '护理', mend: '包扎',
+    'bone-call': '增援', 'doom-mark': '追踪', spikes: '刺甲', tempo: '中继', foretell: '侦听', serene: '静默',
+};
+
+function tacticKeys(archetype) {
+    if (!Object.hasOwn(TACTICS, archetype)) return [];
+    return [...TACTICS[archetype].slice(1), 'strike', 'guard', 'quick', 'bash', 'cripple', 'rend']
+        .filter(key => templateAllowedFor(key, archetype));
+}
+
+function wastelandText(raw, isName = false) {
+    if (typeof raw !== 'string') return '';
+    const text = localizeCombatText(raw.trim().replace(/\s+/g, ''), 'wasteland');
+    if (/霜珠|法珠|圣辉|骷髅|魔法|魔力|法术|法师|牧师|咒语|法杖|魔杖|圣光|神圣|亡灵|死灵|精灵|妖精|恶魔|召唤|巫师|巫术|符文|神谕|龙息|仙术|奥术|灵魂|[<>\[\]{}]/u.test(text)) return '';
+    if (isName) return /^[\p{Script=Han}]{2,10}$/u.test(text) ? text : '';
+    return text.slice(0, 24);
+}
+
+function validTactic(card) {
+    return !forbiddenCombos(card).length && !forbiddenCombos(upgradedCardFace(card)).length && normalizeCard(card).ok;
+}
+
+// 只缝合八职业共有的轻组件。同步从两张牌面扣减主效果，保留原升级增量；
+// 自定义形状不能再宣称与原模板逐字段一致，改由 normalizeCard 校验两面预算。
+const RIDERS = [...DOMAIN_STITCH_RIDERS.话术, DOMAIN_STITCH_RIDERS.应变.find(e => e.op === 'block')];
+function mixTactic(base, seed) {
+    const index = base.effects.findIndex(e => ['damage', 'block'].includes(e.op) && e.amount > 1);
+    if (index < 0 || !base.upgraded.effects || base.effects.length >= 4) return base;
+    const start = hash32(`${seed}|rider`) % RIDERS.length;
+    for (let i = 0; i < RIDERS.length; i++) {
+        const rider = RIDERS[(start + i) % RIDERS.length];
+        if (base.effects.some(e => e.op === rider.op && e.status === rider.status)) continue;
+        const main = base.effects[index];
+        for (const ratio of [0.15, 0.25, 0.35]) {
+            const cut = Math.max(1, Math.round(main.amount * ratio));
+            const append = effects => [...effects.map((e, j) => j === index ? { ...e, amount: e.amount - cut } : e), { ...rider }];
+            const candidate = { ...base, effects: append(base.effects), upgraded: { ...base.upgraded, effects: append(base.upgraded.effects) } };
+            delete candidate.upgradeModel;
+            if (validTactic(candidate)) return candidate;
+        }
+    }
+    return base;
+}
+
+function resolveTactic({ archetype, rarity = 'common', cost = 1, seed = '', templateKey, name }) {
+    const keys = tacticKeys(archetype);
+    if (!keys.length) return null;
+    const start = hash32(`${seed}|tactic`) % keys.length;
+    const mix = ['rare', 'epic', 'mythic'].includes(rarity);
+    let fallback = null;
+    for (let i = 0; i < keys.length; i++) {
+        const key = keys[(start + i) % keys.length];
+        if (templateKey && templateKey !== key) continue;
+        const solved = solveCardTemplate(key, cost, rarity);
+        if (!solved?.upgraded) continue;
+        const id = `surv_tpl_${archetype}_${hash32(`${seed}|${cost}|${rarity}`).toString(36)}`;
+        const title = wastelandText(name, true) || TACTICS[archetype][0] + TACTIC_NAMES[key];
+        const base = { id, name: title, archetype, rarity, cost, ...solved };
+        if (!validTactic(base)) continue;
+        const card = mix ? mixTactic(base, id) : base;
+        const result = { card, templateKey: key };
+        if (!mix || card !== base) return result;
+        fallback ??= result;
+    }
+    return fallback;
+}
+
+export function buildSurvivalTemplateCard(options = {}) {
+    return resolveTactic(options)?.card ?? null;
+}
+
+// 同一白名单、一次副模型请求；未选中、超时、取消或坏 JSON 都不触碰本地牌。
+async function requestCardNames(entries, { archetype, biome, title, llm, signal, timeoutMs }) {
+    if (!entries.length || !llm?.request || signal?.aborted) return null;
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    let timer;
+    try {
+        const occupation = Object.values(SURVIVAL_OCCUPATION_STARTERS).find(spec => spec.archetype === archetype)?.id;
+        if (!occupation) return null;
+        const cards = entries.map(({ key, slot: { card } }) => ({
+            key, cost: card.cost, rarity: card.rarity,
+            templates: tacticKeys(archetype).filter(k => solveCardTemplate(k, card.cost, card.rarity)?.upgraded),
+        }));
+        const prompt = {
+            system: '按废土地标与遭遇命名战术牌，禁止玄幻。仅JSON：{"cards":[{"key":"原key","name":"2-6字中文卡名","template":"可省略，仅选该牌templates","origin":"24字内废土来历"}]}',
+            user: JSON.stringify({ occupation, biome, title, cards }),
+        };
+        signal?.addEventListener('abort', abort, { once: true });
+        timer = setTimeout(abort, timeoutMs);
+        const raw = await Promise.race([
+            new Promise(resolve => controller.signal.addEventListener('abort', () => resolve(null), { once: true })),
+            llm.request(prompt, { signal: controller.signal, leaseKey: 'survival-card-names', max_tokens: 120 + cards.length * 100 }),
+        ]);
+        if (controller.signal.aborted || typeof raw !== 'string' || raw.length > 8000) return null;
+        const reply = JSON.parse(raw);
+        if (!Array.isArray(reply?.cards)) return null;
+        const named = {};
+        for (const item of reply.cards) {
+            const entry = cards.find(c => c.key === item?.key);
+            if (!entry || named[entry.key]) continue;
+            const name = wastelandText(item.name, true);
+            if (!name) continue;
+            const template = entry.templates.includes(item.template) ? item.template : null;
+            named[entry.key] = { name, template, origin: wastelandText(item.origin) };
+        }
+        return Object.keys(named).length ? named : null;
+    } catch {
+        return null;
+    } finally {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', abort);
+    }
+}
+
+// 名称映射也可能来自重放；永不接纳模型传入的数值、职业、ID 或卡面。
+export function namedTemplateSlot(slot, data) {
+    if (!slot?.templateRandom || !slot.card || !data) return slot;
+    const name = wastelandText(data.name, true);
+    if (!name) return slot;
+    const { id, archetype, cost, rarity } = slot.card;
+    const replacement = data.template && data.template !== slot.templateKey
+        ? buildSurvivalTemplateCard({ archetype, cost, rarity, seed: id, templateKey: data.template, name }) : null;
+    const mark = slot.marks?.[0]?.inscription;
+    const change = replacement && (!mark || (inscribable(replacement, mark) && inscribable(upgradedCardFace(replacement), mark)));
+    const card = { ...(change ? replacement : slot.card), id, name };
+    const origin = wastelandText(data.origin) || slot.origin;
+    if (!change && slot.name === name && slot.origin === origin) return slot;
+    return { ...slot, card, name, origin, choices: [card], templateKey: change ? data.template : slot.templateKey };
+}
+
+export async function hydrateOfferWithLlmCards(offer, { archetype, biome, encounterTitle, llm, signal, timeoutMs = 5500 } = {}) {
+    const entries = [];
+    for (const [set, slots] of [['main', offer?.slots], ['reserve', offer?.reserve]]) {
+        slots?.forEach((slot, i) => {
+            if (slot?.templateRandom && slot.card?.archetype === archetype) entries.push({ key: `${set}:${i}`, slot });
+        });
+    }
+    const named = await requestCardNames(entries, { archetype, biome, title: encounterTitle, llm, signal, timeoutMs });
+    if (!named || signal?.aborted) return offer;
+    const update = (slots, set) => slots.map((slot, i) => namedTemplateSlot(slot, named[`${set}:${i}`]));
+    return { ...offer, slots: update(offer.slots, 'main'), ...(offer.reserve ? { reserve: update(offer.reserve, 'reserve') } : {}) };
+}
+
+export async function planSpireLlmCardNames({ archetype, biome, destName, spireMap, llm, signal, timeoutMs = 5500 } = {}) {
+    const entries = [];
+    for (const node of spireMap?.floors?.flat() || []) {
+        if (node.kind !== 'merchant') continue;
+        for (const { slot, sold } of node.stock.goods) {
+            if (!sold && slot.templateRandom && slot.card.archetype === archetype) entries.push({ key: slot.card.id, slot });
+        }
+    }
+    return requestCardNames(entries, { archetype, biome, title: `${destName}的游商车队`, llm, signal, timeoutMs });
+}
+
 // 1A 单层明牌卡牌槽：每槽仅直出 1 张确定明牌（彻底取消二层 3 选 1 展开），附带可分解积分 dismantlePoints。
 function materializeCardSlot(slot, seed, heroView) {
     const archetype = slot.archetype || heroView?.classProfile?.archetype || 'warrior';
@@ -145,8 +320,11 @@ function materializeCardSlot(slot, seed, heroView) {
     const pool = classPool.length ? classPool : FIXED_GENERAL_CARDS;
     const lootRarities = new Set(['common', 'uncommon', 'rare']);
 
-    let primary = null;
-    for (const id of Array.isArray(slot.fixedIds) ? slot.fixedIds : []) {
+    const fixedIds = Array.isArray(slot.fixedIds) ? slot.fixedIds : [];
+    const random = !fixedIds.length && (slot.randomAt !== undefined || ['epic', 'mythic'].includes(slot.rarity))
+        ? resolveTactic({ archetype, rarity: slot.rarity, cost: slot.cost, seed: `${seed}|card|${slot.index}` }) : null;
+    let primary = random?.card;
+    for (const id of fixedIds) {
         const c = pool.find(card => card.id === id);
         if (c && lootRarities.has(c.rarity)) {
             primary = cloneCardForSlot(c);
@@ -164,10 +342,11 @@ function materializeCardSlot(slot, seed, heroView) {
     }
 
     if (!primary) return null;
-    primary.name = localizeCombatCardName(primary, 'wasteland');
+    if (!random) primary.name = localizeCombatCardName(primary, 'wasteland');
     const choices = [primary];
-    const resolvedRarity = lootRarities.has(primary.rarity) ? primary.rarity : 'common';
-    const marks = slot.inscribeCount > 0 ? planRewardMarks(choices, `${seed}|${slot.index}`, slot.inscribeCount) : undefined;
+    const resolvedRarity = primary.rarity;
+    const count = slot.inscribe ?? slot.inscribeCount;
+    const marks = count > 0 ? planRewardMarks(choices, `${seed}|${slot.index}`, count) : undefined;
     const dismantlePoints = cardDismantlePointsFor(resolvedRarity);
     return {
         index: slot.index,
@@ -177,6 +356,7 @@ function materializeCardSlot(slot, seed, heroView) {
         origin: '战后实战感悟与战术手册'.slice(0, 30),
         card: primary,
         choices,
+        ...(random ? { templateRandom: true, templateKey: random.templateKey } : {}),
         dismantlePoints,
         ...(marks ? { marks } : {}),
         ...(slot.upgradeNoDamage === true ? { upgradeNoDamage: true } : {}),
@@ -292,6 +472,7 @@ function materializeSlotGroup(plannedSlots, seed, heroView, encounterTitle = '')
             index: idx,
             kind: 'card',
             rarity: list[idx]?.rarity || 'common',
+            randomAt: randomCardAt(seed, idx),
             archetype: heroView?.classProfile?.archetype || 'warrior',
         }, `${seed}|guaranteed-card`, heroView);
         if (cardSlot) list[idx] = cardSlot;
@@ -423,6 +604,13 @@ export function buildSurvivalFlipContext({
     };
 }
 
+// 生成标记只服务于后台命名，不属于原版 offer / loot 的严格存档字段。
+function ledgerSlot(slot) {
+    if (!slot.templateRandom) return slot;
+    const { templateRandom, templateKey, ...stored } = slot;
+    return stored;
+}
+
 // 将本场生存胜利的经验/胜场、积分（含单卡分解换积分）、翻牌战利品编码为标准零层 IGS ledger 条目
 export function buildSurvivalCombatLedgerEntries({
     flipContext,
@@ -447,7 +635,7 @@ export function buildSurvivalCombatLedgerEntries({
         type: 'offer',
         character: characterId,
         anchor: mkAnchor(1),
-        payload: offer,
+        payload: { ...offer, slots: offer.slots.map(ledgerSlot), ...(offer.reserve ? { reserve: offer.reserve.map(ledgerSlot) } : {}) },
         createdAt: now,
     });
 
@@ -502,7 +690,7 @@ export function buildSurvivalCombatLedgerEntries({
                 combatId,
                 reportId,
                 set: loot.set,
-                slot: loot.slot,
+                slot: ledgerSlot(loot.slot),
                 cost,
                 ...(loot.pick !== undefined ? { pick: loot.pick } : {}),
                 ...(loot.slot.kind === 'card' && loot.pick !== 'skip' ? { added: true } : {}),
@@ -514,16 +702,22 @@ export function buildSurvivalCombatLedgerEntries({
     return entries;
 }
 
+function randomCardAt(seed, index) {
+    return hash32(`${seed}|spire-card|${index}`) / 2 ** 32 < REWARD_RANDOM_CARD_SHARE ? 0 : undefined;
+}
+
 // 商店与奇遇使用同一批可在战斗账本重放的真实卡牌、装备和战术道具。
 export function spireReward(kind, seed, index = 0, rarity = 'rare', archetype = 'warrior') {
-    if (kind === 'card') return materializeCardSlot({ index, rarity, archetype }, seed);
+    if (kind === 'card') return materializeCardSlot({ index, rarity, archetype, randomAt: randomCardAt(seed, index) }, seed);
     if (kind === 'keepsake') return materializeKeepsakeSlot({ index, rarity, junk: true }, seed);
     return materializeGearSlot({ index, gearSlot: kind, rarity }, seed, '荒野');
 }
 
 export function createMerchantStock(seed, archetype = 'warrior') {
     const rng = createSeededRng(seed);
-    const cards = ['common', 'uncommon', 'rare'].map((rarity, i) => spireReward('card', seed, i, rarity, archetype));
+    const randomIndex = createSeededRng(`${seed}|merchant-card`).int(0, 2);
+    const cards = ['common', 'uncommon', 'rare'].map((rarity, index) =>
+        materializeCardSlot({ index, rarity, archetype, randomAt: index === randomIndex ? 0 : undefined }, seed));
     const gear = ['weapon', 'armor', 'accessory'];
     gear.splice(rng.int(0, 2), 1);
     const equipment = gear.map((kind, i) => spireReward(kind, seed, i, 'uncommon'));
@@ -575,7 +769,7 @@ export function buildSpireLedgerEntries(hero, expId, transactions, turnId, now =
             if (upgrade) add('card-upgrade', { cardId, copyId, battle: tx.floor, reportId: 'spire-rest' });
             else add('purge', { copyId, cost: tx.cost, battle: tx.floor, reportId: 'spire-merchant' });
         } else if (tx.slot) {
-            const slot = tx.slot;
+            const slot = ledgerSlot(tx.slot);
             const card = slot.kind === 'card';
             if (card && (hero.owned?.get(slot.card.id) || 0) >= cardCopyLimit(slot.rarity)) {
                 return { ok: false, reason: 'combat-loot-copy-limit', message: '同名卡已满' };

@@ -21,8 +21,17 @@ import { applyAction, createBattle, seedFor } from '../src/combat/engine.js';
 import { chooseCard, emptyPick, flipCard, flipOrder, flipView, hasCardChoices, lootOf, pickCardChoice } from '../src/combat/flip.js';
 import { createCombatLedger } from '../src/combat/ledger.js';
 import { fixedCard, fixedCardGroup } from '../src/combat/fixed-cards/index.js';
+import { cardArchetypeOf } from '../src/combat/card-origin.js';
+import { solveCardTemplate, templateAllowedFor } from '../src/combat/card-templates.js';
+import { upgradedCardFace } from '../src/combat/card-upgrade.js';
+import { normalizeCard } from '../src/combat/schema.js';
+import { forbiddenCombos } from '../src/combat/combos.js';
+import { describeEffects } from '../src/visual/igs-ui/combat-card-art.js';
+import { SURVIVAL_OCCUPATION_STARTERS } from '../src/survival/survival-starter-deck.js';
 import { localizeCombatCardName } from '../src/visual/igs-ui/combat-terminology.js';
 import {
+    buildSurvivalTemplateCard,
+    hydrateOfferWithLlmCards,
     buildSurvivalCombatLedgerEntries,
     buildSurvivalFlipContext,
     buildSurvivalHeroInventoryView,
@@ -131,24 +140,108 @@ async function createZeroLayerHeroEnv(extraOps = [], { pricing = SURVIVAL_POINTS
     return { ledger, state, heroView, turn, floors };
 }
 
-test('磁暴电工与暗巷猎手零层战斗翻牌：首轮与重抽均按职业发卡', async () => {
-    for (const [occupation, archetype] of [['磁暴电工', 'mage'], ['暗巷猎手', 'assassin']]) {
+const fantasy = /霜珠|法珠|圣辉|骷髅|魔法|法术|亡灵|死灵|圣光|召唤师/;
+
+test('八职业零层翻牌：首轮与重抽约 1/3 模板卡，剩余固定卡，均为本职废土卡', async () => {
+    for (const { id: occupation, archetype } of Object.values(SURVIVAL_OCCUPATION_STARTERS)) {
         const { heroView } = await createZeroLayerHeroEnv([], { occupation });
         assert.equal(heroView.classProfile.archetype, archetype);
-        for (let i = 0; i < 24; i++) {
-            const { offer } = buildSurvivalFlipContext({ heroView, combatId: `occupation_${i}` });
+        let random = 0, total = 0;
+        for (let i = 0; i < 128; i++) {
+            const { offer } = buildSurvivalFlipContext({ heroView, combatId: `test${i}` });
             for (const group of [offer.slots, offer.reserve]) {
                 const cards = group.filter(slot => slot.kind === 'card');
                 assert.ok(cards.length);
-                for (const { card, choices, name } of cards) {
-                    assert.equal(fixedCardGroup(card.id), archetype);
-                    assert.equal(name, localizeCombatCardName(fixedCard(card.id), 'wasteland'));
+                for (const { card, choices, name, templateKey, templateRandom } of cards) {
+                    total++;
+                    assert.equal(cardArchetypeOf(card), archetype);
+                    if (templateRandom) {
+                        random++;
+                        assert.ok(templateAllowedFor(templateKey, archetype));
+                        assert.ok(normalizeCard(card).ok);
+                        assert.ok(card.id.startsWith(`surv_tpl_${archetype}_`));
+                    } else {
+                        assert.equal(fixedCardGroup(card.id), archetype);
+                        assert.equal(name, localizeCombatCardName(fixedCard(card.id), 'wasteland'));
+                    }
+                    assert.doesNotMatch(name, fantasy);
                     assert.equal(card.name, name);
                     assert.equal(choices[0].name, name);
                 }
             }
         }
+        assert.ok(Math.abs(random / total - 1 / 3) < 0.07);
     }
+});
+
+test('稀有至神话按种子缝合一条副效果，升级两面预算合法，不接受跨职业键', () => {
+    for (const { archetype } of Object.values(SURVIVAL_OCCUPATION_STARTERS)) {
+        const foreign = archetype === 'mage' ? 'bone-call' : 'zap';
+        assert.equal(buildSurvivalTemplateCard({ archetype, templateKey: foreign }), null);
+        for (const rarity of ['rare', 'epic', 'mythic']) for (const cost of [0, 1, 2, 3]) {
+            const options = { archetype, seed: 'spill', rarity, cost, templateKey: 'strike', name: '骷髅魔法' };
+            const card = buildSurvivalTemplateCard(options);
+            assert.deepEqual(card, buildSurvivalTemplateCard(options));
+            assert.equal(card.effects.length, solveCardTemplate('strike', cost, rarity).effects.length + 1);
+            assert.ok(normalizeCard(card).ok);
+            const upgraded = upgradedCardFace(card);
+            assert.deepEqual(upgraded.effects.at(-1), card.effects.at(-1));
+            assert.ok(upgraded.effects[0].amount > card.effects[0].amount);
+            for (const face of [card, upgraded]) {
+                assert.deepEqual(forbiddenCombos(face), []);
+                assert.doesNotMatch(face.name + describeEffects(face.effects, 'wasteland'), fantasy);
+            }
+        }
+    }
+});
+
+test('副模型仅改随机牌：主备同批、合法换模、非法仅换名、超时和取消静默回退', async () => {
+    const archetype = 'mage';
+    const { heroView } = await createZeroLayerHeroEnv([], { occupation: '磁暴电工' });
+    const ctx = Array.from({ length: 24 }, (_, i) => buildSurvivalFlipContext({ heroView, combatId: `electric_${i}`, tier: 'boss' }))
+        .find(({ offer }) => [offer.slots, offer.reserve].every(group => group.some(s => s.templateRandom)));
+    const { offer } = ctx;
+    const snapshot = structuredClone(offer);
+    const main = offer.slots.find(s => s.templateRandom);
+    const backup = offer.reserve.find(s => s.templateRandom);
+    const template = main.templateKey === 'strike' ? 'guard' : 'strike';
+    let requests = 0;
+    const llm = { request: async prompt => {
+        requests++;
+        const data = JSON.parse(prompt.user);
+        assert.equal(data.occupation, '磁暴电工');
+        assert.ok(data.cards.every(c => c.templates.every(k => templateAllowedFor(k, archetype))));
+        return JSON.stringify({ cards: [
+            { key: `main:${main.index}`, name: '断轨突袭', origin: '从霜珠巷找回', template, cost: 99 },
+            { key: `reserve:${backup.index}`, name: '废站守则', origin: '骷髅魔法', template: 'bone-call' },
+        ] });
+    } };
+    const clean = { slots: offer.slots.filter(s => !s.templateRandom) };
+    assert.equal(await hydrateOfferWithLlmCards(clean, { archetype, llm }), clean);
+    const named = await hydrateOfferWithLlmCards(offer, { archetype, llm });
+    assert.equal(requests, 1);
+    assert.deepEqual(offer, snapshot);
+    const updated = named.slots[main.index];
+    assert.equal(updated.templateKey, template);
+    assert.equal(updated.name, '断轨突袭');
+    assert.equal(updated.card.id, main.card.id);
+    assert.equal(updated.card.cost, main.card.cost);
+    assert.equal(updated.choices[0], updated.card);
+    assert.equal(updated.origin, '从冷却电容巷找回');
+    assert.ok(normalizeCard(updated.card).ok);
+    const kept = named.reserve[backup.index];
+    assert.deepEqual(kept.card, { ...backup.card, name: '废站守则' });
+    assert.doesNotMatch(kept.origin, fantasy);
+    const entries = buildSurvivalCombatLedgerEntries({ flipContext: { ...ctx, offer: named }, loot: { set: 'main', slot: updated, pick: 0 } });
+    assert.doesNotMatch(JSON.stringify(entries), /templateRandom|templateKey/);
+    assert.deepEqual(entries.find(e => e.type === 'loot').payload.slot.card, updated.card);
+    for (const request of [async () => 'broken', async () => { throw Error(); }, () => new Promise(() => {})]) {
+        assert.equal(await hydrateOfferWithLlmCards(offer, { archetype, llm: { request }, timeoutMs: 10 }), offer);
+    }
+    const controller = new AbortController();
+    const pending = hydrateOfferWithLlmCards(offer, { archetype, llm: { request: () => new Promise(() => {}) }, signal: controller.signal });
+    controller.abort();
+    assert.equal(await pending, offer);
 });
 
 test('1A: single-layer card slot has exactly 1 card, dismantle credits points without adding card, and victory grants spoils', async () => {
