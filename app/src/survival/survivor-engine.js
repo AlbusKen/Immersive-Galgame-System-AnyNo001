@@ -5,6 +5,7 @@ import { isSurvivalGhostRecord } from '../data/shujuku/record-model.js';
 import { activeSquadIds } from './camp-presence.js';
 import { resolveCampResourceId } from './camp-resources.js';
 import { readMorale } from './morale.js';
+import { createSeededRng } from './seeded-rng.js';
 import {
     FAVOR_DROP_DAILY_MAX,
     favorTierLimits,
@@ -393,6 +394,32 @@ function getRecruitRequirements(config) {
     };
 }
 
+// 名额和士气在展示、点击与重放时使用同一门禁。旧正文仅由新提交入口显式接入。
+export function recruitCampGate(camp, config, members = Number(camp?.memberCount) || 1) {
+    const req = getRecruitRequirements(config);
+    const morale = readMorale(camp?.morale, 0);
+    if (morale < req.minMorale) {
+        return { ok: false, reason: 'recruit-morale-too-low', short: '士气不足',
+            message: `营地士气不足（当前 ${morale}，招募需要 >= ${req.minMorale}）` };
+    }
+    const beds = Number(camp?.beds) || 0;
+    if (req.requireBed && members >= beds) {
+        return { ok: false, reason: 'recruit-no-beds', short: '床位已满',
+            message: `营地床位已满（${members}/${beds}），请先建造庇护所` };
+    }
+    return { ok: true };
+}
+
+// 仅敌对来源的事件访客在首次入营时有 5% 概率潜伏。结果随入营指令保存，重放不抽取。
+const EVENT_MOLE_CHANCE = 0.05;
+export function visitorRecruitOp(survivor, eventInvite = false) {
+    const op = { v: 1, op: 'recruit', survivorId: survivor.id, eventCheck: survivor.eventCheck, eventInvite };
+    if (survivor.hostileSource) {
+        op.isMole = survivor.isMole ?? (createSeededRng(`${survivor.id}|mole`).next() < EVENT_MOLE_CHANCE);
+    }
+    return op;
+}
+
 function releaseCampPosts(camp, survivorId) {
     if (!camp || !camp.assignments) return;
     if (Object.prototype.hasOwnProperty.call(camp.assignments, survivorId)) {
@@ -470,6 +497,10 @@ export function applySurvivorMeet(state, config, op, ctx = {}) {
         return { ok: false, reason: 'prompt-example-ghost', message: `忽略世界书示例脏同伴：${String(op?.name || id)}` };
     }
     const existing = state.survivors?.byId?.[id];
+    if (op.eventCheck) {
+        if (state.eventChecks?.[op.eventCheck]?.passed !== true) return { ok: false, reason: 'missing-event-success' };
+        if (existing) return { ok: true, duplicate: true, survivor: existing };
+    }
     if (existing && existing.status === 'dead') {
         return { ok: false, reason: 'survivor-dead', message: `幸存者 ${existing.name} 已死亡，无法再次遇见` };
     }
@@ -489,6 +520,16 @@ export function applySurvivorMeet(state, config, op, ctx = {}) {
         if (hasCornerstone(state, 'cs_wasteland_repute')) {
             surv.dims.好感 = clamp((Number(surv.dims?.好感) || 0) + 12, -100, 100);
         }
+    }
+    if (op.eventCheck) {
+        surv.eventCheck = op.eventCheck;
+        surv.dims.好感 = getRecruitRequirements(config).minFavor;
+        surv.bio = op.description;
+        surv.narrativeAppearance = op.description;
+        if (op.hostileSource) surv.hostileSource = op.hostileSource;
+        surv.recipe = deriveCompanionRecipeFromText({ name: surv.name, gender, appearance: op.description,
+            seed: `${state.startConfig?.seed || 'default'}|${id}`, kitId: config?.spriteKit?.id || 'wasteland-v3' });
+        attachFixedSpriteDescription(surv);
     }
     state.survivors.ops.push({ ...op, ...(surv.gender ? { gender: surv.gender } : {}), recipe: surv.recipe, turnId: ctx.turnId, ordinal: ctx.ordinal });
     return { ok: true, survivor: surv };
@@ -544,7 +585,12 @@ export function applySurvivorRecruit(state, config, op, ctx = {}) {
         ? Math.max(0, req.minFavor - 5)
         : req.minFavor;
     const favor = Number(surv.dims?.好感) || 0;
-    if (favor < effectiveMinFavor) {
+    if (surv.eventCheck || op.eventCheck) {
+        if (!surv.eventCheck || op.eventCheck !== surv.eventCheck || state.eventChecks?.[op.eventCheck]?.passed !== true
+            || Boolean(surv.hostileSource) !== (typeof op.isMole === 'boolean')) return { ok: false, reason: 'invalid-event-visitor' };
+    }
+    const invited = Boolean(surv.eventCheck && op.eventInvite && !surv.recruitedDay);
+    if (!invited && favor < effectiveMinFavor) {
         return {
             ok: false,
             reason: 'recruit-favor-too-low',
@@ -554,28 +600,8 @@ export function applySurvivorRecruit(state, config, op, ctx = {}) {
         };
     }
 
-    const morale = readMorale(state.camp?.morale, 0);
-    if (morale < req.minMorale) {
-        return {
-            ok: false,
-            reason: 'recruit-morale-too-low',
-            survivor: surv,
-            message: `营地士气不足（当前 ${morale}，招募需要 >= ${req.minMorale}）`,
-        };
-    }
-
-    if (req.requireBed) {
-        const beds = Number(state.camp?.beds) || 0;
-        const members = Number(state.camp?.memberCount) || 1;
-        if (members >= beds) {
-            return {
-                ok: false,
-                reason: 'recruit-no-beds',
-                survivor: surv,
-                message: `营地床位已满（${members}/${beds}），请先建造庇护所`,
-            };
-        }
-    }
+    const gate = recruitCampGate(state.camp, config);
+    if (!gate.ok) return { ...gate, survivor: surv };
 
     // 若携带额外招募物资筹码对象且营地库存包含对应资源，先校验库存充足（仅交涉通过正式入队时扣除）
     const pendingOfferCosts = [];
@@ -604,7 +630,7 @@ export function applySurvivorRecruit(state, config, op, ctx = {}) {
 
     const currentDay = Number(state.clock?.day) || 1;
     let persuasionCheck = null;
-    if (op?.bypassPersuasion !== true) {
+    if (!invited && op?.bypassPersuasion !== true) {
         persuasionCheck = evaluateRecruitPersuasionCheck(state, surv, {
             extraOffer: op?.extraOffer,
             offerBonus: op?.offerBonus,
@@ -670,6 +696,7 @@ export function applySurvivorRecruit(state, config, op, ctx = {}) {
 
     surv.status = 'member';
     surv.recruitedDay = currentDay;
+    if (surv.hostileSource) surv.isMole ??= op.isMole;
     assignPersonalQuest(surv, state.startConfig?.seed || 'default');
     syncCampMemberCount(state, 1);
 

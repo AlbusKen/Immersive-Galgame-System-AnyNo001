@@ -22,7 +22,7 @@ import { createCombatChatRecord } from '../survival/combat-outbox-adapter.js';
 import { createCombatOutbox } from '../survival/combat-outbox.js';
 import { createPointsFloorRecord } from '../survival/points-floor-record-survival.js';
 import { createDraftsStore, createPendingFloorNoteQueue, draftScopeKey } from '../survival/turn-journal/drafts-store.js';
-import { replayJournal, replayWithPendingDrafts, extractVisibleStoryExcerpt, parseBodySurvivalTags } from '../survival/turn-journal/replay.js';
+import { replayJournal, replayWithPendingDrafts, extractVisibleStoryExcerpt, parseBodySurvivalTags, prepareCompanionsForCommit, takeEventRecruits } from '../survival/turn-journal/replay.js';
 import { getCampUnlockStatus, getPrologueHungerStatus } from '../survival/camp-engine.js';
 import { recallChroniclesForNpc } from '../survival/camp-chronicles.js';
 import { generateBatchId, stripSurvTurnTags } from '../survival/turn-journal/block.js';
@@ -64,6 +64,7 @@ import { resolveDestinationById, activeSpire, applySpireLlmCardNames, planDepart
 import { computeExpeditionCarryState, computeSpireTeamFingerprint, isSpireDowned } from '../survival/spire-map-engine.js';
 import { listUnlockedQuestDestinations } from '../survival/quest-chain-engine.js';
 import { inferGenderFromText, normalizeSpriteGender } from '../survival/sprite/recipe.js';
+import { recruitCampGate, visitorRecruitOp } from '../survival/survivor-engine.js';
 import { createSpriteCache } from '../survival/sprite/cache.js';
 import { createSurvivalSpriteProvider } from '../survival/sprite/provider.js';
 import { createSpriteKitRegistry, isLegacyWastelandKit } from '../survival/sprite/kit-loader.js';
@@ -1207,24 +1208,32 @@ export function bootstrapIGS(options = {}) {
         logicalSource,
         draftsStore,
         getChatEpoch: () => welcomeChatEpoch,
-        submitZeroLayerInput: (input, submitOpts = null) => {
+        submitZeroLayerInput: async (input, submitOpts = null) => {
             const api = globalObject && globalObject.AutoCardUpdaterAPI;
-            if (!api) {
-                return Promise.resolve({ ok: false, reason: 'submit-api-unavailable' });
+            const concurrent = submitOpts?.concurrent && typeof api?.submitZeroLayerConcurrent === 'function';
+            const submit = concurrent ? api.submitZeroLayerConcurrent : api?.submitZeroLayerInput;
+            if (typeof submit !== 'function') return { ok: false, reason: 'submit-api-unavailable' };
+            const opts = buildZeroLayerSubmitOptions(submitOpts, { includeConcurrent: !concurrent });
+            // 普通回合与序章共用这一入口。纯预览仍归调用方持有，旧宿主无预提交接口时不碰已发布楼层。
+            if (opts.previewOnly || typeof api.commitZeroLayerPreparedTurn !== 'function') return submit.call(api, input, opts);
+            const epoch = welcomeChatEpoch;
+            const origin = logicalSource.getCached();
+            const res = await submit.call(api, input, { ...opts, previewOnly: true });
+            if (!res) return { ok: false, reason: 'empty-story' };
+            if (res.ok === false || res.committed || res.turnId) return res;
+            const clean = takeEventRecruits(String(res.body || '')).body;
+            if (!clean.trim()) return { ok: false, reason: 'empty-story' };
+            const body = await prepareCompanionsForCommit(clean, () => publicApi.replayCampWithDrafts());
+            if (state.destroyed || epoch !== welcomeChatEpoch || opts.signal?.aborted || !origin?.ok
+                || draftScopeKey(origin) !== draftScopeKey(logicalSource.getCached())
+                || (res.sessionId && res.sessionId !== origin.sessionId) || (res.branchId && res.branchId !== origin.branchId)) {
+                return { ok: false, reason: 'scope-changed' };
             }
-            if (submitOpts?.concurrent && typeof api.submitZeroLayerConcurrent === 'function') {
-                return api.submitZeroLayerConcurrent(
-                    input,
-                    buildZeroLayerSubmitOptions(submitOpts, { includeConcurrent: false }),
-                );
-            }
-            if (typeof api.submitZeroLayerInput !== 'function') {
-                return Promise.resolve({ ok: false, reason: 'submit-api-unavailable' });
-            }
-            return api.submitZeroLayerInput(
-                input,
-                buildZeroLayerSubmitOptions(submitOpts, { includeConcurrent: true }),
-            );
+            const committed = await api.commitZeroLayerPreparedTurn({ input, body, markerId: opts.markerId,
+                expectedSessionId: origin.sessionId, expectedBranchId: origin.branchId,
+                ...(opts.skipTableBackfill !== undefined ? { skipTableBackfill: opts.skipTableBackfill } : {}) });
+            return committed?.ok && committed.turnId ? { ...committed, committed: true }
+                : { ok: false, reason: committed?.reason || 'commit-prepared-turn-failed' };
         },
         recoverZeroLayer: recoverZeroLayerSafe,
         getBrief: typeof options.getTurnBrief === 'function' ? options.getTurnBrief : buildAutoSurvivalBrief,
@@ -1607,6 +1616,7 @@ export function bootstrapIGS(options = {}) {
             return {
                 ok: true,
                 body: String(previewRes.body),
+
                 input: playerText,
                 sessionId: previewRes.sessionId || snap?.sessionId || 'default',
                 branchId: previewRes.branchId || snap?.branchId || 'default',
@@ -2561,6 +2571,19 @@ export function bootstrapIGS(options = {}) {
         const originScope = resolveSyncScopeKey();
         const rec = targetId ? segmentRunner.getState(targetId) : null;
         if (!rec) return { ok: false, reason: 'record-not-found' };
+        if (action.type === 'recruit') {
+            if (action.segmentIndex !== rec.segmentIndex || !rec.choices.some(c => c.type === 'recruit' && c.id === action.choiceId)) {
+                return { ok: false, reason: 'event-segment-changed' };
+            }
+            // 招募不消耗剧情选项；按最新营地重建停靠栏，允许继续邀请另一位或收尾。
+            const result = await segmentRunner.chooseOption(rec.id, action.choiceId);
+            const liveView = await publicApi.replayCampWithDrafts();
+            const current = segmentRunner.getState(rec.id);
+            if (originScope !== resolveSyncScopeKey() || current?.segmentIndex !== rec.segmentIndex
+                || current.phase !== SEGMENT_PHASES.VIEWING) return { ok: false, reason: 'scope-changed' };
+            survivalIgsHud?.setEventStageOverlay?.(buildEventStageOverlayForRecord(current, { liveView }));
+            return result;
+        }
 
         const view = publicApi && typeof publicApi.replayCampWithDrafts === 'function'
             ? await publicApi.replayCampWithDrafts()
@@ -3308,7 +3331,15 @@ export function bootstrapIGS(options = {}) {
             rawChoices = [{ id: 'leave', type: 'settle', label: '离开', presetOutcome: extractVisibleStoryExcerpt(lastSeg?.body || '') }];
         }
         if (!rawChoices.length) return null;
-        const enrichedChoices = lastSeg?.checkId ? rawChoices : enrichSegmentChoicesWithLiveEvent(rawChoices, liveEv);
+        const enrichedChoices = lastSeg?.checkId ? rawChoices.map(choice => {
+            if (choice.type !== 'recruit') return choice;
+            const visitor = liveView?.preview?.survivors?.byId?.[choice.survivorId];
+            const disabledReason = liveView?.pendingReadError || !visitor ? '暂不可用'
+                : visitor.status === 'member' ? '已入营'
+                : visitor.status !== 'wild' || visitor.recruitedDay ? '已离开'
+                : recruitCampGate(liveView.preview.camp, liveView.config).short;
+            return { ...choice, disabledReason };
+        }) : enrichSegmentChoicesWithLiveEvent(rawChoices, liveEv);
         return {
             mode: 'segment',
             kind: openRec.kind,
@@ -3606,6 +3637,10 @@ export function bootstrapIGS(options = {}) {
     const expeditionDrafts = {
         ...draftsStore,
         async enqueueOp(scope, op, meta) {
+            if (op.op === 'recruit' && draftScopeKey(scope) === draftScopeKey(cachedHudScope)) {
+                const visitor = cachedHudPreview?.survivors?.byId?.[op.survivorId];
+                if (visitor?.eventCheck) op = { ...op, ...visitorRecruitOp(visitor) };
+            }
             if (op.op === 'expedition-depart' && op.leader === 'lead') {
                 const epoch = welcomeChatEpoch;
                 const key = draftScopeKey(scope);

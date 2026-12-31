@@ -4,10 +4,10 @@
 // 并支持 replayWithPendingDrafts 叠加本地待提交草稿供建设页纯程序即时演算部署（2026-11-25 助手裁决）。
 
 import { extractJournalLineage } from './lineage.js';
-import { parseEventCheckParts, validateOp } from './ops-schema.js';
+import { eventVisitorId, parseEventCheckParts, parseEventRecruitParts, validateOp } from './ops-schema.js';
 import {
     advanceCampOrderBySlots, applyCampDeputyOp, applyCampIntrigueActionOp, checkAwayDisobedience,
-    applyCaseDiscoverOp, applyCaseResolveOp, clearMemberIntrigue, isProtagonistAway, registerCampRecruits, revealsPrivateRole, validChatClue,
+    applyCaseDiscoverOp, applyCaseResolveOp, clearMemberIntrigue, createCampIntrigue, isProtagonistAway, registerCampRecruits, revealsPrivateRole, validChatClue,
 } from '../camp-intrigue-engine.js';
 import { stripCotBlocks } from '../logical-message-view.js';
 import { advanceToNextMilestone, applyBodyTimeTags, applyClockOp, createInitialClock, setClockSpeed } from '../clock.js';
@@ -41,6 +41,7 @@ import {
 } from '../camp-engine.js';
 import {
     applyBodyCompanionTags,
+    recruitCampGate,
     applyBodyFavorTags,
     parseFavorDelta,
     applySurvivorAction,
@@ -537,6 +538,57 @@ function applyInjuryTag(state, [name, level, reason]) {
         member.injury = Math.max(Number(member.injury) || 0, level === '重伤' ? 68 : 22);
         applySurvivorWounds(state, member.id, [{ label: level, severity: level === '重伤' ? 'heavy' : 'light', reason }]);
     }
+}
+
+// 新生成的段落才消费提议。历史解析器不识别此标签，旧楼层的 bodyTags 也不变。
+export function takeEventRecruits(body, checkOp, state) {
+    const meets = [];
+    const check = checkOp?.eventCheck;
+    const event = state?.events?.byId?.[check?.eventId];
+    const pattern = /[\[【]surv:event-recruit(?:[|｜]([^\]】]*))?[\]】]/gi;
+    if (check?.passed === true) {
+        for (const match of survivalBodyText(body).matchAll(pattern)) {
+            const fields = (match[1] || '').split(/[|｜]/);
+            if (fields.some(s => /[\r\n]/.test(s))) continue;
+            const parsed = parseEventRecruitParts(fields.map(s => s.trim()));
+            if (!parsed || parsed.name === state?.survivors?.byId?.lead?.name || meets.some(op => op.name === parsed.name)) continue;
+            const { name, gender, description, factionId } = parsed;
+            // 只认本事件确切关联的探子或伏击，不把全局压境误算到无关访客身上。
+            const faction = event?.factionId || event?.settlementId || factionId;
+            const settlement = state?.diplomacy?.settlements?.[faction];
+            const hostileSource = event?.code === 'raider_scout_extort' ? event.code
+                : event?.threatId && state?.threat?.active?.id === event.threatId && state.threat.active.archetype === 'raider_ambush'
+                    ? 'raider_ambush' : settlement?.hostile || settlement?.tier === 'hostile' ? faction : null;
+            const survivorId = eventVisitorId(checkOp.chronicleId, meets.length + 1);
+            meets.push({ v: 1, op: 'survivor-meet', survivorId, name, gender, description,
+                eventCheck: checkOp.chronicleId, ...(hostileSource ? { hostileSource } : {}) });
+            if (meets.length === 2) break;
+        }
+    }
+    return { body: body.replace(pattern, ''), meets };
+}
+
+// 新正文提交前才查询营地。没有旧招募指令的普通回合无需读取存档。
+const COMPANION_REQUEST = /[\[【]surv:(?:recruit|companion)[|｜]/i;
+export async function prepareCompanionsForCommit(body, readView) {
+    if (!COMPANION_REQUEST.test(body)) return body;
+    const view = await readView();
+    if (!view?.ok || view.pendingReadError || !view.preview?.camp) {
+        throw new Error('营地记录读取失败');
+    }
+    return prepareGeneratedCompanions(body, view.preview, view.config);
+}
+
+// 三种指令由 applyBodyCompanionTags 按相同位置读取姓名、身份、外貌、性别和简介。
+export function prepareGeneratedCompanions(body, state, config) {
+    if (!state?.camp?.established) return body;
+    let members = Number(state.camp.memberCount) || 1;
+    return body.replace(/([\[【]surv:)(recruit|companion)([|｜][^\]】]*[\]】])/gi, (raw, prefix, kind, args) => {
+        // 同段多名申请者逐一预留名额，超额者留在外围。
+        if (!recruitCampGate(state.camp, config, members).ok) return `${prefix}meet${args}`;
+        members++;
+        return raw;
+    });
 }
 
 export function parseBodySurvivalTags(body) {
@@ -1397,7 +1449,13 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             }
             const res = applySurvivorRecruit(state, config, op, ctx);
             if (res.ok) {
-                registerCampRecruits(state, [res.survivor]);
+                // 登记函数会给尚无身份的新成员随机分配间谍。事件访客已有定论，
+                // 先占住身份，让登记函数只做入营序号等簿记，普通访客不留隐藏身份。
+                const member = res.survivor;
+                const roles = member.eventCheck ? (state.camp.intrigue ??= createCampIntrigue()).hiddenRoles : null;
+                if (roles) roles[member.id] = member.isMole ? 'spy' : 'visitor';
+                registerCampRecruits(state, [member]);
+                if (roles && !member.isMole) delete roles[member.id];
                 const pendingEst = tryCompletePendingCampEstablishment(state, config);
                 if (pendingEst.completed) {
                     rollDailySpecialEvent(state, config, { sessionId, day: state.clock.day });
@@ -2412,6 +2470,7 @@ export function replayWithPendingDrafts(lineageOrTurns, pendingOps = [], config 
         if (!op) continue;
         if (op.op === 'camp-deputy' || op.op === 'camp-intrigue-action'
             || (op.op === 'chronicle-add' && op.eventCheck)
+            || ((op.op === 'survivor-meet' || op.op === 'recruit') && op.eventCheck !== undefined)
             || op.op === 'camp-case-discover' || op.op === 'camp-case-resolve' || op.op === 'expedition-depart'
             || (op.op === 'survivor-action' && op.action === 'chat-favor')) {
             const check = validateOp(op);
