@@ -7,6 +7,7 @@ import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
 import { createDraftsStore } from '../src/survival/turn-journal/drafts-store.js';
 import { replayJournal } from '../src/survival/turn-journal/replay.js';
 import { applyCampAssign } from '../src/survival/camp-engine.js';
+import { getBuildingDefV2 } from '../src/survival/industry-engine.js';
 import { formatSlotsAndRealTime, saveRealtimeAnchor } from '../src/survival/realtime-clock-engine.js';
 import {
     aggregateShortages,
@@ -170,6 +171,41 @@ test('地图心跳同步刷新施工/扩建文字和进度，派驻拦截走动�
     assert.ok(root.querySelector('[data-camp-action="unassign-worker"][data-survivor-id="lead"]'));
     preview.camp.assignments.lead = 'lot-1b';
     assert.match(panel.getProtagonistBusyLock(preview).message, /值守（集水井）/);
+});
+
+test('瞭望塔升级探针读取预览科技，缺科技禁用，研究后点击提交二级扩建', async t => {
+    const cfg = getConfig();
+    const lotId = 'lot-2a';
+    cfg.lots.find(lot => lot.id === 'lot-1a').initialBuilding = { buildingId: 'wall', level: 2 };
+    cfg.lots.find(lot => lot.id === lotId).initialBuilding = { buildingId: 'watchtower', level: 1 };
+    cfg.resources.push({ id: 'alloy', initial: 6 }, { id: 'component', initial: 2 });
+
+    // 原生哨塔二级只要求围墙；用注册表副本追加科技，不改共享目录。
+    const tower = structuredClone(getBuildingDefV2('watchtower', cfg));
+    tower.levels[1].requires.techId = 'eng_dc_microgrid';
+    let researched = false;
+    const { dom, panel } = makePanelHarness(cfg, {
+        mutatePreview(preview) {
+            preview.customRegistry.buildings.watchtower = tower;
+            if (researched) preview.tech.unlockedIds.push('eng_dc_microgrid');
+        },
+    });
+    t.after(() => { panel.destroy(); dom.window.close(); });
+    await panel.open({ lotId });
+    const view = () => panel.getState().lastView;
+    const upgrade = () => dom.window.document.querySelector(`[data-camp-action="build-upgrade"][data-lot-id="${lotId}"]`);
+    assert.equal(view().preview.camp.wallLevel, 2);
+    assert.equal(upgrade().disabled, true);
+    upgrade().click();
+    assert.deepEqual(view().pendingOps, []);
+
+    researched = true;
+    await panel.refresh();
+    assert.equal(upgrade().disabled, false);
+    upgrade().click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(view().pendingOps, [{ v: 1, op: 'build-upgrade', lotId, buildingId: 'watchtower', level: 2 }]);
+    assert.equal(view().preview.camp.lots[lotId].project.targetLevel, 2);
 });
 
 test('油画建筑抽屉只允许攀谈同伴，撤守实时更新且不关闭抽屉', async t => {

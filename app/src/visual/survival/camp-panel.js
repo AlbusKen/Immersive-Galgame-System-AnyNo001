@@ -6421,7 +6421,7 @@ export function createCampPanel({
                 cloneCampForProbe(camp),
                 config,
                 { v: 1, op: 'build-start', lotId: l.id, buildingId: bDef.id },
-                { day: preview?.clock?.day || 1, state: preview },
+                { day: preview?.clock?.day || 1, customRegistry, state: preview },
             ).ok);
             return lot ? [{ bDef, amt, lot, missing }] : [];
         });
@@ -6743,7 +6743,7 @@ export function createCampPanel({
                     cloneCampForProbe(camp),
                     config,
                     { v: 1, op: 'build-upgrade', lotId: lot.id, buildingId: lot.building.buildingId, level: nextLvDef.level },
-                    { day: clock.day, customRegistry },
+                    { day: clock.day, customRegistry, state: preview },
                 );
                 const nextEffects = summarizeEffects(nextLvDef, resDefs, bDef);
                 upgradeSection = `
@@ -6768,7 +6768,7 @@ export function createCampPanel({
                         cloneCampForProbe(camp),
                         config,
                         { v: 1, op: 'upgrade-branch', lotId: lot.id, branch: brKey, buildingId: lot.building.buildingId },
-                        { day: clock.day, customRegistry },
+                        { day: clock.day, customRegistry, state: preview },
                     );
                     const brEffects = summarizeEffects({ ...brDef, level: 3 }, resDefs, bDef);
                     if (brDef.powerGenKw) brEffects.push(`发电 +${brDef.powerGenKw}kW`);
