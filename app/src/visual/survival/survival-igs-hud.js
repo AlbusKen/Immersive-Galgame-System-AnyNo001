@@ -911,7 +911,8 @@ export function buildStoryCombatEncounter(start, combatId, activeLedExp = null) 
         kind: activeLedExp ? 'expedition' : 'incident', combatId,
         encounterTitle: start.encounter, enemyTier: start.tier, allies: start.allies,
         enemyName: enemies[0].name, enemies, threat,
-        expId: activeLedExp?.expId || null, squad: activeLedExp?.squad || ['lead'],
+        // 只有远征锁定队伍；营地事件交由战前整备从在场名单中选择陪同。
+        expId: activeLedExp?.expId || null, squad: activeLedExp?.squad,
         destName: activeLedExp?.destName || '',
     };
 }

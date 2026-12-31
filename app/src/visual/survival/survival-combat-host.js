@@ -197,6 +197,35 @@ ${WASTELAND_PANEL} .igs-combat-lobby-tier {
 }
 ${WASTELAND_PANEL} .igs-combat-lobby[data-tier="elite"] .igs-combat-lobby-tier { border-inline-width:3px; }
 ${WASTELAND_PANEL} .igs-combat-lobby[data-tier="boss"] .igs-combat-lobby-tier { border:3px double var(--entry-ink); }
+${WASTELAND_PANEL} .igs-event-allies {
+  display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:6px; overflow:auto;
+  max-height:22vh; padding:8px; background:var(--entry-coal); color:var(--entry-ink);
+  border-block:1px solid #505255; font-size:14px;
+}
+${WASTELAND_PANEL} .igs-event-allies strong { padding-inline:6px; font-size:14px; }
+@media (max-width:480px) {
+  ${WASTELAND_PANEL} .igs-event-allies {
+    flex-wrap:nowrap; justify-content:flex-start; overflow-x:auto; overflow-y:hidden;
+    white-space:nowrap; gap:4px; padding:6px 4px; scrollbar-width:thin;
+  }
+  ${WASTELAND_PANEL} .igs-event-allies > * { flex:none; }
+  ${WASTELAND_PANEL} .igs-event-allies > strong { padding-inline:2px; }
+  ${WASTELAND_PANEL} .igs-event-allies > button[data-event-ally] { padding-inline:3px; max-width:none; }
+}
+${WASTELAND_PANEL} .igs-event-allies button {
+  min-height:40px; max-width:100%; overflow-wrap:anywhere; padding:5px 10px;
+  border:1px solid #797a7b; border-radius:4px; background:#303235; color:var(--entry-ink);
+  font:inherit; line-height:1.35; cursor:pointer; box-shadow:none; text-shadow:none;
+}
+${WASTELAND_PANEL} .igs-event-allies button[aria-pressed="true"] {
+  background:var(--entry-ink); border-color:var(--entry-ink); color:var(--entry-coal); font-weight:700;
+}
+${WASTELAND_PANEL} .igs-event-allies button:disabled {
+  background:transparent; color:#b8b9b8; border-color:#494b4d; cursor:not-allowed;
+}
+${WASTELAND_PANEL} .igs-event-allies button:enabled:is(:hover,:focus-visible) {
+  outline:2px solid var(--entry-ink); outline-offset:1px;
+}
 ${WASTELAND_PANEL} .igs-combat-plate em[data-tag="boss"] { background:#48262a; color:var(--entry-ink); }
 /* 开战大字与随后出现的遭遇横幅分别使用两套演出变量，不改常规出牌和受击配色。 */
 ${WASTELAND_PANEL} .igs-combat-opening { --ct:var(--entry-coal); }
@@ -454,6 +483,31 @@ function presentSurvivalLoot(panel, flip) {
     }
 }
 
+// 复用生存宿主的面板重绘回调；通用大厅继续负责已上阵角色的立绘、名牌和血量。
+function presentEventAllies(panel, team, toggle) {
+    const actions = panel.querySelector('.igs-combat-lobby > .igs-combat-actions');
+    if (!actions || !team.candidates.length || panel.querySelector('.igs-event-allies')) return;
+    const doc = panel.ownerDocument;
+    const row = doc.createElement('div');
+    row.className = 'igs-event-allies';
+    const label = doc.createElement('strong');
+    label.textContent = `陪同 ${team.picked.length}/${team.limit}`;
+    row.append(label);
+    for (const { id, name, reason } of team.candidates) {
+        const picked = team.picked.includes(id);
+        const button = doc.createElement('button');
+        button.type = 'button';
+        button.dataset.eventAlly = id;
+        button.setAttribute('aria-pressed', String(picked));
+        button.disabled = Boolean(reason) || (!picked && team.picked.length >= team.limit);
+        button.textContent = reason ? `${name} · ${reason}` : `${picked ? '−' : '＋'} ${name}`;
+        button.setAttribute('aria-label', reason ? button.textContent : `${picked ? '移除' : '添加'}陪同：${name}`);
+        button.onclick = () => toggle(id);
+        row.append(button);
+    }
+    actions.before(row);
+}
+
 export function createSurvivalCombatHost({
     global = globalThis.window || globalThis,
     draftsStore = null,
@@ -642,34 +696,29 @@ export function createSurvivalCombatHost({
         return hostEl;
     }
 
+    async function warmPortrait(survivor, signal, name = survivor?.name?.slice(0, 20), emotion = '紧张') {
+        if (!name) return;
+        knownPortraitNames.add(name);
+        if (portraitMap.has(name)) return;
+        try {
+            const res = await spriteProvider?.resolveAsync?.(name, emotion, { survivor });
+            if (!signal.aborted && res?.url) portraitMap.set(name, res.url);
+        } catch { /* 沿用大厅的占位头像 */ }
+    }
+
     async function prewarmPortraits({ protagonist, allies, foeUnits, slots, signal }) {
         knownPortraitNames.clear();
         foeVoices.clear();
         foeMotions.clear();
-        const tasks = [];
-        const resolveOne = (name, emotion, ctx = {}) => {
-            const key = String(name || '').trim();
-            if (!key) return;
-            knownPortraitNames.add(key);
-            if (!spriteProvider || typeof spriteProvider.resolveAsync !== 'function') return;
-            tasks.push(
-                Promise.resolve(spriteProvider.resolveAsync(key, emotion, ctx))
-                    .then((res) => {
-                        if (!signal.aborted && res?.url) portraitMap.set(key, res.url);
-                    })
-                    .catch(() => {}),
-            );
-        };
-
-        if (protagonist?.name) resolveOne(protagonist.name, '紧张', { survivor: protagonist });
+        const tasks = [warmPortrait(protagonist, signal, protagonist.name)];
         for (const ally of Array.isArray(allies) ? allies : []) {
-            if (ally?.name) resolveOne(ally.name, '紧张', { survivor: ally });
+            tasks.push(warmPortrait(ally, signal));
         }
         for (const [slotIndex, foe] of foeUnits.entries()) {
             const survivor = slots[slotIndex].survivor;
             if (survivor) {
                 foeMotions.set(foe.name, 'human');
-                resolveOne(foe.name, '愤怒', { survivor });
+                tasks.push(warmPortrait(survivor, signal, foe.name, '愤怒'));
             } else {
                 knownPortraitNames.add(foe.name);
                 const voice = FOE_VOICES.get(foe.portraitId);
@@ -710,6 +759,7 @@ export function createSurvivalCombatHost({
         playerSurvivor = null,
         heroLedgerView = null,
         allies = [],
+        getEventCamp = null,
         survivorsById = null,
         medsAvailable = 0,
         destName = '',
@@ -764,7 +814,9 @@ export function createSurvivalCombatHost({
         if (signal.aborted) return { ok: false, reason: 'request-stale' };
         const session = createSurvivalCombatSession({
             enemyPlan, llmEnemies, biome, resolveRewardCards,
-            portraitNames: [protagonist.name, ...(allies || []).map(a => a?.name)],
+            portraitNames: [protagonist.name, ...(getEventCamp ? survivors.filter(s => !registered.includes(s)) : allies || [])
+                .map(a => a?.name?.slice(0, 20))],
+            getEventCamp,
             kind,
             difficulty,
             combatId,
@@ -904,7 +956,8 @@ export function createSurvivalCombatHost({
         };
 
         const foeUnits = (meta.setup?.units || []).filter((u) => u.side === 'enemy');
-        await prewarmPortraits({ protagonist, allies, foeUnits, slots: enemyPlan.slots, signal });
+        const picked = meta.lobby.accompaniment?.picked.map(id => getEventCamp()?.survivors?.byId?.[id]) || allies;
+        await prewarmPortraits({ protagonist, allies: picked, foeUnits, slots: enemyPlan.slots, signal });
         if (signal.aborted) return { ok: false, reason: 'request-stale' };
 
         isOpen = true;
@@ -933,10 +986,27 @@ export function createSurvivalCombatHost({
 
         disconnectSettlementObserver();
         const panel = el.querySelector('#igs-combat-panel');
+        function toggle(id) {
+            if (signal.aborted || session !== activeSession || !isOpen) return;
+            const result = session.toggleEventAlly(id);
+            if (result.ok && session.state().lobby.accompaniment.picked.includes(id)) {
+                void warmPortrait(getEventCamp()?.survivors?.byId?.[id], signal).then(() => {
+                    if (!signal.aborted) notifyPortraits();
+                });
+            }
+            controller.refresh();
+            drawAllies();
+        }
+        function drawAllies() {
+            presentEventAllies(panel, session.state().lobby.accompaniment, toggle);
+        }
+        const body = panel.querySelector('.igs-combat-body');
+        if (getEventCamp) drawAllies();
         settlementObserver = new panel.ownerDocument.defaultView.MutationObserver(() => {
+            if (getEventCamp && body.querySelector('.igs-combat-lobby')) drawAllies();
             if (panel.querySelector('.igs-combat-result, .igs-combat-loot')) presentSurvivalLoot(panel, session.state().flip);
         });
-        settlementObserver.observe(panel.querySelector('.igs-combat-body'), { childList: true });
+        settlementObserver.observe(body, { childList: true });
 
         if (autoStart) {
             controller.invoke('start');
