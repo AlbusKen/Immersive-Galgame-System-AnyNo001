@@ -1,7 +1,11 @@
 import { TIME_SLOTS } from '../../survival/clock.js';
 import { activeSpire, resolveDestinationById } from '../../survival/expedition-planner.js';
-import { spireWeight, SPIRE_LOAD_LIMIT, computeExpeditionCarryState, computeExtractionAmbushChance, isSpireDowned } from '../../survival/spire-map-engine.js';
+import { checkSpireLoad, spireWeight, SPIRE_LOAD_LIMIT, computeExpeditionCarryState, computeExtractionAmbushChance, isSpireDowned } from '../../survival/spire-map-engine.js';
 import { SPIRE_EVENTS } from '../../survival/spire-events.js';
+import { getSkillStatLabel } from '../../survival/camp-skill-check.js';
+import { spireBagItem } from '../../survival/survival-combat-rewards.js';
+import { CARD_TYPE_LABELS, cardArtSvg, cardMoodArtUrl, describeEffects, describeKeywords, describeTrigger } from '../igs-ui/combat-card-art.js';
+import { inventoryIconKey, RECORD_ICONS } from '../igs-ui/record-icons.js';
 import { getSpireRoomSceneBgUrl, getSpireMapBgUrl } from './camp-panel-icons.js';
 import { describeInjuryTier, escapeHtml as esc, resolveDestinationBgSpec } from './expedition-panel.js';
 
@@ -104,22 +108,77 @@ const CSS = `
 #${ROOT} .retreat:disabled {opacity:.4}
 #${ROOT} .notice {position:absolute; bottom:22px; left:50%; transform:translateX(-50%); z-index:5; color:var(--ivory); background:radial-gradient(ellipse,#080b0f 35%,transparent); text-align:center; padding:10px 32px; pointer-events:none}
 #${ROOT} .veil {position:absolute; inset:0; background:radial-gradient(ellipse,#10151cef,#06090dfc 86%); backdrop-filter:blur(12px); z-index:3; display:flex; flex-direction:column; gap:22px; align-items:center; text-align:center; justify-content:center; padding:24px}
-#${ROOT} .room {background:rgba(12,13,16,.68);backdrop-filter:blur(8px);padding:4vh 4vw}
-#${ROOT} .room-art {position:absolute;inset:0;width:100%;height:100%;object-fit:cover;filter:brightness(.68);z-index:-1}
-#${ROOT} .room-body {width:min(620px,94vw);max-height:90vh;overflow:auto;display:grid;gap:12px;padding:clamp(16px,4vw,46px);background:rgba(12,13,16,.7);backdrop-filter:blur(18px);box-shadow:0 18px 80px #0006}
-#${ROOT} .room .room-body button {font-size:15px;padding:10px;background:rgba(236,234,228,.055);border:0;white-space:normal}
-#${ROOT} .room .room-body button:hover {background:rgba(236,234,228,.13)}
-#${ROOT} .room .room-body button:disabled {opacity:.4}
-#${ROOT} .room small {color:var(--mist);margin-left:12px}
-#${ROOT} .room .room-body p {margin:0 auto}
-#${ROOT} .room-list {display:grid;gap:4px;max-height:42vh;overflow:auto}
-#${ROOT} .room-list:has([data-choice^="buy:"]) {grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:8px}
-#${ROOT} .room-list [data-choice^="buy:"] small {display:block;margin:5px 0 0}
+
 #${ROOT} .veil .title {font-size:clamp(26px,4vw,48px); letter-spacing:.22em}
 #${ROOT} .veil p {font:16px/1.9 var(--song); color:var(--bone); max-width:32em}
 #${ROOT} .veil button {font-size:18px; padding:8px; color:#eceae4}
 #${ROOT} .veil .pack {width:min(360px,90vw); overflow:auto; max-height:54vh}
 #${ROOT} .veil .pack button {font-size:15px}
+#${ROOT} .room {isolation:isolate; background:rgba(16,18,22,.72); backdrop-filter:blur(28px); text-align:left; padding:0}
+#${ROOT} .room-art, #${ROOT} .room::before {position:absolute; inset:0; width:100%; height:100%; z-index:-1}
+#${ROOT} .room-art {object-fit:cover; filter:saturate(.65)}
+#${ROOT} .room::before {content:''; z-index:0; pointer-events:none; background:linear-gradient(0deg,#0c0d10dc,transparent 58%,#0c0d1040),linear-gradient(90deg,#0c0d109e,transparent 52%,#0c0d1080)}
+#${ROOT} .room-body {position:relative; display:grid; width:100%; height:100%; overflow:auto; padding: max(68px,8vh) 6vw max(36px,7vh); grid-template-columns:minmax(0,1fr) minmax(400px,38%); gap:5vw; align-items:end; overflow-wrap:anywhere; overscroll-behavior:contain}
+#${ROOT} .room-stock {grid-template-columns:minmax(250px,1fr) minmax(0,65%); gap:3vw; padding-inline:5vw; align-items:center}
+#${ROOT} .room-intro {align-self:end; display:grid; justify-items:start; gap:18px; padding-bottom:12px; text-shadow:0 2px 14px #000,0 1px 3px #0008}
+#${ROOT} .room-id {display:flex; align-items:center; gap:14px; font-size:13px; letter-spacing:4px; color:var(--bone)}
+#${ROOT} .room-id::after {content:''; width:86px; height:1px; background:linear-gradient(90deg,var(--mist),transparent)}
+#${ROOT} .room-intro .title {font-size:clamp(36px,4vw,72px); line-height:1.32; letter-spacing:.13em; margin:0; text-wrap:balance}
+#${ROOT} .room-intro p {font-size:clamp(17px,1.4vw,24px); max-width:24em; text-wrap:pretty}
+#${ROOT} .room svg {flex:none; width:1.35em; height:1.35em}
+#${ROOT} .room-wallet, #${ROOT} .room .room-link {display:inline-flex; align-items:center; gap:10px; letter-spacing:1px; padding:10px 0; color:var(--bone)}
+#${ROOT} .room .room-wallet {margin-top:8px; font:18px/1.5 var(--song); letter-spacing:2px; color:var(--ivory)}
+#${ROOT} .room .room-link {font:15px/1.6 var(--song); text-align:left; min-height:44px}
+#${ROOT} .room .room-link:disabled {color:var(--mist)}
+#${ROOT} .room-sheet {align-self:end; display:grid; gap:14px; grid-template-rows:minmax(0,1fr) auto; max-height:100%; min-height:0}
+#${ROOT} .room-list {display:grid; grid-auto-rows:max-content; gap:12px; overflow:auto; overscroll-behavior:contain; padding:3px; align-content:start; scroll-snap-type:y proximity}
+#${ROOT} .room-stock .room-list {grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px}
+/* Reserve three full comparison rows or four single-face rows; longer copy grows naturally. */
+@media (min-width:1121px) and (min-height:740px) {
+  #${ROOT} .room-list[data-deck=upgrade] {--row:174px; max-height:calc(3 * var(--row) + 26px)}
+  #${ROOT} .room-list[data-deck=purge] {--row:128px; max-height:calc(4 * var(--row) + 36px)}
+}
+#${ROOT} .room-list .room-choice {scroll-snap-align:start}
+#${ROOT} .room-list[data-deck] {scroll-padding-block:3px}
+#${ROOT} .room-foot {display:flex; align-items:center; flex-wrap:wrap; justify-content:space-between; column-gap:14px; background:linear-gradient(90deg,#eceae40a,#eceae43d,#eceae40a) top/100% 1px no-repeat; padding-top:8px}
+#${ROOT} .room-foot:empty {display:none}
+#${ROOT} .room-foot .room-link:last-child {margin-left:auto}
+#${ROOT} .room .room-choice {display:grid; position:relative; grid-template-columns:64px minmax(0,1fr); gap:16px; align-items:center; min-height:114px; padding:18px; text-align:left; background:linear-gradient(115deg,#ffffff13,transparent 65%),rgba(12,13,16,.68); backdrop-filter:blur(18px); border-radius:6px; font:inherit; letter-spacing:.6px; white-space:normal; transition:background-color .2s}
+#${ROOT} .room .room-choice:enabled:is(:hover,:focus-visible) {background-color:rgba(46,47,50,.84); box-shadow:inset 0 0 24px #eceae40d; filter:none}
+#${ROOT} .room .room-choice:disabled {color:var(--mist)}
+#${ROOT} .room .room-choice:disabled .room-icon {opacity:.5}
+#${ROOT} .room-stock .room-choice {padding:12px 16px 12px 12px; gap:14px; min-height:var(--row,120px)}
+#${ROOT} .room-icon {display:grid; place-items:center; position:relative; background:radial-gradient(ellipse,#eceae410,transparent 75%); color:var(--bone)}
+#${ROOT} .room-icon svg {width:40px; height:40px; stroke-width:1.15}
+#${ROOT} .room-card {align-self:stretch; min-height:92px; color:#dbe9f3; background:#10151c; border-radius:3px}
+#${ROOT} .room-card img {position:absolute; width:100%; height:100%; object-fit:cover; border-radius:inherit; filter:saturate(.58) brightness(.65)}
+#${ROOT} .room-card svg {position:relative; width:36px; height:36px; filter:drop-shadow(0 1px 2px #000) drop-shadow(0 0 6px #070c13); background:radial-gradient(ellipse,#0b131fbb,transparent 72%)}
+#${ROOT} .room-detail {display:grid; gap:6px; align-content:center}
+#${ROOT} .room-head {display:flex; align-items:baseline; flex-wrap:wrap; justify-content:space-between; gap:4px 10px}
+#${ROOT} .room-head strong {font:600 19px/1.3 var(--song); letter-spacing:1.5px}
+#${ROOT} .room-head em {font:14px/1.4 sans-serif; color:var(--bone)}
+#${ROOT} .room-meta {font-size:12px; letter-spacing:1px; color:var(--mist)}
+#${ROOT} .room-effect {color:var(--bone); font-size:14px; line-height:1.55}
+#${ROOT} .room-gain {font-size:16px; color:#a0dcbf}
+#${ROOT} .room-effect.is-gain {color:#addbc7}
+#${ROOT} .room-head .is-cost {color:#dfb3ab}
+@media (max-width:1120px) {
+  #${ROOT} .room-stock .room-list {grid-template-columns:1fr}
+}
+@media (max-width:760px), (max-height:510px) {
+  #${ROOT} .room-body {display:flex; flex-direction:column; align-items:stretch; gap:22px; padding:68px var(--gutter) max(24px,env(safe-area-inset-bottom))}
+  #${ROOT} .room-intro, #${ROOT} .room-sheet {align-self:stretch; flex:none; gap:10px; max-height:none; padding:0}
+  #${ROOT} .room-intro {margin-top:auto}
+  #${ROOT} .room-intro .title {font-size:32px}
+  #${ROOT} .room-list {overflow:visible; padding:0}
+  #${ROOT} .room .room-choice {grid-template-columns:48px 1fr; gap:12px; padding:12px}
+  #${ROOT} .room .room-link, #${ROOT} .room .room-wallet {margin:0; padding:4px 0; font-size:14px}
+  #${ROOT} .room-foot {padding-top:10px}
+}
+@media (max-width:760px) and (min-height:650px) {
+  #${ROOT} .room-stock {display:grid; grid-template-columns:1fr; grid-template-rows:auto minmax(0,1fr)}
+  #${ROOT} .room-stock .room-list {overflow:auto}
+}
 #${ROOT} .mobile {display:none}
 @container (max-width:740px) {
   #${ROOT} .star:not(.landmark) .label {font-size:clamp(11px,2.7cqw,14px); letter-spacing:.5px}
@@ -160,6 +219,54 @@ const pad = n => String(n).padStart(2, '0');
 const bar = (pct, extra = '') => `<span class="track ${extra}"><i style="width:${Math.min(100, Math.max(0, pct))}%"></i></span>`;
 const button = (action, label, attrs = '') => `<button type="button" data-spire-action="${action}" ${attrs}>${label}</button>`;
 const modal = (title, body) => `<div class="veil" role="dialog" aria-modal="true"><div class="title">${esc(title)}</div>${body}</div>`;
+
+const roomKind = { merchant:'游商', rest:'休整', scout:'侦察', event:'奇遇', scavenge:'搜刮' };
+const rarityName = { common:'普通', uncommon:'精良', rare:'稀有', signature:'专属' };
+const slotName = { weapon:'武器', armor:'防具', accessory:'饰品', treasure:'遗物' };
+const stockIcon = { food:'food', water:'bottle', scrap:'tool', medicine:'pill', meds:'pill', ammo:'combat', wood:'box', blueprint:'map' };
+const tacticalIcon = { surv_it_medshot:'pill', craft_stim_shot:'potion', craft_frag_grenade:'flame', craft_smoke_bomb:'bottle', craft_caltrops:'combat' };
+const join = values => values.filter(Boolean).join(' · ');
+const kgText = n => `${+Number(n).toFixed(2)} kg`;
+
+// Choices retain the engine's source order and indices, even when already taken or sold.
+function roomChoice(id, { name, icon, card, status, meta, effects = [], gain, cost, disabled, menu }) {
+    const visual = card ? `<img src="${esc(cardMoodArtUrl(card))}" alt="">${cardArtSvg(card)}` : RECORD_ICONS[icon] || RECORD_ICONS.box;
+    const label = `<span class="room-icon${card ? ' room-card' : ''}">${visual}</span><span class="room-detail">
+        <span class="room-head"><strong>${esc(name)}</strong><em${cost ? ' class="is-cost"' : ''}>${esc(status)}</em></span>
+        ${meta ? `<span class="room-meta">${esc(meta)}</span>` : ''}
+        ${effects.filter(Boolean).map(text => `<span class="room-effect">${esc(text)}</span>`).join('')}
+        ${gain ? `<span class="room-effect is-gain">${esc(gain)}</span>` : ''}</span>`;
+    return button(menu ? 'menu' : 'room', label, `class="room-choice" data-${menu ? 'menu' : 'choice'}="${esc(id)}" ${disabled ? 'disabled' : ''}`);
+}
+
+function cardEffects(card) {
+    return [describeKeywords(card.keywords || card), describeEffects(card.effects)].filter(Boolean).join('；');
+}
+
+function rewardPreview(slot) {
+    const { name, card, gear, item, rarity } = slot;
+    if (card) return { name, card, meta:join(['卡牌', rarityName[rarity], CARD_TYPE_LABELS[card.type], `${card.cost} 费`]), effects:[cardEffects(card)] };
+    const key = inventoryIconKey(name);
+    const icon = key !== 'generic' ? key : ({ weapon:'weapon', armor:'armor', accessory:'ring', treasure:'gem' })[gear?.slot] || (item ? 'potion' : 'box');
+    if (gear) {
+        const { bonus, passive } = gear;
+        const meta = join(['装备', rarityName[rarity], slotName[gear.slot], bonus && `${getSkillStatLabel(bonus.ability)} +${bonus.amount}`]);
+        const effect = passive && `${passive.name} · ${describeTrigger(passive.trigger, passive.cardType, passive)}${describeEffects(passive.effects)}`;
+        return { name, icon, meta, effects:[effect || gear.description] };
+    }
+    return { name, icon:tacticalIcon[item?.itemId] || icon, meta:join([item ? '道具' : '杂物', rarityName[rarity], item?.count > 1 && `× ${item.count}`]),
+        effects:[describeEffects(item?.effects) || item?.description || slot.origin] };
+}
+
+function deckChoice(mode, card, index) {
+    const upgrade = mode === 'upgrade';
+    const meta = join([rarityName[card.rarity], CARD_TYPE_LABELS[card.type], describeKeywords({ inscription:card.inscription }),
+        card.bonus?.damage && `伤害 +${card.bonus.damage}`, card.bonus?.block && `格挡 +${card.bonus.block}`]);
+    const gain = upgrade && `打磨后 · ${cardEffects({ effects:card.upEffects, keywords:card.upKeywords ?? card.keywords })}`;
+    return roomChoice(`${mode}:${index}`, { card:{ ...card, id:card.cardId }, name:card.name + (card.upgraded ? '+' : ''),
+        meta, effects:[cardEffects(card)], gain,
+        status:upgrade && card.cost !== card.upCost ? `${card.cost} → ${card.upCost} 费` : `${card.cost} 费` });
+}
 
 function memberRow(member, portrait) {
     const down = isSpireDowned(member);
@@ -238,33 +345,78 @@ export function createSpirePanel({
 
     function roomOverlay(node, room, load, sceneUrl) {
         const event = room?.kind === 'event' && SPIRE_EVENTS[room.eventId];
-        const title = event ? event[0] : node.title;
+        const title = menu ? (menu === 'upgrade' ? '打磨卡牌' : '删牌') : event ? event[0] : node.title;
         const art = getSpireRoomSceneBgUrl(room?.kind) || sceneUrl;
-        const option = (id, label, attrs = '') => button('room', label, `data-choice="${id}" ${attrs}`);
-        const list = rows => `<div class="room-list">${rows.join('')}</div>`;
-        let body;
-        if (!room) body = storyError ? `<p>${esc(storyError)}</p>` + button('retry', '重试生成') + option('emergency', '改走本地应急奇遇继续') : '<p>正在展开废土遭遇…</p>';
-        else if (room.result) body = `<p>${esc(room.result)}</p>` + Object.entries(room.gains || {}).map(([k,n]) => `${esc(resourceName(k))} +${n}`).join(' · ') + option('continue', '继续');
-        else if (menu) {
+        const link = (action, icon, label, attrs = '') => button(action, RECORD_ICONS[icon] + esc(label), `class="room-link" ${attrs}`);
+        const exit = (choice, label) => link('room', 'retreat', label, `data-choice="${choice}"`);
+        const gains = resources => Object.entries(resources || {}).map(([k,n]) => `${resourceName(k)} +${n}`);
+        const points = deck?.points ?? 0;
+        const stock = room?.stock;
+        let story = event ? event[1] : node.flavor;
+        let body = '', foot = '', wallet = '', gain = '';
+        if (!room) {
+            story = storyError || '正在展开废土遭遇…';
+            if (storyError) foot = link('retry', 'restart', '重试生成') + exit('emergency', '改走奇遇');
+        } else if (room.result) {
+            story = room.result;
+            gain = join(gains(room.gains));
+            foot = exit('continue', '继续');
+        } else if (menu) {
             const choices = menu === 'upgrade' ? deck.upgrades : deck.removals;
-            body = list(choices.map((row, i) => option(`${menu}:${i}`, `${esc(row.name)}${row.upgraded ? '+' : ''} · ${row.cost} 费`))) + button('menu', '返回');
+            body = choices.map((row, i) => deckChoice(menu, row, i)).join('');
+            story = menu === 'upgrade' ? `可打磨 ${choices.length} 张` : `${stock.purgePrice} 积分 · 限 1 次`;
+            foot = link('menu', 'back', '返回');
         } else if (room.kind === 'rest') {
-            body = button('room', '休整恢复', 'data-choice="rest"') + button('menu', '打磨卡牌', `data-menu="upgrade" ${deck?.upgrades.length ? '' : 'disabled'}`);
+            const count = deck?.upgrades?.length || 0;
+            body = roomChoice('rest', { name:'休整恢复', icon:'flame', status:'未倒下队员', gain:'生命 +30% · 体力 +20 · 精力 +15' })
+                + roomChoice('upgrade', { menu:true, name:'打磨卡牌', icon:'layers', status:'1 张', effects:[`可打磨 ${count} 张`], disabled:!count });
         } else if (room.kind === 'merchant') {
-            body = `<div>生存积分 ${deck?.points || 0}</div>` + list(room.stock.goods.map(({ slot, price, weight, sold }, i) =>
-                option(`buy:${i}`, `${esc(slot.name)}<small>${({card:'卡牌', gear:'装备', item:'道具'})[slot.kind]} · ${({common:'普通', uncommon:'精良', rare:'稀有'})[slot.rarity]}${weight ? ` · ${weight} kg` : ''} · ${sold ? '售罄' : price + ' 积分'}</small>`, sold ? 'disabled' : '')))
-                + button('menu', room.stock.purgeUsed ? '已删牌' : `删牌 · ${room.stock.purgePrice} 积分 · 限 1 次`, `data-menu="purge" ${!room.stock.purgeUsed && deck?.removals.length ? '' : 'disabled'}`)
-                + option('leave', '离开摊位');
+            body = stock.goods.map(({ slot, price, weight, sold }, i) => {
+                const item = spireBagItem(slot);
+                const preview = rewardPreview(slot);
+                const lock = sold ? '售罄' : points < price ? '积分不足' : item && !checkSpireLoad(load, {}, [item]).ok ? '超重' : '';
+                return roomChoice(`buy:${i}`, { ...preview, status:join([`${price} 积分`, lock]),
+                    meta:join([preview.meta, weight && kgText(weight)]), disabled:lock });
+            }).join('');
+            const unavailable = stock.purgeUsed || !deck?.removals?.length || points < stock.purgePrice;
+            foot = link('menu', 'layers', stock.purgeUsed ? '已删牌' : `删牌 · ${stock.purgePrice} 积分 · 限 1 次`, `data-menu="purge" ${unavailable ? 'disabled' : ''}`)
+                + exit('leave', '离开摊位');
         } else if (room.kind === 'scavenge') {
-            body = `<div>生存积分 +${room.points}</div>` + list(room.finds.map(({item, key, count, taken}, i) => {
-                const weight = spireWeight(item ? [item] : { [key]: count });
-                return option(`take:${i}`, `${esc(item?.name || resourceName(key))} × ${count || 1} · ${+weight.toFixed(2)} kg <small>${taken ? '已装入' : '装入行囊'}</small>`, taken ? 'disabled' : '');
-            })) + option('take-all', '一键装入可容纳项') + option('leave', '离开');
+            gain = `生存积分 +${room.points}`;
+            let canTake = false;
+            body = room.finds.map(({item, key, count, taken}, i) => {
+                const resources = item ? {} : { [key]: count };
+                const weight = spireWeight(item ? [item] : resources);
+                const lock = taken ? '已装入' : !checkSpireLoad(load, resources, item ? [item] : []).ok ? '超重' : '';
+                if (!lock) canTake = true;
+                const preview = item?.reward ? rewardPreview(item.reward) : { name:item?.name || resourceName(key), icon:stockIcon[key] };
+                return roomChoice(`take:${i}`, { ...preview, name:`${preview.name} × ${count || item?.count || 1}`,
+                    meta:join([preview.meta, kgText(weight)]), status:lock || '装入行囊', disabled:lock });
+            }).join('');
+            foot = link('room', 'bag', '装入可携物资', `data-choice="take-all" ${canTake ? '' : 'disabled'}`) + exit('leave', '离开');
         } else if (event) {
-            body = `<p>${esc(event[1])}</p>` + event.slice(2).map(([label], i) => option(`event:${i}`, esc(label))).join('') + option('avoid', '绕行');
-        } else body = `<p>${esc(node.flavor)}</p>` + option('mark', '标记敌情路线') + option('cache', '摸索暗格');
-        if (room && !room.result && !menu && room.kind !== 'rest') body += button('pack', `本趟行囊 · ${load.usedKg} / ${load.capacityKg} kg`);
-        return `<div class="veil room" role="dialog" aria-modal="true"><img class="room-art" src="${esc(art)}" alt=""><section class="room-body"><div class="title">${esc(title)}</div>${body}</section></div>`;
+            body = event.slice(2).map(([label, effect], i) => {
+                const { stat, stamina, hp, resources, points, reward } = effect;
+                const benefits = join([...gains(resources), points && `生存积分 +${points}`, reward && `${reward === 'card' ? '卡牌' : slotName[reward]} × 1`]);
+                return roomChoice(`event:${i}`, { name:label.split(' · ')[0], icon:i ? 'search' : 'compass',
+                    cost:stamina || hp, status:join([stamina && `体力 −${stamina}`, hp && `生命 −${hp}%`]),
+                    gain:stat ? `${getSkillStatLabel(stat)}检定 → ${benefits}` : benefits });
+            }).join('');
+            foot = exit('avoid', '绕行');
+        } else {
+            body = roomChoice('mark', { name:'标记敌情路线', icon:'map', gain:'撤离风险 −6% · 下战先手' })
+                + roomChoice('cache', { name:'摸索暗格', icon:'search', gain:`${resourceName('food')} +1 · 生存积分 +18` });
+        }
+        if (room?.kind === 'merchant') wallet = `<span class="room-wallet">${RECORD_ICONS.money}生存积分 ${esc(points)}</span>`;
+        const pack = room && !room.result && !menu && room.kind !== 'rest'
+            ? link('pack', 'bag', `本趟行囊 · ${load.usedKg} / ${load.capacityKg} kg`) : '';
+        const wide = menu || room?.kind === 'merchant' || room?.kind === 'scavenge';
+        return `<div class="veil room" role="dialog" aria-modal="true" aria-label="${esc(title)}"><img class="room-art" src="${esc(art)}" alt="">
+          <section class="room-body${wide ? ' room-stock' : ''}">
+            <div class="room-intro"><div class="room-id">${esc(pad(node.floor))} 层 · ${roomKind[room?.kind] || '遭遇'}</div>
+              <div class="title">${esc(title)}</div><p>${esc(story)}</p>${gain ? `<span class="room-gain">${esc(gain)}</span>` : ''}${wallet}${pack}</div>
+            <div class="room-sheet"><div class="room-list"${menu ? ` data-deck="${esc(menu)}"` : ''}>${body}</div><div class="room-foot">${foot}</div></div>
+          </section></div>`;
     }
 
     function render(focus = false) {
@@ -339,7 +491,7 @@ export function createSpirePanel({
         root.querySelector('.team').scrollTop = teamScroll;
         if (overlay) {
             for (const el of root.querySelectorAll('.top,.team,.map,.right')) el.inert = true;
-            root.querySelector('.veil button')?.focus({ preventScroll: true });
+            (root.querySelector('.room-sheet button:enabled') || root.querySelector('.veil button:enabled'))?.focus({ preventScroll: true });
         }
     }
 

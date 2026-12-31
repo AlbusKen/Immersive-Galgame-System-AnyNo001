@@ -152824,8 +152824,12 @@ __igsDefine(exports, "EXPEDITION_PLAN_CSS", () => EXPEDITION_PLAN_CSS);
 __igsRegister("src/visual/survival/spire-panel.js", function(module, exports, require) {
 const { TIME_SLOTS } = require("src/survival/clock.js");
 const { activeSpire, resolveDestinationById } = require("src/survival/expedition-planner.js");
-const { spireWeight, SPIRE_LOAD_LIMIT, computeExpeditionCarryState, computeExtractionAmbushChance, isSpireDowned } = require("src/survival/spire-map-engine.js");
+const { checkSpireLoad, spireWeight, SPIRE_LOAD_LIMIT, computeExpeditionCarryState, computeExtractionAmbushChance, isSpireDowned } = require("src/survival/spire-map-engine.js");
 const { SPIRE_EVENTS } = require("src/survival/spire-events.js");
+const { getSkillStatLabel } = require("src/survival/camp-skill-check.js");
+const { spireBagItem } = require("src/survival/survival-combat-rewards.js");
+const { CARD_TYPE_LABELS, cardArtSvg, cardMoodArtUrl, describeEffects, describeKeywords, describeTrigger } = require("src/visual/igs-ui/combat-card-art.js");
+const { inventoryIconKey, RECORD_ICONS } = require("src/visual/igs-ui/record-icons.js");
 const { getSpireRoomSceneBgUrl, getSpireMapBgUrl } = require("src/visual/survival/camp-panel-icons.js");
 const { describeInjuryTier, escapeHtml: esc, resolveDestinationBgSpec } = require("src/visual/survival/expedition-panel.js");
 const SPIRE_PANEL_STYLE_ID = 'igs-survival-spire-panel-style';
@@ -152927,22 +152931,77 @@ const CSS = `
 #${ROOT} .retreat:disabled {opacity:.4}
 #${ROOT} .notice {position:absolute; bottom:22px; left:50%; transform:translateX(-50%); z-index:5; color:var(--ivory); background:radial-gradient(ellipse,#080b0f 35%,transparent); text-align:center; padding:10px 32px; pointer-events:none}
 #${ROOT} .veil {position:absolute; inset:0; background:radial-gradient(ellipse,#10151cef,#06090dfc 86%); backdrop-filter:blur(12px); z-index:3; display:flex; flex-direction:column; gap:22px; align-items:center; text-align:center; justify-content:center; padding:24px}
-#${ROOT} .room {background:rgba(12,13,16,.68);backdrop-filter:blur(8px);padding:4vh 4vw}
-#${ROOT} .room-art {position:absolute;inset:0;width:100%;height:100%;object-fit:cover;filter:brightness(.68);z-index:-1}
-#${ROOT} .room-body {width:min(620px,94vw);max-height:90vh;overflow:auto;display:grid;gap:12px;padding:clamp(16px,4vw,46px);background:rgba(12,13,16,.7);backdrop-filter:blur(18px);box-shadow:0 18px 80px #0006}
-#${ROOT} .room .room-body button {font-size:15px;padding:10px;background:rgba(236,234,228,.055);border:0;white-space:normal}
-#${ROOT} .room .room-body button:hover {background:rgba(236,234,228,.13)}
-#${ROOT} .room .room-body button:disabled {opacity:.4}
-#${ROOT} .room small {color:var(--mist);margin-left:12px}
-#${ROOT} .room .room-body p {margin:0 auto}
-#${ROOT} .room-list {display:grid;gap:4px;max-height:42vh;overflow:auto}
-#${ROOT} .room-list:has([data-choice^="buy:"]) {grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:8px}
-#${ROOT} .room-list [data-choice^="buy:"] small {display:block;margin:5px 0 0}
+
 #${ROOT} .veil .title {font-size:clamp(26px,4vw,48px); letter-spacing:.22em}
 #${ROOT} .veil p {font:16px/1.9 var(--song); color:var(--bone); max-width:32em}
 #${ROOT} .veil button {font-size:18px; padding:8px; color:#eceae4}
 #${ROOT} .veil .pack {width:min(360px,90vw); overflow:auto; max-height:54vh}
 #${ROOT} .veil .pack button {font-size:15px}
+#${ROOT} .room {isolation:isolate; background:rgba(16,18,22,.72); backdrop-filter:blur(28px); text-align:left; padding:0}
+#${ROOT} .room-art, #${ROOT} .room::before {position:absolute; inset:0; width:100%; height:100%; z-index:-1}
+#${ROOT} .room-art {object-fit:cover; filter:saturate(.65)}
+#${ROOT} .room::before {content:''; z-index:0; pointer-events:none; background:linear-gradient(0deg,#0c0d10dc,transparent 58%,#0c0d1040),linear-gradient(90deg,#0c0d109e,transparent 52%,#0c0d1080)}
+#${ROOT} .room-body {position:relative; display:grid; width:100%; height:100%; overflow:auto; padding: max(68px,8vh) 6vw max(36px,7vh); grid-template-columns:minmax(0,1fr) minmax(400px,38%); gap:5vw; align-items:end; overflow-wrap:anywhere; overscroll-behavior:contain}
+#${ROOT} .room-stock {grid-template-columns:minmax(250px,1fr) minmax(0,65%); gap:3vw; padding-inline:5vw; align-items:center}
+#${ROOT} .room-intro {align-self:end; display:grid; justify-items:start; gap:18px; padding-bottom:12px; text-shadow:0 2px 14px #000,0 1px 3px #0008}
+#${ROOT} .room-id {display:flex; align-items:center; gap:14px; font-size:13px; letter-spacing:4px; color:var(--bone)}
+#${ROOT} .room-id::after {content:''; width:86px; height:1px; background:linear-gradient(90deg,var(--mist),transparent)}
+#${ROOT} .room-intro .title {font-size:clamp(36px,4vw,72px); line-height:1.32; letter-spacing:.13em; margin:0; text-wrap:balance}
+#${ROOT} .room-intro p {font-size:clamp(17px,1.4vw,24px); max-width:24em; text-wrap:pretty}
+#${ROOT} .room svg {flex:none; width:1.35em; height:1.35em}
+#${ROOT} .room-wallet, #${ROOT} .room .room-link {display:inline-flex; align-items:center; gap:10px; letter-spacing:1px; padding:10px 0; color:var(--bone)}
+#${ROOT} .room .room-wallet {margin-top:8px; font:18px/1.5 var(--song); letter-spacing:2px; color:var(--ivory)}
+#${ROOT} .room .room-link {font:15px/1.6 var(--song); text-align:left; min-height:44px}
+#${ROOT} .room .room-link:disabled {color:var(--mist)}
+#${ROOT} .room-sheet {align-self:end; display:grid; gap:14px; grid-template-rows:minmax(0,1fr) auto; max-height:100%; min-height:0}
+#${ROOT} .room-list {display:grid; grid-auto-rows:max-content; gap:12px; overflow:auto; overscroll-behavior:contain; padding:3px; align-content:start; scroll-snap-type:y proximity}
+#${ROOT} .room-stock .room-list {grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px}
+/* Reserve three full comparison rows or four single-face rows; longer copy grows naturally. */
+@media (min-width:1121px) and (min-height:740px) {
+  #${ROOT} .room-list[data-deck=upgrade] {--row:174px; max-height:calc(3 * var(--row) + 26px)}
+  #${ROOT} .room-list[data-deck=purge] {--row:128px; max-height:calc(4 * var(--row) + 36px)}
+}
+#${ROOT} .room-list .room-choice {scroll-snap-align:start}
+#${ROOT} .room-list[data-deck] {scroll-padding-block:3px}
+#${ROOT} .room-foot {display:flex; align-items:center; flex-wrap:wrap; justify-content:space-between; column-gap:14px; background:linear-gradient(90deg,#eceae40a,#eceae43d,#eceae40a) top/100% 1px no-repeat; padding-top:8px}
+#${ROOT} .room-foot:empty {display:none}
+#${ROOT} .room-foot .room-link:last-child {margin-left:auto}
+#${ROOT} .room .room-choice {display:grid; position:relative; grid-template-columns:64px minmax(0,1fr); gap:16px; align-items:center; min-height:114px; padding:18px; text-align:left; background:linear-gradient(115deg,#ffffff13,transparent 65%),rgba(12,13,16,.68); backdrop-filter:blur(18px); border-radius:6px; font:inherit; letter-spacing:.6px; white-space:normal; transition:background-color .2s}
+#${ROOT} .room .room-choice:enabled:is(:hover,:focus-visible) {background-color:rgba(46,47,50,.84); box-shadow:inset 0 0 24px #eceae40d; filter:none}
+#${ROOT} .room .room-choice:disabled {color:var(--mist)}
+#${ROOT} .room .room-choice:disabled .room-icon {opacity:.5}
+#${ROOT} .room-stock .room-choice {padding:12px 16px 12px 12px; gap:14px; min-height:var(--row,120px)}
+#${ROOT} .room-icon {display:grid; place-items:center; position:relative; background:radial-gradient(ellipse,#eceae410,transparent 75%); color:var(--bone)}
+#${ROOT} .room-icon svg {width:40px; height:40px; stroke-width:1.15}
+#${ROOT} .room-card {align-self:stretch; min-height:92px; color:#dbe9f3; background:#10151c; border-radius:3px}
+#${ROOT} .room-card img {position:absolute; width:100%; height:100%; object-fit:cover; border-radius:inherit; filter:saturate(.58) brightness(.65)}
+#${ROOT} .room-card svg {position:relative; width:36px; height:36px; filter:drop-shadow(0 1px 2px #000) drop-shadow(0 0 6px #070c13); background:radial-gradient(ellipse,#0b131fbb,transparent 72%)}
+#${ROOT} .room-detail {display:grid; gap:6px; align-content:center}
+#${ROOT} .room-head {display:flex; align-items:baseline; flex-wrap:wrap; justify-content:space-between; gap:4px 10px}
+#${ROOT} .room-head strong {font:600 19px/1.3 var(--song); letter-spacing:1.5px}
+#${ROOT} .room-head em {font:14px/1.4 sans-serif; color:var(--bone)}
+#${ROOT} .room-meta {font-size:12px; letter-spacing:1px; color:var(--mist)}
+#${ROOT} .room-effect {color:var(--bone); font-size:14px; line-height:1.55}
+#${ROOT} .room-gain {font-size:16px; color:#a0dcbf}
+#${ROOT} .room-effect.is-gain {color:#addbc7}
+#${ROOT} .room-head .is-cost {color:#dfb3ab}
+@media (max-width:1120px) {
+  #${ROOT} .room-stock .room-list {grid-template-columns:1fr}
+}
+@media (max-width:760px), (max-height:510px) {
+  #${ROOT} .room-body {display:flex; flex-direction:column; align-items:stretch; gap:22px; padding:68px var(--gutter) max(24px,env(safe-area-inset-bottom))}
+  #${ROOT} .room-intro, #${ROOT} .room-sheet {align-self:stretch; flex:none; gap:10px; max-height:none; padding:0}
+  #${ROOT} .room-intro {margin-top:auto}
+  #${ROOT} .room-intro .title {font-size:32px}
+  #${ROOT} .room-list {overflow:visible; padding:0}
+  #${ROOT} .room .room-choice {grid-template-columns:48px 1fr; gap:12px; padding:12px}
+  #${ROOT} .room .room-link, #${ROOT} .room .room-wallet {margin:0; padding:4px 0; font-size:14px}
+  #${ROOT} .room-foot {padding-top:10px}
+}
+@media (max-width:760px) and (min-height:650px) {
+  #${ROOT} .room-stock {display:grid; grid-template-columns:1fr; grid-template-rows:auto minmax(0,1fr)}
+  #${ROOT} .room-stock .room-list {overflow:auto}
+}
 #${ROOT} .mobile {display:none}
 @container (max-width:740px) {
   #${ROOT} .star:not(.landmark) .label {font-size:clamp(11px,2.7cqw,14px); letter-spacing:.5px}
@@ -152983,6 +153042,54 @@ const pad = n => String(n).padStart(2, '0');
 const bar = (pct, extra = '') => `<span class="track ${extra}"><i style="width:${Math.min(100, Math.max(0, pct))}%"></i></span>`;
 const button = (action, label, attrs = '') => `<button type="button" data-spire-action="${action}" ${attrs}>${label}</button>`;
 const modal = (title, body) => `<div class="veil" role="dialog" aria-modal="true"><div class="title">${esc(title)}</div>${body}</div>`;
+
+const roomKind = { merchant:'游商', rest:'休整', scout:'侦察', event:'奇遇', scavenge:'搜刮' };
+const rarityName = { common:'普通', uncommon:'精良', rare:'稀有', signature:'专属' };
+const slotName = { weapon:'武器', armor:'防具', accessory:'饰品', treasure:'遗物' };
+const stockIcon = { food:'food', water:'bottle', scrap:'tool', medicine:'pill', meds:'pill', ammo:'combat', wood:'box', blueprint:'map' };
+const tacticalIcon = { surv_it_medshot:'pill', craft_stim_shot:'potion', craft_frag_grenade:'flame', craft_smoke_bomb:'bottle', craft_caltrops:'combat' };
+const join = values => values.filter(Boolean).join(' · ');
+const kgText = n => `${+Number(n).toFixed(2)} kg`;
+
+// Choices retain the engine's source order and indices, even when already taken or sold.
+function roomChoice(id, { name, icon, card, status, meta, effects = [], gain, cost, disabled, menu }) {
+    const visual = card ? `<img src="${esc(cardMoodArtUrl(card))}" alt="">${cardArtSvg(card)}` : RECORD_ICONS[icon] || RECORD_ICONS.box;
+    const label = `<span class="room-icon${card ? ' room-card' : ''}">${visual}</span><span class="room-detail">
+        <span class="room-head"><strong>${esc(name)}</strong><em${cost ? ' class="is-cost"' : ''}>${esc(status)}</em></span>
+        ${meta ? `<span class="room-meta">${esc(meta)}</span>` : ''}
+        ${effects.filter(Boolean).map(text => `<span class="room-effect">${esc(text)}</span>`).join('')}
+        ${gain ? `<span class="room-effect is-gain">${esc(gain)}</span>` : ''}</span>`;
+    return button(menu ? 'menu' : 'room', label, `class="room-choice" data-${menu ? 'menu' : 'choice'}="${esc(id)}" ${disabled ? 'disabled' : ''}`);
+}
+
+function cardEffects(card) {
+    return [describeKeywords(card.keywords || card), describeEffects(card.effects)].filter(Boolean).join('；');
+}
+
+function rewardPreview(slot) {
+    const { name, card, gear, item, rarity } = slot;
+    if (card) return { name, card, meta:join(['卡牌', rarityName[rarity], CARD_TYPE_LABELS[card.type], `${card.cost} 费`]), effects:[cardEffects(card)] };
+    const key = inventoryIconKey(name);
+    const icon = key !== 'generic' ? key : ({ weapon:'weapon', armor:'armor', accessory:'ring', treasure:'gem' })[gear?.slot] || (item ? 'potion' : 'box');
+    if (gear) {
+        const { bonus, passive } = gear;
+        const meta = join(['装备', rarityName[rarity], slotName[gear.slot], bonus && `${getSkillStatLabel(bonus.ability)} +${bonus.amount}`]);
+        const effect = passive && `${passive.name} · ${describeTrigger(passive.trigger, passive.cardType, passive)}${describeEffects(passive.effects)}`;
+        return { name, icon, meta, effects:[effect || gear.description] };
+    }
+    return { name, icon:tacticalIcon[item?.itemId] || icon, meta:join([item ? '道具' : '杂物', rarityName[rarity], item?.count > 1 && `× ${item.count}`]),
+        effects:[describeEffects(item?.effects) || item?.description || slot.origin] };
+}
+
+function deckChoice(mode, card, index) {
+    const upgrade = mode === 'upgrade';
+    const meta = join([rarityName[card.rarity], CARD_TYPE_LABELS[card.type], describeKeywords({ inscription:card.inscription }),
+        card.bonus?.damage && `伤害 +${card.bonus.damage}`, card.bonus?.block && `格挡 +${card.bonus.block}`]);
+    const gain = upgrade && `打磨后 · ${cardEffects({ effects:card.upEffects, keywords:card.upKeywords ?? card.keywords })}`;
+    return roomChoice(`${mode}:${index}`, { card:{ ...card, id:card.cardId }, name:card.name + (card.upgraded ? '+' : ''),
+        meta, effects:[cardEffects(card)], gain,
+        status:upgrade && card.cost !== card.upCost ? `${card.cost} → ${card.upCost} 费` : `${card.cost} 费` });
+}
 
 function memberRow(member, portrait) {
     const down = isSpireDowned(member);
@@ -153060,33 +153167,78 @@ function createSpirePanel({
 
     function roomOverlay(node, room, load, sceneUrl) {
         const event = room?.kind === 'event' && SPIRE_EVENTS[room.eventId];
-        const title = event ? event[0] : node.title;
+        const title = menu ? (menu === 'upgrade' ? '打磨卡牌' : '删牌') : event ? event[0] : node.title;
         const art = getSpireRoomSceneBgUrl(room?.kind) || sceneUrl;
-        const option = (id, label, attrs = '') => button('room', label, `data-choice="${id}" ${attrs}`);
-        const list = rows => `<div class="room-list">${rows.join('')}</div>`;
-        let body;
-        if (!room) body = storyError ? `<p>${esc(storyError)}</p>` + button('retry', '重试生成') + option('emergency', '改走本地应急奇遇继续') : '<p>正在展开废土遭遇…</p>';
-        else if (room.result) body = `<p>${esc(room.result)}</p>` + Object.entries(room.gains || {}).map(([k,n]) => `${esc(resourceName(k))} +${n}`).join(' · ') + option('continue', '继续');
-        else if (menu) {
+        const link = (action, icon, label, attrs = '') => button(action, RECORD_ICONS[icon] + esc(label), `class="room-link" ${attrs}`);
+        const exit = (choice, label) => link('room', 'retreat', label, `data-choice="${choice}"`);
+        const gains = resources => Object.entries(resources || {}).map(([k,n]) => `${resourceName(k)} +${n}`);
+        const points = deck?.points ?? 0;
+        const stock = room?.stock;
+        let story = event ? event[1] : node.flavor;
+        let body = '', foot = '', wallet = '', gain = '';
+        if (!room) {
+            story = storyError || '正在展开废土遭遇…';
+            if (storyError) foot = link('retry', 'restart', '重试生成') + exit('emergency', '改走奇遇');
+        } else if (room.result) {
+            story = room.result;
+            gain = join(gains(room.gains));
+            foot = exit('continue', '继续');
+        } else if (menu) {
             const choices = menu === 'upgrade' ? deck.upgrades : deck.removals;
-            body = list(choices.map((row, i) => option(`${menu}:${i}`, `${esc(row.name)}${row.upgraded ? '+' : ''} · ${row.cost} 费`))) + button('menu', '返回');
+            body = choices.map((row, i) => deckChoice(menu, row, i)).join('');
+            story = menu === 'upgrade' ? `可打磨 ${choices.length} 张` : `${stock.purgePrice} 积分 · 限 1 次`;
+            foot = link('menu', 'back', '返回');
         } else if (room.kind === 'rest') {
-            body = button('room', '休整恢复', 'data-choice="rest"') + button('menu', '打磨卡牌', `data-menu="upgrade" ${deck?.upgrades.length ? '' : 'disabled'}`);
+            const count = deck?.upgrades?.length || 0;
+            body = roomChoice('rest', { name:'休整恢复', icon:'flame', status:'未倒下队员', gain:'生命 +30% · 体力 +20 · 精力 +15' })
+                + roomChoice('upgrade', { menu:true, name:'打磨卡牌', icon:'layers', status:'1 张', effects:[`可打磨 ${count} 张`], disabled:!count });
         } else if (room.kind === 'merchant') {
-            body = `<div>生存积分 ${deck?.points || 0}</div>` + list(room.stock.goods.map(({ slot, price, weight, sold }, i) =>
-                option(`buy:${i}`, `${esc(slot.name)}<small>${({card:'卡牌', gear:'装备', item:'道具'})[slot.kind]} · ${({common:'普通', uncommon:'精良', rare:'稀有'})[slot.rarity]}${weight ? ` · ${weight} kg` : ''} · ${sold ? '售罄' : price + ' 积分'}</small>`, sold ? 'disabled' : '')))
-                + button('menu', room.stock.purgeUsed ? '已删牌' : `删牌 · ${room.stock.purgePrice} 积分 · 限 1 次`, `data-menu="purge" ${!room.stock.purgeUsed && deck?.removals.length ? '' : 'disabled'}`)
-                + option('leave', '离开摊位');
+            body = stock.goods.map(({ slot, price, weight, sold }, i) => {
+                const item = spireBagItem(slot);
+                const preview = rewardPreview(slot);
+                const lock = sold ? '售罄' : points < price ? '积分不足' : item && !checkSpireLoad(load, {}, [item]).ok ? '超重' : '';
+                return roomChoice(`buy:${i}`, { ...preview, status:join([`${price} 积分`, lock]),
+                    meta:join([preview.meta, weight && kgText(weight)]), disabled:lock });
+            }).join('');
+            const unavailable = stock.purgeUsed || !deck?.removals?.length || points < stock.purgePrice;
+            foot = link('menu', 'layers', stock.purgeUsed ? '已删牌' : `删牌 · ${stock.purgePrice} 积分 · 限 1 次`, `data-menu="purge" ${unavailable ? 'disabled' : ''}`)
+                + exit('leave', '离开摊位');
         } else if (room.kind === 'scavenge') {
-            body = `<div>生存积分 +${room.points}</div>` + list(room.finds.map(({item, key, count, taken}, i) => {
-                const weight = spireWeight(item ? [item] : { [key]: count });
-                return option(`take:${i}`, `${esc(item?.name || resourceName(key))} × ${count || 1} · ${+weight.toFixed(2)} kg <small>${taken ? '已装入' : '装入行囊'}</small>`, taken ? 'disabled' : '');
-            })) + option('take-all', '一键装入可容纳项') + option('leave', '离开');
+            gain = `生存积分 +${room.points}`;
+            let canTake = false;
+            body = room.finds.map(({item, key, count, taken}, i) => {
+                const resources = item ? {} : { [key]: count };
+                const weight = spireWeight(item ? [item] : resources);
+                const lock = taken ? '已装入' : !checkSpireLoad(load, resources, item ? [item] : []).ok ? '超重' : '';
+                if (!lock) canTake = true;
+                const preview = item?.reward ? rewardPreview(item.reward) : { name:item?.name || resourceName(key), icon:stockIcon[key] };
+                return roomChoice(`take:${i}`, { ...preview, name:`${preview.name} × ${count || item?.count || 1}`,
+                    meta:join([preview.meta, kgText(weight)]), status:lock || '装入行囊', disabled:lock });
+            }).join('');
+            foot = link('room', 'bag', '装入可携物资', `data-choice="take-all" ${canTake ? '' : 'disabled'}`) + exit('leave', '离开');
         } else if (event) {
-            body = `<p>${esc(event[1])}</p>` + event.slice(2).map(([label], i) => option(`event:${i}`, esc(label))).join('') + option('avoid', '绕行');
-        } else body = `<p>${esc(node.flavor)}</p>` + option('mark', '标记敌情路线') + option('cache', '摸索暗格');
-        if (room && !room.result && !menu && room.kind !== 'rest') body += button('pack', `本趟行囊 · ${load.usedKg} / ${load.capacityKg} kg`);
-        return `<div class="veil room" role="dialog" aria-modal="true"><img class="room-art" src="${esc(art)}" alt=""><section class="room-body"><div class="title">${esc(title)}</div>${body}</section></div>`;
+            body = event.slice(2).map(([label, effect], i) => {
+                const { stat, stamina, hp, resources, points, reward } = effect;
+                const benefits = join([...gains(resources), points && `生存积分 +${points}`, reward && `${reward === 'card' ? '卡牌' : slotName[reward]} × 1`]);
+                return roomChoice(`event:${i}`, { name:label.split(' · ')[0], icon:i ? 'search' : 'compass',
+                    cost:stamina || hp, status:join([stamina && `体力 −${stamina}`, hp && `生命 −${hp}%`]),
+                    gain:stat ? `${getSkillStatLabel(stat)}检定 → ${benefits}` : benefits });
+            }).join('');
+            foot = exit('avoid', '绕行');
+        } else {
+            body = roomChoice('mark', { name:'标记敌情路线', icon:'map', gain:'撤离风险 −6% · 下战先手' })
+                + roomChoice('cache', { name:'摸索暗格', icon:'search', gain:`${resourceName('food')} +1 · 生存积分 +18` });
+        }
+        if (room?.kind === 'merchant') wallet = `<span class="room-wallet">${RECORD_ICONS.money}生存积分 ${esc(points)}</span>`;
+        const pack = room && !room.result && !menu && room.kind !== 'rest'
+            ? link('pack', 'bag', `本趟行囊 · ${load.usedKg} / ${load.capacityKg} kg`) : '';
+        const wide = menu || room?.kind === 'merchant' || room?.kind === 'scavenge';
+        return `<div class="veil room" role="dialog" aria-modal="true" aria-label="${esc(title)}"><img class="room-art" src="${esc(art)}" alt="">
+          <section class="room-body${wide ? ' room-stock' : ''}">
+            <div class="room-intro"><div class="room-id">${esc(pad(node.floor))} 层 · ${roomKind[room?.kind] || '遭遇'}</div>
+              <div class="title">${esc(title)}</div><p>${esc(story)}</p>${gain ? `<span class="room-gain">${esc(gain)}</span>` : ''}${wallet}${pack}</div>
+            <div class="room-sheet"><div class="room-list"${menu ? ` data-deck="${esc(menu)}"` : ''}>${body}</div><div class="room-foot">${foot}</div></div>
+          </section></div>`;
     }
 
     function render(focus = false) {
@@ -153161,7 +153313,7 @@ function createSpirePanel({
         root.querySelector('.team').scrollTop = teamScroll;
         if (overlay) {
             for (const el of root.querySelectorAll('.top,.team,.map,.right')) el.inert = true;
-            root.querySelector('.veil button')?.focus({ preventScroll: true });
+            (root.querySelector('.room-sheet button:enabled') || root.querySelector('.veil button:enabled'))?.focus({ preventScroll: true });
         }
     }
 
@@ -153314,6 +153466,1551 @@ function createSpirePanel({
 
 __igsDefine(exports, "createSpirePanel", () => createSpirePanel);
 __igsDefine(exports, "SPIRE_PANEL_STYLE_ID", () => SPIRE_PANEL_STYLE_ID);
+});
+__igsRegister("src/visual/igs-ui/combat-card-art.js", function(module, exports, require) {
+const { hash32 } = require("src/combat/random.js");
+const { TOKEN_CARDS } = require("src/combat/rules.js");
+const { LOW_HP_RATIO } = require("src/combat/battle-state.js");
+const { RECORD_ICONS, lineIconSvg } = require("src/visual/igs-ui/record-icons.js");
+const { cardMotifKey, cardMotifSvg } = require("src/visual/igs-ui/combat-card-motifs.js");
+const { describeRegistered, statusLabel } = require("src/combat/mechanics/registry.js");
+const { ABILITY_LABELS } = require("src/combat/abilities.js");
+const { STATUS_CARD_TEXT } = require("src/combat/mechanics/status-cards.js");
+const { INSCRIPTION_LABELS, INSCRIPTION_VALUES: IV, isInscription } = require("src/combat/mechanics/inscription.js");
+const { markTip } = require("src/visual/igs-ui/combat-status-tips.js");
+// 卡面与立绘占位的纯函数：效果与关键字说明（含可点注释的片段）、卡图纹样（combat-card-motifs.js）、无立绘时的 SVG 剪影。
+// SVG 只来自程序常量与数值，不含任何档案文本；同一张卡永远得到同一张图。
+const STATUS = Object.freeze({ vulnerable: '易伤', weak: '虚弱', strength: '攻击力', dexterity: '防御力', poison: '中毒', regen: '再生', thorns: '荆棘', intangible: '无形', 'no-draw': '禁抽', endure: '不屈', artifact: '人工制品', frail: '脆弱' });
+const TARGET = Object.freeze({ enemy: '', 'all-enemies': '全体敌人', 'random-enemy': '随机敌人', self: '', ally: '一名队友', 'all-allies': '全体队友', 'other-allies': '其他队友' });
+const DOUBLE_STAT = Object.freeze({ poison: '中毒层数', block: '格挡', strength: '攻击力' });
+const WHEN = Object.freeze({
+    'target-has': (v, statusName) => `目标有${statusName(v)}时：`,
+    'self-has': (v, statusName) => `自身有${statusName(v)}时：`,
+    'self-hp-below': (v) => `自身生命低于 ${v}% 时：`,
+    'cards-played-gte': (v) => `本回合已出 ${v} 张牌时：`,
+    'attacks-played-gte': (v) => `本回合已出 ${v} 张攻击牌时：`,
+    'skills-played-gte': (v) => `本回合已出 ${v} 张技能牌时：`,
+    'same-card-gte': (v) => `本回合已打出过 ${v} 次同名牌时：`,
+    'discarded-gte': (v) => `本回合已弃 ${v} 张牌时：`,
+    'target-intent-attack': () => '目标意图为攻击时：',
+    'target-hp-below': (v) => `目标生命低于 ${v}% 时：`,
+    'hand-gte': (v) => `手牌不少于 ${v} 张时：`,
+    'exhausted-gte': (v) => `本场已消耗 ${v} 张牌时：`,
+    // 规则 v6 G5a。
+    'cards-played-lte': (v) => (v === 0 ? '本回合未出牌时：' : `本回合出牌不超过 ${v} 张时：`),
+    'attacks-played-lte': (v) => (v === 0 ? '本回合未出攻击牌时：' : `本回合攻击牌不超过 ${v} 张时：`),
+    'skills-played-lte': (v) => (v === 0 ? '本回合未出技能牌时：' : `本回合技能牌不超过 ${v} 张时：`),
+    'discarded-lte': (v) => (v === 0 ? '本回合未弃牌时：' : `本回合弃牌不超过 ${v} 张时：`),
+    'hand-lte': (v) => (v === 0 ? '手牌为空时：' : `手牌不超过 ${v} 张时：`),
+    'turn-eq': (v) => `第 ${v} 回合：`,
+    'turn-gte': (v) => `第 ${v} 回合起：`,
+    'self-block-gte': (v) => `自身格挡不少于 ${v} 时：`,
+    'self-block-lte': (v) => (v === 0 ? '自身没有格挡时：' : `自身格挡不超过 ${v} 时：`),
+    'battle-tier': (v) => (v === 'boss' ? '首领战中：' : '精英战中：'),
+    'target-doom-gte': (v) => `目标灾厄不少于 ${v} 层时：`,
+    'target-doom-hp': () => '目标灾厄不低于其生命时：',
+});
+const CARD_TYPE_LABELS = Object.freeze({ attack: '攻击', skill: '技能', power: '能力' });
+const PILE = Object.freeze({ hand: '手牌', discard: '弃牌堆', draw: '抽牌堆' });
+const PICK = Object.freeze({ self: '本牌', choose: '1 张手牌', random: '随机 1 张手牌' });
+const BUFF_WHEN = Object.freeze({ discard: '弃牌', exhaust: '消耗牌', kill: '击杀敌人', 'hp-loss': '失去生命', 'block-gain': '获得格挡', 'turn-start': '回合开始', 'turn-end': '回合结束' });
+const typed = (cardType) => (cardType ? `${CARD_TYPE_LABELS[cardType] || cardType}牌` : '牌');
+const times = (n) => (n > 1 ? ` ${n} 次` : '一次');
+// 关键字注释：牌面上的关键字可点，由面板弹出（与牌面数字的加成详情同一套 data-scale-tip）；「不能打出」「被丢弃时」字面已自明，不带注释（助手 10-28）。
+const KEYWORD_TIPS = Object.freeze({
+    innate: '固有：开战时一定在第一手牌里',
+    retain: '保留：回合结束时不被弃掉，留到下回合',
+    ethereal: '虚无：回合结束时还在手里就被消耗',
+    temp: '临时：本场战斗中生成或复制的牌，战斗结束后消失，不进卡组',
+    exhaust: '消耗：打出后移出本场战斗，本场不会再抽到',
+    sly: '狡黠：被效果弃掉时免费打出；回合结束时自然弃掉不触发',
+    replay: '重演：打出时整张额外执行，只付一次费、只计一次出牌',
+    radiance: '圣辉：打出时另需消耗的圣辉；X 表示花光圣辉，每点结算一次',
+});
+// 规则 v5 P5b 刻印的解释（放大牌关键字与牌组面板副本标签点开时显示），数值取 INSCRIPTION_VALUES。
+const INSCRIPTION_TEXT = Object.freeze({
+    deft: `打出后额外获得 ${IV.deft} 点格挡`, sharp: `牌面伤害 +${IV.sharp}`, instinct: '牌面伤害翻倍，攻击力等加成不翻倍',
+    corrode: `牌面伤害 +50%，打出后失去 ${IV.corrode} 点生命`, momentum: `每次打出，本场这张牌的伤害 +${IV.momentum}`, nimble: `牌面格挡 +${IV.nimble}`,
+    flourish: '每场第一次打出时整张重演 1 次', spiral: '重演 1 次', steady: '获得保留', sovereign: '获得固有与保留',
+    swift: `每场第一次打出时抽 ${IV.swift} 张牌`, sow: `每场第一次打出时获得 ${IV.sow} 点能量`, soul: '打出后不再消耗',
+    attune: '洗牌时放到抽牌堆顶', float: '每次抽到时费用随机变为 0–3', thrift: '回合结束时仍在手中，费用 -1，持续到打出',
+    kindle: '开战时自动免费打出', ink: `伤害 +${IV.ink}，并施加 ${IV.ink} 层虚弱`,
+});
+const INSCRIPTION_TIPS = Object.freeze(Object.fromEntries(Object.entries(INSCRIPTION_LABELS).map(([key, label]) => [key, `刻印·${label}：${INSCRIPTION_TEXT[key]}`])));
+const inscriptionLabel = (key) => (isInscription(key) ? INSCRIPTION_LABELS[key] : '');
+
+const on = (target) => (TARGET[target] ? `对${TARGET[target]}` : '');
+
+// 旧标记沿用 effectNumbers 顺序；新标记按效果字段路径匹配。
+const plainNum = (n) => n;
+const plainWord = (key, word) => word;
+function effectText(e, fmt = plainNum, kw = plainWord, path = '') {
+    const num = (key, value = e?.[key], legacy = true) => fmt(value, `${path}.${key}`, legacy);
+    const sub = (list, key = 'then') => (list || []).map((t, index) => effectText(t, fmt, kw, `${path}.${key}.${index}`)).join('，');
+    const statusName = (key) => kw(`status:${key}`, statusText(key));
+    switch (e?.op) {
+        case 'damage': return `${on(e.target)}造成 ${num('amount')} 点伤害${e.hits > 1 ? ` ×${e.hits}` : ''}${e.strengthScale > 1 ? `，攻击力 ×${e.strengthScale} 生效` : ''}`;
+        case 'block': return `${on(e.target)}获得 ${num('amount')} 点格挡`;
+        case 'heal': return `${on(e.target)}回复 ${num('amount')} 点生命`;
+        case 'draw': return `抽 ${e.amount} 张牌`;
+        case 'energy': return `获得 ${e.amount} 点能量`;
+        case 'status': return `${on(e.target)}施加 ${num('stacks')} 层${statusName(e.status)}`;
+        case 'exhaust-self': return kw('exhaust', '消耗');
+        case 'conditional': return `${(WHEN[e.when?.kind] || (() => ''))(e.when?.value, statusName)}${sub(e.then)}`;
+        case 'damage-from-block': return `${on(e.target)}造成等同当前格挡的伤害`;
+        case 'self-damage': return `失去 ${e.amount} 点生命`;
+        case 'delayed-counter': return `失去 ${e.amount} 点生命，下回合对目标造成所失生命 ${e.mult} 倍的伤害${e.fizzle ? '；对方观望时落空' : ''}`;
+        case 'mutual-damage': return `对目标造成 ${e.amount} 点伤害，自己同时失去 ${e.selfAmount ?? e.amount} 点生命`;
+        case 'random-branch': return `随机其一：${sub(e.a, 'a') || '无效果'}；${sub(e.b, 'b') || '无效果'}`;
+        case 'double': return `${on(e.target)}${DOUBLE_STAT[e.stat] || e.stat}翻倍`;
+        case 'next-turn':
+            if (e.gain === 'energy') return `下回合获得 ${e.amount} 点能量`;
+            if (e.gain === 'draw') return `下回合多抽 ${e.amount} 张牌`;
+            return `下回合获得 ${num('stacks', e.stacks, false)} 层${statusName(e.status)}`;
+        case 'each-turn': return `${e.at === 'turn-end' ? '每回合结束时' : '每回合开始时'}：${sub(e.then)}`;
+        case 'hand-cost': return `本回合手牌费用 ${e.amount}`;
+        case 'heal-pct': return `${on(e.target)}回复 ${e.pct}% 生命`;
+        case 'cleanse': return `${on(e.target)}净化减益`;
+        case 'discard': return `${e.mode === 'random' ? '随机' : ''}弃 ${e.amount} 张牌`;
+        case 'discard-hand': return e.redraw ? '弃掉全部手牌，再抽同样张数' : '弃掉全部手牌';
+        case 'copy': {
+            const count = e.amount > 1 ? ` ${e.amount} 张` : '';
+            const pile = PILE[e.to] || PILE.hand;
+            if (e.from === 'self') return `将本牌复制${count}加入${pile}`;
+            return `${e.from === 'random' ? '随机选' : '选'} 1 张手牌，复制${count}加入${pile}`;
+        }
+        case 'create': return `生成 ${e.amount} 张「${TOKEN_CARDS[e.card]?.name || e.card}」加入${PILE[e.to] || PILE.hand}`;
+        case 'repeat-last': return `再结算${times(e.amount)}本回合上一张牌的效果`;
+        case 'replay-next': return `本回合下一张${typed(e.cardType)}多结算${times(e.amount)}`;
+        case 'grow': return `本场本牌伤害 +${e.amount}`;
+        case 'cost-mod': {
+            const when = e.scope === 'combat' ? '本场' : '本回合';
+            return e.mode === 'choose' ? `选 1 张手牌，${when}费用 ${e.amount}` : `${when}${PICK[e.mode] || e.mode}费用 ${e.amount}`;
+        }
+        case 'buff': {
+            const when = e.trigger === 'card-played' ? `打出${typed(e.cardType)}` : BUFF_WHEN[e.trigger] || e.trigger;
+            return `${e.turns} 回合内，每次${when}：${sub(e.then)}`;
+        }
+        // 规则 v5 已登记机制的算子：交给其 describe（同一套数值格式化与关键字标记）；未登记的仍为空串。
+        default: return describeRegistered(e, {
+            fmt: (value, key = 'amount', legacy = true) => num(key, value, legacy), kw, sub, on, typed, times,
+            statusName, pileName: (pile) => PILE[pile] || PILE.hand,
+        });
+    }
+}
+function describeEffects(effects) {
+    return (Array.isArray(effects) ? effects : []).map((e) => effectText(e)).filter(Boolean).join('。');
+}
+
+// 被动的触发时机说明（人物特性详情用）；未知时机原样返回。
+const PASSIVE_WHEN = Object.freeze({
+    'battle-start': '开战时', 'turn-start': '回合开始时', 'turn-end': '回合结束时', 'on-hit': '受到攻击后',
+    'on-low-hp': `生命首次低于 ${Math.round(LOW_HP_RATIO * 100)}% 时`, discard: '每次弃牌时', exhaust: '每次消耗牌时', kill: '每次击杀敌人时',
+    shuffle: '每次洗牌时', 'hp-loss': '每次失去生命时', 'block-gain': '每次获得格挡时',
+    draw: '每次抽牌后', create: '每次生成临时牌后', 'debuff-applied': '每次使敌人陷入减益后', 'block-broken': '格挡被打破时',
+    // 规则 v6 G5b。
+    defeated: '每有敌人倒下时', 'status-gained': '每次获得状态后', 'item-used': '每次使用道具后', foresee: '每次预知后',
+    'orb-channel': '每次凝结法珠后', 'radiance-spent': '每次消耗圣辉后', 'minion-act': '随从每次出手后',
+    // 敌人模板 M8。
+    'mate-down': '同伴倒下时',
+});
+const ORB_LABEL = Object.freeze({ lightning: '雷珠', frost: '霜珠', dark: '蚀珠', plasma: '源珠', glass: '晶珠' });
+const CAUSE_LABEL = Object.freeze({ attack: '被攻击击倒', poison: '因中毒倒下', doom: '因灾厄倒下', orb: '被法珠击倒', minion: '被随从击倒', thorns: '被荆棘击倒', self: '自损倒下' });
+const statusText = (key) => STATUS[key] || statusLabel(key) || key;
+function describeTrigger(trigger, cardType, filters = {}) {
+    if (trigger === 'card-played') return `每次打出${typed(cardType)}时`;
+    if (trigger === 'foe-card-played') return `对方每次打出${typed(cardType)}时`;
+    if (trigger === 'status-gained' && filters.status) return `每次获得${statusText(filters.status)}后`;
+    if (trigger === 'debuff-applied' && filters.status) return `每次使敌人陷入${statusText(filters.status)}后`;
+    if (trigger === 'orb-channel' && filters.orb) return `每次凝结${ORB_LABEL[filters.orb] || filters.orb}后`;
+    if (trigger === 'defeated' && filters.cause) return `每有敌人${CAUSE_LABEL[filters.cause] || '倒下'}时`;
+    return PASSIVE_WHEN[trigger] || String(trigger || '');
+}
+
+// 卡牌关键字与被丢弃时效果的说明片段（排在效果说明前）：[{ text, tip? }]，有注释的关键字带 tip；没有关键字时为空数组。
+function describeKeywordParts(card, numberOptions) {
+    const groups = [];
+    const word = (key, text) => groups.push([KEYWORD_TIPS[key] ? { text, tip: KEYWORD_TIPS[key] } : { text }]);
+    if (card?.unplayable) word('unplayable', '不能打出');
+    if (STATUS_CARD_TEXT[card?.id]) groups.push([{ text: STATUS_CARD_TEXT[card.id] }]);
+    for (const [flag, label] of [['innate', '固有'], ['retain', '保留'], ['ethereal', '虚无']]) if (card?.[flag]) word(flag, label);
+    if (card?.sly) word('sly', '狡黠');
+    if (Number.isInteger(card?.replay) && card.replay > 0) word('replay', `重演 ${card.replay}`);
+    if (card?.radiance !== undefined) word('radiance', `圣辉 ${card.radiance}`);
+    if (card?.temp) word('temp', '临时');
+    if (isInscription(card?.inscription)) groups.push([{ text: INSCRIPTION_LABELS[card.inscription], tip: INSCRIPTION_TIPS[card.inscription] }]);
+    if (Array.isArray(card?.onDiscard) && card.onDiscard.length) groups.push([{ text: '被丢弃时：' }, ...describeEffectParts(card.onDiscard, undefined, undefined, { ...numberOptions, root: 'onDiscard' })]);
+    return groups.flatMap((g, i) => (i ? [{ text: '。' }, ...g] : g));
+}
+
+// 关键字说明整句（读屏与旧调用方）；没有关键字时为空串。
+function describeKeywords(card) {
+    return describeKeywordParts(card).map((p) => p.text).join('');
+}
+function attributeScalingTip(mark) {
+    if (!mark) return '';
+    const label = ABILITY_LABELS[mark.ability] || mark.ability;
+    const head = Number.isInteger(mark.skillValue)
+        ? `${label}(${mark.skillValue}) ×${mark.multiplier}`
+        : `${label} ×${mark.multiplier}${mark.tier === 'support' ? '（保守）' : ''}`;
+    if (mark.timing === 'deferred') return `${head}，最终效能合计后换算`;
+    if (!(mark.base > 0) || !Number.isFinite(mark.value)) return '';
+    const delta = mark.value - mark.base;
+    return `${head}，${mark.base}→${mark.value}（${delta > 0 ? '+' : ''}${delta}）`;
+}
+function attributeNumberOptions(card) {
+    const marks = new Map((card?.attributeScaling || []).map(mark => [mark.path, mark]));
+    return { numberPart: ({ path }) => {
+        const mark = marks.get(path);
+        const tip = attributeScalingTip(mark);
+        if (!tip) return null;
+        if (mark.timing === 'deferred') return { tip };
+        const delta = mark.value - mark.base;
+        return { tip, mark: delta > 0 ? 'up' : delta < 0 ? 'down' : 'same' };
+    } };
+}
+
+// numberPart 接收字段路径与显示值；marks/base 仅服务历史整牌缩放。
+function describeEffectParts(effects, marks, base, { root = 'effects', offset = 0, numberPart } = {}) {
+    const tokens = [];
+    const words = [];
+    let legacyIndex = 0;
+    const fmt = (value, path, legacy = true) => {
+        tokens.push({ value, path, index: legacy ? legacyIndex++ : null });
+        return `\u0001${tokens.length - 1}\u0002`;
+    };
+    const kw = (key, word) => { words.push([key, word]); return `\u0003${words.length - 1}\u0004`; };
+    const text = (Array.isArray(effects) ? effects : []).map((e, index) => effectText(e, fmt, kw, `${root}.${index + offset}`)).filter(Boolean).join('。');
+    const parts = [];
+    for (const piece of text.split(/(\u0001\d+\u0002|\u0003\d+\u0004)/)) {
+        if (!piece) continue;
+        const w = piece.match(/^\u0003(\d+)\u0004$/);
+        if (w) {
+            const [key, word] = words[Number(w[1])];
+            const tip = markTip(key) ?? KEYWORD_TIPS[key];
+            parts.push(tip ? { text: word, tip } : { text: word });
+            continue;
+        }
+        const m = piece.match(/^\u0001(\d+)\u0002$/);
+        if (!m) { parts.push({ text: piece }); continue; }
+        const token = tokens[Number(m[1])];
+        const part = typeof numberPart === 'function' ? numberPart(token) : null;
+        if (part) { parts.push({ text: String(token.value), ...part }); continue; }
+        const mark = token.index !== null && Array.isArray(marks) ? marks[token.index] : undefined;
+        if (mark !== 'up' && mark !== 'down') { parts.push({ text: String(token.value) }); continue; }
+        const from = Array.isArray(base) ? base[token.index] : undefined;
+        parts.push(Number.isFinite(from) ? { text: String(token.value), mark, base: from } : { text: String(token.value), mark });
+    }
+    return parts;
+}
+
+// 方案 A（全卡统一冷灰厚涂意象油画）：10 张无具象物体的抽象油画意象画 + 原有 88 种精细纹样冷银浮雕叠印，
+// 既保证全部开局卡、295 张战利品卡与 AI 动态新卡 100% 风格统一、永不撞死物，又保留无图时回退纯 SVG 纹样。
+const CARD_MOOD_URLS = Object.freeze({
+    'strike-crimson': new URL('https://raw.githubusercontent.com/AlbusKen/igs-survival-assets/1248acb4f341047b451eb3f64e4305db94db5436/survival-cards/mood-strike-crimson.webp', import.meta.url).href,
+    'heavy-impact': new URL('https://raw.githubusercontent.com/AlbusKen/igs-survival-assets/1248acb4f341047b451eb3f64e4305db94db5436/survival-cards/mood-heavy-impact.webp', import.meta.url).href,
+    'ranged-pierce': new URL('https://raw.githubusercontent.com/AlbusKen/igs-survival-assets/1248acb4f341047b451eb3f64e4305db94db5436/survival-cards/mood-ranged-pierce.webp', import.meta.url).href,
+    'toxin-shadow': new URL('https://raw.githubusercontent.com/AlbusKen/igs-survival-assets/1248acb4f341047b451eb3f64e4305db94db5436/survival-cards/mood-toxin-shadow.webp', import.meta.url).href,
+    'fortify-bastion': new URL('https://raw.githubusercontent.com/AlbusKen/igs-survival-assets/1248acb4f341047b451eb3f64e4305db94db5436/survival-cards/mood-fortify-bastion.webp', import.meta.url).href,
+    'medic-calm': new URL('https://raw.githubusercontent.com/AlbusKen/igs-survival-assets/1248acb4f341047b451eb3f64e4305db94db5436/survival-cards/mood-medic-calm.webp', import.meta.url).href,
+    'tactic-wind': new URL('https://raw.githubusercontent.com/AlbusKen/igs-survival-assets/1248acb4f341047b451eb3f64e4305db94db5436/survival-cards/mood-tactic-wind.webp', import.meta.url).href,
+    'surge-overdrive': new URL('https://raw.githubusercontent.com/AlbusKen/igs-survival-assets/1248acb4f341047b451eb3f64e4305db94db5436/survival-cards/mood-surge-overdrive.webp', import.meta.url).href,
+    'entropy-rift': new URL('https://raw.githubusercontent.com/AlbusKen/igs-survival-assets/1248acb4f341047b451eb3f64e4305db94db5436/survival-cards/mood-entropy-rift.webp', import.meta.url).href,
+    'resolve-aura': new URL('https://raw.githubusercontent.com/AlbusKen/igs-survival-assets/1248acb4f341047b451eb3f64e4305db94db5436/survival-cards/mood-resolve-aura.webp', import.meta.url).href,
+});
+const CARD_BACK_ART_URL = new URL('https://raw.githubusercontent.com/AlbusKen/igs-survival-assets/1248acb4f341047b451eb3f64e4305db94db5436/survival-cards/card-back.webp', import.meta.url).href;
+
+const MOTIF_TO_MOOD = Object.freeze({
+    // 1. 斩击 / 近战锋刃
+    blade: 'strike-crimson', claw: 'strike-crimson', axe: 'strike-crimson', scythe: 'strike-crimson',
+    crescent: 'strike-crimson', duel: 'strike-crimson', fang: 'strike-crimson', whip: 'strike-crimson',
+    paw: 'strike-crimson', fist: 'strike-crimson', boot: 'strike-crimson',
+    // 2. 重击 / 爆破 / 破甲
+    hammer: 'heavy-impact', bomb: 'heavy-impact', burst: 'heavy-impact', flame: 'heavy-impact',
+    cracked: 'heavy-impact', skull: 'heavy-impact', blood: 'heavy-impact', palm: 'heavy-impact',
+    // 3. 远程 / 穿刺 / 狙击
+    bow: 'ranged-pierce', spear: 'ranged-pierce', shuriken: 'ranged-pierce', comet: 'ranged-pierce',
+    storm: 'ranged-pierce', shard: 'ranged-pierce', dagger: 'ranged-pierce',
+    // 4. 毒瘴 / 暗影 / 削弱 / 封锁
+    vial: 'toxin-shadow', serpent: 'toxin-shadow', ghost: 'toxin-shadow', web: 'toxin-shadow',
+    chain: 'toxin-shadow', lock: 'toxin-shadow', mask: 'toxin-shadow', cloud: 'toxin-shadow',
+    frost: 'toxin-shadow', horn: 'toxin-shadow',
+    // 5. 格挡 / 铁壁 / 工事 / 荆棘
+    ward: 'fortify-bastion', wall: 'fortify-bastion', mountain: 'fortify-bastion', tower: 'fortify-bastion',
+    anchor: 'fortify-bastion', thorn: 'fortify-bastion', umbrella: 'fortify-bastion', anvil: 'fortify-bastion',
+    wrench: 'fortify-bastion',
+    // 6. 治愈 / 镇痛 / 净化 / 再生
+    potion: 'medic-calm', pill: 'medic-calm', heart: 'medic-calm', sprout: 'medic-calm',
+    lotus: 'medic-calm', drop: 'medic-calm', talisman: 'medic-calm', tree: 'medic-calm',
+    cup: 'medic-calm', candle: 'medic-calm',
+    // 7. 闪避 / 侦察 / 调度 / 抽牌
+    step: 'tactic-wind', wing: 'tactic-wind', feather: 'tactic-wind', whirl: 'tactic-wind',
+    seek: 'tactic-wind', map: 'tactic-wind', compass: 'tactic-wind', book: 'tactic-wind',
+    satchel: 'tactic-wind', scatter: 'tactic-wind', quill: 'tactic-wind', fan: 'tactic-wind', eye: 'tactic-wind',
+    // 8. 充能 / 蓄势 / 过载 / 鼓舞
+    bolt: 'surge-overdrive', charge: 'surge-overdrive', surge: 'surge-overdrive', spark: 'surge-overdrive',
+    gem: 'surge-overdrive', coin: 'surge-overdrive', echo: 'surge-overdrive', drum: 'surge-overdrive',
+    gift: 'surge-overdrive', chest: 'surge-overdrive',
+    // 9. 熵变 / 混沌 / 异象 / 回溯
+    spiral: 'entropy-rift', rune: 'entropy-rift', mirror: 'entropy-rift', clock: 'entropy-rift',
+    hourglass: 'entropy-rift', rewind: 'entropy-rift', recycle: 'entropy-rift', taiji: 'entropy-rift',
+    orb: 'entropy-rift', magnet: 'entropy-rift', dice: 'entropy-rift', scales: 'entropy-rift',
+    // 10. 风度 / 气场 / 增益 / 守望
+    crown: 'resolve-aura', banner: 'resolve-aura', allies: 'resolve-aura', sun: 'resolve-aura',
+    moon: 'resolve-aura', star: 'resolve-aura', bell: 'resolve-aura', lantern: 'resolve-aura',
+    key: 'resolve-aura', ring: 'resolve-aura', wave: 'resolve-aura',
+});
+function cardMoodKey(card) {
+    if (!card || typeof card !== 'object') return 'resolve-aura';
+    const name = String(card.name || '');
+    if (/熵|混沌|裂隙|扭曲|异象/.test(name)) return 'entropy-rift';
+    if (/风度|从容|沉着|威仪|领袖/.test(name)) return 'resolve-aura';
+    if (/致盲|麻醉|毒|腐|酸/.test(name)) return 'toxin-shadow';
+    if (/翻滚|躲避|闪避|闪身|撤离|撤退|潜行|侦察/.test(name)) return 'tactic-wind';
+    if (/沙袋|工事|堡垒|铁壁|举盾|格挡|防护|加固|防线|掩护|拒马/.test(name)) return 'fortify-bastion';
+    if (/悍勇|狂暴|过载|蓄势|肾上腺/.test(name)) return 'surge-overdrive';
+    if (/手雷|炸药|爆破|榴弹|燃烧|重锤|震荡|震爆/.test(name)) return 'heavy-impact';
+    if (/钉枪|连发|点射|狙击|射击|步枪|霰弹|连射|箭|弩/.test(name)) return 'ranged-pierce';
+    if (/止血|包扎|急救|镇痛|清创|治疗|复苏/.test(name)) return 'medic-calm';
+    const motif = cardMotifKey(card);
+    if (Object.hasOwn(MOTIF_TO_MOOD, motif)) return MOTIF_TO_MOOD[motif];
+    if (card.type === 'attack') return 'strike-crimson';
+    if (card.type === 'power') return 'resolve-aura';
+    return 'fortify-bastion';
+}
+function cardMoodArtUrl(card) {
+    const key = cardMoodKey(card);
+    return CARD_MOOD_URLS[key] || CARD_MOOD_URLS['resolve-aura'];
+}
+
+// 卡图：按卡牌类型与「卡名关键字 + 效果结构」选纹样，本场临时牌加残影；颜色由样式层按卡牌类型着色。
+function cardArtSvg(card) {
+    return cardMotifSvg(card);
+}
+
+// 敌方意图图标：攻击 / 防御 / 治疗 / 特殊沿用本体图标库，强化 / 削弱用同一画法（24 网格、细线、currentColor）的上下箭头；颜色由样式层按意图着色。
+const arrow = (d) => lineIconSvg(`<path d="${d}"/>`);
+const INTENT_ICON = Object.freeze({
+    attack: RECORD_ICONS.weapon, defend: RECORD_ICONS.armor, heal: RECORD_ICONS.potion, special: RECORD_ICONS.sparkle,
+    buff: arrow('M12 20.5V7.5M6.5 13 12 7.5l5.5 5.5M5 3.5h14'),
+    debuff: arrow('M12 3.5v13M6.5 11 12 16.5l5.5-5.5M5 20.5h14'),
+    'attack-debuff': arrow('m3 18 10-10 3 3L6 21H3v-3ZM11 7l3-3 3 3-3 3M20 3v9m-3-3 3 3 3-3'),
+    'attack-defend': arrow('m2 17 9-9 3 3-9 9H2v-3ZM9 7l3-3 3 3-3 3M18 11l4 2v4c0 2-2 4-4 5-2-1-4-3-4-5v-4l4-2Z'),
+    'attack-buff': arrow('m3 18 10-10 3 3L6 21H3v-3ZM11 7l3-3 3 3-3 3M20 12V3m-3 3 3-3 3 3'),
+    idle: arrow('M8 5v14M16 5v14'),
+    sleep: arrow('M6 6h7l-7 8h7m2-1h5l-5 6h5'),
+    stun: arrow('m12 3 2.4 5.2 5.6.8-4 4 .9 5.7-4.9-2.6-4.9 2.6.9-5.7-4-4 5.6-.8Z'),
+    escape: arrow('M10 4H4v16h6m3-12 5 4-5 4m-5-4h13'),
+    unknown: arrow('M8 7a4 4 0 1 1 6 3.5c-2 1-2 2-2 3.5m0 4v1'),
+    summon: arrow('M4 19c0-4 3-6 6-6s6 2 6 6M10 5a3 3 0 1 0 0 6 3 3 0 0 0 0-6m9 2v6m-3-3h6'),
+    explode: arrow('m12 2 2 6 6-3-3 6 5 3-6 1 1 7-5-4-5 4 1-7-6-1 5-3-3-6 6 3Z'),
+    status: arrow('M5 3h10l4 4v14H5Zm10 0v5h4M8 12h8m-8 4h6'),
+    affliction: arrow('M5 3h10l4 4v14H5Zm4 9 6 6m0-6-6 6'),
+    'defend-debuff': arrow('m10 3 7 3v6c0 4-3 6-7 8-4-2-7-4-7-8V6Zm10 6v10m-3-3 3 3 3-3'),
+    'defend-buff': arrow('m10 3 7 3v6c0 4-3 6-7 8-4-2-7-4-7-8V6Zm10 16V9m-3 3 3-3 3 3'),
+});
+function intentIconSvg(kind) {
+    return INTENT_ICON[kind] || RECORD_ICONS.sparkle;
+}
+
+// 没有立绘时的剪影：透明底、只有人形，填充随 currentColor（由样式层按阵营着色）；体态细节由名字哈希决定，名字本身不进入 SVG。
+function portraitSilhouetteSvg(name) {
+    const h = hash32(String(name || ''));
+    const head = 15 + (h % 4);
+    const shoulder = 30 + ((h >>> 4) % 8);
+    return `<svg viewBox="0 0 100 120" preserveAspectRatio="xMidYMax meet" fill="currentColor" aria-hidden="true" focusable="false">`
+        + `<circle cx="50" cy="${38 + ((h >>> 8) % 4)}" r="${head}"/>`
+        + `<path d="M${50 - shoulder} 120 C${50 - shoulder} 78 ${50 - 12} 66 50 66 C${50 + 12} 66 ${50 + shoulder} 78 ${50 + shoulder} 120 Z"/>`
+        + `</svg>`;
+}
+
+__igsDefine(exports, "describeEffects", () => describeEffects);
+__igsDefine(exports, "describeTrigger", () => describeTrigger);
+__igsDefine(exports, "describeKeywordParts", () => describeKeywordParts);
+__igsDefine(exports, "describeKeywords", () => describeKeywords);
+__igsDefine(exports, "attributeScalingTip", () => attributeScalingTip);
+__igsDefine(exports, "attributeNumberOptions", () => attributeNumberOptions);
+__igsDefine(exports, "describeEffectParts", () => describeEffectParts);
+__igsDefine(exports, "cardMoodKey", () => cardMoodKey);
+__igsDefine(exports, "cardMoodArtUrl", () => cardMoodArtUrl);
+__igsDefine(exports, "cardArtSvg", () => cardArtSvg);
+__igsDefine(exports, "intentIconSvg", () => intentIconSvg);
+__igsDefine(exports, "portraitSilhouetteSvg", () => portraitSilhouetteSvg);
+__igsDefine(exports, "CARD_TYPE_LABELS", () => CARD_TYPE_LABELS);
+__igsDefine(exports, "KEYWORD_TIPS", () => KEYWORD_TIPS);
+__igsDefine(exports, "INSCRIPTION_TIPS", () => INSCRIPTION_TIPS);
+__igsDefine(exports, "inscriptionLabel", () => inscriptionLabel);
+__igsDefine(exports, "CARD_MOOD_URLS", () => CARD_MOOD_URLS);
+__igsDefine(exports, "CARD_BACK_ART_URL", () => CARD_BACK_ART_URL);
+});
+__igsRegister("src/combat/battle-state.js", function(module, exports, require) {
+// 战斗状态只读查询：存活单位、目标挑选、牌面视图、伤害/格挡估算、意图描述。
+// 这里的函数都不修改 state，引擎与出牌策略共用。行为与 v0.39.0 一致。
+const { damageModifiers, opHandler, statusDef } = require("src/combat/mechanics/registry.js");
+const { inscribedView } = require("src/combat/mechanics/inscription.js");
+const { attributeAmount, attributeCardView } = require("src/combat/card-attributes.js");
+const { shivFirstBonus } = require("src/combat/mechanics/shadow.js");
+const { intentKinds } = require("src/combat/intent-kinds.js");
+const { upgradedCardFace } = require("src/combat/card-upgrade.js");
+// 规则 v5 机制登记入口：导入即登记，保证估算与结算前机制已就位。
+require("src/combat/mechanics/index.js");
+// 规则 v6 G5c 虚弱 / 易伤百分比（relic-modify 由登记入口最后导入，其钩子排在其他机制之后）。
+const { vulnerablePercent, weakPercent } = require("src/combat/mechanics/relic-modify.js");
+const LOW_HP_RATIO = 0.5;
+const opposite = (side) => (side === 'ally' ? 'enemy' : 'ally');
+
+// 某一方还活着的单位 id（按出手顺序）。
+function livingIds(state, side) {
+    return state.order.filter((id) => state.units[id].side === side && state.units[id].alive);
+}
+
+// hp+格挡最低的存活单位；并列时取先出现的。
+function weakestId(state, side) {
+    let best = null;
+    for (const id of livingIds(state, side)) {
+        const unit = state.units[id];
+        const current = best && state.units[best];
+        if (!current || unit.hp + unit.block < current.hp + current.block) best = id;
+    }
+    return best;
+}
+
+// 血量比例最低的存活单位。
+function lowestRatioId(state, side) {
+    let best = null;
+    let lowest = Infinity;
+    for (const id of livingIds(state, side)) {
+        const unit = state.units[id];
+        const ratio = unit.hp / unit.maxHp;
+        if (ratio < lowest) {
+            lowest = ratio;
+            best = id;
+        }
+    }
+    return best;
+}
+function cardFaceView(def, entry, owner, rulesVersion, state = null) {
+    if (!def) return null;
+    const { upgraded, ...base } = def;
+    const inst = entry.inst;
+    // 规则 v5 E20 降级：登记的 card-upgrade 阶段返回 false 时，本单位的牌按未升级处理。
+    const lifted = entry.upgraded && upgraded && !(rulesVersion >= 5 && state && owner && damageModifiers('card-upgrade').some((mod) => mod.fn(state, owner) === false));
+    let view = !lifted
+        ? { ...base, inst, upgraded: false }
+        : { ...upgradedCardFace(def, state ? state.cardUpgradeRules ?? 0 : undefined), inst, upgraded: true };
+    if (entry.grow) {
+        view = {
+            ...view,
+            effects: view.effects.map((effect) => (effect.op === 'damage' ? { ...effect, amount: Math.min(99, effect.amount + entry.grow) } : effect)),
+            grow: entry.grow,
+        };
+    }
+    // 规则 v5 P5a：本张副本的永久成长（开战卡组条目的 bonus）加到伤害、格挡效果上，单个效果封顶 99。
+    if (entry.bonus) {
+        const { damage = 0, block = 0 } = entry.bonus;
+        view = { ...view, effects: (view.effects || []).map((effect) => (effect.op === 'damage' && damage ? { ...effect, amount: Math.min(99, effect.amount + damage) }
+            : effect.op === 'block' && block ? { ...effect, amount: Math.min(99, effect.amount + block) } : effect)) };
+    }
+    // 规则 v5 P5b：本张副本的刻印（mechanics/inscription.js）合并到牌面。
+    if (rulesVersion >= 5 && entry.inscription) view = inscribedView(view, entry);
+    return attributeCardView(view, owner);
+}
+
+// 牌实例的当前面貌；目录与实例保持只读。
+function cardView(state, inst) {
+    const entry = state.cards[inst];
+    const def = entry && state.catalog[entry.owner]?.[entry.cardId];
+    if (!def) return null;
+    const owner = state.units?.[entry.owner];
+    let view = cardFaceView(def, { ...entry, inst }, owner, state.rulesVersion, state);
+    if (entry.temp) view.temp = true;
+    // 规则 v5 E19 牌面附着（mechanics/foe-restrict.js 的 foe-mark）：只在 v5 战斗合并；附加虚无即按虚无牌处理。
+    if (state.rulesVersion >= 5 && Array.isArray(entry.marks) && entry.marks.length) {
+        view.marks = entry.marks.slice();
+        if (entry.marks.includes('ethereal')) view.ethereal = true;
+    }
+    // 规则 v6 固定卡 grant-flag（mechanics/fixed-pile.js）：本场赋予的关键字，记在 state.cards[inst].grants。
+    if (state.rulesVersion >= 5 && Array.isArray(entry.grants)) for (const flag of entry.grants) view[flag] = true;
+    if (state.rulesVersion >= 5 && typeof view.cost === 'number' && !view.unplayable
+        && Number.isInteger(entry.confusedCost) && entry.confusedCost >= 0 && entry.confusedCost <= 3) {
+        view = { ...view, cost: entry.confusedCost };
+    }
+    const costShift = (owner?.handCost || 0) + (entry.costMod || 0) + (owner?.turnCostMod?.[inst] || 0);
+    if (typeof view.cost !== 'number') return view;
+    let cost = Math.max(0, view.cost + costShift);
+    // 规则 v5 已登记的费用修正（免费出牌等），作用在常规费用修正之后；没有变化时视图形状与旧版一致。
+    if (state.rulesVersion >= 5 && owner) {
+        for (const mod of damageModifiers('card-cost')) {
+            const out = mod.fn(state, owner, { ...view, cost });
+            if (Number.isFinite(out)) cost = Math.max(0, Math.floor(out));
+        }
+    }
+    if (!costShift && cost === view.cost) return view;
+    return { ...view, cost, baseCost: view.cost };
+}
+
+// 当前能量是否付得起（X 费要求至少 1 点）。radiance 为单位当前圣辉（规则 v5 才传，见 radianceOf）；
+// 传入时还要付得起牌的圣辉第二费用（X 圣辉要求至少 1 点），不传时与旧版一致。
+function canAfford(card, energy, radiance) {
+    if (card.unplayable) return false;
+    if (radiance !== undefined && card.radiance !== undefined && !(card.radiance === 'X' ? radiance > 0 : card.radiance <= radiance)) return false;
+    return card.cost === 'X' ? energy > 0 : card.cost <= energy;
+}
+
+// 规则 v5 单位当前圣辉（mechanics/sanctum.js 写入 res.radiance）；v3/v4 返回 undefined，canAfford 不判圣辉。
+const radianceOf = (state, unit) => (state?.rulesVersion >= 5 ? (unit?.res?.radiance || 0) : undefined);
+
+// 规则 v5 出牌限制（E18 等）：按登记顺序执行 card-play 阶段，返回第一个拒绝原因；v3/v4 或没有限制时为 null。
+function playBlock(state, unit, card) {
+    if (!(state?.rulesVersion >= 5) || !unit || !card) return null;
+    for (const mod of damageModifiers('card-play')) {
+        const reason = mod.fn(state, unit, card);
+        if (typeof reason === 'string' && reason) return reason;
+    }
+    return null;
+}
+
+// 能否打出：付得起能量与圣辉，且没有被出牌限制挡住。legalActions 与托管共用；validatePlay 另按原因分别拒绝。
+const canPlay = (state, unit, card) => canAfford(card, unit.energy, radianceOf(state, unit)) && !playBlock(state, unit, card);
+
+const SELF_STATUSES = new Set(['strength', 'dexterity', 'regen', 'thorns', 'intangible', 'no-draw', 'endure', 'artifact']);
+const OFFENSE_OPS = new Set([
+    'damage', 'damage-from-block', 'delayed-counter', 'mutual-damage', 'drain', 'minion-strike',
+    'tally-strike', 'spread-debuff', 'splash', 'seize-card', 'seize-might', 'mark-card', 'draw-to-foe', 'release', 'foe-surge', 'constrict',
+]);
+
+// 静态固定卡可省略 target；出牌判定、托管、面板与结算共用 schema 对应的默认值。
+function targetSpec(effect) {
+    if (effect.target) return effect.target;
+    if (effect.op === 'status') return SELF_STATUSES.has(effect.status) ? 'self' : 'enemy';
+    if (effect.op === 'apply-status') return statusDef(effect.status)?.debuff ? 'enemy' : 'self';
+    if (effect.op === 'double' && effect.stat === 'poison') return 'enemy';
+    return OFFENSE_OPS.has(effect.op) ? 'enemy' : 'self';
+}
+
+// 效果里是否有需要指定敌方目标的部分。
+function effectsNeedTarget(effects) {
+    return (effects || []).some((effect) => targetSpec(effect) === 'enemy'
+        || (effect.op === 'conditional' && (effect.when?.kind === 'target-has' || effectsNeedTarget(effect.then)))
+        || (effect.op === 'requires' && effectsNeedTarget(effect.then))
+        || (effect.op === 'random-branch' && (effectsNeedTarget(effect.a) || effectsNeedTarget(effect.b))));
+}
+
+// 效果里是否有需要指定友方目标的部分。
+function effectsPickAlly(effects) {
+    return (effects || []).some((effect) => targetSpec(effect) === 'ally'
+        || (['conditional', 'requires'].includes(effect.op) && effectsPickAlly(effect.then))
+        || (effect.op === 'random-branch' && (effectsPickAlly(effect.a) || effectsPickAlly(effect.b))));
+}
+
+// 按登记顺序执行一个伤害修正阶段，每一步取整且不低于 0。
+// origin 只由格挡阶段传入，见 computeBlock；info 为 { rulesVersion, card? }（规则 v6 G5c：回调据此只在 v6 生效，card 为结算中的牌面视图）。
+function applyDamageStage(stage, attacker, target, value, origin, info) {
+    let next = value;
+    for (const mod of damageModifiers(stage)) {
+        const out = mod.fn(attacker, target, next, origin, info);
+        if (Number.isFinite(out)) next = Math.max(0, Math.floor(out));
+    }
+    return next;
+}
+
+// 单次伤害：先按伤害倍率取整再加力量，虚弱打七五折，易伤乘 1.5。attacker 或 target 可缺省。
+// rulesVersion >= 5 时追加已登记的修正阶段：outgoing-add、outgoing-mult 在力量之后、虚弱之前，incoming-mult 在易伤之后。
+// 规则 v6 G5c：card 为打出的牌面视图（牌造成的伤害才传），交给修正阶段；虚弱与易伤倍率改按百分比结算，可被遗物修正。
+function computeDamage(attacker, target, amount, strengthScale = 1, rulesVersion, card) {
+    const staged = rulesVersion >= 5;
+    const v6 = rulesVersion >= 6;
+    const info = { rulesVersion, ...(card ? { card } : {}) };
+    let value = amount;
+    if (attacker) {
+        value = Math.round(value * (attacker.damageScale || 1)) + (attacker.statuses.strength || 0) * (strengthScale || 1);
+        if (staged) value = applyDamageStage('outgoing-mult', attacker, target, applyDamageStage('outgoing-add', attacker, target, value, undefined, info), undefined, info);
+        if (attacker.statuses.weak > 0) value = v6 ? Math.floor((value * weakPercent(target)) / 100) : Math.floor(value * 0.75);
+    }
+    if (target?.statuses.vulnerable > 0) value = v6 ? Math.floor((value * vulnerablePercent(attacker, target)) / 100) : Math.floor(value * 1.5);
+    if (staged && target) value = applyDamageStage('incoming-mult', attacker, target, value, undefined, info);
+    return Math.max(0, value);
+}
+
+// 格挡值：加敏捷，脆弱（frail）打七五折。rulesVersion >= 5 时在敏捷之后、脆弱之前执行已登记的 block-add 阶段；
+// origin 为格挡来源种类（卡牌结算传 'card'），透传给 block-add 第四个参数。
+function computeBlock(source, amount, target = source, rulesVersion, origin) {
+    let value = amount + (source?.statuses.dexterity || 0);
+    if (rulesVersion >= 5 && source) value = applyDamageStage('block-add', source, target, value, origin, { rulesVersion });
+    return Math.max(0, target?.statuses.frail > 0 ? Math.floor(value * 0.75) : value);
+}
+const cardCountKey = (inst) => `c:${inst}`;
+
+// 条件效果的判定。cardInst 是当前这张牌的实例号（同名牌计数用）。
+function conditionHolds(state, unit, when, targetId, cardInst) {
+    const stats = unit.turnStats;
+    switch (when?.kind) {
+        case 'target-has':
+            return (state.units[targetId]?.statuses[when.value] || 0) > 0;
+        case 'self-has':
+            return (unit.statuses[when.value] || 0) > 0;
+        case 'self-hp-below':
+            return unit.hp * 100 < unit.maxHp * when.value;
+        case 'cards-played-gte':
+            return unit.cardsPlayed >= when.value;
+        case 'attacks-played-gte':
+            return (stats?.attack || 0) >= when.value;
+        case 'skills-played-gte':
+            return (stats?.skill || 0) >= when.value;
+        case 'same-card-gte':
+            return cardInst != null && (stats?.byCard?.[cardCountKey(cardInst)] || 0) >= when.value;
+        case 'discarded-gte':
+            return (stats?.discards || 0) >= when.value;
+        // 规则 v5 G22。
+        case 'target-intent-attack': {
+            const foe = state.units[targetId];
+            const intent = state.intents?.[targetId];
+            const kind = intent && foe?.skills?.find((skill) => skill.id === intent.skillId)?.intent;
+            return Boolean(foe?.alive && ['attack', 'attack-debuff', 'attack-defend', 'attack-buff'].includes(kind));
+        }
+        case 'target-hp-below': {
+            const foe = state.units[targetId];
+            return Boolean(foe?.alive) && foe.hp * 100 < foe.maxHp * when.value;
+        }
+        case 'hand-gte':
+            return (state.piles?.[unit.id]?.hand?.length || 0) >= when.value;
+        case 'exhausted-gte':
+            return (state.piles?.[unit.id]?.exhaust || []).filter((inst) => state.exhaustRules === 1
+                ? state.cards[inst]?.realExhaust === true : cardView(state, inst)?.type !== 'power').length >= when.value;
+        default:
+            return v6ConditionHolds(state, unit, when, targetId);
+    }
+}
+
+// 规则 v6 G5a 遗物条件：v5 及更早的战斗一律不成立。
+function v6ConditionHolds(state, unit, when, targetId) {
+    if (!(state?.rulesVersion >= 6)) return false;
+    const stats = unit.turnStats;
+    const foe = state.units?.[targetId];
+    switch (when?.kind) {
+        case 'cards-played-lte':
+            return (unit.cardsPlayed || 0) <= when.value;
+        case 'attacks-played-lte':
+            return (stats?.attack || 0) <= when.value;
+        case 'skills-played-lte':
+            return (stats?.skill || 0) <= when.value;
+        case 'discarded-lte':
+            return (stats?.discards || 0) <= when.value;
+        case 'hand-lte':
+            return (state.piles?.[unit.id]?.hand?.length || 0) <= when.value;
+        case 'turn-eq':
+            return state.turn === when.value;
+        case 'turn-gte':
+            return (state.turn || 0) >= when.value;
+        case 'self-block-gte':
+            return (unit.block || 0) >= when.value;
+        case 'self-block-lte':
+            return (unit.block || 0) <= when.value;
+        // 本场对面有该档位的敌人（含已倒下的），即精英战 / 首领战。
+        case 'battle-tier':
+            return Object.values(state.units || {}).some((other) => other && other.side !== unit.side && other.tier === when.value);
+        case 'target-doom-gte':
+            return Boolean(foe?.alive) && (foe.statuses?.doom || 0) >= when.value;
+        // 目标身上的灾厄层数不低于其当前生命。
+        case 'target-doom-hp':
+            return Boolean(foe?.alive) && (foe.statuses?.doom || 0) >= foe.hp;
+        default:
+            return false;
+    }
+}
+
+// 估算 attacker 对 target 一组效果的总伤害（目标缺省时为 0）。aimId 是被指定的目标 id。
+// card 为打出的牌面视图（规则 v6 G5c 出伤加值用，只在 v6 交给 computeDamage；不传时与旧版一致）。
+function estimateDamage(state, attacker, target, effects, aimId, card) {
+    return damageEstimate(state, attacker, target, effects, aimId, card);
+}
+
+function damageEstimate(state, attacker, target, effects, aimId, card, attacks) {
+    if (!target) return 0;
+    const shown = state?.rulesVersion >= 6 ? card : undefined;
+    let total = 0;
+    for (const effect of effects || []) {
+        if (effect.op === 'damage') {
+            const aim = effect.target || 'enemy';
+            if (aim === 'all-enemies' || (aim === 'enemy' && aimId === target.id) || (attacks && aim === 'random-enemy')) {
+                const first = attacker?.attributePolicy ? shivFirstBonus(attacker, shown?.id) : 0;
+                const damage = computeDamage(attacker, target, effect.amount, effect.strengthScale, state?.rulesVersion, shown) + first;
+                const hits = effect.hits || 1;
+                total += hits * damage;
+                attacks?.push({ damage, hits, target: aim });
+            }
+        } else if (effect.op === 'damage-from-block') {
+            const aim = effect.target || 'enemy';
+            if ((aim === 'all-enemies' || (aim === 'enemy' && aimId === target.id)) && attacker.block > 0) {
+                const damage = computeDamage(attacker, target, attacker.block, 1, state?.rulesVersion);
+                total += damage;
+                attacks?.push({ damage, hits: 1, target: aim });
+            }
+        } else if (effect.op === 'conditional' && conditionHolds(state, attacker, effect.when, aimId)) {
+            total += damageEstimate(state, attacker, target, effect.then, aimId, card, attacks);
+        } else {
+            // 已登记机制的算子按其自身估算；未登记或未提供估算的为 0。
+            const handler = opHandler(effect?.op);
+            if (handler?.estimateDamage) {
+                const before = attacks?.length;
+                const kit = { state, attacker, target, aimId, card, computeDamage, conditionHolds, attributeAmount, estimate: (list) => damageEstimate(state, attacker, target, list, aimId, attacker?.attributePolicy ? card : undefined, attacks) };
+                const damage = Math.max(0, Number(handler.estimateDamage(effect, kit)) || 0);
+                total += damage;
+                if (attacks && attacks.length === before && damage > 0) attacks.push({ damage, hits: 1, target: targetSpec(effect) });
+            }
+        }
+    }
+    return total;
+}
+
+// 一组效果能给自己叠多少格挡；已登记机制的算子按其自身估算。rulesVersion 为战局规则版本，origin 同 computeBlock。
+function estimateBlock(unit, effects, rulesVersion, origin, state, aimId) {
+    const blockOf = (source, amount, target, version) => computeBlock(source, amount, target, version, origin);
+    return (effects || []).reduce((total, effect) => {
+        if (effect.op === 'block') return total + blockOf(unit, effect.amount, unit, rulesVersion);
+        const handler = opHandler(effect?.op);
+        return handler?.estimateBlock ? total + Math.max(0, Number(handler.estimateBlock(effect, { unit, rulesVersion, state, aimId, attributeAmount, computeBlock: blockOf, estimate: (list) => estimateBlock(unit, list, rulesVersion, origin, state, aimId) })) || 0) : total;
+    }, 0);
+}
+
+// 敌方单位当前意图的展示信息；没有意图或单位已倒下返回 null。
+function describeIntent(state, unitId) {
+    const unit = state.units[unitId];
+    const intent = state.intents?.[unitId];
+    const skill = intent && unit?.alive ? unit.skills.find((item) => item.id === intent.skillId) : null;
+    if (!skill) return null;
+    const target = state.units[intent.targetId] || state.units[state.controlledId];
+    const attacks = [];
+    const damage = damageEstimate(state, unit, target, skill.effects, intent.targetId, undefined, attacks);
+    const kinds = intentKinds(state, unit, skill, attacks);
+    const stopped = kinds[0] === 'stun' || kinds[0] === 'sleep';
+    return {
+        skillId: skill.id,
+        name: skill.name,
+        intent: kinds[0],
+        kinds,
+        targetId: intent.targetId ?? null,
+        damage: stopped ? 0 : damage,
+        attacks: stopped ? [] : attacks,
+    };
+}
+
+__igsDefine(exports, "livingIds", () => livingIds);
+__igsDefine(exports, "weakestId", () => weakestId);
+__igsDefine(exports, "lowestRatioId", () => lowestRatioId);
+__igsDefine(exports, "cardFaceView", () => cardFaceView);
+__igsDefine(exports, "cardView", () => cardView);
+__igsDefine(exports, "canAfford", () => canAfford);
+__igsDefine(exports, "playBlock", () => playBlock);
+__igsDefine(exports, "targetSpec", () => targetSpec);
+__igsDefine(exports, "effectsNeedTarget", () => effectsNeedTarget);
+__igsDefine(exports, "effectsPickAlly", () => effectsPickAlly);
+__igsDefine(exports, "computeDamage", () => computeDamage);
+__igsDefine(exports, "computeBlock", () => computeBlock);
+__igsDefine(exports, "conditionHolds", () => conditionHolds);
+__igsDefine(exports, "estimateDamage", () => estimateDamage);
+__igsDefine(exports, "estimateBlock", () => estimateBlock);
+__igsDefine(exports, "describeIntent", () => describeIntent);
+__igsDefine(exports, "LOW_HP_RATIO", () => LOW_HP_RATIO);
+__igsDefine(exports, "opposite", () => opposite);
+__igsDefine(exports, "radianceOf", () => radianceOf);
+__igsDefine(exports, "canPlay", () => canPlay);
+__igsDefine(exports, "cardCountKey", () => cardCountKey);
+});
+__igsRegister("src/combat/card-attributes.js", function(module, exports, require) {
+const { attributeMultiplier, cardAbility, policyOf, scalePositive } = require("src/combat/attribute-policy.js");
+const { cardArchetypeOf } = require("src/combat/card-origin.js");
+const { validDomainScaling } = require("src/combat/challenge-cards.js");
+const { opHandler, validAttributeSpec } = require("src/combat/mechanics/registry.js");
+const { statusAttributeSpec } = require("src/combat/mechanics/apply-status.js");
+const spec = (ability, key = 'amount', tier = 'normal') => ({ ability, key, tier, timing: 'static' });
+const builtInSpec = effect => {
+    if (['damage', 'block', 'heal'].includes(effect.op)) return spec(effect.op);
+    if (effect.op === 'status') return statusAttributeSpec(effect.status);
+    if (effect.op === 'next-turn' && effect.gain === 'status') return statusAttributeSpec(effect.status);
+    return null;
+};
+const scaled = (value, meta) => {
+    const amount = scalePositive(value, meta.multiplier);
+    return meta.max === undefined ? amount : Math.min(meta.max, amount);
+};
+const attributeAmount = (effect, value) => effect?._attribute?.timing === 'deferred'
+    ? scaled(value, effect._attribute) : value;
+
+function domainCardView(card, domainScaling) {
+    const marks = [];
+    const walk = (effects, path) => (effects || []).map((effect, index) => {
+        const at = `${path}.${index}`;
+        const out = { ...effect };
+        for (const key of ['then', 'a', 'b']) if (Array.isArray(effect[key])) out[key] = walk(effect[key], `${at}.${key}`);
+        if (!['damage', 'block', 'heal'].includes(effect.op) || !Number.isFinite(effect.amount)) return out;
+        const meta = {
+            ability: domainScaling.domain,
+            skillValue: domainScaling.skillValue,
+            key: 'amount',
+            tier: 'normal',
+            timing: 'static',
+            multiplier: domainScaling.multiplier,
+        };
+        const base = effect.amount;
+        out.amount = scaled(base, meta);
+        out._attribute = meta;
+        marks.push({ path: `${at}.amount`, ...meta, base, value: out.amount });
+        return out;
+    });
+    const effects = walk(card.effects, 'effects');
+    const onDiscard = card.onDiscard ? walk(card.onDiscard, 'onDiscard') : null;
+    return { ...card, effects, ...(onDiscard ? { onDiscard } : {}), attributeScaling: marks };
+}
+function attributeCardView(card, unit) {
+    if (card?.attributeScaling) return card;
+    const policy = policyOf(unit);
+    if (!policy) {
+        return unit?.domainScaling && validDomainScaling(unit.domainScaling)
+            ? domainCardView(card, unit.domainScaling)
+            : card;
+    }
+    const archetype = cardArchetypeOf(card);
+    const marks = [];
+    const walk = (effects, path) => (effects || []).map((effect, index) => {
+        const at = `${path}.${index}`;
+        let out = { ...effect };
+        for (const key of ['then', 'a', 'b']) if (Array.isArray(effect[key])) out[key] = walk(effect[key], `${at}.${key}`);
+        const declared = opHandler(effect.op)?.attribute;
+        const rule = builtInSpec(effect) ?? (typeof declared === 'function' ? declared(effect, card) : declared);
+        if (!rule) return out;
+        if (!validAttributeSpec(rule)) throw new Error('invalid-attribute-spec');
+        const ability = cardAbility(policy, archetype, rule.ability);
+        const meta = { ...rule, ability, multiplier: attributeMultiplier(policy, ability, rule.tier) };
+        const base = effect[rule.key];
+        if (rule.timing === 'static' && Number.isFinite(base)) out[rule.key] = scaled(base, meta);
+        out._attribute = meta;
+        marks.push({ path: `${at}.${rule.key}`, ...meta, base, value: out[rule.key] });
+        return out;
+    });
+    const effects = walk(card.effects, 'effects');
+    const onDiscard = card.onDiscard ? walk(card.onDiscard, 'onDiscard') : null;
+    return { ...card, archetype, effects, ...(onDiscard ? { onDiscard } : {}), attributeScaling: marks };
+}
+
+__igsDefine(exports, "attributeCardView", () => attributeCardView);
+__igsDefine(exports, "attributeAmount", () => attributeAmount);
+});
+__igsRegister("src/combat/card-origin.js", function(module, exports, require) {
+const { CARD_ARCHETYPES } = require("src/combat/attribute-policy.js");
+const { fixedCardGroup } = require("src/combat/fixed-cards/index.js");
+const TOKEN_ARCHETYPES = Object.freeze({
+    'shadow-shiv': 'assassin', 'forge-blade': 'warrior', 'summon-soul': 'summoner', 'token-boulder': 'warrior',
+    'token-rebuke': 'bard', 'token-grace': 'bard', 'token-miracle': 'bard',
+    'token-epiphany': 'bard', 'token-shelter': 'bard', 'token-sever': 'bard',
+});
+function cardArchetypeOf(card, origins = {}) {
+    if (card?.archetype !== undefined && !CARD_ARCHETYPES.includes(card.archetype)) throw new Error('invalid-card-archetype');
+    const archetype = fixedCardGroup(card?.id) ?? TOKEN_ARCHETYPES[card?.id]
+        ?? card?.archetype ?? origins[card?.id] ?? 'general';
+    if (!CARD_ARCHETYPES.includes(archetype)) throw new Error('invalid-card-archetype');
+    return archetype;
+}
+
+__igsDefine(exports, "cardArchetypeOf", () => cardArchetypeOf);
+});
+__igsRegister("src/combat/intent-kinds.js", function(module, exports, require) {
+// 意图类别只读当前技能与状态，不参与选招、结算或随机数。
+const { statusDef } = require("src/combat/mechanics/registry.js");
+const DEBUFFS = new Set(['vulnerable', 'weak', 'poison', 'no-draw', 'frail']);
+const intentSource = (unit) => unit?.template?.model === 'original'
+    ? /^en-(sts[12])-/.exec(unit.template.enemyId)?.[1] || null : null;
+const flatten = (effects) => (effects || []).flatMap((e) => [e,
+    ...['then', 'a', 'b'].flatMap((key) => flatten(e?.[key]))]);
+function intentKinds(state, unit, skill, attacks) {
+    const source = intentSource(unit);
+    const effects = flatten(skill.effects);
+    const has = (...ops) => effects.some((e) => ops.includes(e.op));
+    const status = (...keys) => effects.some((e) => ['status', 'apply-status'].includes(e.op) && keys.includes(e.status));
+    if (state.rulesVersion >= 5) {
+        if (unit.statuses?.stun > 0) return ['stun'];
+        if (unit.statuses?.asleep > 0 && unit.script?.sleep?.skill === skill.id) return ['sleep'];
+    }
+    if (skill.intent === 'idle') {
+        const rule = unit.script?.interrupts?.[unit.res?.interrupt?.rule];
+        if (rule && ['status-lost', 'block-broken'].includes(rule.on)) return ['stun'];
+        return [source ? 'unknown' : 'idle'];
+    }
+    if (status('flee')) return ['escape'];
+    if (source === 'sts1' && has('split-into', 'summon-kin', 'self-destruct')) return ['unknown'];
+    // 存量非模板单位保留声明类别；缝合项则由最终效果确定。
+    if (!source && !unit.template) return [skill.intent];
+    const kinds = [];
+    const add = (kind) => { if (!kinds.includes(kind)) kinds.push(kind); };
+    if (attacks.length) add(has('self-destruct') ? 'explode' : 'attack');
+    if (has('block', 'protect-ally')) add('defend');
+    for (const e of effects) {
+        if (['status', 'apply-status'].includes(e.op)) {
+            if (e.status === 'steam') continue;
+            const debuff = DEBUFFS.has(e.status) || statusDef(e.status)?.debuff;
+            if (debuff && e.target !== 'self') add('debuff');
+            else if (!debuff && (!e.target || e.target === 'self' || e.target.includes('ally'))) add('buff');
+        }
+        if (['seize-might', 'constrict', 'offer-curse'].includes(e.op)) add('debuff');
+        if (e.op === 'create') add(source === 'sts1' ? 'debuff' : 'status');
+        if (e.op === 'mark-card') add('affliction');
+        if (e.op === 'heal' || e.op === 'drain') add(source === 'sts1' ? 'buff' : 'heal');
+        if (e.op === 'summon-kin') add('summon');
+    }
+    if (source === 'sts1') {
+        if (kinds.includes('attack')) {
+            const other = ['debuff', 'defend', 'buff'].find((kind) => kinds.includes(kind));
+            return [other ? `attack-${other}` : 'attack'];
+        }
+        if (kinds.includes('defend') && kinds.includes('debuff')) return ['defend-debuff'];
+        if (kinds.includes('defend') && kinds.includes('buff')) return ['defend-buff'];
+        return [kinds[0] || 'unknown'];
+    }
+    return kinds.length ? kinds : [skill.intent === 'special' ? 'unknown' : skill.intent];
+}
+
+__igsDefine(exports, "intentKinds", () => intentKinds);
+__igsDefine(exports, "intentSource", () => intentSource);
+});
+__igsRegister("src/visual/igs-ui/record-icons.js", function(module, exports, require) {
+// Project-owned, static SVG paths; database values never enter SVG markup.
+// 统一细线描边：24 网格、圆角端点，粗细由样式层 stroke-width 控制（默认 1.3）。
+const svg = path => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
+// 同规格外壳给战斗卡面纹样、意图箭头复用；body 只能是程序常量。
+const lineIconSvg = svg;
+
+const ITEM_ICONS = Object.freeze({
+    key: svg('<circle cx="7.5" cy="16.5" r="3.5"/><path d="M10 14 20 4M16.5 7.5 19 10M18.5 5.5l2 2"/>'),
+    card: svg('<rect x="3" y="5.5" width="18" height="13" rx="2"/><circle cx="8.5" cy="11" r="1.8"/><path d="M5.8 15.5c.5-1.2 1.5-1.9 2.7-1.9s2.2.7 2.7 1.9M14 10h4M14 13.5h3"/>'),
+    ticket: svg('<path d="M3.5 8.5V6.5a1 1 0 0 1 1-1h15a1 1 0 0 1 1 1v2a2.5 2.5 0 0 0 0 5v2a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1v-2a2.5 2.5 0 0 0 0-5Z"/><path d="M15 6v1.5M15 11.2v1.6M15 16.5V18"/>'),
+    note: svg('<path d="M5.5 3.5h9l4 4v13h-13Z"/><path d="M14.5 3.5v4h4M8.5 11.5h7M8.5 14.5h7M8.5 17.5h4"/>'),
+    envelope: svg('<rect x="3" y="5.5" width="18" height="13" rx="1.8"/><path d="m3.6 6.6 8.4 6.4 8.4-6.4"/>'),
+    notebook: svg('<path d="M6.5 3.5h11a1 1 0 0 1 1 1v15a1 1 0 0 1-1 1h-11Z"/><path d="M4.5 7.5h3.5M4.5 12h3.5M4.5 16.5h3.5M11 8h4.5M11 11.5h4.5"/>'),
+    book: svg('<path d="M12 6.8C10.2 5.2 7.4 4.6 4 4.8v13c3.4-.2 6.2.4 8 2 1.8-1.6 4.6-2.2 8-2v-13c-3.4-.2-6.2.4-8 2Z"/><path d="M12 6.8v13"/>'),
+    photo: svg('<rect x="3.5" y="4.5" width="17" height="15" rx="1.8"/><circle cx="15.5" cy="9" r="1.6"/><path d="m3.8 16.2 4.7-4.2 4 3.5 2.8-2.3 4.9 4.3"/>'),
+    map: svg('<path d="M3.5 6.5 9 4.5l6 2 5.5-2v13l-5.5 2-6-2-5.5 2Z"/><path d="M9 4.5v13M15 6.5v13"/>'),
+    pen: svg('<path d="m16.5 3.5 4 4L8 20H4v-4Z"/><path d="m14 6 4 4"/>'),
+    potion: svg('<path d="M9.5 3.5h5M10.5 3.5v5.2L5.4 18.2a1.9 1.9 0 0 0 1.7 2.8h9.8a1.9 1.9 0 0 0 1.7-2.8l-5.1-9.5V3.5"/><path d="M7.6 14.5h8.8"/>'),
+    pill: svg('<path d="m10.5 20.5 10-10a4.95 4.95 0 1 0-7-7l-10 10a4.95 4.95 0 1 0 7 7Z"/><path d="m8.5 8.5 7 7"/>'),
+    bottle: svg('<path d="M10 3h4M10.5 3v3.5L8 10v9.5A1.5 1.5 0 0 0 9.5 21h5a1.5 1.5 0 0 0 1.5-1.5V10l-2.5-3.5V3"/><path d="M8 13.5h8"/>'),
+    food: svg('<path d="M12 7.8c-1.6-1.1-4.6-1.5-6.3.5-2.2 2.6-1.2 8 1.3 11 1.3 1.6 3 2 5 1 2 1 3.7.6 5-1 2.5-3 3.5-8.4 1.3-11-1.7-2-4.7-1.6-6.3-.5Z"/><path d="M12 7.8c0-2 .8-3.5 2.5-4.4"/>'),
+    cup: svg('<path d="M5 9h11v5.5a4.5 4.5 0 0 1-4.5 4.5h-2A4.5 4.5 0 0 1 5 14.5Z"/><path d="M16 10.5h1.3a2.3 2.3 0 0 1 0 4.6H16M8.5 3.5c-.6.8-.6 1.7 0 2.5M12 3.5c-.6.8-.6 1.7 0 2.5M4 21h13"/>'),
+    weapon: svg('<path d="M14.5 17.5 3.5 6.5v-3h3l11 11"/><path d="m13 19 6-6M16 16l3.5 3.5M18.5 21l2.5-2.5"/>'),
+    bow: svg('<path d="M5 3.5c8 1.5 14 7.5 15.5 15.5"/><path d="M5 3.5 20.5 19M4 20l11.5-11.5M15.5 5.5v3h3"/>'),
+    armor: svg('<path d="M12 3 5 6v5.5c0 4.4 2.9 7.9 7 9.5 4.1-1.6 7-5.1 7-9.5V6Z"/><path d="M12 7.5v9"/>'),
+    clothing: svg('<path d="M8.5 4 4 6.5l1.6 4 2-1V20h8.8V9.5l2 1 1.6-4L15.5 4c-.5 1.5-1.8 2.5-3.5 2.5S9 5.5 8.5 4Z"/>'),
+    bag: svg('<path d="M5 8.5h14l-1 12H6Z"/><path d="M9 10.5V7a3 3 0 0 1 6 0v3.5"/>'),
+    umbrella: svg('<path d="M3 12a9 9 0 0 1 18 0Z"/><path d="M12 12v6.5a2 2 0 0 1-4 0M12 3v.01"/>'),
+    glasses: svg('<circle cx="6.8" cy="15" r="3.3"/><circle cx="17.2" cy="15" r="3.3"/><path d="M10.1 15h3.8M3.5 14.5 5 8.5M20.5 14.5 19 8.5"/>'),
+    ring: svg('<circle cx="12" cy="15" r="6"/><path d="m9.5 5.3 2.5-2 2.5 2L12 9Z"/>'),
+    gem: svg('<path d="M6.5 4h11l3.5 5-9 11.5L3 9Z"/><path d="M3 9h18M10 4 8.5 9l3.5 11.5L15.5 9 14 4"/>'),
+    crown: svg('<path d="M4.5 17.5 3 7.5l5 4 4-6.5 4 6.5 5-4-1.5 10Z"/><path d="M5 20.5h14"/>'),
+    money: svg('<circle cx="12" cy="12" r="8.5"/><path d="M14.6 9.6c-.4-.9-1.4-1.5-2.6-1.5-1.5 0-2.6.8-2.6 2s1.1 1.7 2.6 2 2.6.8 2.6 2-1.1 2-2.6 2c-1.2 0-2.2-.6-2.6-1.5M12 6.6v1.5M12 15.9v1.5"/>'),
+    wallet: svg('<path d="M4 7.5h14.5A1.5 1.5 0 0 1 20 9v9.5a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5V6a1.5 1.5 0 0 1 1.5-1.5H16.5"/><path d="M15.5 13.8h1.5"/>'),
+    tool: svg('<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.8-3.8a6 6 0 0 1-7.9 7.9l-6.9 6.9a2.1 2.1 0 0 1-3-3l6.9-6.9a6 6 0 0 1 7.9-7.9Z"/>'),
+    flashlight: svg('<path d="M8 3.5h8v3.5l-2 3v10a1 1 0 0 1-1 1h-2a1 1 0 0 1-1-1V10L8 7Z"/><path d="M8 7h8M12 13.5V15"/>'),
+    lantern: svg('<path d="M9 3.5h6M12 3.5V5M8.5 5h7l1.5 3v9.5L15.5 20.5h-7L7 17.5V8Z"/><path d="M7 8h10M7 17.5h10M12 11v3.5"/>'),
+    candle: svg('<path d="M9.5 10.5h5v10h-5Z"/><path d="M12 10.5V8.8M12 3.5c1.3 1.4 1.5 2.6 0 4-1.5-1.4-1.3-2.6 0-4ZM7 20.5h10"/>'),
+    flame: svg('<path d="M12 21c3.5 0 6-2.3 6-5.8 0-3.2-2.3-5.2-3.5-8.2-1 2-2 3-3.5 3.5.5-2.5 0-5-2-7C9 6 6 9 6 15.2 6 18.7 8.5 21 12 21Z"/>'),
+    watch: svg('<circle cx="12" cy="13.5" r="6.5"/><path d="M12 10.5v3l2 1.5M10.5 4h3M12 4v3"/>'),
+    phone: svg('<rect x="6.5" y="2.5" width="11" height="19" rx="2.2"/><path d="M11 18.5h2"/>'),
+    camera: svg('<path d="M4 7.5h3l1.5-2.5h7L17 7.5h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1Z"/><circle cx="12" cy="13" r="3.5"/>'),
+    compass: svg('<circle cx="12" cy="12" r="8.5"/><path d="m15.5 8.5-2 5-5 2 2-5Z"/>'),
+    box: svg('<path d="M3.5 8.5h17v11a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1Z"/><path d="M2.5 4.5h19v4h-19ZM10 12.5h4"/>'),
+    gift: svg('<path d="M4.5 11h15v9.5h-15ZM3.5 7.5h17V11h-17ZM12 7.5v13"/><path d="M12 7.5c-.8-2.4-3.2-3.8-4.6-2.8-1.4 1 0 2.8 4.6 2.8 4.6 0 6-1.8 4.6-2.8-1.4-1-3.8.4-4.6 2.8Z"/>'),
+    dice: svg('<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8.5 8.5h.01M15.5 8.5h.01M12 12h.01M8.5 15.5h.01M15.5 15.5h.01"/>'),
+    flower: svg('<path d="M7 4.5 9.5 6.5 12 3.5l2.5 3 2.5-2V9a5 5 0 0 1-10 0Z"/><path d="M12 14v7M12 18.5c-2 0-3.5-1-4-3 2 0 3.5 1 4 3Zm0 0c2 0 3.5-1 4-3-2 0-3.5 1-4 3Z"/>'),
+    generic: svg('<path d="M9 3.5h6l-1 3h-4ZM8 6.5h8"/><path d="M8 6.5C5 9 4 12.5 4.5 16A4.5 4.5 0 0 0 9 20.5h6a4.5 4.5 0 0 0 4.5-4.5c.5-3.5-.5-7-3.5-9.5"/>'),
+});
+const RECORD_ICONS = Object.freeze({
+    ...ITEM_ICONS,
+    pin: svg('<path d="M12 22s7-6 7-13a7 7 0 1 0-14 0c0 7 7 13 7 13Z"/><circle cx="12" cy="9" r="2.5"/>'),
+    back: svg('<path d="m15 18-6-6 6-6"/>'),
+    diary: svg('<path d="M5 3h14v18H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm0 0v18m3-13h8m-8 4h8"/>'),
+    inventory: svg('<rect x="3" y="7" width="18" height="14" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m-4 0v14"/>'),
+    relationships: svg('<circle cx="7" cy="8" r="3"/><circle cx="17" cy="8" r="3"/><path d="M2 20v-2a5 5 0 0 1 10 0v2m0 0v-2a5 5 0 0 1 10 0v2"/>'),
+    favor: svg('<path d="M12 20s-7.5-4.6-7.5-10.1A4.2 4.2 0 0 1 12 7.4a4.2 4.2 0 0 1 7.5 2.5C19.5 15.4 12 20 12 20Z"/>'),
+    // 人物状态：与战斗界面「技能」按钮同一图标（combat-skin-canvas.js 的 SKILL_ICON_SVG）。
+    combat: svg('<path d="M4 4l12 12M13 17.5l4.5-4.5M16.5 16.5l3 3"/><path d="M20 4L8 16M11 17.5L6.5 13M7.5 16.5l-3 3"/>'),
+    // 随身系统：挂绳 + 圆牌 + 牌心一点（沿用原入口的圆环加圆点）。
+    origin: svg('<path d="M9 3.5 12 7l3-3.5"/><circle cx="12" cy="14" r="6.5"/><circle cx="12" cy="14" r="2"/>'),
+    zoomIn: svg('<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3M11 8v6M8 11h6"/>'),
+    zoomOut: svg('<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3M8 11h6"/>'),
+    locate: svg('<circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3"/>'),
+    search: svg('<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>'),
+    sort: svg('<path d="M7 4v16M4 7l3-3 3 3M17 20V4M14 17l3 3 3-3"/>'),
+    sliders: svg('<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>'),
+    people: svg('<circle cx="9" cy="8" r="3.2"/><path d="M3.5 19.5c.6-3 2.8-4.8 5.5-4.8s4.9 1.8 5.5 4.8M16 5.3a3 3 0 0 1 0 5.6M17.5 14.9c1.6.6 2.7 2.2 3 4.6"/>'),
+    timeline: svg('<path d="M6 3.5v17"/><circle cx="6" cy="7" r="1.6"/><circle cx="6" cy="13" r="1.6"/><path d="M10 7h9M10 13h6M10 18.5h8"/>'),
+    sparkle: svg('<path d="M12 3.5c.6 4.2 2.3 5.9 6.5 6.5-4.2.6-5.9 2.3-6.5 6.5-.6-4.2-2.3-5.9-6.5-6.5 4.2-.6 5.9-2.3 6.5-6.5Z"/>'),
+    shuffle: svg('<path d="M3 7h3.5c4.5 0 6.5 10 11 10H21M3 17h3.5c1.6 0 2.8-1.3 3.8-3M14 9.4c1-1.4 2.1-2.4 3.5-2.4H21M18.5 4.5 21 7l-2.5 2.5M18.5 14.5 21 17l-2.5 2.5"/>'),
+    layers: svg('<path d="m12 3.5 9 4.5-9 4.5L3 8Z"/><path d="m3 12.5 9 4.5 9-4.5M3 16.5l9 4.5 9-4.5"/>'),
+    // 战斗回合操作：结束回合（沙漏）、撤退（奔跑的小人）、取消选目标（回退箭头）、重新开始（环形箭头）。
+    turnEnd: svg('<path d="M6.5 3.5h11M6.5 20.5h11"/><path d="M7.5 3.5c0 4.5 4.5 5.5 4.5 8.5s-4.5 4-4.5 8.5M16.5 3.5c0 4.5-4.5 5.5-4.5 8.5s4.5 4 4.5 8.5"/>'),
+    retreat: svg('<circle cx="14.5" cy="4.5" r="2"/><path d="M13.5 8.5 11 14.5M12.8 10 9.5 10.8 7.5 13.5M12.8 10l2.7 2.6 3 .4M11 14.5l3.2 2.3v4.2M11 14.5l-2.3 3.4-3.7.6"/>'),
+    undo: svg('<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>'),
+    restart: svg('<path d="M4 12a8 8 0 1 0 2.4-5.7"/><path d="M4 4v4.5h4.5"/>'),
+});
+
+// 物品名关键词 → 图标与展示分组；分组只在表格没有「类别」列时作为浏览归类，不改写物品属性。
+const GROUPS = Object.freeze({
+    papers: '文书', keys: '钥匙证件', medicine: '药品', food: '饮食', arms: '武具', wear: '服饰',
+    treasure: '钱财珍宝', gear: '器物', other: '其他',
+});
+const INVENTORY_ICON_RULES = Object.freeze([
+    { key: 'key', group: 'keys', priority: 100, keywords: ['黄铜钥匙圈', '钥匙扣', '门禁卡', '钥匙', '锁匙', '门卡', '门禁'] },
+    { key: 'card', group: 'keys', priority: 96, keywords: ['身份证', '学生证', '工作证', '证件', '名片', '银行卡', '信用卡', '会员卡', '卡片', '通行证', '徽章'] },
+    { key: 'potion', group: 'medicine', priority: 90, keywords: ['药瓶', '药水', '药剂', '试剂', '灵药', '魔药'] },
+    { key: 'pill', group: 'medicine', priority: 88, keywords: ['药片', '胶囊', '药丸', '止痛药', '感冒药', '药品', '绷带', '药'] },
+    { key: 'bottle', group: 'gear', priority: 85, keywords: ['墨水瓶', '水瓶', '瓶子', '瓶'] },
+    { key: 'bow', group: 'arms', priority: 82, keywords: ['弓箭', '弓'] },
+    { key: 'weapon', group: 'arms', priority: 80, keywords: ['长矛', '匕首', '武器', '棍棒', '锤子', '剑', '刀', '枪'] },
+    { key: 'ticket', group: 'papers', priority: 78, keywords: ['车票', '门票', '船票', '机票', '电影票', '入场券', '优惠券', '票'] },
+    { key: 'envelope', group: 'papers', priority: 77, keywords: ['信封', '信件', '情书', '来信', '书信', '邀请函', '信'] },
+    { key: 'notebook', group: 'papers', priority: 76, keywords: ['笔记本', '日记本', '日记', '手账', '本子', '记事本', '笔记'] },
+    { key: 'note', group: 'papers', priority: 75, keywords: ['便笺', '便签', '纸条', '字条', '卷轴', '档案', '文件', '合同', '收据', '纸'] },
+    { key: 'book', group: 'papers', priority: 74, keywords: ['书籍', '小说', '画册', '书', '册'] },
+    { key: 'photo', group: 'papers', priority: 73, keywords: ['照片', '相片', '明信片', '合影', '画像', '画'] },
+    { key: 'map', group: 'papers', priority: 72, keywords: ['地图', '路线图'] },
+    { key: 'pen', group: 'papers', priority: 71, keywords: ['钢笔', '铅笔', '羽毛笔', '笔'] },
+    { key: 'cup', group: 'food', priority: 70, keywords: ['咖啡', '奶茶', '茶叶', '饮料', '牛奶', '果汁', '杯子', '茶', '杯'] },
+    { key: 'food', group: 'food', priority: 69, keywords: ['食物', '面包', '便当', '饭团', '点心', '蛋糕', '糖果', '巧克力', '饼干', '苹果', '水果', '肉', '饭'] },
+    { key: 'armor', group: 'arms', priority: 68, keywords: ['护甲', '铠甲', '盔甲', '盾牌', '铠', '盔', '盾'] },
+    { key: 'clothing', group: 'wear', priority: 67, keywords: ['衣服', '外套', '衬衫', '围巾', '披风', '服装', '裙子', '制服', '手套', '鞋', '衣', '裙'] },
+    { key: 'bag', group: 'wear', priority: 66, keywords: ['背包', '书包', '手提包', '挎包', '钱袋', '袋子', '包'] },
+    { key: 'umbrella', group: 'wear', priority: 65, keywords: ['雨伞', '阳伞', '伞'] },
+    { key: 'glasses', group: 'wear', priority: 64, keywords: ['眼镜', '墨镜'] },
+    { key: 'ring', group: 'treasure', priority: 63, keywords: ['戒指', '指环'] },
+    { key: 'gem', group: 'treasure', priority: 62, keywords: ['宝石', '水晶', '钻石', '翡翠', '玉石', '宝珠', '项链', '吊坠', '耳环', '手链', '发夹', '珠'] },
+    { key: 'crown', group: 'treasure', priority: 61, keywords: ['王冠', '皇冠', '冠'] },
+    { key: 'wallet', group: 'treasure', priority: 60, keywords: ['钱包', '皮夹'] },
+    { key: 'money', group: 'treasure', priority: 59, keywords: ['金币', '硬币', '货币', '银币', '铜币', '现金', '零钱', '钱'] },
+    { key: 'phone', group: 'gear', priority: 58, keywords: ['手机', '电话', '对讲机'] },
+    { key: 'camera', group: 'gear', priority: 57, keywords: ['相机', '照相机', '摄像机'] },
+    { key: 'watch', group: 'gear', priority: 56, keywords: ['怀表', '手表', '时钟', '闹钟', '钟', '表'] },
+    { key: 'flashlight', group: 'gear', priority: 55, keywords: ['手电筒', '手电'] },
+    { key: 'lantern', group: 'gear', priority: 54, keywords: ['提灯', '灯笼', '油灯', '灯'] },
+    { key: 'flame', group: 'gear', priority: 53, keywords: ['打火机', '火柴', '火种', '火把'] },
+    { key: 'candle', group: 'gear', priority: 52, keywords: ['蜡烛', '烛'] },
+    { key: 'compass', group: 'gear', priority: 51, keywords: ['指南针', '罗盘'] },
+    { key: 'tool', group: 'gear', priority: 50, keywords: ['工具箱', '扳手', '钳子', '螺丝刀', '绳子', '工具', '斧'] },
+    { key: 'gift', group: 'gear', priority: 49, keywords: ['礼物', '礼盒', '礼品'] },
+    { key: 'box', group: 'gear', priority: 48, keywords: ['宝箱', '木箱', '盒子', '箱'] },
+    { key: 'dice', group: 'gear', priority: 47, keywords: ['骰子', '骰'] },
+    { key: 'flower', group: 'gear', priority: 46, keywords: ['花束', '玫瑰', '鲜花', '干花', '花'] },
+]);
+
+function matchInventoryRule(name) {
+    const text = String(name ?? '').trim();
+    let best = null;
+    for (const rule of INVENTORY_ICON_RULES) {
+        for (const keyword of rule.keywords) {
+            if (!keyword || !text.includes(keyword)) continue;
+            const candidate = { rule, length: keyword.length };
+            if (!best || candidate.length > best.length || (candidate.length === best.length && rule.priority > best.rule.priority)) best = candidate;
+        }
+    }
+    return best?.rule || null;
+}
+function inventoryIconKey(name) {
+    return matchInventoryRule(name)?.key || 'generic';
+}
+function inventoryGroupLabel(name) {
+    return GROUPS[matchInventoryRule(name)?.group || 'other'];
+}
+const INVENTORY_GROUP_ORDER = Object.freeze(Object.values(GROUPS));
+
+__igsDefine(exports, "inventoryIconKey", () => inventoryIconKey);
+__igsDefine(exports, "inventoryGroupLabel", () => inventoryGroupLabel);
+__igsDefine(exports, "lineIconSvg", () => lineIconSvg);
+__igsDefine(exports, "RECORD_ICONS", () => RECORD_ICONS);
+__igsDefine(exports, "INVENTORY_GROUP_ORDER", () => INVENTORY_GROUP_ORDER);
+});
+__igsRegister("src/visual/igs-ui/combat-card-motifs.js", function(module, exports, require) {
+const { hash32 } = require("src/combat/random.js");
+const { RECORD_ICONS, lineIconSvg } = require("src/visual/igs-ui/record-icons.js");
+// 卡面纹样：一组线条图（24 网格、细线、currentColor，颜色由样式层按卡牌类型着色）。
+// 先按卡名在全部纹样里匹配（不受牌型限制），同分再看效果结构；卡名一个字都没命中时才在本类型的纹样里按效果结构选；仍同分按卡牌 ID 的哈希定一张。
+// 同一张卡（含复制）始终同一纹样，升级只改数值时不变；生成牌按模板 ID 固定。卡名只参与匹配，不进入 SVG；SVG 只由下列程序常量拼出。本场临时牌（生成 / 复制）加虚线描边与错位残影。
+const inner = (svg) => String(svg).replace(/^<svg[^>]*>/, '').replace(/<\/svg>$/, '');
+
+const BODY = Object.freeze({
+    blade: inner(RECORD_ICONS.weapon), bow: inner(RECORD_ICONS.bow), flame: inner(RECORD_ICONS.flame),
+    ward: inner(RECORD_ICONS.armor), potion: inner(RECORD_ICONS.potion), book: inner(RECORD_ICONS.book),
+    spark: inner(RECORD_ICONS.sparkle), scatter: inner(RECORD_ICONS.shuffle), mirror: inner(RECORD_ICONS.layers),
+    clock: inner(RECORD_ICONS.watch), crown: inner(RECORD_ICONS.crown), gem: inner(RECORD_ICONS.gem),
+    sprout: inner(RECORD_ICONS.flower), heart: inner(RECORD_ICONS.favor), card: inner(RECORD_ICONS.card),
+    allies: inner(RECORD_ICONS.people), rewind: inner(RECORD_ICONS.undo), seek: inner(RECORD_ICONS.search), duel: inner(RECORD_ICONS.combat),
+    key: inner(RECORD_ICONS.key), lantern: inner(RECORD_ICONS.lantern), candle: inner(RECORD_ICONS.candle), compass: inner(RECORD_ICONS.compass),
+    dice: inner(RECORD_ICONS.dice), umbrella: inner(RECORD_ICONS.umbrella), ring: inner(RECORD_ICONS.ring), gift: inner(RECORD_ICONS.gift),
+    chest: inner(RECORD_ICONS.box), quill: inner(RECORD_ICONS.pen),
+    coin: '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="6" opacity=".55"/><rect x="10" y="10" width="4" height="4"/>',
+    cup: '<path d="M6.5 3.5h11c0 4.5-2.5 7.5-5.5 7.5s-5.5-3-5.5-7.5Z"/><path d="M12 11v7.5M8.5 20.5h7M7.2 6.5h9.6"/>',
+    pill: inner(RECORD_ICONS.pill), satchel: inner(RECORD_ICONS.bag), map: inner(RECORD_ICONS.map), wrench: inner(RECORD_ICONS.tool),
+    dagger: '<path d="M19.5 4.5 11 15l-2-2Z"/><path d="M7.5 11.5l5 5M10 14l-4.5 4.5"/><circle cx="4.8" cy="19.2" r="1"/>',
+    fist: '<path d="M7 9.5V8a1.5 1.5 0 0 1 3 0v1.5M10 9V7.5a1.5 1.5 0 0 1 3 0V9M13 9V8a1.5 1.5 0 0 1 3 0v1"/><path d="M7 9.5c-1.5 0-2 1-2 2.5 0 3.5 2.5 6 6 6h1.5c2.5 0 4.5-2 4.5-5v-2.5c0-1-.7-1.5-1.5-1.5"/><path d="M5.5 12.5h4a1.5 1.5 0 0 1 0 3H8M9 18v2.5h5.5V18"/>',
+    claw: '<path d="M18.5 3.5C15 9 11 15 6.5 20.5M14 2.5C11 8 7.5 13.5 3.5 17.5M21 7.5C18 12.5 14.5 17.5 10.5 21.5"/>',
+    spear: '<path d="M20.5 3.5 18 9l-3.5.5.5-3.5Z"/><path d="M14.5 9.5 4 20M10 11l3 3"/>',
+    hammer: '<path d="M13.4 3.6 20.4 10.6 17.6 13.4 10.6 6.4Z"/><path d="M14.1 9.9 4.5 19.5"/>',
+    bolt: '<path d="M13.5 2.5 5.5 13.5h6l-1 8 8-11h-6Z"/>',
+    burst: '<path d="M21.5 12 15.7 13.5 18.7 18.7 13.5 15.7 12 21.5 10.5 15.7 5.3 18.7 8.3 13.5 2.5 12 8.3 10.5 5.3 5.3 10.5 8.3 12 2.5 13.5 8.3 18.7 5.3 15.7 10.5Z"/>',
+    whirl: '<path d="M3 8.5h11a2.5 2.5 0 1 0-2.5-2.5"/><path d="M3 12.5h15.5a2.5 2.5 0 1 1-2.5 2.5"/><path d="M3 16.5h7"/>',
+    frost: '<path d="M12 3v18M4.2 7.5l15.6 9M4.2 16.5l15.6-9"/><path d="M9.5 4.5 12 7l2.5-2.5M9.5 19.5 12 17l2.5 2.5M17.3 6.1 16.3 9.5 19.8 10.4M6.7 17.9 7.7 14.5 4.2 13.6M6.7 6.1 7.7 9.5 4.2 10.4M17.3 17.9 16.3 14.5 19.8 13.6"/>',
+    echo: '<circle cx="6" cy="12" r="2"/><path d="M10 7.5a6.5 6.5 0 0 1 0 9M14 5a10 10 0 0 1 0 14"/><path d="M18 3a13 13 0 0 1 0 18" opacity=".45"/>',
+    surge: '<path d="m5 13 7-7 7 7"/><path d="m5 19 7-7 7 7" opacity=".55"/><path d="M12 2.5v.5"/>',
+    shard: '<path d="M10 3 14 9 11 21 7 10Z"/><path d="M15.5 6.5 19 10.5 16.5 17 14.5 11Z"/><path d="M10 3 11 21"/>',
+    wall: '<rect x="3.5" y="5" width="17" height="14" rx="1"/><path d="M3.5 9.7h17M3.5 14.3h17M9 5v4.7M15 5v4.7M6.5 9.7v4.6M12 9.7v4.6M17.5 9.7v4.6M9 14.3V19M15 14.3V19"/>',
+    talisman: '<path d="M7.5 3h9v14l-4.5 3-4.5-3Z"/><path d="M10 6.5h4M12 6.5v8M10 10.5c1.3-.8 2.7-.8 4 0M10 13.5c1.3.8 2.7.8 4 0"/><path d="M12 20v1.5"/>',
+    charge: '<circle cx="12" cy="12" r="8.5"/><path d="M13 6.5 8.5 13H12l-1 4.5 4.5-6.5H12Z"/>',
+    anvil: '<path d="M3.5 7.5h14l3-1.5v3l-3 1.5h-2v3l2.5 3.5h-12l2.5-3.5v-3H6C4.5 10.5 3.5 9 3.5 7.5Z"/><path d="M6 20h12M11 4.5V3M14 5l1-1"/>',
+    feather: '<path d="M19.5 4.5C13 4.5 8 9 7.5 16c7.5-.5 12-5 12-11.5Z"/><path d="M15 8.5 4.5 19.5"/>',
+    vial: '<path d="M10 3.5h4M10.5 3.5v4.2a6 6 0 1 0 3 0V3.5"/><path d="M6.6 13.5h10.8"/><circle cx="10.5" cy="16" r=".8"/><circle cx="13.5" cy="17.5" r=".6"/>',
+    spiral: '<path d="M10.5 12a1.5 1.5 0 0 1 3 0 3 3 0 0 1-6 0 4.5 4.5 0 0 1 9 0 6 6 0 0 1-12 0 7.5 7.5 0 0 1 15 0"/>',
+    drop: '<path d="M12 3.5c3.5 4.5 6 7.5 6 10.5a6 6 0 0 1-12 0c0-3 2.5-6 6-10.5Z"/><path d="M9.5 14.5a2.5 2.5 0 0 0 2.5 2.5"/>',
+    step: '<path d="M4 17.5c4 0 5-11 9-11h6.5"/><path d="m16.5 3.5 3 3-3 3"/><path d="M3 11h3M2.5 14h2.5M5.5 7.5h2"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5V5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M5.3 18.7l1.8-1.8M16.9 7.1l1.8-1.8"/>',
+    eye: '<path d="M2.5 12C5 7.5 8.5 5.5 12 5.5s7 2 9.5 6.5c-2.5 4.5-6 6.5-9.5 6.5S5 16.5 2.5 12Z"/><circle cx="12" cy="12" r="3"/>',
+    rune: '<circle cx="12" cy="12" r="8.5"/><path d="M12 5.5 17.6 15.2H6.4Z"/><circle cx="12" cy="12" r="1.5"/>',
+    thorn: '<path d="M4 20C8 16 7 9 12 7.5S19 6 20.5 3.5"/><path d="m7 14.6-2.4-.8M9.3 9.6l-1.4-2M14.6 6.8l.2-2.4M18.2 5.6l1.6 1.6"/>',
+    moon: '<path d="M15.5 3.5a8.5 8.5 0 1 0 5 13.5 8 8 0 0 1-5-13.5Z"/><path d="M18 6l.5 1.5L20 8l-1.5.5L18 10l-.5-1.5L16 8l1.5-.5Z"/>',
+    mountain: '<path d="M2.5 19.5 9 8l3.5 5.5 2.5-3.5 6.5 9.5Z"/><path d="m7.2 11.2 1.8 1.3 1.6-1.6"/>',
+    wave: '<path d="M2.5 17c2 0 2-1.5 4-1.5s2 1.5 4 1.5 2-1.5 4-1.5 2 1.5 4 1.5 2-1 3-1"/><path d="M3 12.5c3 0 5-6 10-6a4.5 4.5 0 0 1 4 6.5c-1-1.5-2.5-2-3.5-1.5"/>',
+    comet: '<path d="M17.5 3l1 2.5 2.5 1-2.5 1-1 2.5-1-2.5-2.5-1 2.5-1Z"/><path d="M14.5 10.5 4 21M16 13.5 10 19.5M12 9 6 15"/>',
+    axe: '<path d="M15.5 8.5 4 20"/><path d="M11.5 5.5 15 2c3 1.5 5.5 4.5 6.5 8L18 13.5c-1.5-3.5-3.5-6-6.5-8Z"/>',
+    scythe: '<path d="M7 21 14.5 3.5"/><path d="M14 4.5c3.5-1 6.5.5 7.5 3.5-3-1.5-6-1-8.5 1"/>',
+    chain: '<rect x="3" y="9" width="10" height="6" rx="3" transform="rotate(-35 8 12)"/><rect x="11" y="9" width="10" height="6" rx="3" transform="rotate(-35 16 12)"/>',
+    shuriken: '<path d="M12 2.5 13.8 10.2 21.5 12 13.8 13.8 12 21.5 10.2 13.8 2.5 12 10.2 10.2Z"/><circle cx="12" cy="12" r="1.6"/>',
+    skull: '<path d="M12 3a7.5 7.5 0 0 0-7.5 7.5c0 2.6 1.3 4.6 3.5 5.8v3.2h8v-3.2c2.2-1.2 3.5-3.2 3.5-5.8A7.5 7.5 0 0 0 12 3Z"/><circle cx="9" cy="11" r="1.6"/><circle cx="15" cy="11" r="1.6"/><path d="M10.5 19.5v-2M13.5 19.5v-2M11.2 14.8 12 13.5l.8 1.3"/>',
+    bomb: '<circle cx="10.5" cy="14" r="6.5"/><path d="M14.8 9.2 17 7c.5-2 2-3 4-2.5"/><path d="M20.5 1.8v1.2M22.2 3.6H21M7.5 12.5a3.5 3.5 0 0 1 2.5-2.5"/>',
+    serpent: '<path d="M5 20.5c3 0 5-1.5 5-4s-4-3-4-6 2.5-5 6-5 5.5 1.5 6.5 3"/><path d="M18.5 8.5 21 8l-1.2 2.5"/><circle cx="15.8" cy="6.6" r=".6"/>',
+    paw: '<path d="M12 12.5c-2.8 0-5 2.6-5 5 0 1.6 1.3 2.5 2.8 2.5.9 0 1.5-.5 2.2-.5s1.3.5 2.2.5c1.5 0 2.8-.9 2.8-2.5 0-2.4-2.2-5-5-5Z"/><ellipse cx="5.5" cy="10.5" rx="1.6" ry="2.1"/><ellipse cx="9.3" cy="6.5" rx="1.6" ry="2.2"/><ellipse cx="14.7" cy="6.5" rx="1.6" ry="2.2"/><ellipse cx="18.5" cy="10.5" rx="1.6" ry="2.1"/>',
+    wing: '<path d="M3.5 18.5C6 10 12 5.5 20.5 4.5c-.5 2.5-2 4-4 5 1 .5 1.5 1.2 1.5 2-1.5 1-3 1.5-4.5 1.5.5.7.8 1.5.5 2.5-3.5.8-7 .5-10.5-1Z"/><path d="M8 15.5c2.5-3 5.5-5.5 9-7" opacity=".55"/>',
+    crescent: '<path d="M4 18.5C9 18 17 13 19.5 4.5 21 12 15 19 4 18.5Z"/><path d="M3 14.5l2-.5M5 10.5l1.5-.8"/>',
+    boot: '<path d="M8 3h6v9l5 3.5c1.2.8 1.5 2 1.5 3.5V20H5v-3l3-1Z"/><path d="M5 17.5h15.5M8 7h6"/>',
+    bell: '<path d="M12 3.5a1.3 1.3 0 0 1 1.3 1.3v.5a5.5 5.5 0 0 1 4.2 5.3V15l2 2.5H4.5l2-2.5v-4.4a5.5 5.5 0 0 1 4.2-5.3v-.5A1.3 1.3 0 0 1 12 3.5Z"/><path d="M10 20a2 2 0 0 0 4 0"/>',
+    drum: '<ellipse cx="12" cy="9" rx="7" ry="2.5"/><path d="M5 9v7.5c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5V9"/><path d="M5.5 11 9 18.8M18.5 11 15 18.8M12 11.5V19"/><path d="M14.5 2.5 17.5 6.5M9.5 2.5 6.5 6.5"/>',
+    banner: '<path d="M5 21.5V2.5"/><path d="M5 4h13l-3 4.5 3 4.5H5"/>',
+    horn: '<path d="M3.5 10v4h3l7 5V5l-7 5Z"/><path d="M16.5 9a4 4 0 0 1 0 6M19 6.5a7.5 7.5 0 0 1 0 11"/>',
+    hourglass: '<path d="M6.5 3h11M6.5 21h11"/><path d="M7.5 3c0 4 4.5 6 4.5 9s-4.5 5-4.5 9M16.5 3c0 4-4.5 6-4.5 9s4.5 5 4.5 9"/><path d="M9.5 18.5h5"/>',
+    lock: '<rect x="5" y="10.5" width="14" height="10" rx="1.5"/><path d="M8 10.5v-3a4 4 0 0 1 8 0v3"/><path d="M12 14.5V17"/>',
+    scales: '<path d="M12 3.5v17M8 20.5h8M4.5 6.5h15"/><path d="M6 6.5 3 13a3 3 0 0 0 6 0ZM18 6.5 15 13a3 3 0 0 0 6 0Z"/>',
+    tower: '<path d="M6 21V8h12v13M4.5 21h15"/><path d="M6 8V4h2.5v2H11V4h2v2h2.5V4H18v4"/><path d="M10.5 21v-4a1.5 1.5 0 0 1 3 0v4M11.5 11h1"/>',
+    tree: '<path d="M12 2.5 6 10h3l-4 6h14l-4-6h3Z"/><path d="M12 16v5.5"/>',
+    cloud: '<path d="M7 18.5a4 4 0 0 1-.5-8 5.5 5.5 0 0 1 10.6-1.2 4.5 4.5 0 0 1 .4 9.2Z"/>',
+    storm: '<path d="M7 14.5a3.5 3.5 0 0 1-.4-7 5 5 0 0 1 9.6-1 4 4 0 0 1 .3 8Z"/><path d="M8 17.5l-1 3M12 17.5l-1 3M16 17.5l-1 3"/>',
+    star: '<path d="M12 3l2.6 5.6 6.1.7-4.5 4.2 1.2 6L12 16.5l-5.4 3 1.2-6L3.3 9.3l6.1-.7Z"/>',
+    lotus: '<path d="M12 4.5c2 2.5 3 5 3 7.5s-1.3 4.5-3 6c-1.7-1.5-3-3.5-3-6s1-5 3-7.5Z"/><path d="M9.2 9.8C6.5 8.8 4 9 2.5 9.5c.5 4 3 7.5 9.5 8.5M14.8 9.8c2.7-1 5.2-.8 6.7-.3-.5 4-3 7.5-9.5 8.5"/><path d="M5 20.5h14"/>',
+    taiji: '<circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a4.25 4.25 0 0 1 0 8.5 4.25 4.25 0 0 0 0 8.5"/><circle cx="12" cy="7.75" r="1"/><circle cx="12" cy="16.25" r="1"/>',
+    fan: '<path d="M12 20.5 3.5 12A12 12 0 0 1 20.5 12Z"/><path d="M12 20.5 7.4 9.4M12 20.5V8.5M12 20.5 16.6 9.4M8.5 17A5 5 0 0 1 15.5 17"/>',
+    mask: '<path d="M4 5.5c5 1.5 11 1.5 16 0 .5 7-3 13-8 14-5-1-8.5-7-8-14Z"/><path d="M7.5 10.5c1-.8 2.5-.8 3.5 0M13 10.5c1-.8 2.5-.8 3.5 0M9.5 15c1.6 1 3.4 1 5 0"/>',
+    magnet: '<path d="M5 4v9a7 7 0 0 0 14 0V4h-4v9a3 3 0 0 1-6 0V4Z"/><path d="M5 7.5h4M15 7.5h4"/>',
+    orb: '<circle cx="12" cy="10.5" r="7"/><path d="M7.5 21h9l-1.5-3.5h-6Z"/><path d="M9 8a3.5 3.5 0 0 1 3-2"/>',
+    palm: '<path d="M8 13V5.5a1.25 1.25 0 0 1 2.5 0V11M10.5 11V4a1.25 1.25 0 0 1 2.5 0v7M13 11V5a1.25 1.25 0 0 1 2.5 0v7M15.5 12V7.5a1.25 1.25 0 0 1 2.5 0V14c0 4-2.5 7-6.5 7-3 0-4.5-1.5-6-4l-2.3-4c-.5-1 .3-2 1.3-1.8.6.1 1 .5 1.5 1.3L8 15"/>',
+    anchor: '<circle cx="12" cy="4.5" r="2"/><path d="M12 6.5V21M8 10h8"/><path d="M4.5 13.5c0 4 3.5 7.5 7.5 7.5s7.5-3.5 7.5-7.5"/><path d="M3 15l1.5-1.5L6 15M18 15l1.5-1.5L21 15"/>',
+    fang: '<path d="M3 6c3 2 15 2 18 0"/><path d="M6.5 7.3c.3 4 1.3 7.5 2.5 9.5 1.2-2 1.7-5.5 1.8-9M17.5 7.3c-.3 4-1.3 7.5-2.5 9.5-1.2-2-1.7-5.5-1.8-9"/>',
+    blood: '<path d="M10 3c3 4 5.5 7 5.5 10a5.5 5.5 0 0 1-11 0c0-3 2.5-6 5.5-10Z"/><path d="M18.5 12c1.2 1.5 2 2.6 2 3.6a2 2 0 0 1-4 0c0-1 .8-2.1 2-3.6Z"/><path d="M7.5 14a2.5 2.5 0 0 0 2 2.5"/>',
+    ghost: '<path d="M5.5 20.5V11a6.5 6.5 0 0 1 13 0v9.5l-2.2-1.6-2.1 1.6-2.2-1.6-2.2 1.6-2.1-1.6Z"/><circle cx="9.5" cy="11" r="1"/><circle cx="14.5" cy="11" r="1"/>',
+    cracked: '<path d="M12 3 4.5 6v5.5c0 4.5 3 8 7.5 9.5 4.5-1.5 7.5-5 7.5-9.5V6Z"/><path d="M12.5 3.5 10.5 9l3 2.5-2.5 4 1 5"/>',
+    whip: '<path d="M3.5 20.5l4-4"/><path d="M6.2 15.2l2.6 2.6"/><path d="M7.5 16.5c2.5-2.5 1.5-6.5 5-8.5s6.5 0 7-3.5"/><path d="M19.5 4.5l1.5-1"/>',
+    web: '<path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4"/><path d="M12 6.5 15.9 8.1 17.5 12 15.9 15.9 12 17.5 8.1 15.9 6.5 12 8.1 8.1Z"/><path d="M12 9.5 13.8 10.2 14.5 12 13.8 13.8 12 14.5 10.2 13.8 9.5 12 10.2 10.2Z"/>',
+    recycle: '<path d="M19.5 12a7.5 7.5 0 0 1-13 5.1M4.5 12a7.5 7.5 0 0 1 13-5.1"/><path d="M17.8 3.5v3.6h-3.6M6.2 20.5v-3.6h3.6"/>',
+});
+
+// 纹样表：pools 为卡名没命中时回退用的卡牌类型；words 为卡名单字（命中一字 5 分）；phrases 为卡名词（命中一词再加 10 分）；tags 为效果标签权重（标签见 effectTags）。
+const m = (key, pools, words, tags, phrases = []) => ({ key, pools: pools.split(' '), words, phrases, tags });
+const MOTIFS = Object.freeze([
+    m('blade', 'attack', '剑斩刀劈砍锋刃', { damage: 1 }, ['剑气', '拔刀', '居合', '一闪', '斩击']),
+    m('dagger', 'attack', '匕刺暗影袭隐', { damage: 1, weak: 1 }),
+    m('bow', 'attack', '弓箭射矢弩狙', { damage: 1, random: 2 }),
+    m('fist', 'attack', '拳打击撞冲', { damage: 1 }, ['打击', '重拳', '冲拳']),
+    m('claw', 'attack', '爪撕裂抓咬', { damage: 1, multi: 3 }),
+    m('spear', 'attack', '枪矛戟突贯穿', { damage: 1, vulnerable: 2 }),
+    m('hammer', 'attack', '锤槌砸轰震崩', { damage: 1, heavy: 3, 'damage-from-block': 4 }, ['重锤']),
+    m('bolt', 'attack', '雷电霆', { damage: 1, x: 2 }, ['雷霆', '闪电', '雷击', '激光']),
+    m('flame', 'attack power', '火焰炎焚燃烈灼', { damage: 1, aoe: 1, strength: 1 }),
+    m('burst', 'attack', '爆乱连狂', { aoe: 2, multi: 2 }),
+    m('whirl', 'attack', '旋风扫舞卷', { damage: 1, aoe: 2, x: 2 }),
+    m('frost', 'attack skill', '冰霜雪寒冻', { weak: 2 }, ['冰封', '霜冻']),
+    m('echo', 'attack skill', '响鸣再续叠', { 'repeat-last': 6, 'replay-next': 6 }),
+    m('surge', 'attack power', '怒升涨势愈', { grow: 6, strength: 1 }),
+    m('shard', 'attack', '碎片晶', {}),
+    m('comet', 'attack skill', '光芒彗', { damage: 1, energy: 1 }, ['流光', '流星', '彗星', '星光', '光芒']),
+    m('ward', 'skill', '盾护守卫甲御防挡', { block: 3 }, ['防御', '格挡', '护盾', '守护']),
+    m('wall', 'skill power', '墙壁垒城坚岩', { block: 3, 'double:block': 4 }, ['沙袋', '工事', '沙袋工事', '铁板', '加固']),
+    m('talisman', 'skill', '符咒札印封', { cleanse: 2 }),
+    m('potion', 'skill', '药剂疗治饮泉补愈', { heal: 3, 'heal-pct': 3, regen: 2 }, ['回复', '回血', '治疗', '治愈']),
+    m('book', 'skill', '书卷典读识谋策算思悟智学', { draw: 3 }),
+    m('spark', 'skill', '灵闪念感悟', { draw: 1, energy: 1 }),
+    m('charge', 'skill', '气力能蓄聚充息', { energy: 3, 'next-turn:energy': 3, strength: 1 }),
+    m('scatter', 'skill', '弃抛散舍洗换筛', { discard: 4, 'discard-hand': 5 }),
+    m('mirror', 'skill', '镜映仿拟双分幻', { copy: 6 }),
+    m('anvil', 'skill', '锻造铸炼工匠召唤', { create: 6 }),
+    m('feather', 'skill', '轻羽迅疾快速捷', { 'cost-mod': 6, 'hand-cost': 5 }),
+    m('clock', 'skill power', '时刻待漏缓延留备', { 'next-turn': 3, 'next-turn:draw': 3, retain: 4, buff: 3 }),
+    m('vial', 'skill', '毒瘴蛊腐酸', { poison: 5 }, ['麻醉', '致盲', '飞针', '毒剂']),
+    m('spiral', 'skill', '惑乱眩晕迷扰', { vulnerable: 3, weak: 3 }, ['熵变', '混沌', '裂隙', '异象']),
+    m('drop', 'skill', '净清涤洁', { cleanse: 5 }),
+    m('step', 'skill', '避躲步遁跃移', { intangible: 5, dexterity: 3 }, ['闪避', '闪身', '身法', '翻滚', '躲避', '步法']),
+    m('crown', 'power', '王冠帝君霸尊', { strength: 4 }),
+    m('sun', 'power', '日阳辉耀晨曦', { 'each-turn': 3 }, ['太阳', '朝阳', '烈日']),
+    m('gem', 'power', '宝晶钻玉珠石', { energy: 4 }),
+    m('eye', 'power', '眼瞳视察觉洞', { draw: 4 }),
+    m('rune', 'power', '阵纹法术咒誓魔', { 'each-turn': 3, buff: 3 }),
+    m('sprout', 'power', '花木生芽春叶', { regen: 5, heal: 2 }),
+    m('thorn', 'power', '棘荆刺藤蔓', { thorns: 6 }),
+    m('moon', 'power', '月夜影幽', { dexterity: 4, intangible: 3 }, ['月光', '月影']),
+    m('heart', 'power', '心爱情念魂', { endure: 5, 'heal-pct': 3 }),
+    m('mountain', 'power', '山岳磐镇稳', { block: 3, endure: 3 }),
+    m('wave', 'power', '潮浪波流涌', { 'each-turn': 2, double: 3 }),
+    m('axe', 'attack', '斧钺', { damage: 1, heavy: 2 }, ['战斧', '巨斧', '开山']),
+    m('scythe', 'attack', '镰', { damage: 1, aoe: 1 }, ['镰刀', '收割', '死神']),
+    m('chain', 'attack skill', '链索锢', { damage: 1, 'no-draw': 3 }, ['锁链', '铁链']),
+    m('shuriken', 'attack', '镖', { damage: 1, random: 1, multi: 1 }, ['手里剑', '飞镖', '暗器']),
+    m('skull', 'attack power', '骷髅骨死', { damage: 1, vulnerable: 1 }, ['骷髅', '亡灵', '死亡']),
+    m('bomb', 'attack', '炸', { damage: 1, aoe: 2 }, ['炸弹', '爆破', '引爆', '炸裂', '手雷', '榴弹']),
+    m('serpent', 'attack skill', '蛇蟒龙蛟', { damage: 1, poison: 3 }, ['毒蛇', '龙息', '游龙', '神龙']),
+    m('paw', 'attack power', '虎豹狼熊兽', { damage: 1, strength: 2 }, ['猛兽', '兽王', '虎啸']),
+    m('wing', 'skill power', '翼翅飞翔', { dexterity: 2, intangible: 1, draw: 1 }, ['羽翼', '展翅', '飞翔']),
+    m('crescent', 'attack', '弧', { damage: 1, aoe: 1 }, ['月牙', '新月', '残月', '弧光', '月轮']),
+    m('boot', 'attack skill', '踢腿蹴', { damage: 1, weak: 1 }, ['飞踢', '回旋踢', '扫腿', '踢击']),
+    m('bell', 'skill power', '钟铃铎', { 'each-turn': 2, weak: 1 }, ['警钟', '晨钟', '丧钟', '铃音']),
+    m('drum', 'skill power', '鼓', { allies: 3, strength: 1 }, ['战鼓', '擂鼓', '鼓舞']),
+    m('banner', 'skill power', '旗帜令', { allies: 3, strength: 2 }, ['战旗', '军旗', '号令']),
+    m('horn', 'skill power', '吼啸咆嚎喝号', { weak: 2, vulnerable: 1 }, ['怒吼', '战吼', '咆哮', '号角']),
+    m('hourglass', 'skill power', '沙', { 'next-turn': 2, retain: 2 }, ['沙漏', '时沙', '流沙']),
+    m('lock', 'skill', '锁禁困缚束', { 'no-draw': 4, weak: 1 }, ['封锁', '束缚', '禁锢', '枷锁']),
+    m('scales', 'skill power', '衡秤', { 'damage-from-block': 3, double: 2 }, ['天平', '平衡', '审判']),
+    m('tower', 'skill power', '塔堡楼', { block: 2, endure: 2 }, ['高塔', '塔楼', '堡垒', '要塞']),
+    m('tree', 'power', '树林森松', { regen: 3, block: 1 }, ['古树', '森林', '巨木', '世界树']),
+    m('cloud', 'skill power', '云雾烟', { intangible: 2, weak: 1 }, ['迷雾', '云雾', '烟幕', '腾云']),
+    m('storm', 'attack skill', '暴雨', { aoe: 1, random: 2, multi: 1 }, ['暴风雨', '风暴', '雷雨']),
+    m('star', 'skill power', '星辰', { draw: 2, energy: 1 }, ['星辰', '群星', '星座', '繁星', '北斗', '风度', '从容', '沉着']),
+    m('lotus', 'skill power', '莲荷', { cleanse: 3, heal: 2 }, ['莲花', '红莲', '净莲']),
+    m('taiji', 'skill power', '仪卦', { double: 3, block: 1 }, ['太极', '阴阳', '两仪', '乾坤', '八卦']),
+    m('fan', 'attack skill', '扇', { aoe: 2, weak: 1, discard: 1 }, ['羽扇', '铁扇', '折扇']),
+    m('mask', 'skill', '假伪具', { copy: 3, weak: 1 }, ['面具', '伪装', '假面', '变脸']),
+    m('magnet', 'skill', '磁吸引', { draw: 2, copy: 2 }, ['磁力', '吸引', '引力']),
+    m('orb', 'skill power', '占卜兆', { draw: 2, 'next-turn:draw': 2 }, ['预知', '占卜', '先知', '预言', '水晶球']),
+    m('palm', 'attack skill', '掌止阻拦', { damage: 1, weak: 1, block: 1 }, ['掌心', '推掌', '掌风', '掌击', '手掌']),
+    m('anchor', 'skill power', '锚沉', { retain: 3, endure: 2, block: 1 }, ['铁锚', '沉锚', '定锚']),
+    m('fang', 'attack', '牙獠噬齿', { damage: 1, heal: 2 }, ['狼牙', '獠牙', '毒牙', '利齿']),
+    m('blood', 'attack skill power', '血', { 'self-damage': 3, heal: 1 }, ['吸血', '鲜血', '血祭', '嗜血', '血誓']),
+    m('ghost', 'skill power', '鬼魄怨', { intangible: 3, weak: 1 }, ['幽灵', '亡魂', '鬼影', '怨灵', '魂魄']),
+    m('cracked', 'attack skill', '破', { vulnerable: 2, damage: 1 }, ['破甲', '破防', '碎甲', '破盾', '裂甲']),
+    m('whip', 'attack', '鞭', { damage: 1, multi: 1, weak: 1 }, ['长鞭', '鞭挞', '软鞭']),
+    m('web', 'skill power', '网蛛', { weak: 2, vulnerable: 2 }, ['蛛网', '罗网', '天网', '蛛丝']),
+    m('recycle', 'skill power', '轮循', { 'discard-hand': 3, draw: 1 }, ['轮回', '循环', '回收', '周而复始']),
+    m('allies', 'skill power', '盟援协伴友众', { allies: 4 }, ['援护', '同心', '协力', '并肩', '同伴']),
+    m('rewind', 'skill', '溯逆倒', { 'repeat-last': 4, 'replay-next': 2 }, ['回溯', '逆转', '倒流', '时光倒流']),
+    m('seek', 'skill', '寻搜查探', { draw: 2 }, ['搜寻', '探查', '寻觅', '探索']),
+    m('duel', 'attack', '决', { damage: 1, vulnerable: 1 }, ['决斗', '对决', '交锋', '比武', '决战']),
+    m('key', 'skill', '钥匙', { cleanse: 3, energy: 1 }, ['钥匙', '解锁', '开启', '秘钥']),
+    m('lantern', 'skill power', '灯笼', { draw: 1, 'each-turn': 1 }, ['灯笼', '明灯', '提灯', '灯火']),
+    m('candle', 'skill power', '烛蜡', { heal: 1, 'each-turn': 1 }, ['蜡烛', '烛火', '烛光']),
+    m('compass', 'skill', '罗盘', { draw: 1, 'next-turn:draw': 2 }, ['罗盘', '指南', '方向', '指引']),
+    m('dice', 'skill', '骰赌运', { random: 3 }, ['骰子', '赌徒', '命运', '好运', '运气', '赌命']),
+    m('umbrella', 'skill', '伞遮庇荫', { block: 2, allies: 2 }, ['雨伞', '伞盾', '庇护', '荫蔽']),
+    m('ring', 'power', '戒', { buff: 2, strength: 1 }, ['戒指', '指环', '誓约', '婚戒']),
+    m('gift', 'skill', '礼赠馈', { create: 3, allies: 1 }, ['礼物', '赠礼', '馈赠']),
+    m('chest', 'skill power', '箱匣柜藏', { create: 2, retain: 2 }, ['宝箱', '宝藏', '秘藏']),
+    m('coin', 'skill power', '金钱币银财', { energy: 2, strength: 1 }, ['金币', '钱袋', '财宝', '铜钱']),
+    m('quill', 'skill', '笔墨写绘画', { copy: 2, draw: 1 }, ['书写', '绘卷', '泼墨', '笔锋']),
+    m('cup', 'skill power', '酒杯盏', { heal: 1, strength: 1 }, ['美酒', '酒杯', '豪饮', '醉意']),
+    m('pill', 'skill', '丹丸', { heal: 2, regen: 2 }, ['丹药', '灵丹', '仙丹', '药丸', '镇痛', '止痛']),
+    m('satchel', 'skill', '袋囊包', { draw: 1, retain: 2, create: 1 }, ['行囊', '锦囊', '背包', '百宝袋']),
+    m('map', 'skill', '图舆', { draw: 1, 'next-turn:draw': 1 }, ['地图', '舆图', '藏宝图']),
+    m('wrench', 'skill', '修缮扳', { block: 1, 'cost-mod': 2 }, ['修补', '修理', '维修', '扳手']),
+]);
+
+// 效果标签：首个效果权重 2，其余效果与嵌套效果沿用外层权重；被弃时效果权重 1。
+function effectTags(card) {
+    const tags = new Map();
+    const add = (k, w) => tags.set(k, (tags.get(k) || 0) + w);
+    const walk = (list, base, first) => {
+        let lead = first;
+        for (const e of Array.isArray(list) ? list : []) {
+            if (!e || e.op === 'exhaust-self') continue;
+            const w = lead ? base * 2 : base;
+            lead = false;
+            add(e.op, w);
+            if (e.status) add(e.status, w);
+            if (e.target === 'all-enemies') add('aoe', w);
+            if (e.target === 'random-enemy') add('random', w);
+            if (e.target === 'all-allies' || e.target === 'other-allies' || e.target === 'ally') add('allies', w);
+            if (e.hits > 1) add('multi', w);
+            if (e.strengthScale > 1) add('heavy', w);
+            if (e.op === 'double') add(`double:${e.stat}`, w);
+            if (e.op === 'next-turn' && e.gain) add(`next-turn:${e.gain}`, w);
+            if (Array.isArray(e.then)) walk(e.then, w, false);
+        }
+    };
+    walk(card?.effects, 1, true);
+    walk(card?.onDiscard, 1, false);
+    if (card?.cost === 'X') add('x', 2);
+    if (card?.retain) add('retain', 2);
+    return tags;
+}
+
+// 卡名得分：命中一个字 5 分，命中一个词再加 10 分。
+function nameScore(motif, name) {
+    let s = 0;
+    for (const ch of motif.words) if (name.includes(ch)) s += 5;
+    for (const w of motif.phrases) if (name.includes(w)) s += 10;
+    return s;
+}
+
+function effectScore(motif, tags) {
+    let s = 0;
+    for (const [k, w] of Object.entries(motif.tags)) s += (tags.get(k) || 0) * w;
+    return s;
+}
+
+// 取得分最高的一组（同分全部保留）。
+function best(list, scoreOf) {
+    let top = -1;
+    let out = [];
+    for (const x of list) {
+        const s = scoreOf(x);
+        if (s > top) { top = s; out = [x]; } else if (s === top) out.push(x);
+    }
+    return { top, out };
+}
+
+const POOLS = new Set(['attack', 'skill', 'power']);
+// 生成牌（create）按模板 ID 固定纹样；复制牌沿用原卡 ID，与原卡同一纹样。
+const TOKEN_MOTIF = Object.freeze({ 'token-shard': 'shard', 'token-ward': 'talisman', 'token-spark': 'spark' });
+
+// 选纹样：先按卡名在全部纹样里比（不受牌型限制，如攻击牌「流光」照名字配流光纹样），同分再比效果结构；
+// 卡名一个字都没命中时才在本类型的纹样里按效果结构比（未知类型在全部纹样里比）。仍同分按卡牌 ID（没有时用卡名）的哈希取一张。
+function cardMotifKey(card) {
+    if (Object.hasOwn(TOKEN_MOTIF, String(card?.id ?? ''))) return TOKEN_MOTIF[card.id];
+    const name = String(card?.name ?? '');
+    const tags = effectTags(card);
+    const named = best(MOTIFS, (x) => nameScore(x, name));
+    const pool = named.top > 0 ? named.out
+        : POOLS.has(card?.type) ? MOTIFS.filter((x) => x.pools.includes(card.type)) : MOTIFS;
+    const { out } = best(pool, (x) => effectScore(x, tags));
+    return out.length ? out[hash32(String(card?.id ?? name)) % out.length].key : 'card';
+}
+
+// 纹样表里的全部纹样键（结构校验与总览用）。
+const CARD_MOTIF_KEYS = Object.freeze(MOTIFS.map((x) => x.key));
+
+// 按纹样键出图，未知键返回空串。temp：本场临时牌（生成或复制），同一纹样画两层，错位淡化的残影 + 虚线主体。
+function cardMotifSvgByKey(key, temp = false) {
+    const body = Object.hasOwn(BODY, key) ? BODY[key] : '';
+    if (!body) return '';
+    if (!temp) return lineIconSvg(body);
+    return lineIconSvg(`<g opacity=".35" transform="translate(1.6 -1.6)">${body}</g><g stroke-dasharray="2.2 1.6">${body}</g>`);
+}
+function cardMotifSvg(card) {
+    const temp = Boolean(card?.temp);
+    return cardMotifSvgByKey(cardMotifKey(card), temp) || cardMotifSvgByKey('card', temp);
+}
+
+
+
+
+__igsDefine(exports, "cardMotifKey", () => cardMotifKey);
+__igsDefine(exports, "cardMotifSvgByKey", () => cardMotifSvgByKey);
+__igsDefine(exports, "cardMotifSvg", () => cardMotifSvg);
+__igsDefine(exports, "CARD_MOTIF_KEYS", () => CARD_MOTIF_KEYS);
+});
+__igsRegister("src/visual/igs-ui/combat-status-tips.js", function(module, exports, require) {
+// 状态与职业资源的注释：牌面状态名、单位状态片与资源条共用 data-scale-tip；没有条目的状态只显示名称。
+const { COMBAT_RULES } = require("src/combat/rules.js");
+const { esc } = require("src/visual/igs-ui/reader-value-utils.js");
+const STATUS_TIPS = Object.freeze({
+    vulnerable: '易伤：受到的攻击伤害 +50%；自己的回合结束时减 1 层',
+    weak: '虚弱：造成的攻击伤害 -25%；自己的回合结束时减 1 层',
+    frail: '脆弱：获得的格挡 -25%；自己的回合结束时减 1 层',
+    strength: '攻击力：每段攻击伤害 +层数',
+    dexterity: '防御力：经攻防结算获得的格挡 +层数；法珠、甲层等直接格挡不受影响',
+    poison: '中毒：回合开始时失去等于层数的生命（无视格挡），然后减 1 层',
+    regen: '再生：回合开始时回复等于层数的生命，然后减 1 层',
+    thorns: '荆棘：每次受到攻击，对攻击者造成等于层数的伤害',
+    intangible: '无形：受到的伤害降为 1；自己的回合开始时减 1 层',
+    'no-draw': '禁抽：不能抽牌；自己的回合结束时减 1 层',
+    endure: `不屈：第一次受到致命伤害时保留 1 点生命并获得 ${COMBAT_RULES.endureBlock} 点格挡，随后移除`,
+    artifact: '人工制品：抵消下一次被施加的减益状态，每抵消一次减 1 层',
+    flex: '临时攻击力：每段攻击伤害 +层数；回合结束时清除',
+    poise: '临时防御力：获得的格挡 +层数；回合结束时清除',
+    vigor: '蓄势：每段攻击伤害 +层数；一次出牌或技能中的攻击命中后，结算完该次出手时清除',
+    'first-strike': '先手：每回合第一张攻击牌的全部攻击伤害 +50%，不随回合消失',
+    'atk-down': '攻击力下降：每段攻击伤害 -层数',
+    shackle: '本回合减攻：每段攻击伤害 -层数；自己的回合结束时清除',
+    barricade: '固守：回合开始时格挡不再清除',
+    'retain-block': '固守回合：回合开始时格挡不清除，每保住一次减 1 层',
+    'block-surge': '格挡倍增：本回合前若干次获得格挡时再获得同等格挡，次数等于层数；回合结束时清除',
+    plated: '甲层：回合结束时获得等于层数的格挡；受到未被格挡的攻击伤害时减 1 层',
+    bramble: '临时荆棘：受到攻击时对攻击者造成等于层数的伤害，持续到下回合开始',
+    juggernaut: '坚壁反击：每次获得格挡，对随机一名敌人造成等于层数的伤害',
+    ember: '余烬：每消耗一张非能力牌，获得等于层数的格挡',
+    buffer: '护命：下一次将要失去生命时改为不失去，每抵消一次减 1 层',
+    malice: '恶意：每次给敌人施加减益，对其造成等于层数的伤害',
+    'rend-draw': '乘隙：每次给敌人成功施加易伤，抽等于层数的牌',
+    juggle: '连环：每回合打出第 3 张攻击牌后，把它复制等于层数的张数加入手牌',
+    'draw-strike': '狱火：主控角色在玩家阶段每抽到一张攻击牌，立即免费向最弱敌人打出它',
+    'strike-auto': '狂徒：抽到名称含 Strike 或「打击」的可打出牌时，立即免费打出；需要敌方目标时随机选取',
+    'dex-decay': '敏捷衰减：每次自己的回合开始时，永久失去等于层数的防御力，可降为负值',
+    'focus-decay': '专注衰减：每次自己的回合开始时，失去等于层数的专注',
+    freeplay: '免费出牌：每回合打出的前若干张牌费用为 0，张数等于层数',
+    dynamo: '充能：每回合开始时额外获得等于层数的能量',
+    flux: '临时专注：法珠的数值 +层数（源珠除外）；回合结束时清除',
+    'arc-boost': '雷涌：引发雷珠时额外造成等于层数的伤害',
+    'static-shell': '静电：受到未被格挡的攻击伤害时，凝结等于层数的雷珠',
+    'storm-heart': '雷心：之后每打出一张能力牌，凝结等于层数的雷珠',
+    'echo-play': '回响：每回合打出的前若干张牌结算次数翻倍，张数等于层数',
+    chant: '吟诵：每回合开始时获得等于层数的乐势',
+    seethe: '酝怒：下回合开始时进入怒意',
+    'stance-ward': '心盾：每次切换心境，获得等于层数的格挡',
+    'wrath-draw': '怒思：每次进入怒意，抽等于层数的牌',
+    'calm-guard': '止水：回合结束时仍在静心，获得等于层数的格挡',
+    'scry-ward': '观兆：每次预知，获得等于层数的格挡',
+    'keep-discount': '余韵：回合结束时仍在手中的牌，下回合费用 -1',
+    'retain-save': '保留降费：回合结束时仍留在手中的数字费用牌，本场费用永久降低等于层数，可逐回合累积',
+    'deva-flow': '天神能量：每次自己的回合开始时，额外能量累计增加等于层数；本场累计值至多 99',
+    reality: '实境：自己生成临时牌时，若该牌有升级定义且尚未升级，立即升级',
+    'hunt-mark': '猎印：打出引弦牌时，带猎印的敌人失去等于层数的生命',
+    'halo-strike': '辉击：圣辉每变动一次，对生命最低的敌人造成等于层数的伤害',
+    bladestorm: '千刃：每打出一张牌，对全体敌人造成等于层数的伤害',
+    envenom: '淬刃：每段未被格挡的攻击伤害给目标施加等于层数的中毒',
+    garrote: '扼喉：敌方卡组单位每打出一张牌，失去等于层数的生命；敌方卡组单位回合结束时清除',
+    doom: '灾厄：回合结束时生命不高于灾厄层数即倒下；精英与首领最多按最大生命的一半判定',
+    'doom-reap': '噬厄：本方攻击或随从攻击造成生命损失时，给目标施加损失量 × 层数的灾厄',
+    'doom-touch': '缠厄：每打出一张指定敌人的牌，给目标施加等于层数的灾厄',
+    'minion-bond': '魂契：随从失去生命时，全体敌人失去同等生命',
+    'minion-might': '骨甲：随从攻击伤害 +层数',
+    'soul-blight': '魂蚀：每打出一张魂牌，随机一名敌人失去等于层数的生命',
+    'soul-feast': '噬魂：每打出一张魂牌，按层数召唤随从：不在时以层数生命召出，在时最大与当前生命 +层数',
+    'void-draw': '虚引：每抽到一张虚无牌，再抽等于层数的牌',
+    'void-guard': '虚护：每打出一张虚无牌，获得等于层数的格挡',
+    'craft-might': '匠力：每生成一张临时牌（状态牌与诅咒除外），获得等于层数的攻击力',
+    'craft-guard': '匠盾：每生成一张临时牌（状态牌与诅咒除外），获得等于层数的格挡',
+    'def-down': '防御力下降：经攻防结算获得的格挡 -层数',
+    empower: '倍伤：造成的攻击伤害 ×2；一次出手中攻击命中后，结算完该次出手时减 1 层',
+    'empower-turns': '倍伤回合：造成的攻击伤害 ×2；自己的回合结束时减 1 层',
+    overpower: '三倍伤：造成的攻击伤害 ×3（优先于倍伤）；一次出手中攻击命中后，结算完该次出手时减 1 层',
+    conserve: '蓄能：回合结束时未用完的能量留到下回合开始获得（至多 10 点）',
+    recoil: '反震：受到攻击时，被格挡的伤害反弹给攻击者；到自己的下回合开始时清除',
+    cover: '掩护：敌方对队友的单体攻击改由自己承受；到自己的下回合开始时清除',
+    'share-block': '共盾：每次获得格挡，把其中一半（向下取整）分给其他存活队友',
+    pyre: '焚身：数字费用的技能牌费用为 0，打出后消耗',
+    bloodthirst: '嗜血：本回合攻击牌对敌人造成的生命损失等量回复自己；回合结束时清除',
+    'venom-burst': '毒爆：每施加 3 次中毒，对全体敌人造成等于层数的伤害',
+    carrion: '尸裂：倒下时对同阵营其他单位各造成最大生命 20% × 层数的伤害（至少 1）',
+    snare: '迟滞：攻击者本回合每已打出一张牌，受到的攻击伤害 +10%；自己的回合结束时减 1 层',
+    deadeye: '专精先手：每回合前若干张攻击牌伤害 ×1.5，张数等于层数',
+    'combo-rise': '连段：之后每段伤害 +层数×本回合已命中次数（每命中一次加成再涨一档）；回合结束时清除',
+    'halo-mend': '辉愈：圣辉每变动一次，回复等于层数的生命',
+    'steady-mend': '恒愈：每回合开始时回复等于层数的生命',
+    'after-mend': '战后回复：战斗胜利后回复等于层数的生命，战斗中不生效',
+    'arc-storm': '雷暴：雷珠改为打全体敌人',
+    'lock-on': '锁定：受到雷珠与蚀珠的伤害 ×1.5；自己的回合结束时减 1 层',
+    'arc-core': '雷蕴：雷珠伤害 +层数',
+    stun: '晕厥：跳过下一次行动并减 1 层；因晕厥跳过后，到下一次正常行动前不会再次晕厥',
+    flying: '飞行：受到的攻击伤害减半；每次被攻击命中减 1 层，减到 0 坠落并晕厥；自己的回合开始时恢复',
+    unsteady: '失衡：格挡被攻击打空时晕厥',
+    adapt: '应变：被攻击后，在攻击者这次出手结束时重选意图',
+    harden: '硬化：每次受到攻击获得格挡，首次等于层数，之后每次再 +1；自己的回合开始时重置',
+    enrage: '激怒：对方每打出一张技能牌或能力牌，获得等于层数的攻击力',
+    barbed: '刺甲：被攻击牌命中时，出牌者受到等于层数的伤害（每张牌一次）',
+    'time-warp': '时滞：主角本回合每打出 12 张牌，强制结束其回合，自己获得等于层数的攻击力',
+    skybreaker: '破空：多段攻击牌命中飞行敌人时，每段额外削去 1 层飞行',
+    flank: '背击：攻击没有朝向自己的对手时伤害 ×1.5；对手打出指定某敌人的牌时转向该敌人',
+    split: '分裂：生命降到一半及以下时分裂（分出的个体不再分裂）',
+    revive: '不灭：倒下时若同伴仍存活，2 回合后以一半生命复活',
+    fuse: '自爆：自己的回合结束时减 1 层，归 0 时对对方全体造成等于自身当前生命的伤害后离场',
+    flee: '遁逃：自己的回合结束时减 1 层，归 0 时撤离战场',
+    'seized-atk': '被夺攻击力：每段攻击伤害 -层数；夺取者倒下或离场后归还',
+    'seized-def': '被夺防御力：经攻防结算获得的格挡 -层数；夺取者倒下或离场后归还',
+    invincible: '无敌：每回合失去的生命合计不超过最大生命的 层数×10%（至少 1）',
+    'hit-cap': '坚韧：单次失去的生命不超过最大生命的 层数×10%（至少 1）',
+    maim: '摧魄：攻击造成生命损失时，目标本场最大生命 -层数',
+    'no-attack': '禁攻：不能打出攻击牌；自己的回合结束时减 1 层',
+    'attack-tax': '攻击加费：攻击牌费用 +层数；自己的回合结束时减 1 层',
+    'no-block': '禁守：卡牌获得的格挡变为 0（其他来源不受影响）；自己的回合结束时减 1 层',
+    'draw-down': '少抽：抽牌张数 -层数；自己的回合结束时减 1 层',
+    'play-cap': '束缚：持有者在场时，对方每回合最多打出等于层数的牌（多名取最少）',
+    'skill-cap': '封技：持有者在场时，对方每回合最多打出等于层数的技能牌（多名取最少）',
+    downgrade: '降级：自己的牌按未升级显示与结算',
+    scarred: '受创：每段受到的攻击伤害 +3×层数；自己的回合开始时清除',
+    'death-curse': '死咒：倒下时令对方全体获得等于层数的易伤',
+    rile: '恼怒：对方每打出一张技能牌，获得等于层数的攻击力',
+    ritual: '仪式：自己的回合结束时获得等于层数的攻击力（获得后的第一次回合结束不触发）',
+    plating: '镀甲：自己的回合结束时获得等于层数的格挡；自己的回合开始时减 1 层',
+    metallicize: '金属化：自己的回合结束时获得等于层数的格挡',
+    imbalanced: '失重：一次出手的攻击被格挡且未造成生命损失时，获得 1 层晕厥',
+    tender: '酥软：本回合每打出一张牌，攻击伤害与卡牌获得的格挡各累计 -层数；回合结束时清除',
+    soar: '翱翔：受到的攻击伤害减半，直到自身技能将其卸下',
+    burrowed: '潜地：自身回合开始保留格挡；移除潜地时清空格挡',
+    asleep: '睡眠：行动时只会沉睡；自己的回合结束时减 1 层，归 0 醒来；失去生命会被惊醒',
+    'about-to-blow': '将爆：不再失去生命，直到自身爆炸',
+    curiosity: '好奇：对方每打出一张能力牌，获得等于层数的攻击力',
+    regenerate: '再生：自己的回合结束时回复等于层数的生命，不随回合衰减',
+    slow: '减速：攻击者本回合每已打出一张牌，受到的攻击伤害 +10%',
+    chrono: '时间扭曲：主角累计每打出 12 张牌（跨回合计数），强制结束其回合，自己获得等于层数的攻击力',
+    shell: '硬壳：两次重置之间累计失去的生命不超过层数；自己与主角的回合开始时重置',
+    stabs: '刺痛：攻击造成生命损失时，向目标弃牌堆塞入等于层数的「伤口」',
+    hive: '蜂巢：每受一段攻击伤害，向攻击者抽牌堆塞入等于层数的「眩晕」',
+    shifting: '变形：失去多少生命，就获得多少本回合减攻，自己的回合结束时清除',
+    fading: '消逝：自己的回合结束时减 1 层，归 0 时倒下',
+    ravenous: '贪食：同伴倒下时获得 1 层晕厥，并获得等于层数的攻击力',
+    slippery: '滑溜：每次失去的生命至多 1 点，每失去一次减 1 层',
+    skittish: '胆怯：每回合首次被攻击命中后，在攻击者出手结束时获得等于层数的格挡',
+    sandpit: '流沙：自己的回合结束时减 1 层，归 0 时吞没对方操控角色',
+    steam: '蒸汽：积蓄的压力；带爆炸阶段的敌人生命归零时据此重生，之后释放造成等于层数的伤害',
+    hex: '妖术：每打出一张非攻击牌，向自己的抽牌堆塞入等于层数的「眩晕」',
+    smoggy: '烟雾：每回合至多打出 1 张技能牌',
+    constricted: '缠绕：自己的回合结束时受到等于层数的伤害；施加者倒下时解除其份额',
+    disintegration: '瓦解：自己的回合结束时受到等于层数的伤害；本场持续',
+    'mind-rot': '心智腐朽：抽牌张数 -层数；本场持续',
+    sloth: '怠惰：每回合最多打出等于层数的牌；本场持续',
+    'waste-away': '衰竭：每回合开始时少获得等于层数的能量；本场持续',
+    confused: '混乱：真实抽到可打出且为数字费用的牌时，将其本场费用随机为 0–3；不叠加，已随机的费用保留至再次抽到、改费升级或变形',
+});
+
+// 职业资源与心境（mechanics/cadence.js、orb.js、sanctum.js、forge.js、summon.js）；法珠数值为基础值，另受专注与属性加成。
+const RESOURCE_TIPS = Object.freeze({
+    'stance:neutral': '中立：没有心境效果',
+    'stance:calm': '静心：离开静心时获得 2 点能量',
+    'stance:wrath': '怒意：造成与受到的攻击伤害 ×2',
+    'stance:divinity': '神临：进入时获得 3 点能量；造成的攻击伤害 ×3；自己的下回合开始时回到中立',
+    momentum: '乐势：累计到 10 点进入神临，超出部分保留（至多 9）',
+    orbs: '法珠：回合结束时按顺序触发被动（源珠在回合开始）；槽满再凝结时先引发最早的一颗；至多 10 槽',
+    focus: '专注：法珠的数值 +专注（源珠除外）',
+    'orb:lightning': '雷珠：回合结束时对随机一名敌人造成 3 点伤害；引发时 8 点',
+    'orb:frost': '霜珠：回合结束时获得 2 点格挡；引发时 5 点',
+    'orb:dark': '蚀珠：凝结时蓄积 6，回合结束时蓄积再 +6；引发时对生命最低的敌人造成等于蓄积的伤害',
+    'orb:plasma': '源珠：回合开始时获得 1 点能量；引发时获得 2 点',
+    'orb:glass': '晶珠：回合结束时对全体敌人造成等于剩余值的伤害（初始 4，每次 -1）；引发时对全体造成 8 点',
+    radiance: '圣辉：带圣辉费用的牌打出时另行消耗；跨回合保留，至多 10 点',
+    forge: '锻造：锻刃伤害 = 10 + 锻造值（锻造值至多 30）',
+    minion: '随从：主人受到的未格挡攻击伤害先由随从承受；随从生命归 0 时倒下',
+});
+
+// 牌面关键字标记（describeEffectParts 的 kw 键）：status:键 取状态注释，res:键 取资源注释。
+function markTip(key) {
+    if (key.startsWith('status:')) return STATUS_TIPS[key.slice(7)];
+    if (key.startsWith('res:')) return RESOURCE_TIPS[key.slice(4)];
+    return undefined;
+}
+
+// 单位状态片的属性：data-status 与悬停注释（标题用面板显示名与当前层数，机制说明取 STATUS_TIPS）；没有注释的状态只带 data-status。
+function statusTipText(s) {
+    const tip = STATUS_TIPS[s?.key];
+    return tip ? `${s.label} ${s.stacks} 层：${tip.slice(tip.indexOf('：') + 1)}` : '';
+}
+function statusChipAttrs(s) {
+    const tip = statusTipText(s);
+    return ` data-status="${esc(s.key)}"${tip ? ` data-scale-tip="${esc(tip)}" tabindex="0" aria-label="${esc(tip)}"` : ''}`;
+}
+
+__igsDefine(exports, "markTip", () => markTip);
+__igsDefine(exports, "statusTipText", () => statusTipText);
+__igsDefine(exports, "statusChipAttrs", () => statusChipAttrs);
+__igsDefine(exports, "STATUS_TIPS", () => STATUS_TIPS);
+__igsDefine(exports, "RESOURCE_TIPS", () => RESOURCE_TIPS);
 });
 __igsRegister("src/visual/survival/radio-panel.js", function(module, exports, require) {
 const { canAffordRadioChoice, listPendingRadioCalls } = require("src/survival/radio-engine.js");
@@ -155046,1551 +156743,6 @@ __igsDefine(exports, "resolveSurvivalStarterSpec", () => resolveSurvivalStarterS
 __igsDefine(exports, "buildSurvivalStarterCombatRecords", () => buildSurvivalStarterCombatRecords);
 __igsDefine(exports, "describeOccupationStarterPreview", () => describeOccupationStarterPreview);
 __igsDefine(exports, "SURVIVAL_OCCUPATION_STARTERS", () => SURVIVAL_OCCUPATION_STARTERS);
-});
-__igsRegister("src/visual/igs-ui/combat-card-art.js", function(module, exports, require) {
-const { hash32 } = require("src/combat/random.js");
-const { TOKEN_CARDS } = require("src/combat/rules.js");
-const { LOW_HP_RATIO } = require("src/combat/battle-state.js");
-const { RECORD_ICONS, lineIconSvg } = require("src/visual/igs-ui/record-icons.js");
-const { cardMotifKey, cardMotifSvg } = require("src/visual/igs-ui/combat-card-motifs.js");
-const { describeRegistered, statusLabel } = require("src/combat/mechanics/registry.js");
-const { ABILITY_LABELS } = require("src/combat/abilities.js");
-const { STATUS_CARD_TEXT } = require("src/combat/mechanics/status-cards.js");
-const { INSCRIPTION_LABELS, INSCRIPTION_VALUES: IV, isInscription } = require("src/combat/mechanics/inscription.js");
-const { markTip } = require("src/visual/igs-ui/combat-status-tips.js");
-// 卡面与立绘占位的纯函数：效果与关键字说明（含可点注释的片段）、卡图纹样（combat-card-motifs.js）、无立绘时的 SVG 剪影。
-// SVG 只来自程序常量与数值，不含任何档案文本；同一张卡永远得到同一张图。
-const STATUS = Object.freeze({ vulnerable: '易伤', weak: '虚弱', strength: '攻击力', dexterity: '防御力', poison: '中毒', regen: '再生', thorns: '荆棘', intangible: '无形', 'no-draw': '禁抽', endure: '不屈', artifact: '人工制品', frail: '脆弱' });
-const TARGET = Object.freeze({ enemy: '', 'all-enemies': '全体敌人', 'random-enemy': '随机敌人', self: '', ally: '一名队友', 'all-allies': '全体队友', 'other-allies': '其他队友' });
-const DOUBLE_STAT = Object.freeze({ poison: '中毒层数', block: '格挡', strength: '攻击力' });
-const WHEN = Object.freeze({
-    'target-has': (v, statusName) => `目标有${statusName(v)}时：`,
-    'self-has': (v, statusName) => `自身有${statusName(v)}时：`,
-    'self-hp-below': (v) => `自身生命低于 ${v}% 时：`,
-    'cards-played-gte': (v) => `本回合已出 ${v} 张牌时：`,
-    'attacks-played-gte': (v) => `本回合已出 ${v} 张攻击牌时：`,
-    'skills-played-gte': (v) => `本回合已出 ${v} 张技能牌时：`,
-    'same-card-gte': (v) => `本回合已打出过 ${v} 次同名牌时：`,
-    'discarded-gte': (v) => `本回合已弃 ${v} 张牌时：`,
-    'target-intent-attack': () => '目标意图为攻击时：',
-    'target-hp-below': (v) => `目标生命低于 ${v}% 时：`,
-    'hand-gte': (v) => `手牌不少于 ${v} 张时：`,
-    'exhausted-gte': (v) => `本场已消耗 ${v} 张牌时：`,
-    // 规则 v6 G5a。
-    'cards-played-lte': (v) => (v === 0 ? '本回合未出牌时：' : `本回合出牌不超过 ${v} 张时：`),
-    'attacks-played-lte': (v) => (v === 0 ? '本回合未出攻击牌时：' : `本回合攻击牌不超过 ${v} 张时：`),
-    'skills-played-lte': (v) => (v === 0 ? '本回合未出技能牌时：' : `本回合技能牌不超过 ${v} 张时：`),
-    'discarded-lte': (v) => (v === 0 ? '本回合未弃牌时：' : `本回合弃牌不超过 ${v} 张时：`),
-    'hand-lte': (v) => (v === 0 ? '手牌为空时：' : `手牌不超过 ${v} 张时：`),
-    'turn-eq': (v) => `第 ${v} 回合：`,
-    'turn-gte': (v) => `第 ${v} 回合起：`,
-    'self-block-gte': (v) => `自身格挡不少于 ${v} 时：`,
-    'self-block-lte': (v) => (v === 0 ? '自身没有格挡时：' : `自身格挡不超过 ${v} 时：`),
-    'battle-tier': (v) => (v === 'boss' ? '首领战中：' : '精英战中：'),
-    'target-doom-gte': (v) => `目标灾厄不少于 ${v} 层时：`,
-    'target-doom-hp': () => '目标灾厄不低于其生命时：',
-});
-const CARD_TYPE_LABELS = Object.freeze({ attack: '攻击', skill: '技能', power: '能力' });
-const PILE = Object.freeze({ hand: '手牌', discard: '弃牌堆', draw: '抽牌堆' });
-const PICK = Object.freeze({ self: '本牌', choose: '1 张手牌', random: '随机 1 张手牌' });
-const BUFF_WHEN = Object.freeze({ discard: '弃牌', exhaust: '消耗牌', kill: '击杀敌人', 'hp-loss': '失去生命', 'block-gain': '获得格挡', 'turn-start': '回合开始', 'turn-end': '回合结束' });
-const typed = (cardType) => (cardType ? `${CARD_TYPE_LABELS[cardType] || cardType}牌` : '牌');
-const times = (n) => (n > 1 ? ` ${n} 次` : '一次');
-// 关键字注释：牌面上的关键字可点，由面板弹出（与牌面数字的加成详情同一套 data-scale-tip）；「不能打出」「被丢弃时」字面已自明，不带注释（助手 10-28）。
-const KEYWORD_TIPS = Object.freeze({
-    innate: '固有：开战时一定在第一手牌里',
-    retain: '保留：回合结束时不被弃掉，留到下回合',
-    ethereal: '虚无：回合结束时还在手里就被消耗',
-    temp: '临时：本场战斗中生成或复制的牌，战斗结束后消失，不进卡组',
-    exhaust: '消耗：打出后移出本场战斗，本场不会再抽到',
-    sly: '狡黠：被效果弃掉时免费打出；回合结束时自然弃掉不触发',
-    replay: '重演：打出时整张额外执行，只付一次费、只计一次出牌',
-    radiance: '圣辉：打出时另需消耗的圣辉；X 表示花光圣辉，每点结算一次',
-});
-// 规则 v5 P5b 刻印的解释（放大牌关键字与牌组面板副本标签点开时显示），数值取 INSCRIPTION_VALUES。
-const INSCRIPTION_TEXT = Object.freeze({
-    deft: `打出后额外获得 ${IV.deft} 点格挡`, sharp: `牌面伤害 +${IV.sharp}`, instinct: '牌面伤害翻倍，攻击力等加成不翻倍',
-    corrode: `牌面伤害 +50%，打出后失去 ${IV.corrode} 点生命`, momentum: `每次打出，本场这张牌的伤害 +${IV.momentum}`, nimble: `牌面格挡 +${IV.nimble}`,
-    flourish: '每场第一次打出时整张重演 1 次', spiral: '重演 1 次', steady: '获得保留', sovereign: '获得固有与保留',
-    swift: `每场第一次打出时抽 ${IV.swift} 张牌`, sow: `每场第一次打出时获得 ${IV.sow} 点能量`, soul: '打出后不再消耗',
-    attune: '洗牌时放到抽牌堆顶', float: '每次抽到时费用随机变为 0–3', thrift: '回合结束时仍在手中，费用 -1，持续到打出',
-    kindle: '开战时自动免费打出', ink: `伤害 +${IV.ink}，并施加 ${IV.ink} 层虚弱`,
-});
-const INSCRIPTION_TIPS = Object.freeze(Object.fromEntries(Object.entries(INSCRIPTION_LABELS).map(([key, label]) => [key, `刻印·${label}：${INSCRIPTION_TEXT[key]}`])));
-const inscriptionLabel = (key) => (isInscription(key) ? INSCRIPTION_LABELS[key] : '');
-
-const on = (target) => (TARGET[target] ? `对${TARGET[target]}` : '');
-
-// 旧标记沿用 effectNumbers 顺序；新标记按效果字段路径匹配。
-const plainNum = (n) => n;
-const plainWord = (key, word) => word;
-function effectText(e, fmt = plainNum, kw = plainWord, path = '') {
-    const num = (key, value = e?.[key], legacy = true) => fmt(value, `${path}.${key}`, legacy);
-    const sub = (list, key = 'then') => (list || []).map((t, index) => effectText(t, fmt, kw, `${path}.${key}.${index}`)).join('，');
-    const statusName = (key) => kw(`status:${key}`, statusText(key));
-    switch (e?.op) {
-        case 'damage': return `${on(e.target)}造成 ${num('amount')} 点伤害${e.hits > 1 ? ` ×${e.hits}` : ''}${e.strengthScale > 1 ? `，攻击力 ×${e.strengthScale} 生效` : ''}`;
-        case 'block': return `${on(e.target)}获得 ${num('amount')} 点格挡`;
-        case 'heal': return `${on(e.target)}回复 ${num('amount')} 点生命`;
-        case 'draw': return `抽 ${e.amount} 张牌`;
-        case 'energy': return `获得 ${e.amount} 点能量`;
-        case 'status': return `${on(e.target)}施加 ${num('stacks')} 层${statusName(e.status)}`;
-        case 'exhaust-self': return kw('exhaust', '消耗');
-        case 'conditional': return `${(WHEN[e.when?.kind] || (() => ''))(e.when?.value, statusName)}${sub(e.then)}`;
-        case 'damage-from-block': return `${on(e.target)}造成等同当前格挡的伤害`;
-        case 'self-damage': return `失去 ${e.amount} 点生命`;
-        case 'delayed-counter': return `失去 ${e.amount} 点生命，下回合对目标造成所失生命 ${e.mult} 倍的伤害${e.fizzle ? '；对方观望时落空' : ''}`;
-        case 'mutual-damage': return `对目标造成 ${e.amount} 点伤害，自己同时失去 ${e.selfAmount ?? e.amount} 点生命`;
-        case 'random-branch': return `随机其一：${sub(e.a, 'a') || '无效果'}；${sub(e.b, 'b') || '无效果'}`;
-        case 'double': return `${on(e.target)}${DOUBLE_STAT[e.stat] || e.stat}翻倍`;
-        case 'next-turn':
-            if (e.gain === 'energy') return `下回合获得 ${e.amount} 点能量`;
-            if (e.gain === 'draw') return `下回合多抽 ${e.amount} 张牌`;
-            return `下回合获得 ${num('stacks', e.stacks, false)} 层${statusName(e.status)}`;
-        case 'each-turn': return `${e.at === 'turn-end' ? '每回合结束时' : '每回合开始时'}：${sub(e.then)}`;
-        case 'hand-cost': return `本回合手牌费用 ${e.amount}`;
-        case 'heal-pct': return `${on(e.target)}回复 ${e.pct}% 生命`;
-        case 'cleanse': return `${on(e.target)}净化减益`;
-        case 'discard': return `${e.mode === 'random' ? '随机' : ''}弃 ${e.amount} 张牌`;
-        case 'discard-hand': return e.redraw ? '弃掉全部手牌，再抽同样张数' : '弃掉全部手牌';
-        case 'copy': {
-            const count = e.amount > 1 ? ` ${e.amount} 张` : '';
-            const pile = PILE[e.to] || PILE.hand;
-            if (e.from === 'self') return `将本牌复制${count}加入${pile}`;
-            return `${e.from === 'random' ? '随机选' : '选'} 1 张手牌，复制${count}加入${pile}`;
-        }
-        case 'create': return `生成 ${e.amount} 张「${TOKEN_CARDS[e.card]?.name || e.card}」加入${PILE[e.to] || PILE.hand}`;
-        case 'repeat-last': return `再结算${times(e.amount)}本回合上一张牌的效果`;
-        case 'replay-next': return `本回合下一张${typed(e.cardType)}多结算${times(e.amount)}`;
-        case 'grow': return `本场本牌伤害 +${e.amount}`;
-        case 'cost-mod': {
-            const when = e.scope === 'combat' ? '本场' : '本回合';
-            return e.mode === 'choose' ? `选 1 张手牌，${when}费用 ${e.amount}` : `${when}${PICK[e.mode] || e.mode}费用 ${e.amount}`;
-        }
-        case 'buff': {
-            const when = e.trigger === 'card-played' ? `打出${typed(e.cardType)}` : BUFF_WHEN[e.trigger] || e.trigger;
-            return `${e.turns} 回合内，每次${when}：${sub(e.then)}`;
-        }
-        // 规则 v5 已登记机制的算子：交给其 describe（同一套数值格式化与关键字标记）；未登记的仍为空串。
-        default: return describeRegistered(e, {
-            fmt: (value, key = 'amount', legacy = true) => num(key, value, legacy), kw, sub, on, typed, times,
-            statusName, pileName: (pile) => PILE[pile] || PILE.hand,
-        });
-    }
-}
-function describeEffects(effects) {
-    return (Array.isArray(effects) ? effects : []).map((e) => effectText(e)).filter(Boolean).join('。');
-}
-
-// 被动的触发时机说明（人物特性详情用）；未知时机原样返回。
-const PASSIVE_WHEN = Object.freeze({
-    'battle-start': '开战时', 'turn-start': '回合开始时', 'turn-end': '回合结束时', 'on-hit': '受到攻击后',
-    'on-low-hp': `生命首次低于 ${Math.round(LOW_HP_RATIO * 100)}% 时`, discard: '每次弃牌时', exhaust: '每次消耗牌时', kill: '每次击杀敌人时',
-    shuffle: '每次洗牌时', 'hp-loss': '每次失去生命时', 'block-gain': '每次获得格挡时',
-    draw: '每次抽牌后', create: '每次生成临时牌后', 'debuff-applied': '每次使敌人陷入减益后', 'block-broken': '格挡被打破时',
-    // 规则 v6 G5b。
-    defeated: '每有敌人倒下时', 'status-gained': '每次获得状态后', 'item-used': '每次使用道具后', foresee: '每次预知后',
-    'orb-channel': '每次凝结法珠后', 'radiance-spent': '每次消耗圣辉后', 'minion-act': '随从每次出手后',
-    // 敌人模板 M8。
-    'mate-down': '同伴倒下时',
-});
-const ORB_LABEL = Object.freeze({ lightning: '雷珠', frost: '霜珠', dark: '蚀珠', plasma: '源珠', glass: '晶珠' });
-const CAUSE_LABEL = Object.freeze({ attack: '被攻击击倒', poison: '因中毒倒下', doom: '因灾厄倒下', orb: '被法珠击倒', minion: '被随从击倒', thorns: '被荆棘击倒', self: '自损倒下' });
-const statusText = (key) => STATUS[key] || statusLabel(key) || key;
-function describeTrigger(trigger, cardType, filters = {}) {
-    if (trigger === 'card-played') return `每次打出${typed(cardType)}时`;
-    if (trigger === 'foe-card-played') return `对方每次打出${typed(cardType)}时`;
-    if (trigger === 'status-gained' && filters.status) return `每次获得${statusText(filters.status)}后`;
-    if (trigger === 'debuff-applied' && filters.status) return `每次使敌人陷入${statusText(filters.status)}后`;
-    if (trigger === 'orb-channel' && filters.orb) return `每次凝结${ORB_LABEL[filters.orb] || filters.orb}后`;
-    if (trigger === 'defeated' && filters.cause) return `每有敌人${CAUSE_LABEL[filters.cause] || '倒下'}时`;
-    return PASSIVE_WHEN[trigger] || String(trigger || '');
-}
-
-// 卡牌关键字与被丢弃时效果的说明片段（排在效果说明前）：[{ text, tip? }]，有注释的关键字带 tip；没有关键字时为空数组。
-function describeKeywordParts(card, numberOptions) {
-    const groups = [];
-    const word = (key, text) => groups.push([KEYWORD_TIPS[key] ? { text, tip: KEYWORD_TIPS[key] } : { text }]);
-    if (card?.unplayable) word('unplayable', '不能打出');
-    if (STATUS_CARD_TEXT[card?.id]) groups.push([{ text: STATUS_CARD_TEXT[card.id] }]);
-    for (const [flag, label] of [['innate', '固有'], ['retain', '保留'], ['ethereal', '虚无']]) if (card?.[flag]) word(flag, label);
-    if (card?.sly) word('sly', '狡黠');
-    if (Number.isInteger(card?.replay) && card.replay > 0) word('replay', `重演 ${card.replay}`);
-    if (card?.radiance !== undefined) word('radiance', `圣辉 ${card.radiance}`);
-    if (card?.temp) word('temp', '临时');
-    if (isInscription(card?.inscription)) groups.push([{ text: INSCRIPTION_LABELS[card.inscription], tip: INSCRIPTION_TIPS[card.inscription] }]);
-    if (Array.isArray(card?.onDiscard) && card.onDiscard.length) groups.push([{ text: '被丢弃时：' }, ...describeEffectParts(card.onDiscard, undefined, undefined, { ...numberOptions, root: 'onDiscard' })]);
-    return groups.flatMap((g, i) => (i ? [{ text: '。' }, ...g] : g));
-}
-
-// 关键字说明整句（读屏与旧调用方）；没有关键字时为空串。
-function describeKeywords(card) {
-    return describeKeywordParts(card).map((p) => p.text).join('');
-}
-function attributeScalingTip(mark) {
-    if (!mark) return '';
-    const label = ABILITY_LABELS[mark.ability] || mark.ability;
-    const head = Number.isInteger(mark.skillValue)
-        ? `${label}(${mark.skillValue}) ×${mark.multiplier}`
-        : `${label} ×${mark.multiplier}${mark.tier === 'support' ? '（保守）' : ''}`;
-    if (mark.timing === 'deferred') return `${head}，最终效能合计后换算`;
-    if (!(mark.base > 0) || !Number.isFinite(mark.value)) return '';
-    const delta = mark.value - mark.base;
-    return `${head}，${mark.base}→${mark.value}（${delta > 0 ? '+' : ''}${delta}）`;
-}
-function attributeNumberOptions(card) {
-    const marks = new Map((card?.attributeScaling || []).map(mark => [mark.path, mark]));
-    return { numberPart: ({ path }) => {
-        const mark = marks.get(path);
-        const tip = attributeScalingTip(mark);
-        if (!tip) return null;
-        if (mark.timing === 'deferred') return { tip };
-        const delta = mark.value - mark.base;
-        return { tip, mark: delta > 0 ? 'up' : delta < 0 ? 'down' : 'same' };
-    } };
-}
-
-// numberPart 接收字段路径与显示值；marks/base 仅服务历史整牌缩放。
-function describeEffectParts(effects, marks, base, { root = 'effects', offset = 0, numberPart } = {}) {
-    const tokens = [];
-    const words = [];
-    let legacyIndex = 0;
-    const fmt = (value, path, legacy = true) => {
-        tokens.push({ value, path, index: legacy ? legacyIndex++ : null });
-        return `\u0001${tokens.length - 1}\u0002`;
-    };
-    const kw = (key, word) => { words.push([key, word]); return `\u0003${words.length - 1}\u0004`; };
-    const text = (Array.isArray(effects) ? effects : []).map((e, index) => effectText(e, fmt, kw, `${root}.${index + offset}`)).filter(Boolean).join('。');
-    const parts = [];
-    for (const piece of text.split(/(\u0001\d+\u0002|\u0003\d+\u0004)/)) {
-        if (!piece) continue;
-        const w = piece.match(/^\u0003(\d+)\u0004$/);
-        if (w) {
-            const [key, word] = words[Number(w[1])];
-            const tip = markTip(key) ?? KEYWORD_TIPS[key];
-            parts.push(tip ? { text: word, tip } : { text: word });
-            continue;
-        }
-        const m = piece.match(/^\u0001(\d+)\u0002$/);
-        if (!m) { parts.push({ text: piece }); continue; }
-        const token = tokens[Number(m[1])];
-        const part = typeof numberPart === 'function' ? numberPart(token) : null;
-        if (part) { parts.push({ text: String(token.value), ...part }); continue; }
-        const mark = token.index !== null && Array.isArray(marks) ? marks[token.index] : undefined;
-        if (mark !== 'up' && mark !== 'down') { parts.push({ text: String(token.value) }); continue; }
-        const from = Array.isArray(base) ? base[token.index] : undefined;
-        parts.push(Number.isFinite(from) ? { text: String(token.value), mark, base: from } : { text: String(token.value), mark });
-    }
-    return parts;
-}
-
-// 方案 A（全卡统一冷灰厚涂意象油画）：10 张无具象物体的抽象油画意象画 + 原有 88 种精细纹样冷银浮雕叠印，
-// 既保证全部开局卡、295 张战利品卡与 AI 动态新卡 100% 风格统一、永不撞死物，又保留无图时回退纯 SVG 纹样。
-const CARD_MOOD_URLS = Object.freeze({
-    'strike-crimson': new URL('https://raw.githubusercontent.com/AlbusKen/igs-survival-assets/1248acb4f341047b451eb3f64e4305db94db5436/survival-cards/mood-strike-crimson.webp', import.meta.url).href,
-    'heavy-impact': new URL('https://raw.githubusercontent.com/AlbusKen/igs-survival-assets/1248acb4f341047b451eb3f64e4305db94db5436/survival-cards/mood-heavy-impact.webp', import.meta.url).href,
-    'ranged-pierce': new URL('https://raw.githubusercontent.com/AlbusKen/igs-survival-assets/1248acb4f341047b451eb3f64e4305db94db5436/survival-cards/mood-ranged-pierce.webp', import.meta.url).href,
-    'toxin-shadow': new URL('https://raw.githubusercontent.com/AlbusKen/igs-survival-assets/1248acb4f341047b451eb3f64e4305db94db5436/survival-cards/mood-toxin-shadow.webp', import.meta.url).href,
-    'fortify-bastion': new URL('https://raw.githubusercontent.com/AlbusKen/igs-survival-assets/1248acb4f341047b451eb3f64e4305db94db5436/survival-cards/mood-fortify-bastion.webp', import.meta.url).href,
-    'medic-calm': new URL('https://raw.githubusercontent.com/AlbusKen/igs-survival-assets/1248acb4f341047b451eb3f64e4305db94db5436/survival-cards/mood-medic-calm.webp', import.meta.url).href,
-    'tactic-wind': new URL('https://raw.githubusercontent.com/AlbusKen/igs-survival-assets/1248acb4f341047b451eb3f64e4305db94db5436/survival-cards/mood-tactic-wind.webp', import.meta.url).href,
-    'surge-overdrive': new URL('https://raw.githubusercontent.com/AlbusKen/igs-survival-assets/1248acb4f341047b451eb3f64e4305db94db5436/survival-cards/mood-surge-overdrive.webp', import.meta.url).href,
-    'entropy-rift': new URL('https://raw.githubusercontent.com/AlbusKen/igs-survival-assets/1248acb4f341047b451eb3f64e4305db94db5436/survival-cards/mood-entropy-rift.webp', import.meta.url).href,
-    'resolve-aura': new URL('https://raw.githubusercontent.com/AlbusKen/igs-survival-assets/1248acb4f341047b451eb3f64e4305db94db5436/survival-cards/mood-resolve-aura.webp', import.meta.url).href,
-});
-const CARD_BACK_ART_URL = new URL('https://raw.githubusercontent.com/AlbusKen/igs-survival-assets/1248acb4f341047b451eb3f64e4305db94db5436/survival-cards/card-back.webp', import.meta.url).href;
-
-const MOTIF_TO_MOOD = Object.freeze({
-    // 1. 斩击 / 近战锋刃
-    blade: 'strike-crimson', claw: 'strike-crimson', axe: 'strike-crimson', scythe: 'strike-crimson',
-    crescent: 'strike-crimson', duel: 'strike-crimson', fang: 'strike-crimson', whip: 'strike-crimson',
-    paw: 'strike-crimson', fist: 'strike-crimson', boot: 'strike-crimson',
-    // 2. 重击 / 爆破 / 破甲
-    hammer: 'heavy-impact', bomb: 'heavy-impact', burst: 'heavy-impact', flame: 'heavy-impact',
-    cracked: 'heavy-impact', skull: 'heavy-impact', blood: 'heavy-impact', palm: 'heavy-impact',
-    // 3. 远程 / 穿刺 / 狙击
-    bow: 'ranged-pierce', spear: 'ranged-pierce', shuriken: 'ranged-pierce', comet: 'ranged-pierce',
-    storm: 'ranged-pierce', shard: 'ranged-pierce', dagger: 'ranged-pierce',
-    // 4. 毒瘴 / 暗影 / 削弱 / 封锁
-    vial: 'toxin-shadow', serpent: 'toxin-shadow', ghost: 'toxin-shadow', web: 'toxin-shadow',
-    chain: 'toxin-shadow', lock: 'toxin-shadow', mask: 'toxin-shadow', cloud: 'toxin-shadow',
-    frost: 'toxin-shadow', horn: 'toxin-shadow',
-    // 5. 格挡 / 铁壁 / 工事 / 荆棘
-    ward: 'fortify-bastion', wall: 'fortify-bastion', mountain: 'fortify-bastion', tower: 'fortify-bastion',
-    anchor: 'fortify-bastion', thorn: 'fortify-bastion', umbrella: 'fortify-bastion', anvil: 'fortify-bastion',
-    wrench: 'fortify-bastion',
-    // 6. 治愈 / 镇痛 / 净化 / 再生
-    potion: 'medic-calm', pill: 'medic-calm', heart: 'medic-calm', sprout: 'medic-calm',
-    lotus: 'medic-calm', drop: 'medic-calm', talisman: 'medic-calm', tree: 'medic-calm',
-    cup: 'medic-calm', candle: 'medic-calm',
-    // 7. 闪避 / 侦察 / 调度 / 抽牌
-    step: 'tactic-wind', wing: 'tactic-wind', feather: 'tactic-wind', whirl: 'tactic-wind',
-    seek: 'tactic-wind', map: 'tactic-wind', compass: 'tactic-wind', book: 'tactic-wind',
-    satchel: 'tactic-wind', scatter: 'tactic-wind', quill: 'tactic-wind', fan: 'tactic-wind', eye: 'tactic-wind',
-    // 8. 充能 / 蓄势 / 过载 / 鼓舞
-    bolt: 'surge-overdrive', charge: 'surge-overdrive', surge: 'surge-overdrive', spark: 'surge-overdrive',
-    gem: 'surge-overdrive', coin: 'surge-overdrive', echo: 'surge-overdrive', drum: 'surge-overdrive',
-    gift: 'surge-overdrive', chest: 'surge-overdrive',
-    // 9. 熵变 / 混沌 / 异象 / 回溯
-    spiral: 'entropy-rift', rune: 'entropy-rift', mirror: 'entropy-rift', clock: 'entropy-rift',
-    hourglass: 'entropy-rift', rewind: 'entropy-rift', recycle: 'entropy-rift', taiji: 'entropy-rift',
-    orb: 'entropy-rift', magnet: 'entropy-rift', dice: 'entropy-rift', scales: 'entropy-rift',
-    // 10. 风度 / 气场 / 增益 / 守望
-    crown: 'resolve-aura', banner: 'resolve-aura', allies: 'resolve-aura', sun: 'resolve-aura',
-    moon: 'resolve-aura', star: 'resolve-aura', bell: 'resolve-aura', lantern: 'resolve-aura',
-    key: 'resolve-aura', ring: 'resolve-aura', wave: 'resolve-aura',
-});
-function cardMoodKey(card) {
-    if (!card || typeof card !== 'object') return 'resolve-aura';
-    const name = String(card.name || '');
-    if (/熵|混沌|裂隙|扭曲|异象/.test(name)) return 'entropy-rift';
-    if (/风度|从容|沉着|威仪|领袖/.test(name)) return 'resolve-aura';
-    if (/致盲|麻醉|毒|腐|酸/.test(name)) return 'toxin-shadow';
-    if (/翻滚|躲避|闪避|闪身|撤离|撤退|潜行|侦察/.test(name)) return 'tactic-wind';
-    if (/沙袋|工事|堡垒|铁壁|举盾|格挡|防护|加固|防线|掩护|拒马/.test(name)) return 'fortify-bastion';
-    if (/悍勇|狂暴|过载|蓄势|肾上腺/.test(name)) return 'surge-overdrive';
-    if (/手雷|炸药|爆破|榴弹|燃烧|重锤|震荡|震爆/.test(name)) return 'heavy-impact';
-    if (/钉枪|连发|点射|狙击|射击|步枪|霰弹|连射|箭|弩/.test(name)) return 'ranged-pierce';
-    if (/止血|包扎|急救|镇痛|清创|治疗|复苏/.test(name)) return 'medic-calm';
-    const motif = cardMotifKey(card);
-    if (Object.hasOwn(MOTIF_TO_MOOD, motif)) return MOTIF_TO_MOOD[motif];
-    if (card.type === 'attack') return 'strike-crimson';
-    if (card.type === 'power') return 'resolve-aura';
-    return 'fortify-bastion';
-}
-function cardMoodArtUrl(card) {
-    const key = cardMoodKey(card);
-    return CARD_MOOD_URLS[key] || CARD_MOOD_URLS['resolve-aura'];
-}
-
-// 卡图：按卡牌类型与「卡名关键字 + 效果结构」选纹样，本场临时牌加残影；颜色由样式层按卡牌类型着色。
-function cardArtSvg(card) {
-    return cardMotifSvg(card);
-}
-
-// 敌方意图图标：攻击 / 防御 / 治疗 / 特殊沿用本体图标库，强化 / 削弱用同一画法（24 网格、细线、currentColor）的上下箭头；颜色由样式层按意图着色。
-const arrow = (d) => lineIconSvg(`<path d="${d}"/>`);
-const INTENT_ICON = Object.freeze({
-    attack: RECORD_ICONS.weapon, defend: RECORD_ICONS.armor, heal: RECORD_ICONS.potion, special: RECORD_ICONS.sparkle,
-    buff: arrow('M12 20.5V7.5M6.5 13 12 7.5l5.5 5.5M5 3.5h14'),
-    debuff: arrow('M12 3.5v13M6.5 11 12 16.5l5.5-5.5M5 20.5h14'),
-    'attack-debuff': arrow('m3 18 10-10 3 3L6 21H3v-3ZM11 7l3-3 3 3-3 3M20 3v9m-3-3 3 3 3-3'),
-    'attack-defend': arrow('m2 17 9-9 3 3-9 9H2v-3ZM9 7l3-3 3 3-3 3M18 11l4 2v4c0 2-2 4-4 5-2-1-4-3-4-5v-4l4-2Z'),
-    'attack-buff': arrow('m3 18 10-10 3 3L6 21H3v-3ZM11 7l3-3 3 3-3 3M20 12V3m-3 3 3-3 3 3'),
-    idle: arrow('M8 5v14M16 5v14'),
-    sleep: arrow('M6 6h7l-7 8h7m2-1h5l-5 6h5'),
-    stun: arrow('m12 3 2.4 5.2 5.6.8-4 4 .9 5.7-4.9-2.6-4.9 2.6.9-5.7-4-4 5.6-.8Z'),
-    escape: arrow('M10 4H4v16h6m3-12 5 4-5 4m-5-4h13'),
-    unknown: arrow('M8 7a4 4 0 1 1 6 3.5c-2 1-2 2-2 3.5m0 4v1'),
-    summon: arrow('M4 19c0-4 3-6 6-6s6 2 6 6M10 5a3 3 0 1 0 0 6 3 3 0 0 0 0-6m9 2v6m-3-3h6'),
-    explode: arrow('m12 2 2 6 6-3-3 6 5 3-6 1 1 7-5-4-5 4 1-7-6-1 5-3-3-6 6 3Z'),
-    status: arrow('M5 3h10l4 4v14H5Zm10 0v5h4M8 12h8m-8 4h6'),
-    affliction: arrow('M5 3h10l4 4v14H5Zm4 9 6 6m0-6-6 6'),
-    'defend-debuff': arrow('m10 3 7 3v6c0 4-3 6-7 8-4-2-7-4-7-8V6Zm10 6v10m-3-3 3 3 3-3'),
-    'defend-buff': arrow('m10 3 7 3v6c0 4-3 6-7 8-4-2-7-4-7-8V6Zm10 16V9m-3 3 3-3 3 3'),
-});
-function intentIconSvg(kind) {
-    return INTENT_ICON[kind] || RECORD_ICONS.sparkle;
-}
-
-// 没有立绘时的剪影：透明底、只有人形，填充随 currentColor（由样式层按阵营着色）；体态细节由名字哈希决定，名字本身不进入 SVG。
-function portraitSilhouetteSvg(name) {
-    const h = hash32(String(name || ''));
-    const head = 15 + (h % 4);
-    const shoulder = 30 + ((h >>> 4) % 8);
-    return `<svg viewBox="0 0 100 120" preserveAspectRatio="xMidYMax meet" fill="currentColor" aria-hidden="true" focusable="false">`
-        + `<circle cx="50" cy="${38 + ((h >>> 8) % 4)}" r="${head}"/>`
-        + `<path d="M${50 - shoulder} 120 C${50 - shoulder} 78 ${50 - 12} 66 50 66 C${50 + 12} 66 ${50 + shoulder} 78 ${50 + shoulder} 120 Z"/>`
-        + `</svg>`;
-}
-
-__igsDefine(exports, "describeEffects", () => describeEffects);
-__igsDefine(exports, "describeTrigger", () => describeTrigger);
-__igsDefine(exports, "describeKeywordParts", () => describeKeywordParts);
-__igsDefine(exports, "describeKeywords", () => describeKeywords);
-__igsDefine(exports, "attributeScalingTip", () => attributeScalingTip);
-__igsDefine(exports, "attributeNumberOptions", () => attributeNumberOptions);
-__igsDefine(exports, "describeEffectParts", () => describeEffectParts);
-__igsDefine(exports, "cardMoodKey", () => cardMoodKey);
-__igsDefine(exports, "cardMoodArtUrl", () => cardMoodArtUrl);
-__igsDefine(exports, "cardArtSvg", () => cardArtSvg);
-__igsDefine(exports, "intentIconSvg", () => intentIconSvg);
-__igsDefine(exports, "portraitSilhouetteSvg", () => portraitSilhouetteSvg);
-__igsDefine(exports, "CARD_TYPE_LABELS", () => CARD_TYPE_LABELS);
-__igsDefine(exports, "KEYWORD_TIPS", () => KEYWORD_TIPS);
-__igsDefine(exports, "INSCRIPTION_TIPS", () => INSCRIPTION_TIPS);
-__igsDefine(exports, "inscriptionLabel", () => inscriptionLabel);
-__igsDefine(exports, "CARD_MOOD_URLS", () => CARD_MOOD_URLS);
-__igsDefine(exports, "CARD_BACK_ART_URL", () => CARD_BACK_ART_URL);
-});
-__igsRegister("src/combat/battle-state.js", function(module, exports, require) {
-// 战斗状态只读查询：存活单位、目标挑选、牌面视图、伤害/格挡估算、意图描述。
-// 这里的函数都不修改 state，引擎与出牌策略共用。行为与 v0.39.0 一致。
-const { damageModifiers, opHandler, statusDef } = require("src/combat/mechanics/registry.js");
-const { inscribedView } = require("src/combat/mechanics/inscription.js");
-const { attributeAmount, attributeCardView } = require("src/combat/card-attributes.js");
-const { shivFirstBonus } = require("src/combat/mechanics/shadow.js");
-const { intentKinds } = require("src/combat/intent-kinds.js");
-const { upgradedCardFace } = require("src/combat/card-upgrade.js");
-// 规则 v5 机制登记入口：导入即登记，保证估算与结算前机制已就位。
-require("src/combat/mechanics/index.js");
-// 规则 v6 G5c 虚弱 / 易伤百分比（relic-modify 由登记入口最后导入，其钩子排在其他机制之后）。
-const { vulnerablePercent, weakPercent } = require("src/combat/mechanics/relic-modify.js");
-const LOW_HP_RATIO = 0.5;
-const opposite = (side) => (side === 'ally' ? 'enemy' : 'ally');
-
-// 某一方还活着的单位 id（按出手顺序）。
-function livingIds(state, side) {
-    return state.order.filter((id) => state.units[id].side === side && state.units[id].alive);
-}
-
-// hp+格挡最低的存活单位；并列时取先出现的。
-function weakestId(state, side) {
-    let best = null;
-    for (const id of livingIds(state, side)) {
-        const unit = state.units[id];
-        const current = best && state.units[best];
-        if (!current || unit.hp + unit.block < current.hp + current.block) best = id;
-    }
-    return best;
-}
-
-// 血量比例最低的存活单位。
-function lowestRatioId(state, side) {
-    let best = null;
-    let lowest = Infinity;
-    for (const id of livingIds(state, side)) {
-        const unit = state.units[id];
-        const ratio = unit.hp / unit.maxHp;
-        if (ratio < lowest) {
-            lowest = ratio;
-            best = id;
-        }
-    }
-    return best;
-}
-function cardFaceView(def, entry, owner, rulesVersion, state = null) {
-    if (!def) return null;
-    const { upgraded, ...base } = def;
-    const inst = entry.inst;
-    // 规则 v5 E20 降级：登记的 card-upgrade 阶段返回 false 时，本单位的牌按未升级处理。
-    const lifted = entry.upgraded && upgraded && !(rulesVersion >= 5 && state && owner && damageModifiers('card-upgrade').some((mod) => mod.fn(state, owner) === false));
-    let view = !lifted
-        ? { ...base, inst, upgraded: false }
-        : { ...upgradedCardFace(def, state ? state.cardUpgradeRules ?? 0 : undefined), inst, upgraded: true };
-    if (entry.grow) {
-        view = {
-            ...view,
-            effects: view.effects.map((effect) => (effect.op === 'damage' ? { ...effect, amount: Math.min(99, effect.amount + entry.grow) } : effect)),
-            grow: entry.grow,
-        };
-    }
-    // 规则 v5 P5a：本张副本的永久成长（开战卡组条目的 bonus）加到伤害、格挡效果上，单个效果封顶 99。
-    if (entry.bonus) {
-        const { damage = 0, block = 0 } = entry.bonus;
-        view = { ...view, effects: (view.effects || []).map((effect) => (effect.op === 'damage' && damage ? { ...effect, amount: Math.min(99, effect.amount + damage) }
-            : effect.op === 'block' && block ? { ...effect, amount: Math.min(99, effect.amount + block) } : effect)) };
-    }
-    // 规则 v5 P5b：本张副本的刻印（mechanics/inscription.js）合并到牌面。
-    if (rulesVersion >= 5 && entry.inscription) view = inscribedView(view, entry);
-    return attributeCardView(view, owner);
-}
-
-// 牌实例的当前面貌；目录与实例保持只读。
-function cardView(state, inst) {
-    const entry = state.cards[inst];
-    const def = entry && state.catalog[entry.owner]?.[entry.cardId];
-    if (!def) return null;
-    const owner = state.units?.[entry.owner];
-    let view = cardFaceView(def, { ...entry, inst }, owner, state.rulesVersion, state);
-    if (entry.temp) view.temp = true;
-    // 规则 v5 E19 牌面附着（mechanics/foe-restrict.js 的 foe-mark）：只在 v5 战斗合并；附加虚无即按虚无牌处理。
-    if (state.rulesVersion >= 5 && Array.isArray(entry.marks) && entry.marks.length) {
-        view.marks = entry.marks.slice();
-        if (entry.marks.includes('ethereal')) view.ethereal = true;
-    }
-    // 规则 v6 固定卡 grant-flag（mechanics/fixed-pile.js）：本场赋予的关键字，记在 state.cards[inst].grants。
-    if (state.rulesVersion >= 5 && Array.isArray(entry.grants)) for (const flag of entry.grants) view[flag] = true;
-    if (state.rulesVersion >= 5 && typeof view.cost === 'number' && !view.unplayable
-        && Number.isInteger(entry.confusedCost) && entry.confusedCost >= 0 && entry.confusedCost <= 3) {
-        view = { ...view, cost: entry.confusedCost };
-    }
-    const costShift = (owner?.handCost || 0) + (entry.costMod || 0) + (owner?.turnCostMod?.[inst] || 0);
-    if (typeof view.cost !== 'number') return view;
-    let cost = Math.max(0, view.cost + costShift);
-    // 规则 v5 已登记的费用修正（免费出牌等），作用在常规费用修正之后；没有变化时视图形状与旧版一致。
-    if (state.rulesVersion >= 5 && owner) {
-        for (const mod of damageModifiers('card-cost')) {
-            const out = mod.fn(state, owner, { ...view, cost });
-            if (Number.isFinite(out)) cost = Math.max(0, Math.floor(out));
-        }
-    }
-    if (!costShift && cost === view.cost) return view;
-    return { ...view, cost, baseCost: view.cost };
-}
-
-// 当前能量是否付得起（X 费要求至少 1 点）。radiance 为单位当前圣辉（规则 v5 才传，见 radianceOf）；
-// 传入时还要付得起牌的圣辉第二费用（X 圣辉要求至少 1 点），不传时与旧版一致。
-function canAfford(card, energy, radiance) {
-    if (card.unplayable) return false;
-    if (radiance !== undefined && card.radiance !== undefined && !(card.radiance === 'X' ? radiance > 0 : card.radiance <= radiance)) return false;
-    return card.cost === 'X' ? energy > 0 : card.cost <= energy;
-}
-
-// 规则 v5 单位当前圣辉（mechanics/sanctum.js 写入 res.radiance）；v3/v4 返回 undefined，canAfford 不判圣辉。
-const radianceOf = (state, unit) => (state?.rulesVersion >= 5 ? (unit?.res?.radiance || 0) : undefined);
-
-// 规则 v5 出牌限制（E18 等）：按登记顺序执行 card-play 阶段，返回第一个拒绝原因；v3/v4 或没有限制时为 null。
-function playBlock(state, unit, card) {
-    if (!(state?.rulesVersion >= 5) || !unit || !card) return null;
-    for (const mod of damageModifiers('card-play')) {
-        const reason = mod.fn(state, unit, card);
-        if (typeof reason === 'string' && reason) return reason;
-    }
-    return null;
-}
-
-// 能否打出：付得起能量与圣辉，且没有被出牌限制挡住。legalActions 与托管共用；validatePlay 另按原因分别拒绝。
-const canPlay = (state, unit, card) => canAfford(card, unit.energy, radianceOf(state, unit)) && !playBlock(state, unit, card);
-
-const SELF_STATUSES = new Set(['strength', 'dexterity', 'regen', 'thorns', 'intangible', 'no-draw', 'endure', 'artifact']);
-const OFFENSE_OPS = new Set([
-    'damage', 'damage-from-block', 'delayed-counter', 'mutual-damage', 'drain', 'minion-strike',
-    'tally-strike', 'spread-debuff', 'splash', 'seize-card', 'seize-might', 'mark-card', 'draw-to-foe', 'release', 'foe-surge', 'constrict',
-]);
-
-// 静态固定卡可省略 target；出牌判定、托管、面板与结算共用 schema 对应的默认值。
-function targetSpec(effect) {
-    if (effect.target) return effect.target;
-    if (effect.op === 'status') return SELF_STATUSES.has(effect.status) ? 'self' : 'enemy';
-    if (effect.op === 'apply-status') return statusDef(effect.status)?.debuff ? 'enemy' : 'self';
-    if (effect.op === 'double' && effect.stat === 'poison') return 'enemy';
-    return OFFENSE_OPS.has(effect.op) ? 'enemy' : 'self';
-}
-
-// 效果里是否有需要指定敌方目标的部分。
-function effectsNeedTarget(effects) {
-    return (effects || []).some((effect) => targetSpec(effect) === 'enemy'
-        || (effect.op === 'conditional' && (effect.when?.kind === 'target-has' || effectsNeedTarget(effect.then)))
-        || (effect.op === 'requires' && effectsNeedTarget(effect.then))
-        || (effect.op === 'random-branch' && (effectsNeedTarget(effect.a) || effectsNeedTarget(effect.b))));
-}
-
-// 效果里是否有需要指定友方目标的部分。
-function effectsPickAlly(effects) {
-    return (effects || []).some((effect) => targetSpec(effect) === 'ally'
-        || (['conditional', 'requires'].includes(effect.op) && effectsPickAlly(effect.then))
-        || (effect.op === 'random-branch' && (effectsPickAlly(effect.a) || effectsPickAlly(effect.b))));
-}
-
-// 按登记顺序执行一个伤害修正阶段，每一步取整且不低于 0。
-// origin 只由格挡阶段传入，见 computeBlock；info 为 { rulesVersion, card? }（规则 v6 G5c：回调据此只在 v6 生效，card 为结算中的牌面视图）。
-function applyDamageStage(stage, attacker, target, value, origin, info) {
-    let next = value;
-    for (const mod of damageModifiers(stage)) {
-        const out = mod.fn(attacker, target, next, origin, info);
-        if (Number.isFinite(out)) next = Math.max(0, Math.floor(out));
-    }
-    return next;
-}
-
-// 单次伤害：先按伤害倍率取整再加力量，虚弱打七五折，易伤乘 1.5。attacker 或 target 可缺省。
-// rulesVersion >= 5 时追加已登记的修正阶段：outgoing-add、outgoing-mult 在力量之后、虚弱之前，incoming-mult 在易伤之后。
-// 规则 v6 G5c：card 为打出的牌面视图（牌造成的伤害才传），交给修正阶段；虚弱与易伤倍率改按百分比结算，可被遗物修正。
-function computeDamage(attacker, target, amount, strengthScale = 1, rulesVersion, card) {
-    const staged = rulesVersion >= 5;
-    const v6 = rulesVersion >= 6;
-    const info = { rulesVersion, ...(card ? { card } : {}) };
-    let value = amount;
-    if (attacker) {
-        value = Math.round(value * (attacker.damageScale || 1)) + (attacker.statuses.strength || 0) * (strengthScale || 1);
-        if (staged) value = applyDamageStage('outgoing-mult', attacker, target, applyDamageStage('outgoing-add', attacker, target, value, undefined, info), undefined, info);
-        if (attacker.statuses.weak > 0) value = v6 ? Math.floor((value * weakPercent(target)) / 100) : Math.floor(value * 0.75);
-    }
-    if (target?.statuses.vulnerable > 0) value = v6 ? Math.floor((value * vulnerablePercent(attacker, target)) / 100) : Math.floor(value * 1.5);
-    if (staged && target) value = applyDamageStage('incoming-mult', attacker, target, value, undefined, info);
-    return Math.max(0, value);
-}
-
-// 格挡值：加敏捷，脆弱（frail）打七五折。rulesVersion >= 5 时在敏捷之后、脆弱之前执行已登记的 block-add 阶段；
-// origin 为格挡来源种类（卡牌结算传 'card'），透传给 block-add 第四个参数。
-function computeBlock(source, amount, target = source, rulesVersion, origin) {
-    let value = amount + (source?.statuses.dexterity || 0);
-    if (rulesVersion >= 5 && source) value = applyDamageStage('block-add', source, target, value, origin, { rulesVersion });
-    return Math.max(0, target?.statuses.frail > 0 ? Math.floor(value * 0.75) : value);
-}
-const cardCountKey = (inst) => `c:${inst}`;
-
-// 条件效果的判定。cardInst 是当前这张牌的实例号（同名牌计数用）。
-function conditionHolds(state, unit, when, targetId, cardInst) {
-    const stats = unit.turnStats;
-    switch (when?.kind) {
-        case 'target-has':
-            return (state.units[targetId]?.statuses[when.value] || 0) > 0;
-        case 'self-has':
-            return (unit.statuses[when.value] || 0) > 0;
-        case 'self-hp-below':
-            return unit.hp * 100 < unit.maxHp * when.value;
-        case 'cards-played-gte':
-            return unit.cardsPlayed >= when.value;
-        case 'attacks-played-gte':
-            return (stats?.attack || 0) >= when.value;
-        case 'skills-played-gte':
-            return (stats?.skill || 0) >= when.value;
-        case 'same-card-gte':
-            return cardInst != null && (stats?.byCard?.[cardCountKey(cardInst)] || 0) >= when.value;
-        case 'discarded-gte':
-            return (stats?.discards || 0) >= when.value;
-        // 规则 v5 G22。
-        case 'target-intent-attack': {
-            const foe = state.units[targetId];
-            const intent = state.intents?.[targetId];
-            const kind = intent && foe?.skills?.find((skill) => skill.id === intent.skillId)?.intent;
-            return Boolean(foe?.alive && ['attack', 'attack-debuff', 'attack-defend', 'attack-buff'].includes(kind));
-        }
-        case 'target-hp-below': {
-            const foe = state.units[targetId];
-            return Boolean(foe?.alive) && foe.hp * 100 < foe.maxHp * when.value;
-        }
-        case 'hand-gte':
-            return (state.piles?.[unit.id]?.hand?.length || 0) >= when.value;
-        case 'exhausted-gte':
-            return (state.piles?.[unit.id]?.exhaust || []).filter((inst) => state.exhaustRules === 1
-                ? state.cards[inst]?.realExhaust === true : cardView(state, inst)?.type !== 'power').length >= when.value;
-        default:
-            return v6ConditionHolds(state, unit, when, targetId);
-    }
-}
-
-// 规则 v6 G5a 遗物条件：v5 及更早的战斗一律不成立。
-function v6ConditionHolds(state, unit, when, targetId) {
-    if (!(state?.rulesVersion >= 6)) return false;
-    const stats = unit.turnStats;
-    const foe = state.units?.[targetId];
-    switch (when?.kind) {
-        case 'cards-played-lte':
-            return (unit.cardsPlayed || 0) <= when.value;
-        case 'attacks-played-lte':
-            return (stats?.attack || 0) <= when.value;
-        case 'skills-played-lte':
-            return (stats?.skill || 0) <= when.value;
-        case 'discarded-lte':
-            return (stats?.discards || 0) <= when.value;
-        case 'hand-lte':
-            return (state.piles?.[unit.id]?.hand?.length || 0) <= when.value;
-        case 'turn-eq':
-            return state.turn === when.value;
-        case 'turn-gte':
-            return (state.turn || 0) >= when.value;
-        case 'self-block-gte':
-            return (unit.block || 0) >= when.value;
-        case 'self-block-lte':
-            return (unit.block || 0) <= when.value;
-        // 本场对面有该档位的敌人（含已倒下的），即精英战 / 首领战。
-        case 'battle-tier':
-            return Object.values(state.units || {}).some((other) => other && other.side !== unit.side && other.tier === when.value);
-        case 'target-doom-gte':
-            return Boolean(foe?.alive) && (foe.statuses?.doom || 0) >= when.value;
-        // 目标身上的灾厄层数不低于其当前生命。
-        case 'target-doom-hp':
-            return Boolean(foe?.alive) && (foe.statuses?.doom || 0) >= foe.hp;
-        default:
-            return false;
-    }
-}
-
-// 估算 attacker 对 target 一组效果的总伤害（目标缺省时为 0）。aimId 是被指定的目标 id。
-// card 为打出的牌面视图（规则 v6 G5c 出伤加值用，只在 v6 交给 computeDamage；不传时与旧版一致）。
-function estimateDamage(state, attacker, target, effects, aimId, card) {
-    return damageEstimate(state, attacker, target, effects, aimId, card);
-}
-
-function damageEstimate(state, attacker, target, effects, aimId, card, attacks) {
-    if (!target) return 0;
-    const shown = state?.rulesVersion >= 6 ? card : undefined;
-    let total = 0;
-    for (const effect of effects || []) {
-        if (effect.op === 'damage') {
-            const aim = effect.target || 'enemy';
-            if (aim === 'all-enemies' || (aim === 'enemy' && aimId === target.id) || (attacks && aim === 'random-enemy')) {
-                const first = attacker?.attributePolicy ? shivFirstBonus(attacker, shown?.id) : 0;
-                const damage = computeDamage(attacker, target, effect.amount, effect.strengthScale, state?.rulesVersion, shown) + first;
-                const hits = effect.hits || 1;
-                total += hits * damage;
-                attacks?.push({ damage, hits, target: aim });
-            }
-        } else if (effect.op === 'damage-from-block') {
-            const aim = effect.target || 'enemy';
-            if ((aim === 'all-enemies' || (aim === 'enemy' && aimId === target.id)) && attacker.block > 0) {
-                const damage = computeDamage(attacker, target, attacker.block, 1, state?.rulesVersion);
-                total += damage;
-                attacks?.push({ damage, hits: 1, target: aim });
-            }
-        } else if (effect.op === 'conditional' && conditionHolds(state, attacker, effect.when, aimId)) {
-            total += damageEstimate(state, attacker, target, effect.then, aimId, card, attacks);
-        } else {
-            // 已登记机制的算子按其自身估算；未登记或未提供估算的为 0。
-            const handler = opHandler(effect?.op);
-            if (handler?.estimateDamage) {
-                const before = attacks?.length;
-                const kit = { state, attacker, target, aimId, card, computeDamage, conditionHolds, attributeAmount, estimate: (list) => damageEstimate(state, attacker, target, list, aimId, attacker?.attributePolicy ? card : undefined, attacks) };
-                const damage = Math.max(0, Number(handler.estimateDamage(effect, kit)) || 0);
-                total += damage;
-                if (attacks && attacks.length === before && damage > 0) attacks.push({ damage, hits: 1, target: targetSpec(effect) });
-            }
-        }
-    }
-    return total;
-}
-
-// 一组效果能给自己叠多少格挡；已登记机制的算子按其自身估算。rulesVersion 为战局规则版本，origin 同 computeBlock。
-function estimateBlock(unit, effects, rulesVersion, origin, state, aimId) {
-    const blockOf = (source, amount, target, version) => computeBlock(source, amount, target, version, origin);
-    return (effects || []).reduce((total, effect) => {
-        if (effect.op === 'block') return total + blockOf(unit, effect.amount, unit, rulesVersion);
-        const handler = opHandler(effect?.op);
-        return handler?.estimateBlock ? total + Math.max(0, Number(handler.estimateBlock(effect, { unit, rulesVersion, state, aimId, attributeAmount, computeBlock: blockOf, estimate: (list) => estimateBlock(unit, list, rulesVersion, origin, state, aimId) })) || 0) : total;
-    }, 0);
-}
-
-// 敌方单位当前意图的展示信息；没有意图或单位已倒下返回 null。
-function describeIntent(state, unitId) {
-    const unit = state.units[unitId];
-    const intent = state.intents?.[unitId];
-    const skill = intent && unit?.alive ? unit.skills.find((item) => item.id === intent.skillId) : null;
-    if (!skill) return null;
-    const target = state.units[intent.targetId] || state.units[state.controlledId];
-    const attacks = [];
-    const damage = damageEstimate(state, unit, target, skill.effects, intent.targetId, undefined, attacks);
-    const kinds = intentKinds(state, unit, skill, attacks);
-    const stopped = kinds[0] === 'stun' || kinds[0] === 'sleep';
-    return {
-        skillId: skill.id,
-        name: skill.name,
-        intent: kinds[0],
-        kinds,
-        targetId: intent.targetId ?? null,
-        damage: stopped ? 0 : damage,
-        attacks: stopped ? [] : attacks,
-    };
-}
-
-__igsDefine(exports, "livingIds", () => livingIds);
-__igsDefine(exports, "weakestId", () => weakestId);
-__igsDefine(exports, "lowestRatioId", () => lowestRatioId);
-__igsDefine(exports, "cardFaceView", () => cardFaceView);
-__igsDefine(exports, "cardView", () => cardView);
-__igsDefine(exports, "canAfford", () => canAfford);
-__igsDefine(exports, "playBlock", () => playBlock);
-__igsDefine(exports, "targetSpec", () => targetSpec);
-__igsDefine(exports, "effectsNeedTarget", () => effectsNeedTarget);
-__igsDefine(exports, "effectsPickAlly", () => effectsPickAlly);
-__igsDefine(exports, "computeDamage", () => computeDamage);
-__igsDefine(exports, "computeBlock", () => computeBlock);
-__igsDefine(exports, "conditionHolds", () => conditionHolds);
-__igsDefine(exports, "estimateDamage", () => estimateDamage);
-__igsDefine(exports, "estimateBlock", () => estimateBlock);
-__igsDefine(exports, "describeIntent", () => describeIntent);
-__igsDefine(exports, "LOW_HP_RATIO", () => LOW_HP_RATIO);
-__igsDefine(exports, "opposite", () => opposite);
-__igsDefine(exports, "radianceOf", () => radianceOf);
-__igsDefine(exports, "canPlay", () => canPlay);
-__igsDefine(exports, "cardCountKey", () => cardCountKey);
-});
-__igsRegister("src/combat/card-attributes.js", function(module, exports, require) {
-const { attributeMultiplier, cardAbility, policyOf, scalePositive } = require("src/combat/attribute-policy.js");
-const { cardArchetypeOf } = require("src/combat/card-origin.js");
-const { validDomainScaling } = require("src/combat/challenge-cards.js");
-const { opHandler, validAttributeSpec } = require("src/combat/mechanics/registry.js");
-const { statusAttributeSpec } = require("src/combat/mechanics/apply-status.js");
-const spec = (ability, key = 'amount', tier = 'normal') => ({ ability, key, tier, timing: 'static' });
-const builtInSpec = effect => {
-    if (['damage', 'block', 'heal'].includes(effect.op)) return spec(effect.op);
-    if (effect.op === 'status') return statusAttributeSpec(effect.status);
-    if (effect.op === 'next-turn' && effect.gain === 'status') return statusAttributeSpec(effect.status);
-    return null;
-};
-const scaled = (value, meta) => {
-    const amount = scalePositive(value, meta.multiplier);
-    return meta.max === undefined ? amount : Math.min(meta.max, amount);
-};
-const attributeAmount = (effect, value) => effect?._attribute?.timing === 'deferred'
-    ? scaled(value, effect._attribute) : value;
-
-function domainCardView(card, domainScaling) {
-    const marks = [];
-    const walk = (effects, path) => (effects || []).map((effect, index) => {
-        const at = `${path}.${index}`;
-        const out = { ...effect };
-        for (const key of ['then', 'a', 'b']) if (Array.isArray(effect[key])) out[key] = walk(effect[key], `${at}.${key}`);
-        if (!['damage', 'block', 'heal'].includes(effect.op) || !Number.isFinite(effect.amount)) return out;
-        const meta = {
-            ability: domainScaling.domain,
-            skillValue: domainScaling.skillValue,
-            key: 'amount',
-            tier: 'normal',
-            timing: 'static',
-            multiplier: domainScaling.multiplier,
-        };
-        const base = effect.amount;
-        out.amount = scaled(base, meta);
-        out._attribute = meta;
-        marks.push({ path: `${at}.amount`, ...meta, base, value: out.amount });
-        return out;
-    });
-    const effects = walk(card.effects, 'effects');
-    const onDiscard = card.onDiscard ? walk(card.onDiscard, 'onDiscard') : null;
-    return { ...card, effects, ...(onDiscard ? { onDiscard } : {}), attributeScaling: marks };
-}
-function attributeCardView(card, unit) {
-    if (card?.attributeScaling) return card;
-    const policy = policyOf(unit);
-    if (!policy) {
-        return unit?.domainScaling && validDomainScaling(unit.domainScaling)
-            ? domainCardView(card, unit.domainScaling)
-            : card;
-    }
-    const archetype = cardArchetypeOf(card);
-    const marks = [];
-    const walk = (effects, path) => (effects || []).map((effect, index) => {
-        const at = `${path}.${index}`;
-        let out = { ...effect };
-        for (const key of ['then', 'a', 'b']) if (Array.isArray(effect[key])) out[key] = walk(effect[key], `${at}.${key}`);
-        const declared = opHandler(effect.op)?.attribute;
-        const rule = builtInSpec(effect) ?? (typeof declared === 'function' ? declared(effect, card) : declared);
-        if (!rule) return out;
-        if (!validAttributeSpec(rule)) throw new Error('invalid-attribute-spec');
-        const ability = cardAbility(policy, archetype, rule.ability);
-        const meta = { ...rule, ability, multiplier: attributeMultiplier(policy, ability, rule.tier) };
-        const base = effect[rule.key];
-        if (rule.timing === 'static' && Number.isFinite(base)) out[rule.key] = scaled(base, meta);
-        out._attribute = meta;
-        marks.push({ path: `${at}.${rule.key}`, ...meta, base, value: out[rule.key] });
-        return out;
-    });
-    const effects = walk(card.effects, 'effects');
-    const onDiscard = card.onDiscard ? walk(card.onDiscard, 'onDiscard') : null;
-    return { ...card, archetype, effects, ...(onDiscard ? { onDiscard } : {}), attributeScaling: marks };
-}
-
-__igsDefine(exports, "attributeCardView", () => attributeCardView);
-__igsDefine(exports, "attributeAmount", () => attributeAmount);
-});
-__igsRegister("src/combat/card-origin.js", function(module, exports, require) {
-const { CARD_ARCHETYPES } = require("src/combat/attribute-policy.js");
-const { fixedCardGroup } = require("src/combat/fixed-cards/index.js");
-const TOKEN_ARCHETYPES = Object.freeze({
-    'shadow-shiv': 'assassin', 'forge-blade': 'warrior', 'summon-soul': 'summoner', 'token-boulder': 'warrior',
-    'token-rebuke': 'bard', 'token-grace': 'bard', 'token-miracle': 'bard',
-    'token-epiphany': 'bard', 'token-shelter': 'bard', 'token-sever': 'bard',
-});
-function cardArchetypeOf(card, origins = {}) {
-    if (card?.archetype !== undefined && !CARD_ARCHETYPES.includes(card.archetype)) throw new Error('invalid-card-archetype');
-    const archetype = fixedCardGroup(card?.id) ?? TOKEN_ARCHETYPES[card?.id]
-        ?? card?.archetype ?? origins[card?.id] ?? 'general';
-    if (!CARD_ARCHETYPES.includes(archetype)) throw new Error('invalid-card-archetype');
-    return archetype;
-}
-
-__igsDefine(exports, "cardArchetypeOf", () => cardArchetypeOf);
-});
-__igsRegister("src/combat/intent-kinds.js", function(module, exports, require) {
-// 意图类别只读当前技能与状态，不参与选招、结算或随机数。
-const { statusDef } = require("src/combat/mechanics/registry.js");
-const DEBUFFS = new Set(['vulnerable', 'weak', 'poison', 'no-draw', 'frail']);
-const intentSource = (unit) => unit?.template?.model === 'original'
-    ? /^en-(sts[12])-/.exec(unit.template.enemyId)?.[1] || null : null;
-const flatten = (effects) => (effects || []).flatMap((e) => [e,
-    ...['then', 'a', 'b'].flatMap((key) => flatten(e?.[key]))]);
-function intentKinds(state, unit, skill, attacks) {
-    const source = intentSource(unit);
-    const effects = flatten(skill.effects);
-    const has = (...ops) => effects.some((e) => ops.includes(e.op));
-    const status = (...keys) => effects.some((e) => ['status', 'apply-status'].includes(e.op) && keys.includes(e.status));
-    if (state.rulesVersion >= 5) {
-        if (unit.statuses?.stun > 0) return ['stun'];
-        if (unit.statuses?.asleep > 0 && unit.script?.sleep?.skill === skill.id) return ['sleep'];
-    }
-    if (skill.intent === 'idle') {
-        const rule = unit.script?.interrupts?.[unit.res?.interrupt?.rule];
-        if (rule && ['status-lost', 'block-broken'].includes(rule.on)) return ['stun'];
-        return [source ? 'unknown' : 'idle'];
-    }
-    if (status('flee')) return ['escape'];
-    if (source === 'sts1' && has('split-into', 'summon-kin', 'self-destruct')) return ['unknown'];
-    // 存量非模板单位保留声明类别；缝合项则由最终效果确定。
-    if (!source && !unit.template) return [skill.intent];
-    const kinds = [];
-    const add = (kind) => { if (!kinds.includes(kind)) kinds.push(kind); };
-    if (attacks.length) add(has('self-destruct') ? 'explode' : 'attack');
-    if (has('block', 'protect-ally')) add('defend');
-    for (const e of effects) {
-        if (['status', 'apply-status'].includes(e.op)) {
-            if (e.status === 'steam') continue;
-            const debuff = DEBUFFS.has(e.status) || statusDef(e.status)?.debuff;
-            if (debuff && e.target !== 'self') add('debuff');
-            else if (!debuff && (!e.target || e.target === 'self' || e.target.includes('ally'))) add('buff');
-        }
-        if (['seize-might', 'constrict', 'offer-curse'].includes(e.op)) add('debuff');
-        if (e.op === 'create') add(source === 'sts1' ? 'debuff' : 'status');
-        if (e.op === 'mark-card') add('affliction');
-        if (e.op === 'heal' || e.op === 'drain') add(source === 'sts1' ? 'buff' : 'heal');
-        if (e.op === 'summon-kin') add('summon');
-    }
-    if (source === 'sts1') {
-        if (kinds.includes('attack')) {
-            const other = ['debuff', 'defend', 'buff'].find((kind) => kinds.includes(kind));
-            return [other ? `attack-${other}` : 'attack'];
-        }
-        if (kinds.includes('defend') && kinds.includes('debuff')) return ['defend-debuff'];
-        if (kinds.includes('defend') && kinds.includes('buff')) return ['defend-buff'];
-        return [kinds[0] || 'unknown'];
-    }
-    return kinds.length ? kinds : [skill.intent === 'special' ? 'unknown' : skill.intent];
-}
-
-__igsDefine(exports, "intentKinds", () => intentKinds);
-__igsDefine(exports, "intentSource", () => intentSource);
-});
-__igsRegister("src/visual/igs-ui/record-icons.js", function(module, exports, require) {
-// Project-owned, static SVG paths; database values never enter SVG markup.
-// 统一细线描边：24 网格、圆角端点，粗细由样式层 stroke-width 控制（默认 1.3）。
-const svg = path => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
-// 同规格外壳给战斗卡面纹样、意图箭头复用；body 只能是程序常量。
-const lineIconSvg = svg;
-
-const ITEM_ICONS = Object.freeze({
-    key: svg('<circle cx="7.5" cy="16.5" r="3.5"/><path d="M10 14 20 4M16.5 7.5 19 10M18.5 5.5l2 2"/>'),
-    card: svg('<rect x="3" y="5.5" width="18" height="13" rx="2"/><circle cx="8.5" cy="11" r="1.8"/><path d="M5.8 15.5c.5-1.2 1.5-1.9 2.7-1.9s2.2.7 2.7 1.9M14 10h4M14 13.5h3"/>'),
-    ticket: svg('<path d="M3.5 8.5V6.5a1 1 0 0 1 1-1h15a1 1 0 0 1 1 1v2a2.5 2.5 0 0 0 0 5v2a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1v-2a2.5 2.5 0 0 0 0-5Z"/><path d="M15 6v1.5M15 11.2v1.6M15 16.5V18"/>'),
-    note: svg('<path d="M5.5 3.5h9l4 4v13h-13Z"/><path d="M14.5 3.5v4h4M8.5 11.5h7M8.5 14.5h7M8.5 17.5h4"/>'),
-    envelope: svg('<rect x="3" y="5.5" width="18" height="13" rx="1.8"/><path d="m3.6 6.6 8.4 6.4 8.4-6.4"/>'),
-    notebook: svg('<path d="M6.5 3.5h11a1 1 0 0 1 1 1v15a1 1 0 0 1-1 1h-11Z"/><path d="M4.5 7.5h3.5M4.5 12h3.5M4.5 16.5h3.5M11 8h4.5M11 11.5h4.5"/>'),
-    book: svg('<path d="M12 6.8C10.2 5.2 7.4 4.6 4 4.8v13c3.4-.2 6.2.4 8 2 1.8-1.6 4.6-2.2 8-2v-13c-3.4-.2-6.2.4-8 2Z"/><path d="M12 6.8v13"/>'),
-    photo: svg('<rect x="3.5" y="4.5" width="17" height="15" rx="1.8"/><circle cx="15.5" cy="9" r="1.6"/><path d="m3.8 16.2 4.7-4.2 4 3.5 2.8-2.3 4.9 4.3"/>'),
-    map: svg('<path d="M3.5 6.5 9 4.5l6 2 5.5-2v13l-5.5 2-6-2-5.5 2Z"/><path d="M9 4.5v13M15 6.5v13"/>'),
-    pen: svg('<path d="m16.5 3.5 4 4L8 20H4v-4Z"/><path d="m14 6 4 4"/>'),
-    potion: svg('<path d="M9.5 3.5h5M10.5 3.5v5.2L5.4 18.2a1.9 1.9 0 0 0 1.7 2.8h9.8a1.9 1.9 0 0 0 1.7-2.8l-5.1-9.5V3.5"/><path d="M7.6 14.5h8.8"/>'),
-    pill: svg('<path d="m10.5 20.5 10-10a4.95 4.95 0 1 0-7-7l-10 10a4.95 4.95 0 1 0 7 7Z"/><path d="m8.5 8.5 7 7"/>'),
-    bottle: svg('<path d="M10 3h4M10.5 3v3.5L8 10v9.5A1.5 1.5 0 0 0 9.5 21h5a1.5 1.5 0 0 0 1.5-1.5V10l-2.5-3.5V3"/><path d="M8 13.5h8"/>'),
-    food: svg('<path d="M12 7.8c-1.6-1.1-4.6-1.5-6.3.5-2.2 2.6-1.2 8 1.3 11 1.3 1.6 3 2 5 1 2 1 3.7.6 5-1 2.5-3 3.5-8.4 1.3-11-1.7-2-4.7-1.6-6.3-.5Z"/><path d="M12 7.8c0-2 .8-3.5 2.5-4.4"/>'),
-    cup: svg('<path d="M5 9h11v5.5a4.5 4.5 0 0 1-4.5 4.5h-2A4.5 4.5 0 0 1 5 14.5Z"/><path d="M16 10.5h1.3a2.3 2.3 0 0 1 0 4.6H16M8.5 3.5c-.6.8-.6 1.7 0 2.5M12 3.5c-.6.8-.6 1.7 0 2.5M4 21h13"/>'),
-    weapon: svg('<path d="M14.5 17.5 3.5 6.5v-3h3l11 11"/><path d="m13 19 6-6M16 16l3.5 3.5M18.5 21l2.5-2.5"/>'),
-    bow: svg('<path d="M5 3.5c8 1.5 14 7.5 15.5 15.5"/><path d="M5 3.5 20.5 19M4 20l11.5-11.5M15.5 5.5v3h3"/>'),
-    armor: svg('<path d="M12 3 5 6v5.5c0 4.4 2.9 7.9 7 9.5 4.1-1.6 7-5.1 7-9.5V6Z"/><path d="M12 7.5v9"/>'),
-    clothing: svg('<path d="M8.5 4 4 6.5l1.6 4 2-1V20h8.8V9.5l2 1 1.6-4L15.5 4c-.5 1.5-1.8 2.5-3.5 2.5S9 5.5 8.5 4Z"/>'),
-    bag: svg('<path d="M5 8.5h14l-1 12H6Z"/><path d="M9 10.5V7a3 3 0 0 1 6 0v3.5"/>'),
-    umbrella: svg('<path d="M3 12a9 9 0 0 1 18 0Z"/><path d="M12 12v6.5a2 2 0 0 1-4 0M12 3v.01"/>'),
-    glasses: svg('<circle cx="6.8" cy="15" r="3.3"/><circle cx="17.2" cy="15" r="3.3"/><path d="M10.1 15h3.8M3.5 14.5 5 8.5M20.5 14.5 19 8.5"/>'),
-    ring: svg('<circle cx="12" cy="15" r="6"/><path d="m9.5 5.3 2.5-2 2.5 2L12 9Z"/>'),
-    gem: svg('<path d="M6.5 4h11l3.5 5-9 11.5L3 9Z"/><path d="M3 9h18M10 4 8.5 9l3.5 11.5L15.5 9 14 4"/>'),
-    crown: svg('<path d="M4.5 17.5 3 7.5l5 4 4-6.5 4 6.5 5-4-1.5 10Z"/><path d="M5 20.5h14"/>'),
-    money: svg('<circle cx="12" cy="12" r="8.5"/><path d="M14.6 9.6c-.4-.9-1.4-1.5-2.6-1.5-1.5 0-2.6.8-2.6 2s1.1 1.7 2.6 2 2.6.8 2.6 2-1.1 2-2.6 2c-1.2 0-2.2-.6-2.6-1.5M12 6.6v1.5M12 15.9v1.5"/>'),
-    wallet: svg('<path d="M4 7.5h14.5A1.5 1.5 0 0 1 20 9v9.5a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5V6a1.5 1.5 0 0 1 1.5-1.5H16.5"/><path d="M15.5 13.8h1.5"/>'),
-    tool: svg('<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.8-3.8a6 6 0 0 1-7.9 7.9l-6.9 6.9a2.1 2.1 0 0 1-3-3l6.9-6.9a6 6 0 0 1 7.9-7.9Z"/>'),
-    flashlight: svg('<path d="M8 3.5h8v3.5l-2 3v10a1 1 0 0 1-1 1h-2a1 1 0 0 1-1-1V10L8 7Z"/><path d="M8 7h8M12 13.5V15"/>'),
-    lantern: svg('<path d="M9 3.5h6M12 3.5V5M8.5 5h7l1.5 3v9.5L15.5 20.5h-7L7 17.5V8Z"/><path d="M7 8h10M7 17.5h10M12 11v3.5"/>'),
-    candle: svg('<path d="M9.5 10.5h5v10h-5Z"/><path d="M12 10.5V8.8M12 3.5c1.3 1.4 1.5 2.6 0 4-1.5-1.4-1.3-2.6 0-4ZM7 20.5h10"/>'),
-    flame: svg('<path d="M12 21c3.5 0 6-2.3 6-5.8 0-3.2-2.3-5.2-3.5-8.2-1 2-2 3-3.5 3.5.5-2.5 0-5-2-7C9 6 6 9 6 15.2 6 18.7 8.5 21 12 21Z"/>'),
-    watch: svg('<circle cx="12" cy="13.5" r="6.5"/><path d="M12 10.5v3l2 1.5M10.5 4h3M12 4v3"/>'),
-    phone: svg('<rect x="6.5" y="2.5" width="11" height="19" rx="2.2"/><path d="M11 18.5h2"/>'),
-    camera: svg('<path d="M4 7.5h3l1.5-2.5h7L17 7.5h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1Z"/><circle cx="12" cy="13" r="3.5"/>'),
-    compass: svg('<circle cx="12" cy="12" r="8.5"/><path d="m15.5 8.5-2 5-5 2 2-5Z"/>'),
-    box: svg('<path d="M3.5 8.5h17v11a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1Z"/><path d="M2.5 4.5h19v4h-19ZM10 12.5h4"/>'),
-    gift: svg('<path d="M4.5 11h15v9.5h-15ZM3.5 7.5h17V11h-17ZM12 7.5v13"/><path d="M12 7.5c-.8-2.4-3.2-3.8-4.6-2.8-1.4 1 0 2.8 4.6 2.8 4.6 0 6-1.8 4.6-2.8-1.4-1-3.8.4-4.6 2.8Z"/>'),
-    dice: svg('<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8.5 8.5h.01M15.5 8.5h.01M12 12h.01M8.5 15.5h.01M15.5 15.5h.01"/>'),
-    flower: svg('<path d="M7 4.5 9.5 6.5 12 3.5l2.5 3 2.5-2V9a5 5 0 0 1-10 0Z"/><path d="M12 14v7M12 18.5c-2 0-3.5-1-4-3 2 0 3.5 1 4 3Zm0 0c2 0 3.5-1 4-3-2 0-3.5 1-4 3Z"/>'),
-    generic: svg('<path d="M9 3.5h6l-1 3h-4ZM8 6.5h8"/><path d="M8 6.5C5 9 4 12.5 4.5 16A4.5 4.5 0 0 0 9 20.5h6a4.5 4.5 0 0 0 4.5-4.5c.5-3.5-.5-7-3.5-9.5"/>'),
-});
-const RECORD_ICONS = Object.freeze({
-    ...ITEM_ICONS,
-    pin: svg('<path d="M12 22s7-6 7-13a7 7 0 1 0-14 0c0 7 7 13 7 13Z"/><circle cx="12" cy="9" r="2.5"/>'),
-    back: svg('<path d="m15 18-6-6 6-6"/>'),
-    diary: svg('<path d="M5 3h14v18H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm0 0v18m3-13h8m-8 4h8"/>'),
-    inventory: svg('<rect x="3" y="7" width="18" height="14" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m-4 0v14"/>'),
-    relationships: svg('<circle cx="7" cy="8" r="3"/><circle cx="17" cy="8" r="3"/><path d="M2 20v-2a5 5 0 0 1 10 0v2m0 0v-2a5 5 0 0 1 10 0v2"/>'),
-    favor: svg('<path d="M12 20s-7.5-4.6-7.5-10.1A4.2 4.2 0 0 1 12 7.4a4.2 4.2 0 0 1 7.5 2.5C19.5 15.4 12 20 12 20Z"/>'),
-    // 人物状态：与战斗界面「技能」按钮同一图标（combat-skin-canvas.js 的 SKILL_ICON_SVG）。
-    combat: svg('<path d="M4 4l12 12M13 17.5l4.5-4.5M16.5 16.5l3 3"/><path d="M20 4L8 16M11 17.5L6.5 13M7.5 16.5l-3 3"/>'),
-    // 随身系统：挂绳 + 圆牌 + 牌心一点（沿用原入口的圆环加圆点）。
-    origin: svg('<path d="M9 3.5 12 7l3-3.5"/><circle cx="12" cy="14" r="6.5"/><circle cx="12" cy="14" r="2"/>'),
-    zoomIn: svg('<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3M11 8v6M8 11h6"/>'),
-    zoomOut: svg('<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3M8 11h6"/>'),
-    locate: svg('<circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3"/>'),
-    search: svg('<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>'),
-    sort: svg('<path d="M7 4v16M4 7l3-3 3 3M17 20V4M14 17l3 3 3-3"/>'),
-    sliders: svg('<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>'),
-    people: svg('<circle cx="9" cy="8" r="3.2"/><path d="M3.5 19.5c.6-3 2.8-4.8 5.5-4.8s4.9 1.8 5.5 4.8M16 5.3a3 3 0 0 1 0 5.6M17.5 14.9c1.6.6 2.7 2.2 3 4.6"/>'),
-    timeline: svg('<path d="M6 3.5v17"/><circle cx="6" cy="7" r="1.6"/><circle cx="6" cy="13" r="1.6"/><path d="M10 7h9M10 13h6M10 18.5h8"/>'),
-    sparkle: svg('<path d="M12 3.5c.6 4.2 2.3 5.9 6.5 6.5-4.2.6-5.9 2.3-6.5 6.5-.6-4.2-2.3-5.9-6.5-6.5 4.2-.6 5.9-2.3 6.5-6.5Z"/>'),
-    shuffle: svg('<path d="M3 7h3.5c4.5 0 6.5 10 11 10H21M3 17h3.5c1.6 0 2.8-1.3 3.8-3M14 9.4c1-1.4 2.1-2.4 3.5-2.4H21M18.5 4.5 21 7l-2.5 2.5M18.5 14.5 21 17l-2.5 2.5"/>'),
-    layers: svg('<path d="m12 3.5 9 4.5-9 4.5L3 8Z"/><path d="m3 12.5 9 4.5 9-4.5M3 16.5l9 4.5 9-4.5"/>'),
-    // 战斗回合操作：结束回合（沙漏）、撤退（奔跑的小人）、取消选目标（回退箭头）、重新开始（环形箭头）。
-    turnEnd: svg('<path d="M6.5 3.5h11M6.5 20.5h11"/><path d="M7.5 3.5c0 4.5 4.5 5.5 4.5 8.5s-4.5 4-4.5 8.5M16.5 3.5c0 4.5-4.5 5.5-4.5 8.5s4.5 4 4.5 8.5"/>'),
-    retreat: svg('<circle cx="14.5" cy="4.5" r="2"/><path d="M13.5 8.5 11 14.5M12.8 10 9.5 10.8 7.5 13.5M12.8 10l2.7 2.6 3 .4M11 14.5l3.2 2.3v4.2M11 14.5l-2.3 3.4-3.7.6"/>'),
-    undo: svg('<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>'),
-    restart: svg('<path d="M4 12a8 8 0 1 0 2.4-5.7"/><path d="M4 4v4.5h4.5"/>'),
-});
-
-// 物品名关键词 → 图标与展示分组；分组只在表格没有「类别」列时作为浏览归类，不改写物品属性。
-const GROUPS = Object.freeze({
-    papers: '文书', keys: '钥匙证件', medicine: '药品', food: '饮食', arms: '武具', wear: '服饰',
-    treasure: '钱财珍宝', gear: '器物', other: '其他',
-});
-const INVENTORY_ICON_RULES = Object.freeze([
-    { key: 'key', group: 'keys', priority: 100, keywords: ['黄铜钥匙圈', '钥匙扣', '门禁卡', '钥匙', '锁匙', '门卡', '门禁'] },
-    { key: 'card', group: 'keys', priority: 96, keywords: ['身份证', '学生证', '工作证', '证件', '名片', '银行卡', '信用卡', '会员卡', '卡片', '通行证', '徽章'] },
-    { key: 'potion', group: 'medicine', priority: 90, keywords: ['药瓶', '药水', '药剂', '试剂', '灵药', '魔药'] },
-    { key: 'pill', group: 'medicine', priority: 88, keywords: ['药片', '胶囊', '药丸', '止痛药', '感冒药', '药品', '绷带', '药'] },
-    { key: 'bottle', group: 'gear', priority: 85, keywords: ['墨水瓶', '水瓶', '瓶子', '瓶'] },
-    { key: 'bow', group: 'arms', priority: 82, keywords: ['弓箭', '弓'] },
-    { key: 'weapon', group: 'arms', priority: 80, keywords: ['长矛', '匕首', '武器', '棍棒', '锤子', '剑', '刀', '枪'] },
-    { key: 'ticket', group: 'papers', priority: 78, keywords: ['车票', '门票', '船票', '机票', '电影票', '入场券', '优惠券', '票'] },
-    { key: 'envelope', group: 'papers', priority: 77, keywords: ['信封', '信件', '情书', '来信', '书信', '邀请函', '信'] },
-    { key: 'notebook', group: 'papers', priority: 76, keywords: ['笔记本', '日记本', '日记', '手账', '本子', '记事本', '笔记'] },
-    { key: 'note', group: 'papers', priority: 75, keywords: ['便笺', '便签', '纸条', '字条', '卷轴', '档案', '文件', '合同', '收据', '纸'] },
-    { key: 'book', group: 'papers', priority: 74, keywords: ['书籍', '小说', '画册', '书', '册'] },
-    { key: 'photo', group: 'papers', priority: 73, keywords: ['照片', '相片', '明信片', '合影', '画像', '画'] },
-    { key: 'map', group: 'papers', priority: 72, keywords: ['地图', '路线图'] },
-    { key: 'pen', group: 'papers', priority: 71, keywords: ['钢笔', '铅笔', '羽毛笔', '笔'] },
-    { key: 'cup', group: 'food', priority: 70, keywords: ['咖啡', '奶茶', '茶叶', '饮料', '牛奶', '果汁', '杯子', '茶', '杯'] },
-    { key: 'food', group: 'food', priority: 69, keywords: ['食物', '面包', '便当', '饭团', '点心', '蛋糕', '糖果', '巧克力', '饼干', '苹果', '水果', '肉', '饭'] },
-    { key: 'armor', group: 'arms', priority: 68, keywords: ['护甲', '铠甲', '盔甲', '盾牌', '铠', '盔', '盾'] },
-    { key: 'clothing', group: 'wear', priority: 67, keywords: ['衣服', '外套', '衬衫', '围巾', '披风', '服装', '裙子', '制服', '手套', '鞋', '衣', '裙'] },
-    { key: 'bag', group: 'wear', priority: 66, keywords: ['背包', '书包', '手提包', '挎包', '钱袋', '袋子', '包'] },
-    { key: 'umbrella', group: 'wear', priority: 65, keywords: ['雨伞', '阳伞', '伞'] },
-    { key: 'glasses', group: 'wear', priority: 64, keywords: ['眼镜', '墨镜'] },
-    { key: 'ring', group: 'treasure', priority: 63, keywords: ['戒指', '指环'] },
-    { key: 'gem', group: 'treasure', priority: 62, keywords: ['宝石', '水晶', '钻石', '翡翠', '玉石', '宝珠', '项链', '吊坠', '耳环', '手链', '发夹', '珠'] },
-    { key: 'crown', group: 'treasure', priority: 61, keywords: ['王冠', '皇冠', '冠'] },
-    { key: 'wallet', group: 'treasure', priority: 60, keywords: ['钱包', '皮夹'] },
-    { key: 'money', group: 'treasure', priority: 59, keywords: ['金币', '硬币', '货币', '银币', '铜币', '现金', '零钱', '钱'] },
-    { key: 'phone', group: 'gear', priority: 58, keywords: ['手机', '电话', '对讲机'] },
-    { key: 'camera', group: 'gear', priority: 57, keywords: ['相机', '照相机', '摄像机'] },
-    { key: 'watch', group: 'gear', priority: 56, keywords: ['怀表', '手表', '时钟', '闹钟', '钟', '表'] },
-    { key: 'flashlight', group: 'gear', priority: 55, keywords: ['手电筒', '手电'] },
-    { key: 'lantern', group: 'gear', priority: 54, keywords: ['提灯', '灯笼', '油灯', '灯'] },
-    { key: 'flame', group: 'gear', priority: 53, keywords: ['打火机', '火柴', '火种', '火把'] },
-    { key: 'candle', group: 'gear', priority: 52, keywords: ['蜡烛', '烛'] },
-    { key: 'compass', group: 'gear', priority: 51, keywords: ['指南针', '罗盘'] },
-    { key: 'tool', group: 'gear', priority: 50, keywords: ['工具箱', '扳手', '钳子', '螺丝刀', '绳子', '工具', '斧'] },
-    { key: 'gift', group: 'gear', priority: 49, keywords: ['礼物', '礼盒', '礼品'] },
-    { key: 'box', group: 'gear', priority: 48, keywords: ['宝箱', '木箱', '盒子', '箱'] },
-    { key: 'dice', group: 'gear', priority: 47, keywords: ['骰子', '骰'] },
-    { key: 'flower', group: 'gear', priority: 46, keywords: ['花束', '玫瑰', '鲜花', '干花', '花'] },
-]);
-
-function matchInventoryRule(name) {
-    const text = String(name ?? '').trim();
-    let best = null;
-    for (const rule of INVENTORY_ICON_RULES) {
-        for (const keyword of rule.keywords) {
-            if (!keyword || !text.includes(keyword)) continue;
-            const candidate = { rule, length: keyword.length };
-            if (!best || candidate.length > best.length || (candidate.length === best.length && rule.priority > best.rule.priority)) best = candidate;
-        }
-    }
-    return best?.rule || null;
-}
-function inventoryIconKey(name) {
-    return matchInventoryRule(name)?.key || 'generic';
-}
-function inventoryGroupLabel(name) {
-    return GROUPS[matchInventoryRule(name)?.group || 'other'];
-}
-const INVENTORY_GROUP_ORDER = Object.freeze(Object.values(GROUPS));
-
-__igsDefine(exports, "inventoryIconKey", () => inventoryIconKey);
-__igsDefine(exports, "inventoryGroupLabel", () => inventoryGroupLabel);
-__igsDefine(exports, "lineIconSvg", () => lineIconSvg);
-__igsDefine(exports, "RECORD_ICONS", () => RECORD_ICONS);
-__igsDefine(exports, "INVENTORY_GROUP_ORDER", () => INVENTORY_GROUP_ORDER);
-});
-__igsRegister("src/visual/igs-ui/combat-card-motifs.js", function(module, exports, require) {
-const { hash32 } = require("src/combat/random.js");
-const { RECORD_ICONS, lineIconSvg } = require("src/visual/igs-ui/record-icons.js");
-// 卡面纹样：一组线条图（24 网格、细线、currentColor，颜色由样式层按卡牌类型着色）。
-// 先按卡名在全部纹样里匹配（不受牌型限制），同分再看效果结构；卡名一个字都没命中时才在本类型的纹样里按效果结构选；仍同分按卡牌 ID 的哈希定一张。
-// 同一张卡（含复制）始终同一纹样，升级只改数值时不变；生成牌按模板 ID 固定。卡名只参与匹配，不进入 SVG；SVG 只由下列程序常量拼出。本场临时牌（生成 / 复制）加虚线描边与错位残影。
-const inner = (svg) => String(svg).replace(/^<svg[^>]*>/, '').replace(/<\/svg>$/, '');
-
-const BODY = Object.freeze({
-    blade: inner(RECORD_ICONS.weapon), bow: inner(RECORD_ICONS.bow), flame: inner(RECORD_ICONS.flame),
-    ward: inner(RECORD_ICONS.armor), potion: inner(RECORD_ICONS.potion), book: inner(RECORD_ICONS.book),
-    spark: inner(RECORD_ICONS.sparkle), scatter: inner(RECORD_ICONS.shuffle), mirror: inner(RECORD_ICONS.layers),
-    clock: inner(RECORD_ICONS.watch), crown: inner(RECORD_ICONS.crown), gem: inner(RECORD_ICONS.gem),
-    sprout: inner(RECORD_ICONS.flower), heart: inner(RECORD_ICONS.favor), card: inner(RECORD_ICONS.card),
-    allies: inner(RECORD_ICONS.people), rewind: inner(RECORD_ICONS.undo), seek: inner(RECORD_ICONS.search), duel: inner(RECORD_ICONS.combat),
-    key: inner(RECORD_ICONS.key), lantern: inner(RECORD_ICONS.lantern), candle: inner(RECORD_ICONS.candle), compass: inner(RECORD_ICONS.compass),
-    dice: inner(RECORD_ICONS.dice), umbrella: inner(RECORD_ICONS.umbrella), ring: inner(RECORD_ICONS.ring), gift: inner(RECORD_ICONS.gift),
-    chest: inner(RECORD_ICONS.box), quill: inner(RECORD_ICONS.pen),
-    coin: '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="6" opacity=".55"/><rect x="10" y="10" width="4" height="4"/>',
-    cup: '<path d="M6.5 3.5h11c0 4.5-2.5 7.5-5.5 7.5s-5.5-3-5.5-7.5Z"/><path d="M12 11v7.5M8.5 20.5h7M7.2 6.5h9.6"/>',
-    pill: inner(RECORD_ICONS.pill), satchel: inner(RECORD_ICONS.bag), map: inner(RECORD_ICONS.map), wrench: inner(RECORD_ICONS.tool),
-    dagger: '<path d="M19.5 4.5 11 15l-2-2Z"/><path d="M7.5 11.5l5 5M10 14l-4.5 4.5"/><circle cx="4.8" cy="19.2" r="1"/>',
-    fist: '<path d="M7 9.5V8a1.5 1.5 0 0 1 3 0v1.5M10 9V7.5a1.5 1.5 0 0 1 3 0V9M13 9V8a1.5 1.5 0 0 1 3 0v1"/><path d="M7 9.5c-1.5 0-2 1-2 2.5 0 3.5 2.5 6 6 6h1.5c2.5 0 4.5-2 4.5-5v-2.5c0-1-.7-1.5-1.5-1.5"/><path d="M5.5 12.5h4a1.5 1.5 0 0 1 0 3H8M9 18v2.5h5.5V18"/>',
-    claw: '<path d="M18.5 3.5C15 9 11 15 6.5 20.5M14 2.5C11 8 7.5 13.5 3.5 17.5M21 7.5C18 12.5 14.5 17.5 10.5 21.5"/>',
-    spear: '<path d="M20.5 3.5 18 9l-3.5.5.5-3.5Z"/><path d="M14.5 9.5 4 20M10 11l3 3"/>',
-    hammer: '<path d="M13.4 3.6 20.4 10.6 17.6 13.4 10.6 6.4Z"/><path d="M14.1 9.9 4.5 19.5"/>',
-    bolt: '<path d="M13.5 2.5 5.5 13.5h6l-1 8 8-11h-6Z"/>',
-    burst: '<path d="M21.5 12 15.7 13.5 18.7 18.7 13.5 15.7 12 21.5 10.5 15.7 5.3 18.7 8.3 13.5 2.5 12 8.3 10.5 5.3 5.3 10.5 8.3 12 2.5 13.5 8.3 18.7 5.3 15.7 10.5Z"/>',
-    whirl: '<path d="M3 8.5h11a2.5 2.5 0 1 0-2.5-2.5"/><path d="M3 12.5h15.5a2.5 2.5 0 1 1-2.5 2.5"/><path d="M3 16.5h7"/>',
-    frost: '<path d="M12 3v18M4.2 7.5l15.6 9M4.2 16.5l15.6-9"/><path d="M9.5 4.5 12 7l2.5-2.5M9.5 19.5 12 17l2.5 2.5M17.3 6.1 16.3 9.5 19.8 10.4M6.7 17.9 7.7 14.5 4.2 13.6M6.7 6.1 7.7 9.5 4.2 10.4M17.3 17.9 16.3 14.5 19.8 13.6"/>',
-    echo: '<circle cx="6" cy="12" r="2"/><path d="M10 7.5a6.5 6.5 0 0 1 0 9M14 5a10 10 0 0 1 0 14"/><path d="M18 3a13 13 0 0 1 0 18" opacity=".45"/>',
-    surge: '<path d="m5 13 7-7 7 7"/><path d="m5 19 7-7 7 7" opacity=".55"/><path d="M12 2.5v.5"/>',
-    shard: '<path d="M10 3 14 9 11 21 7 10Z"/><path d="M15.5 6.5 19 10.5 16.5 17 14.5 11Z"/><path d="M10 3 11 21"/>',
-    wall: '<rect x="3.5" y="5" width="17" height="14" rx="1"/><path d="M3.5 9.7h17M3.5 14.3h17M9 5v4.7M15 5v4.7M6.5 9.7v4.6M12 9.7v4.6M17.5 9.7v4.6M9 14.3V19M15 14.3V19"/>',
-    talisman: '<path d="M7.5 3h9v14l-4.5 3-4.5-3Z"/><path d="M10 6.5h4M12 6.5v8M10 10.5c1.3-.8 2.7-.8 4 0M10 13.5c1.3.8 2.7.8 4 0"/><path d="M12 20v1.5"/>',
-    charge: '<circle cx="12" cy="12" r="8.5"/><path d="M13 6.5 8.5 13H12l-1 4.5 4.5-6.5H12Z"/>',
-    anvil: '<path d="M3.5 7.5h14l3-1.5v3l-3 1.5h-2v3l2.5 3.5h-12l2.5-3.5v-3H6C4.5 10.5 3.5 9 3.5 7.5Z"/><path d="M6 20h12M11 4.5V3M14 5l1-1"/>',
-    feather: '<path d="M19.5 4.5C13 4.5 8 9 7.5 16c7.5-.5 12-5 12-11.5Z"/><path d="M15 8.5 4.5 19.5"/>',
-    vial: '<path d="M10 3.5h4M10.5 3.5v4.2a6 6 0 1 0 3 0V3.5"/><path d="M6.6 13.5h10.8"/><circle cx="10.5" cy="16" r=".8"/><circle cx="13.5" cy="17.5" r=".6"/>',
-    spiral: '<path d="M10.5 12a1.5 1.5 0 0 1 3 0 3 3 0 0 1-6 0 4.5 4.5 0 0 1 9 0 6 6 0 0 1-12 0 7.5 7.5 0 0 1 15 0"/>',
-    drop: '<path d="M12 3.5c3.5 4.5 6 7.5 6 10.5a6 6 0 0 1-12 0c0-3 2.5-6 6-10.5Z"/><path d="M9.5 14.5a2.5 2.5 0 0 0 2.5 2.5"/>',
-    step: '<path d="M4 17.5c4 0 5-11 9-11h6.5"/><path d="m16.5 3.5 3 3-3 3"/><path d="M3 11h3M2.5 14h2.5M5.5 7.5h2"/>',
-    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5V5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M5.3 18.7l1.8-1.8M16.9 7.1l1.8-1.8"/>',
-    eye: '<path d="M2.5 12C5 7.5 8.5 5.5 12 5.5s7 2 9.5 6.5c-2.5 4.5-6 6.5-9.5 6.5S5 16.5 2.5 12Z"/><circle cx="12" cy="12" r="3"/>',
-    rune: '<circle cx="12" cy="12" r="8.5"/><path d="M12 5.5 17.6 15.2H6.4Z"/><circle cx="12" cy="12" r="1.5"/>',
-    thorn: '<path d="M4 20C8 16 7 9 12 7.5S19 6 20.5 3.5"/><path d="m7 14.6-2.4-.8M9.3 9.6l-1.4-2M14.6 6.8l.2-2.4M18.2 5.6l1.6 1.6"/>',
-    moon: '<path d="M15.5 3.5a8.5 8.5 0 1 0 5 13.5 8 8 0 0 1-5-13.5Z"/><path d="M18 6l.5 1.5L20 8l-1.5.5L18 10l-.5-1.5L16 8l1.5-.5Z"/>',
-    mountain: '<path d="M2.5 19.5 9 8l3.5 5.5 2.5-3.5 6.5 9.5Z"/><path d="m7.2 11.2 1.8 1.3 1.6-1.6"/>',
-    wave: '<path d="M2.5 17c2 0 2-1.5 4-1.5s2 1.5 4 1.5 2-1.5 4-1.5 2 1.5 4 1.5 2-1 3-1"/><path d="M3 12.5c3 0 5-6 10-6a4.5 4.5 0 0 1 4 6.5c-1-1.5-2.5-2-3.5-1.5"/>',
-    comet: '<path d="M17.5 3l1 2.5 2.5 1-2.5 1-1 2.5-1-2.5-2.5-1 2.5-1Z"/><path d="M14.5 10.5 4 21M16 13.5 10 19.5M12 9 6 15"/>',
-    axe: '<path d="M15.5 8.5 4 20"/><path d="M11.5 5.5 15 2c3 1.5 5.5 4.5 6.5 8L18 13.5c-1.5-3.5-3.5-6-6.5-8Z"/>',
-    scythe: '<path d="M7 21 14.5 3.5"/><path d="M14 4.5c3.5-1 6.5.5 7.5 3.5-3-1.5-6-1-8.5 1"/>',
-    chain: '<rect x="3" y="9" width="10" height="6" rx="3" transform="rotate(-35 8 12)"/><rect x="11" y="9" width="10" height="6" rx="3" transform="rotate(-35 16 12)"/>',
-    shuriken: '<path d="M12 2.5 13.8 10.2 21.5 12 13.8 13.8 12 21.5 10.2 13.8 2.5 12 10.2 10.2Z"/><circle cx="12" cy="12" r="1.6"/>',
-    skull: '<path d="M12 3a7.5 7.5 0 0 0-7.5 7.5c0 2.6 1.3 4.6 3.5 5.8v3.2h8v-3.2c2.2-1.2 3.5-3.2 3.5-5.8A7.5 7.5 0 0 0 12 3Z"/><circle cx="9" cy="11" r="1.6"/><circle cx="15" cy="11" r="1.6"/><path d="M10.5 19.5v-2M13.5 19.5v-2M11.2 14.8 12 13.5l.8 1.3"/>',
-    bomb: '<circle cx="10.5" cy="14" r="6.5"/><path d="M14.8 9.2 17 7c.5-2 2-3 4-2.5"/><path d="M20.5 1.8v1.2M22.2 3.6H21M7.5 12.5a3.5 3.5 0 0 1 2.5-2.5"/>',
-    serpent: '<path d="M5 20.5c3 0 5-1.5 5-4s-4-3-4-6 2.5-5 6-5 5.5 1.5 6.5 3"/><path d="M18.5 8.5 21 8l-1.2 2.5"/><circle cx="15.8" cy="6.6" r=".6"/>',
-    paw: '<path d="M12 12.5c-2.8 0-5 2.6-5 5 0 1.6 1.3 2.5 2.8 2.5.9 0 1.5-.5 2.2-.5s1.3.5 2.2.5c1.5 0 2.8-.9 2.8-2.5 0-2.4-2.2-5-5-5Z"/><ellipse cx="5.5" cy="10.5" rx="1.6" ry="2.1"/><ellipse cx="9.3" cy="6.5" rx="1.6" ry="2.2"/><ellipse cx="14.7" cy="6.5" rx="1.6" ry="2.2"/><ellipse cx="18.5" cy="10.5" rx="1.6" ry="2.1"/>',
-    wing: '<path d="M3.5 18.5C6 10 12 5.5 20.5 4.5c-.5 2.5-2 4-4 5 1 .5 1.5 1.2 1.5 2-1.5 1-3 1.5-4.5 1.5.5.7.8 1.5.5 2.5-3.5.8-7 .5-10.5-1Z"/><path d="M8 15.5c2.5-3 5.5-5.5 9-7" opacity=".55"/>',
-    crescent: '<path d="M4 18.5C9 18 17 13 19.5 4.5 21 12 15 19 4 18.5Z"/><path d="M3 14.5l2-.5M5 10.5l1.5-.8"/>',
-    boot: '<path d="M8 3h6v9l5 3.5c1.2.8 1.5 2 1.5 3.5V20H5v-3l3-1Z"/><path d="M5 17.5h15.5M8 7h6"/>',
-    bell: '<path d="M12 3.5a1.3 1.3 0 0 1 1.3 1.3v.5a5.5 5.5 0 0 1 4.2 5.3V15l2 2.5H4.5l2-2.5v-4.4a5.5 5.5 0 0 1 4.2-5.3v-.5A1.3 1.3 0 0 1 12 3.5Z"/><path d="M10 20a2 2 0 0 0 4 0"/>',
-    drum: '<ellipse cx="12" cy="9" rx="7" ry="2.5"/><path d="M5 9v7.5c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5V9"/><path d="M5.5 11 9 18.8M18.5 11 15 18.8M12 11.5V19"/><path d="M14.5 2.5 17.5 6.5M9.5 2.5 6.5 6.5"/>',
-    banner: '<path d="M5 21.5V2.5"/><path d="M5 4h13l-3 4.5 3 4.5H5"/>',
-    horn: '<path d="M3.5 10v4h3l7 5V5l-7 5Z"/><path d="M16.5 9a4 4 0 0 1 0 6M19 6.5a7.5 7.5 0 0 1 0 11"/>',
-    hourglass: '<path d="M6.5 3h11M6.5 21h11"/><path d="M7.5 3c0 4 4.5 6 4.5 9s-4.5 5-4.5 9M16.5 3c0 4-4.5 6-4.5 9s4.5 5 4.5 9"/><path d="M9.5 18.5h5"/>',
-    lock: '<rect x="5" y="10.5" width="14" height="10" rx="1.5"/><path d="M8 10.5v-3a4 4 0 0 1 8 0v3"/><path d="M12 14.5V17"/>',
-    scales: '<path d="M12 3.5v17M8 20.5h8M4.5 6.5h15"/><path d="M6 6.5 3 13a3 3 0 0 0 6 0ZM18 6.5 15 13a3 3 0 0 0 6 0Z"/>',
-    tower: '<path d="M6 21V8h12v13M4.5 21h15"/><path d="M6 8V4h2.5v2H11V4h2v2h2.5V4H18v4"/><path d="M10.5 21v-4a1.5 1.5 0 0 1 3 0v4M11.5 11h1"/>',
-    tree: '<path d="M12 2.5 6 10h3l-4 6h14l-4-6h3Z"/><path d="M12 16v5.5"/>',
-    cloud: '<path d="M7 18.5a4 4 0 0 1-.5-8 5.5 5.5 0 0 1 10.6-1.2 4.5 4.5 0 0 1 .4 9.2Z"/>',
-    storm: '<path d="M7 14.5a3.5 3.5 0 0 1-.4-7 5 5 0 0 1 9.6-1 4 4 0 0 1 .3 8Z"/><path d="M8 17.5l-1 3M12 17.5l-1 3M16 17.5l-1 3"/>',
-    star: '<path d="M12 3l2.6 5.6 6.1.7-4.5 4.2 1.2 6L12 16.5l-5.4 3 1.2-6L3.3 9.3l6.1-.7Z"/>',
-    lotus: '<path d="M12 4.5c2 2.5 3 5 3 7.5s-1.3 4.5-3 6c-1.7-1.5-3-3.5-3-6s1-5 3-7.5Z"/><path d="M9.2 9.8C6.5 8.8 4 9 2.5 9.5c.5 4 3 7.5 9.5 8.5M14.8 9.8c2.7-1 5.2-.8 6.7-.3-.5 4-3 7.5-9.5 8.5"/><path d="M5 20.5h14"/>',
-    taiji: '<circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a4.25 4.25 0 0 1 0 8.5 4.25 4.25 0 0 0 0 8.5"/><circle cx="12" cy="7.75" r="1"/><circle cx="12" cy="16.25" r="1"/>',
-    fan: '<path d="M12 20.5 3.5 12A12 12 0 0 1 20.5 12Z"/><path d="M12 20.5 7.4 9.4M12 20.5V8.5M12 20.5 16.6 9.4M8.5 17A5 5 0 0 1 15.5 17"/>',
-    mask: '<path d="M4 5.5c5 1.5 11 1.5 16 0 .5 7-3 13-8 14-5-1-8.5-7-8-14Z"/><path d="M7.5 10.5c1-.8 2.5-.8 3.5 0M13 10.5c1-.8 2.5-.8 3.5 0M9.5 15c1.6 1 3.4 1 5 0"/>',
-    magnet: '<path d="M5 4v9a7 7 0 0 0 14 0V4h-4v9a3 3 0 0 1-6 0V4Z"/><path d="M5 7.5h4M15 7.5h4"/>',
-    orb: '<circle cx="12" cy="10.5" r="7"/><path d="M7.5 21h9l-1.5-3.5h-6Z"/><path d="M9 8a3.5 3.5 0 0 1 3-2"/>',
-    palm: '<path d="M8 13V5.5a1.25 1.25 0 0 1 2.5 0V11M10.5 11V4a1.25 1.25 0 0 1 2.5 0v7M13 11V5a1.25 1.25 0 0 1 2.5 0v7M15.5 12V7.5a1.25 1.25 0 0 1 2.5 0V14c0 4-2.5 7-6.5 7-3 0-4.5-1.5-6-4l-2.3-4c-.5-1 .3-2 1.3-1.8.6.1 1 .5 1.5 1.3L8 15"/>',
-    anchor: '<circle cx="12" cy="4.5" r="2"/><path d="M12 6.5V21M8 10h8"/><path d="M4.5 13.5c0 4 3.5 7.5 7.5 7.5s7.5-3.5 7.5-7.5"/><path d="M3 15l1.5-1.5L6 15M18 15l1.5-1.5L21 15"/>',
-    fang: '<path d="M3 6c3 2 15 2 18 0"/><path d="M6.5 7.3c.3 4 1.3 7.5 2.5 9.5 1.2-2 1.7-5.5 1.8-9M17.5 7.3c-.3 4-1.3 7.5-2.5 9.5-1.2-2-1.7-5.5-1.8-9"/>',
-    blood: '<path d="M10 3c3 4 5.5 7 5.5 10a5.5 5.5 0 0 1-11 0c0-3 2.5-6 5.5-10Z"/><path d="M18.5 12c1.2 1.5 2 2.6 2 3.6a2 2 0 0 1-4 0c0-1 .8-2.1 2-3.6Z"/><path d="M7.5 14a2.5 2.5 0 0 0 2 2.5"/>',
-    ghost: '<path d="M5.5 20.5V11a6.5 6.5 0 0 1 13 0v9.5l-2.2-1.6-2.1 1.6-2.2-1.6-2.2 1.6-2.1-1.6Z"/><circle cx="9.5" cy="11" r="1"/><circle cx="14.5" cy="11" r="1"/>',
-    cracked: '<path d="M12 3 4.5 6v5.5c0 4.5 3 8 7.5 9.5 4.5-1.5 7.5-5 7.5-9.5V6Z"/><path d="M12.5 3.5 10.5 9l3 2.5-2.5 4 1 5"/>',
-    whip: '<path d="M3.5 20.5l4-4"/><path d="M6.2 15.2l2.6 2.6"/><path d="M7.5 16.5c2.5-2.5 1.5-6.5 5-8.5s6.5 0 7-3.5"/><path d="M19.5 4.5l1.5-1"/>',
-    web: '<path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4"/><path d="M12 6.5 15.9 8.1 17.5 12 15.9 15.9 12 17.5 8.1 15.9 6.5 12 8.1 8.1Z"/><path d="M12 9.5 13.8 10.2 14.5 12 13.8 13.8 12 14.5 10.2 13.8 9.5 12 10.2 10.2Z"/>',
-    recycle: '<path d="M19.5 12a7.5 7.5 0 0 1-13 5.1M4.5 12a7.5 7.5 0 0 1 13-5.1"/><path d="M17.8 3.5v3.6h-3.6M6.2 20.5v-3.6h3.6"/>',
-});
-
-// 纹样表：pools 为卡名没命中时回退用的卡牌类型；words 为卡名单字（命中一字 5 分）；phrases 为卡名词（命中一词再加 10 分）；tags 为效果标签权重（标签见 effectTags）。
-const m = (key, pools, words, tags, phrases = []) => ({ key, pools: pools.split(' '), words, phrases, tags });
-const MOTIFS = Object.freeze([
-    m('blade', 'attack', '剑斩刀劈砍锋刃', { damage: 1 }, ['剑气', '拔刀', '居合', '一闪', '斩击']),
-    m('dagger', 'attack', '匕刺暗影袭隐', { damage: 1, weak: 1 }),
-    m('bow', 'attack', '弓箭射矢弩狙', { damage: 1, random: 2 }),
-    m('fist', 'attack', '拳打击撞冲', { damage: 1 }, ['打击', '重拳', '冲拳']),
-    m('claw', 'attack', '爪撕裂抓咬', { damage: 1, multi: 3 }),
-    m('spear', 'attack', '枪矛戟突贯穿', { damage: 1, vulnerable: 2 }),
-    m('hammer', 'attack', '锤槌砸轰震崩', { damage: 1, heavy: 3, 'damage-from-block': 4 }, ['重锤']),
-    m('bolt', 'attack', '雷电霆', { damage: 1, x: 2 }, ['雷霆', '闪电', '雷击', '激光']),
-    m('flame', 'attack power', '火焰炎焚燃烈灼', { damage: 1, aoe: 1, strength: 1 }),
-    m('burst', 'attack', '爆乱连狂', { aoe: 2, multi: 2 }),
-    m('whirl', 'attack', '旋风扫舞卷', { damage: 1, aoe: 2, x: 2 }),
-    m('frost', 'attack skill', '冰霜雪寒冻', { weak: 2 }, ['冰封', '霜冻']),
-    m('echo', 'attack skill', '响鸣再续叠', { 'repeat-last': 6, 'replay-next': 6 }),
-    m('surge', 'attack power', '怒升涨势愈', { grow: 6, strength: 1 }),
-    m('shard', 'attack', '碎片晶', {}),
-    m('comet', 'attack skill', '光芒彗', { damage: 1, energy: 1 }, ['流光', '流星', '彗星', '星光', '光芒']),
-    m('ward', 'skill', '盾护守卫甲御防挡', { block: 3 }, ['防御', '格挡', '护盾', '守护']),
-    m('wall', 'skill power', '墙壁垒城坚岩', { block: 3, 'double:block': 4 }, ['沙袋', '工事', '沙袋工事', '铁板', '加固']),
-    m('talisman', 'skill', '符咒札印封', { cleanse: 2 }),
-    m('potion', 'skill', '药剂疗治饮泉补愈', { heal: 3, 'heal-pct': 3, regen: 2 }, ['回复', '回血', '治疗', '治愈']),
-    m('book', 'skill', '书卷典读识谋策算思悟智学', { draw: 3 }),
-    m('spark', 'skill', '灵闪念感悟', { draw: 1, energy: 1 }),
-    m('charge', 'skill', '气力能蓄聚充息', { energy: 3, 'next-turn:energy': 3, strength: 1 }),
-    m('scatter', 'skill', '弃抛散舍洗换筛', { discard: 4, 'discard-hand': 5 }),
-    m('mirror', 'skill', '镜映仿拟双分幻', { copy: 6 }),
-    m('anvil', 'skill', '锻造铸炼工匠召唤', { create: 6 }),
-    m('feather', 'skill', '轻羽迅疾快速捷', { 'cost-mod': 6, 'hand-cost': 5 }),
-    m('clock', 'skill power', '时刻待漏缓延留备', { 'next-turn': 3, 'next-turn:draw': 3, retain: 4, buff: 3 }),
-    m('vial', 'skill', '毒瘴蛊腐酸', { poison: 5 }, ['麻醉', '致盲', '飞针', '毒剂']),
-    m('spiral', 'skill', '惑乱眩晕迷扰', { vulnerable: 3, weak: 3 }, ['熵变', '混沌', '裂隙', '异象']),
-    m('drop', 'skill', '净清涤洁', { cleanse: 5 }),
-    m('step', 'skill', '避躲步遁跃移', { intangible: 5, dexterity: 3 }, ['闪避', '闪身', '身法', '翻滚', '躲避', '步法']),
-    m('crown', 'power', '王冠帝君霸尊', { strength: 4 }),
-    m('sun', 'power', '日阳辉耀晨曦', { 'each-turn': 3 }, ['太阳', '朝阳', '烈日']),
-    m('gem', 'power', '宝晶钻玉珠石', { energy: 4 }),
-    m('eye', 'power', '眼瞳视察觉洞', { draw: 4 }),
-    m('rune', 'power', '阵纹法术咒誓魔', { 'each-turn': 3, buff: 3 }),
-    m('sprout', 'power', '花木生芽春叶', { regen: 5, heal: 2 }),
-    m('thorn', 'power', '棘荆刺藤蔓', { thorns: 6 }),
-    m('moon', 'power', '月夜影幽', { dexterity: 4, intangible: 3 }, ['月光', '月影']),
-    m('heart', 'power', '心爱情念魂', { endure: 5, 'heal-pct': 3 }),
-    m('mountain', 'power', '山岳磐镇稳', { block: 3, endure: 3 }),
-    m('wave', 'power', '潮浪波流涌', { 'each-turn': 2, double: 3 }),
-    m('axe', 'attack', '斧钺', { damage: 1, heavy: 2 }, ['战斧', '巨斧', '开山']),
-    m('scythe', 'attack', '镰', { damage: 1, aoe: 1 }, ['镰刀', '收割', '死神']),
-    m('chain', 'attack skill', '链索锢', { damage: 1, 'no-draw': 3 }, ['锁链', '铁链']),
-    m('shuriken', 'attack', '镖', { damage: 1, random: 1, multi: 1 }, ['手里剑', '飞镖', '暗器']),
-    m('skull', 'attack power', '骷髅骨死', { damage: 1, vulnerable: 1 }, ['骷髅', '亡灵', '死亡']),
-    m('bomb', 'attack', '炸', { damage: 1, aoe: 2 }, ['炸弹', '爆破', '引爆', '炸裂', '手雷', '榴弹']),
-    m('serpent', 'attack skill', '蛇蟒龙蛟', { damage: 1, poison: 3 }, ['毒蛇', '龙息', '游龙', '神龙']),
-    m('paw', 'attack power', '虎豹狼熊兽', { damage: 1, strength: 2 }, ['猛兽', '兽王', '虎啸']),
-    m('wing', 'skill power', '翼翅飞翔', { dexterity: 2, intangible: 1, draw: 1 }, ['羽翼', '展翅', '飞翔']),
-    m('crescent', 'attack', '弧', { damage: 1, aoe: 1 }, ['月牙', '新月', '残月', '弧光', '月轮']),
-    m('boot', 'attack skill', '踢腿蹴', { damage: 1, weak: 1 }, ['飞踢', '回旋踢', '扫腿', '踢击']),
-    m('bell', 'skill power', '钟铃铎', { 'each-turn': 2, weak: 1 }, ['警钟', '晨钟', '丧钟', '铃音']),
-    m('drum', 'skill power', '鼓', { allies: 3, strength: 1 }, ['战鼓', '擂鼓', '鼓舞']),
-    m('banner', 'skill power', '旗帜令', { allies: 3, strength: 2 }, ['战旗', '军旗', '号令']),
-    m('horn', 'skill power', '吼啸咆嚎喝号', { weak: 2, vulnerable: 1 }, ['怒吼', '战吼', '咆哮', '号角']),
-    m('hourglass', 'skill power', '沙', { 'next-turn': 2, retain: 2 }, ['沙漏', '时沙', '流沙']),
-    m('lock', 'skill', '锁禁困缚束', { 'no-draw': 4, weak: 1 }, ['封锁', '束缚', '禁锢', '枷锁']),
-    m('scales', 'skill power', '衡秤', { 'damage-from-block': 3, double: 2 }, ['天平', '平衡', '审判']),
-    m('tower', 'skill power', '塔堡楼', { block: 2, endure: 2 }, ['高塔', '塔楼', '堡垒', '要塞']),
-    m('tree', 'power', '树林森松', { regen: 3, block: 1 }, ['古树', '森林', '巨木', '世界树']),
-    m('cloud', 'skill power', '云雾烟', { intangible: 2, weak: 1 }, ['迷雾', '云雾', '烟幕', '腾云']),
-    m('storm', 'attack skill', '暴雨', { aoe: 1, random: 2, multi: 1 }, ['暴风雨', '风暴', '雷雨']),
-    m('star', 'skill power', '星辰', { draw: 2, energy: 1 }, ['星辰', '群星', '星座', '繁星', '北斗', '风度', '从容', '沉着']),
-    m('lotus', 'skill power', '莲荷', { cleanse: 3, heal: 2 }, ['莲花', '红莲', '净莲']),
-    m('taiji', 'skill power', '仪卦', { double: 3, block: 1 }, ['太极', '阴阳', '两仪', '乾坤', '八卦']),
-    m('fan', 'attack skill', '扇', { aoe: 2, weak: 1, discard: 1 }, ['羽扇', '铁扇', '折扇']),
-    m('mask', 'skill', '假伪具', { copy: 3, weak: 1 }, ['面具', '伪装', '假面', '变脸']),
-    m('magnet', 'skill', '磁吸引', { draw: 2, copy: 2 }, ['磁力', '吸引', '引力']),
-    m('orb', 'skill power', '占卜兆', { draw: 2, 'next-turn:draw': 2 }, ['预知', '占卜', '先知', '预言', '水晶球']),
-    m('palm', 'attack skill', '掌止阻拦', { damage: 1, weak: 1, block: 1 }, ['掌心', '推掌', '掌风', '掌击', '手掌']),
-    m('anchor', 'skill power', '锚沉', { retain: 3, endure: 2, block: 1 }, ['铁锚', '沉锚', '定锚']),
-    m('fang', 'attack', '牙獠噬齿', { damage: 1, heal: 2 }, ['狼牙', '獠牙', '毒牙', '利齿']),
-    m('blood', 'attack skill power', '血', { 'self-damage': 3, heal: 1 }, ['吸血', '鲜血', '血祭', '嗜血', '血誓']),
-    m('ghost', 'skill power', '鬼魄怨', { intangible: 3, weak: 1 }, ['幽灵', '亡魂', '鬼影', '怨灵', '魂魄']),
-    m('cracked', 'attack skill', '破', { vulnerable: 2, damage: 1 }, ['破甲', '破防', '碎甲', '破盾', '裂甲']),
-    m('whip', 'attack', '鞭', { damage: 1, multi: 1, weak: 1 }, ['长鞭', '鞭挞', '软鞭']),
-    m('web', 'skill power', '网蛛', { weak: 2, vulnerable: 2 }, ['蛛网', '罗网', '天网', '蛛丝']),
-    m('recycle', 'skill power', '轮循', { 'discard-hand': 3, draw: 1 }, ['轮回', '循环', '回收', '周而复始']),
-    m('allies', 'skill power', '盟援协伴友众', { allies: 4 }, ['援护', '同心', '协力', '并肩', '同伴']),
-    m('rewind', 'skill', '溯逆倒', { 'repeat-last': 4, 'replay-next': 2 }, ['回溯', '逆转', '倒流', '时光倒流']),
-    m('seek', 'skill', '寻搜查探', { draw: 2 }, ['搜寻', '探查', '寻觅', '探索']),
-    m('duel', 'attack', '决', { damage: 1, vulnerable: 1 }, ['决斗', '对决', '交锋', '比武', '决战']),
-    m('key', 'skill', '钥匙', { cleanse: 3, energy: 1 }, ['钥匙', '解锁', '开启', '秘钥']),
-    m('lantern', 'skill power', '灯笼', { draw: 1, 'each-turn': 1 }, ['灯笼', '明灯', '提灯', '灯火']),
-    m('candle', 'skill power', '烛蜡', { heal: 1, 'each-turn': 1 }, ['蜡烛', '烛火', '烛光']),
-    m('compass', 'skill', '罗盘', { draw: 1, 'next-turn:draw': 2 }, ['罗盘', '指南', '方向', '指引']),
-    m('dice', 'skill', '骰赌运', { random: 3 }, ['骰子', '赌徒', '命运', '好运', '运气', '赌命']),
-    m('umbrella', 'skill', '伞遮庇荫', { block: 2, allies: 2 }, ['雨伞', '伞盾', '庇护', '荫蔽']),
-    m('ring', 'power', '戒', { buff: 2, strength: 1 }, ['戒指', '指环', '誓约', '婚戒']),
-    m('gift', 'skill', '礼赠馈', { create: 3, allies: 1 }, ['礼物', '赠礼', '馈赠']),
-    m('chest', 'skill power', '箱匣柜藏', { create: 2, retain: 2 }, ['宝箱', '宝藏', '秘藏']),
-    m('coin', 'skill power', '金钱币银财', { energy: 2, strength: 1 }, ['金币', '钱袋', '财宝', '铜钱']),
-    m('quill', 'skill', '笔墨写绘画', { copy: 2, draw: 1 }, ['书写', '绘卷', '泼墨', '笔锋']),
-    m('cup', 'skill power', '酒杯盏', { heal: 1, strength: 1 }, ['美酒', '酒杯', '豪饮', '醉意']),
-    m('pill', 'skill', '丹丸', { heal: 2, regen: 2 }, ['丹药', '灵丹', '仙丹', '药丸', '镇痛', '止痛']),
-    m('satchel', 'skill', '袋囊包', { draw: 1, retain: 2, create: 1 }, ['行囊', '锦囊', '背包', '百宝袋']),
-    m('map', 'skill', '图舆', { draw: 1, 'next-turn:draw': 1 }, ['地图', '舆图', '藏宝图']),
-    m('wrench', 'skill', '修缮扳', { block: 1, 'cost-mod': 2 }, ['修补', '修理', '维修', '扳手']),
-]);
-
-// 效果标签：首个效果权重 2，其余效果与嵌套效果沿用外层权重；被弃时效果权重 1。
-function effectTags(card) {
-    const tags = new Map();
-    const add = (k, w) => tags.set(k, (tags.get(k) || 0) + w);
-    const walk = (list, base, first) => {
-        let lead = first;
-        for (const e of Array.isArray(list) ? list : []) {
-            if (!e || e.op === 'exhaust-self') continue;
-            const w = lead ? base * 2 : base;
-            lead = false;
-            add(e.op, w);
-            if (e.status) add(e.status, w);
-            if (e.target === 'all-enemies') add('aoe', w);
-            if (e.target === 'random-enemy') add('random', w);
-            if (e.target === 'all-allies' || e.target === 'other-allies' || e.target === 'ally') add('allies', w);
-            if (e.hits > 1) add('multi', w);
-            if (e.strengthScale > 1) add('heavy', w);
-            if (e.op === 'double') add(`double:${e.stat}`, w);
-            if (e.op === 'next-turn' && e.gain) add(`next-turn:${e.gain}`, w);
-            if (Array.isArray(e.then)) walk(e.then, w, false);
-        }
-    };
-    walk(card?.effects, 1, true);
-    walk(card?.onDiscard, 1, false);
-    if (card?.cost === 'X') add('x', 2);
-    if (card?.retain) add('retain', 2);
-    return tags;
-}
-
-// 卡名得分：命中一个字 5 分，命中一个词再加 10 分。
-function nameScore(motif, name) {
-    let s = 0;
-    for (const ch of motif.words) if (name.includes(ch)) s += 5;
-    for (const w of motif.phrases) if (name.includes(w)) s += 10;
-    return s;
-}
-
-function effectScore(motif, tags) {
-    let s = 0;
-    for (const [k, w] of Object.entries(motif.tags)) s += (tags.get(k) || 0) * w;
-    return s;
-}
-
-// 取得分最高的一组（同分全部保留）。
-function best(list, scoreOf) {
-    let top = -1;
-    let out = [];
-    for (const x of list) {
-        const s = scoreOf(x);
-        if (s > top) { top = s; out = [x]; } else if (s === top) out.push(x);
-    }
-    return { top, out };
-}
-
-const POOLS = new Set(['attack', 'skill', 'power']);
-// 生成牌（create）按模板 ID 固定纹样；复制牌沿用原卡 ID，与原卡同一纹样。
-const TOKEN_MOTIF = Object.freeze({ 'token-shard': 'shard', 'token-ward': 'talisman', 'token-spark': 'spark' });
-
-// 选纹样：先按卡名在全部纹样里比（不受牌型限制，如攻击牌「流光」照名字配流光纹样），同分再比效果结构；
-// 卡名一个字都没命中时才在本类型的纹样里按效果结构比（未知类型在全部纹样里比）。仍同分按卡牌 ID（没有时用卡名）的哈希取一张。
-function cardMotifKey(card) {
-    if (Object.hasOwn(TOKEN_MOTIF, String(card?.id ?? ''))) return TOKEN_MOTIF[card.id];
-    const name = String(card?.name ?? '');
-    const tags = effectTags(card);
-    const named = best(MOTIFS, (x) => nameScore(x, name));
-    const pool = named.top > 0 ? named.out
-        : POOLS.has(card?.type) ? MOTIFS.filter((x) => x.pools.includes(card.type)) : MOTIFS;
-    const { out } = best(pool, (x) => effectScore(x, tags));
-    return out.length ? out[hash32(String(card?.id ?? name)) % out.length].key : 'card';
-}
-
-// 纹样表里的全部纹样键（结构校验与总览用）。
-const CARD_MOTIF_KEYS = Object.freeze(MOTIFS.map((x) => x.key));
-
-// 按纹样键出图，未知键返回空串。temp：本场临时牌（生成或复制），同一纹样画两层，错位淡化的残影 + 虚线主体。
-function cardMotifSvgByKey(key, temp = false) {
-    const body = Object.hasOwn(BODY, key) ? BODY[key] : '';
-    if (!body) return '';
-    if (!temp) return lineIconSvg(body);
-    return lineIconSvg(`<g opacity=".35" transform="translate(1.6 -1.6)">${body}</g><g stroke-dasharray="2.2 1.6">${body}</g>`);
-}
-function cardMotifSvg(card) {
-    const temp = Boolean(card?.temp);
-    return cardMotifSvgByKey(cardMotifKey(card), temp) || cardMotifSvgByKey('card', temp);
-}
-
-
-
-
-__igsDefine(exports, "cardMotifKey", () => cardMotifKey);
-__igsDefine(exports, "cardMotifSvgByKey", () => cardMotifSvgByKey);
-__igsDefine(exports, "cardMotifSvg", () => cardMotifSvg);
-__igsDefine(exports, "CARD_MOTIF_KEYS", () => CARD_MOTIF_KEYS);
-});
-__igsRegister("src/visual/igs-ui/combat-status-tips.js", function(module, exports, require) {
-// 状态与职业资源的注释：牌面状态名、单位状态片与资源条共用 data-scale-tip；没有条目的状态只显示名称。
-const { COMBAT_RULES } = require("src/combat/rules.js");
-const { esc } = require("src/visual/igs-ui/reader-value-utils.js");
-const STATUS_TIPS = Object.freeze({
-    vulnerable: '易伤：受到的攻击伤害 +50%；自己的回合结束时减 1 层',
-    weak: '虚弱：造成的攻击伤害 -25%；自己的回合结束时减 1 层',
-    frail: '脆弱：获得的格挡 -25%；自己的回合结束时减 1 层',
-    strength: '攻击力：每段攻击伤害 +层数',
-    dexterity: '防御力：经攻防结算获得的格挡 +层数；法珠、甲层等直接格挡不受影响',
-    poison: '中毒：回合开始时失去等于层数的生命（无视格挡），然后减 1 层',
-    regen: '再生：回合开始时回复等于层数的生命，然后减 1 层',
-    thorns: '荆棘：每次受到攻击，对攻击者造成等于层数的伤害',
-    intangible: '无形：受到的伤害降为 1；自己的回合开始时减 1 层',
-    'no-draw': '禁抽：不能抽牌；自己的回合结束时减 1 层',
-    endure: `不屈：第一次受到致命伤害时保留 1 点生命并获得 ${COMBAT_RULES.endureBlock} 点格挡，随后移除`,
-    artifact: '人工制品：抵消下一次被施加的减益状态，每抵消一次减 1 层',
-    flex: '临时攻击力：每段攻击伤害 +层数；回合结束时清除',
-    poise: '临时防御力：获得的格挡 +层数；回合结束时清除',
-    vigor: '蓄势：每段攻击伤害 +层数；一次出牌或技能中的攻击命中后，结算完该次出手时清除',
-    'first-strike': '先手：每回合第一张攻击牌的全部攻击伤害 +50%，不随回合消失',
-    'atk-down': '攻击力下降：每段攻击伤害 -层数',
-    shackle: '本回合减攻：每段攻击伤害 -层数；自己的回合结束时清除',
-    barricade: '固守：回合开始时格挡不再清除',
-    'retain-block': '固守回合：回合开始时格挡不清除，每保住一次减 1 层',
-    'block-surge': '格挡倍增：本回合前若干次获得格挡时再获得同等格挡，次数等于层数；回合结束时清除',
-    plated: '甲层：回合结束时获得等于层数的格挡；受到未被格挡的攻击伤害时减 1 层',
-    bramble: '临时荆棘：受到攻击时对攻击者造成等于层数的伤害，持续到下回合开始',
-    juggernaut: '坚壁反击：每次获得格挡，对随机一名敌人造成等于层数的伤害',
-    ember: '余烬：每消耗一张非能力牌，获得等于层数的格挡',
-    buffer: '护命：下一次将要失去生命时改为不失去，每抵消一次减 1 层',
-    malice: '恶意：每次给敌人施加减益，对其造成等于层数的伤害',
-    'rend-draw': '乘隙：每次给敌人成功施加易伤，抽等于层数的牌',
-    juggle: '连环：每回合打出第 3 张攻击牌后，把它复制等于层数的张数加入手牌',
-    'draw-strike': '狱火：主控角色在玩家阶段每抽到一张攻击牌，立即免费向最弱敌人打出它',
-    'strike-auto': '狂徒：抽到名称含 Strike 或「打击」的可打出牌时，立即免费打出；需要敌方目标时随机选取',
-    'dex-decay': '敏捷衰减：每次自己的回合开始时，永久失去等于层数的防御力，可降为负值',
-    'focus-decay': '专注衰减：每次自己的回合开始时，失去等于层数的专注',
-    freeplay: '免费出牌：每回合打出的前若干张牌费用为 0，张数等于层数',
-    dynamo: '充能：每回合开始时额外获得等于层数的能量',
-    flux: '临时专注：法珠的数值 +层数（源珠除外）；回合结束时清除',
-    'arc-boost': '雷涌：引发雷珠时额外造成等于层数的伤害',
-    'static-shell': '静电：受到未被格挡的攻击伤害时，凝结等于层数的雷珠',
-    'storm-heart': '雷心：之后每打出一张能力牌，凝结等于层数的雷珠',
-    'echo-play': '回响：每回合打出的前若干张牌结算次数翻倍，张数等于层数',
-    chant: '吟诵：每回合开始时获得等于层数的乐势',
-    seethe: '酝怒：下回合开始时进入怒意',
-    'stance-ward': '心盾：每次切换心境，获得等于层数的格挡',
-    'wrath-draw': '怒思：每次进入怒意，抽等于层数的牌',
-    'calm-guard': '止水：回合结束时仍在静心，获得等于层数的格挡',
-    'scry-ward': '观兆：每次预知，获得等于层数的格挡',
-    'keep-discount': '余韵：回合结束时仍在手中的牌，下回合费用 -1',
-    'retain-save': '保留降费：回合结束时仍留在手中的数字费用牌，本场费用永久降低等于层数，可逐回合累积',
-    'deva-flow': '天神能量：每次自己的回合开始时，额外能量累计增加等于层数；本场累计值至多 99',
-    reality: '实境：自己生成临时牌时，若该牌有升级定义且尚未升级，立即升级',
-    'hunt-mark': '猎印：打出引弦牌时，带猎印的敌人失去等于层数的生命',
-    'halo-strike': '辉击：圣辉每变动一次，对生命最低的敌人造成等于层数的伤害',
-    bladestorm: '千刃：每打出一张牌，对全体敌人造成等于层数的伤害',
-    envenom: '淬刃：每段未被格挡的攻击伤害给目标施加等于层数的中毒',
-    garrote: '扼喉：敌方卡组单位每打出一张牌，失去等于层数的生命；敌方卡组单位回合结束时清除',
-    doom: '灾厄：回合结束时生命不高于灾厄层数即倒下；精英与首领最多按最大生命的一半判定',
-    'doom-reap': '噬厄：本方攻击或随从攻击造成生命损失时，给目标施加损失量 × 层数的灾厄',
-    'doom-touch': '缠厄：每打出一张指定敌人的牌，给目标施加等于层数的灾厄',
-    'minion-bond': '魂契：随从失去生命时，全体敌人失去同等生命',
-    'minion-might': '骨甲：随从攻击伤害 +层数',
-    'soul-blight': '魂蚀：每打出一张魂牌，随机一名敌人失去等于层数的生命',
-    'soul-feast': '噬魂：每打出一张魂牌，按层数召唤随从：不在时以层数生命召出，在时最大与当前生命 +层数',
-    'void-draw': '虚引：每抽到一张虚无牌，再抽等于层数的牌',
-    'void-guard': '虚护：每打出一张虚无牌，获得等于层数的格挡',
-    'craft-might': '匠力：每生成一张临时牌（状态牌与诅咒除外），获得等于层数的攻击力',
-    'craft-guard': '匠盾：每生成一张临时牌（状态牌与诅咒除外），获得等于层数的格挡',
-    'def-down': '防御力下降：经攻防结算获得的格挡 -层数',
-    empower: '倍伤：造成的攻击伤害 ×2；一次出手中攻击命中后，结算完该次出手时减 1 层',
-    'empower-turns': '倍伤回合：造成的攻击伤害 ×2；自己的回合结束时减 1 层',
-    overpower: '三倍伤：造成的攻击伤害 ×3（优先于倍伤）；一次出手中攻击命中后，结算完该次出手时减 1 层',
-    conserve: '蓄能：回合结束时未用完的能量留到下回合开始获得（至多 10 点）',
-    recoil: '反震：受到攻击时，被格挡的伤害反弹给攻击者；到自己的下回合开始时清除',
-    cover: '掩护：敌方对队友的单体攻击改由自己承受；到自己的下回合开始时清除',
-    'share-block': '共盾：每次获得格挡，把其中一半（向下取整）分给其他存活队友',
-    pyre: '焚身：数字费用的技能牌费用为 0，打出后消耗',
-    bloodthirst: '嗜血：本回合攻击牌对敌人造成的生命损失等量回复自己；回合结束时清除',
-    'venom-burst': '毒爆：每施加 3 次中毒，对全体敌人造成等于层数的伤害',
-    carrion: '尸裂：倒下时对同阵营其他单位各造成最大生命 20% × 层数的伤害（至少 1）',
-    snare: '迟滞：攻击者本回合每已打出一张牌，受到的攻击伤害 +10%；自己的回合结束时减 1 层',
-    deadeye: '专精先手：每回合前若干张攻击牌伤害 ×1.5，张数等于层数',
-    'combo-rise': '连段：之后每段伤害 +层数×本回合已命中次数（每命中一次加成再涨一档）；回合结束时清除',
-    'halo-mend': '辉愈：圣辉每变动一次，回复等于层数的生命',
-    'steady-mend': '恒愈：每回合开始时回复等于层数的生命',
-    'after-mend': '战后回复：战斗胜利后回复等于层数的生命，战斗中不生效',
-    'arc-storm': '雷暴：雷珠改为打全体敌人',
-    'lock-on': '锁定：受到雷珠与蚀珠的伤害 ×1.5；自己的回合结束时减 1 层',
-    'arc-core': '雷蕴：雷珠伤害 +层数',
-    stun: '晕厥：跳过下一次行动并减 1 层；因晕厥跳过后，到下一次正常行动前不会再次晕厥',
-    flying: '飞行：受到的攻击伤害减半；每次被攻击命中减 1 层，减到 0 坠落并晕厥；自己的回合开始时恢复',
-    unsteady: '失衡：格挡被攻击打空时晕厥',
-    adapt: '应变：被攻击后，在攻击者这次出手结束时重选意图',
-    harden: '硬化：每次受到攻击获得格挡，首次等于层数，之后每次再 +1；自己的回合开始时重置',
-    enrage: '激怒：对方每打出一张技能牌或能力牌，获得等于层数的攻击力',
-    barbed: '刺甲：被攻击牌命中时，出牌者受到等于层数的伤害（每张牌一次）',
-    'time-warp': '时滞：主角本回合每打出 12 张牌，强制结束其回合，自己获得等于层数的攻击力',
-    skybreaker: '破空：多段攻击牌命中飞行敌人时，每段额外削去 1 层飞行',
-    flank: '背击：攻击没有朝向自己的对手时伤害 ×1.5；对手打出指定某敌人的牌时转向该敌人',
-    split: '分裂：生命降到一半及以下时分裂（分出的个体不再分裂）',
-    revive: '不灭：倒下时若同伴仍存活，2 回合后以一半生命复活',
-    fuse: '自爆：自己的回合结束时减 1 层，归 0 时对对方全体造成等于自身当前生命的伤害后离场',
-    flee: '遁逃：自己的回合结束时减 1 层，归 0 时撤离战场',
-    'seized-atk': '被夺攻击力：每段攻击伤害 -层数；夺取者倒下或离场后归还',
-    'seized-def': '被夺防御力：经攻防结算获得的格挡 -层数；夺取者倒下或离场后归还',
-    invincible: '无敌：每回合失去的生命合计不超过最大生命的 层数×10%（至少 1）',
-    'hit-cap': '坚韧：单次失去的生命不超过最大生命的 层数×10%（至少 1）',
-    maim: '摧魄：攻击造成生命损失时，目标本场最大生命 -层数',
-    'no-attack': '禁攻：不能打出攻击牌；自己的回合结束时减 1 层',
-    'attack-tax': '攻击加费：攻击牌费用 +层数；自己的回合结束时减 1 层',
-    'no-block': '禁守：卡牌获得的格挡变为 0（其他来源不受影响）；自己的回合结束时减 1 层',
-    'draw-down': '少抽：抽牌张数 -层数；自己的回合结束时减 1 层',
-    'play-cap': '束缚：持有者在场时，对方每回合最多打出等于层数的牌（多名取最少）',
-    'skill-cap': '封技：持有者在场时，对方每回合最多打出等于层数的技能牌（多名取最少）',
-    downgrade: '降级：自己的牌按未升级显示与结算',
-    scarred: '受创：每段受到的攻击伤害 +3×层数；自己的回合开始时清除',
-    'death-curse': '死咒：倒下时令对方全体获得等于层数的易伤',
-    rile: '恼怒：对方每打出一张技能牌，获得等于层数的攻击力',
-    ritual: '仪式：自己的回合结束时获得等于层数的攻击力（获得后的第一次回合结束不触发）',
-    plating: '镀甲：自己的回合结束时获得等于层数的格挡；自己的回合开始时减 1 层',
-    metallicize: '金属化：自己的回合结束时获得等于层数的格挡',
-    imbalanced: '失重：一次出手的攻击被格挡且未造成生命损失时，获得 1 层晕厥',
-    tender: '酥软：本回合每打出一张牌，攻击伤害与卡牌获得的格挡各累计 -层数；回合结束时清除',
-    soar: '翱翔：受到的攻击伤害减半，直到自身技能将其卸下',
-    burrowed: '潜地：自身回合开始保留格挡；移除潜地时清空格挡',
-    asleep: '睡眠：行动时只会沉睡；自己的回合结束时减 1 层，归 0 醒来；失去生命会被惊醒',
-    'about-to-blow': '将爆：不再失去生命，直到自身爆炸',
-    curiosity: '好奇：对方每打出一张能力牌，获得等于层数的攻击力',
-    regenerate: '再生：自己的回合结束时回复等于层数的生命，不随回合衰减',
-    slow: '减速：攻击者本回合每已打出一张牌，受到的攻击伤害 +10%',
-    chrono: '时间扭曲：主角累计每打出 12 张牌（跨回合计数），强制结束其回合，自己获得等于层数的攻击力',
-    shell: '硬壳：两次重置之间累计失去的生命不超过层数；自己与主角的回合开始时重置',
-    stabs: '刺痛：攻击造成生命损失时，向目标弃牌堆塞入等于层数的「伤口」',
-    hive: '蜂巢：每受一段攻击伤害，向攻击者抽牌堆塞入等于层数的「眩晕」',
-    shifting: '变形：失去多少生命，就获得多少本回合减攻，自己的回合结束时清除',
-    fading: '消逝：自己的回合结束时减 1 层，归 0 时倒下',
-    ravenous: '贪食：同伴倒下时获得 1 层晕厥，并获得等于层数的攻击力',
-    slippery: '滑溜：每次失去的生命至多 1 点，每失去一次减 1 层',
-    skittish: '胆怯：每回合首次被攻击命中后，在攻击者出手结束时获得等于层数的格挡',
-    sandpit: '流沙：自己的回合结束时减 1 层，归 0 时吞没对方操控角色',
-    steam: '蒸汽：积蓄的压力；带爆炸阶段的敌人生命归零时据此重生，之后释放造成等于层数的伤害',
-    hex: '妖术：每打出一张非攻击牌，向自己的抽牌堆塞入等于层数的「眩晕」',
-    smoggy: '烟雾：每回合至多打出 1 张技能牌',
-    constricted: '缠绕：自己的回合结束时受到等于层数的伤害；施加者倒下时解除其份额',
-    disintegration: '瓦解：自己的回合结束时受到等于层数的伤害；本场持续',
-    'mind-rot': '心智腐朽：抽牌张数 -层数；本场持续',
-    sloth: '怠惰：每回合最多打出等于层数的牌；本场持续',
-    'waste-away': '衰竭：每回合开始时少获得等于层数的能量；本场持续',
-    confused: '混乱：真实抽到可打出且为数字费用的牌时，将其本场费用随机为 0–3；不叠加，已随机的费用保留至再次抽到、改费升级或变形',
-});
-
-// 职业资源与心境（mechanics/cadence.js、orb.js、sanctum.js、forge.js、summon.js）；法珠数值为基础值，另受专注与属性加成。
-const RESOURCE_TIPS = Object.freeze({
-    'stance:neutral': '中立：没有心境效果',
-    'stance:calm': '静心：离开静心时获得 2 点能量',
-    'stance:wrath': '怒意：造成与受到的攻击伤害 ×2',
-    'stance:divinity': '神临：进入时获得 3 点能量；造成的攻击伤害 ×3；自己的下回合开始时回到中立',
-    momentum: '乐势：累计到 10 点进入神临，超出部分保留（至多 9）',
-    orbs: '法珠：回合结束时按顺序触发被动（源珠在回合开始）；槽满再凝结时先引发最早的一颗；至多 10 槽',
-    focus: '专注：法珠的数值 +专注（源珠除外）',
-    'orb:lightning': '雷珠：回合结束时对随机一名敌人造成 3 点伤害；引发时 8 点',
-    'orb:frost': '霜珠：回合结束时获得 2 点格挡；引发时 5 点',
-    'orb:dark': '蚀珠：凝结时蓄积 6，回合结束时蓄积再 +6；引发时对生命最低的敌人造成等于蓄积的伤害',
-    'orb:plasma': '源珠：回合开始时获得 1 点能量；引发时获得 2 点',
-    'orb:glass': '晶珠：回合结束时对全体敌人造成等于剩余值的伤害（初始 4，每次 -1）；引发时对全体造成 8 点',
-    radiance: '圣辉：带圣辉费用的牌打出时另行消耗；跨回合保留，至多 10 点',
-    forge: '锻造：锻刃伤害 = 10 + 锻造值（锻造值至多 30）',
-    minion: '随从：主人受到的未格挡攻击伤害先由随从承受；随从生命归 0 时倒下',
-});
-
-// 牌面关键字标记（describeEffectParts 的 kw 键）：status:键 取状态注释，res:键 取资源注释。
-function markTip(key) {
-    if (key.startsWith('status:')) return STATUS_TIPS[key.slice(7)];
-    if (key.startsWith('res:')) return RESOURCE_TIPS[key.slice(4)];
-    return undefined;
-}
-
-// 单位状态片的属性：data-status 与悬停注释（标题用面板显示名与当前层数，机制说明取 STATUS_TIPS）；没有注释的状态只带 data-status。
-function statusTipText(s) {
-    const tip = STATUS_TIPS[s?.key];
-    return tip ? `${s.label} ${s.stacks} 层：${tip.slice(tip.indexOf('：') + 1)}` : '';
-}
-function statusChipAttrs(s) {
-    const tip = statusTipText(s);
-    return ` data-status="${esc(s.key)}"${tip ? ` data-scale-tip="${esc(tip)}" tabindex="0" aria-label="${esc(tip)}"` : ''}`;
-}
-
-__igsDefine(exports, "markTip", () => markTip);
-__igsDefine(exports, "statusTipText", () => statusTipText);
-__igsDefine(exports, "statusChipAttrs", () => statusChipAttrs);
-__igsDefine(exports, "STATUS_TIPS", () => STATUS_TIPS);
-__igsDefine(exports, "RESOURCE_TIPS", () => RESOURCE_TIPS);
 });
 __igsRegister("src/visual/survival/welcome-panel.js", function(module, exports, require) {
 // 独立游戏质感开局欢迎舞台（参考 The Long Dark / Frostpunk / This War of Mine 主菜单架构）：

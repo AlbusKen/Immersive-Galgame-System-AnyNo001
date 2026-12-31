@@ -14,6 +14,7 @@ import { buildSurvivalFlipContext, spireReward, buildSpireLedgerEntries } from '
 import { flipOrder } from '../src/combat/flip.js';
 import { createSpirePanel, SPIRE_PANEL_STYLE_ID } from '../src/visual/survival/spire-panel.js';
 import { getSpireMapBgUrl } from '../src/visual/survival/camp-panel-icons.js';
+import { describeEffects, describeKeywords, describeTrigger } from '../src/visual/igs-ui/combat-card-art.js';
 import { extractPendingStoryCombat } from '../src/visual/survival/survival-igs-hud.js';
 
 const config = validateSurvivalConfig(buildSampleSurvivalConfig()).value;
@@ -412,6 +413,17 @@ test('搜刮、侦察、奇遇均弹出场景并提供独立交互，不发起�
         await panel.open();
         const room = dom.window.document.querySelector('.room[role="dialog"]');
         assert.ok(room.querySelector('img').src.endsWith(`/survival-bg/spire-room-${kind}.webp`));
+        const preview = id => room.querySelector(`[data-choice="${id}"]`).textContent;
+        if (kind === 'event') {
+            assert.match(preview('event:0'), /体力 −7[\s\S]*智力[\s\S]*药品 \+4/);
+            assert.match(room.querySelector('[data-choice="event:0"] .is-cost').textContent, /体力 −7/);
+            assert.match(room.querySelector('[data-choice="event:0"] .is-gain').textContent, /药品 \+4/);
+            assert.match(preview('event:1'), /生存积分 \+24/);
+            assert.doesNotMatch(room.textContent, /熔丝烧断|冷链尚未中断/);
+        } else if (kind === 'scout') {
+            assert.match(preview('mark'), /−6%.*下战先手/);
+            assert.match(preview('cache'), /口粮 \+1.*积分 \+18/);
+        } else assert.match(preview('take:0'), /kg/);
         for (const choice of choices) {
             const btn = room.querySelector(`[data-choice="${choice}"]`);
             assert.ok(btn && !btn.disabled, choice);
@@ -523,6 +535,41 @@ async function heroOf(api) {
     return [...state.characters.values()].find(hero => hero.kind === 'deck-character');
 }
 
+test('游商购买前直接显示真实商品效果；售罄、缺积分、超重均保留预览，不提交交易', async t => {
+    const dom = new JSDOM('<!doctype html><body></body>');
+    const state = replay([...beforeThirdFloor(), move('f3_0')]);
+    const exp = state.expeditions.byId.run;
+    const { goods } = exp.pendingRoom.stock;
+    let points = 0, submitted = 0;
+    const panel = createSpirePanel({ global:dom.window, replayState:() => state,
+        readDeck:() => ({ points, removals:[] }), onMoveNode:() => { submitted++; } });
+    t.after(() => { panel.destroy(); dom.window.close(); });
+    const buy = i => dom.window.document.querySelector(`[data-choice="buy:${i}"]`);
+    await panel.open();
+    for (const [i, { slot, price }] of goods.entries()) {
+        const { card, gear, item } = slot;
+        const btn = buy(i);
+        assert.ok(btn.disabled && btn.textContent.includes(`${price} 积分`) && btn.textContent.includes('积分不足'));
+        const effects = describeEffects(card?.effects || gear?.passive.effects || item?.effects);
+        assert.ok(effects && btn.textContent.includes(effects), slot.name);
+        if (card) {
+            assert.ok(btn.textContent.includes(`${card.cost} 费`) && btn.textContent.includes(describeKeywords(card)));
+            assert.ok(btn.querySelector('.room-card img + svg[aria-hidden="true"]'));
+        }
+        if (gear) assert.ok(btn.textContent.includes(gear.passive.name) && btn.textContent.includes(describeTrigger(gear.passive.trigger)));
+        btn.click();
+    }
+    points = 200;
+    goods[0].sold = true;
+    exp.bagLoot.scrap = 100;
+    await panel.refresh();
+    assert.ok(buy(0).disabled && buy(0).textContent.includes('售罄'));
+    assert.ok(!buy(1).disabled);
+    assert.ok(buy(3).disabled && buy(3).textContent.includes('超重'));
+    buy(0).click(); buy(3).click();
+    assert.equal(submitted, 0);
+});
+
 test('游商交易与打磨接真实零层账本，按副本删升，积分即时结算', async t => {
     const { doc, api } = runtime(t, beforeThirdFloor());
     await api.openSpireMap();
@@ -563,7 +610,11 @@ test('游商交易与打磨接真实零层账本，按副本删升，积分即�
     assert.ok(doc.querySelector('[data-menu="purge"]').disabled);
     await option('leave');
     click(doc, 'advance'); await tick();
+    assert.match(doc.querySelector('[data-choice="rest"]').textContent, /生命 \+30%.*体力 \+20.*精力 \+15/);
     doc.querySelector('[data-menu="upgrade"]').click();
+    const upgrade = doc.querySelector('[data-choice="upgrade:0"]');
+    assert.ok(upgrade.querySelector('.room-card img + svg'));
+    assert.match(upgrade.querySelector('.room-effect.is-gain').textContent, /打磨后 · .+/);
     const eligible = after.deckEntries.filter(row => !row.upgraded && after.catalog.get(row.cardId)?.upgraded && after.catalog.get(row.cardId).rarity !== 'signature');
     const i = eligible.findIndex((row, index) => eligible.some((other,j) => j !== index && other.cardId === row.cardId));
     assert.ok(i >= 0);
