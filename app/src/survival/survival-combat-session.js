@@ -469,20 +469,29 @@ export function planSurvivalEnemies({ enemyName, enemyThreat, kind = 'expedition
     return { seed, slots, pools, roster, ring: level, biome };
 }
 
-function buildEnemySquad({ allyCount, difficulty, enemyList, llmEnemies, enemyPlan, ...options }) {
+function buildEnemySquad({ allyCount, difficulty, enemyList, llmEnemies, enemyPlan, portraitNames, ...options }) {
     const plan = enemyPlan || planSurvivalEnemies({ ...options, enemyList, generate: Boolean(llmEnemies?.length) });
     const context = { seed: plan.seed, pools: plan.pools, difficulty, used: new Set() };
     const partyScale = 1 + Math.min(2, allyCount) * 0.24;
-    const names = new Set();
+    const names = new Set(portraitNames);
+    const usedPortraits = new Set();
     return plan.slots.map((slot, i) => {
         const proposal = llmEnemies?.[i];
         const art = proposal || enemyList?.[i] || {};
-        let name = (proposal?.name?.trim() || slot.name).slice(0, 24);
-        const portraitId = survivalEnemyPortraitId({ name, portraitId: art.portraitId, artMode: art.artMode });
-        // 面板按名字缓存；同名人形仍须逐槽合成，兽群则维持原有计数展示。
-        if (names.has(name) && (!portraitId || proposal)) name = `${name.slice(0, 20)}（${i + 1}）`;
+        const base = (proposal?.name?.trim() || slot.name).slice(0, 24);
+        // 面板按名字缓存；无面板的旧脚本仍保留兽群同名计数。
+        let name = base;
+        if (portraitNames || proposal) {
+            for (let n = 2; names.has(name); n++) name = `${base.slice(0, 20)}（${n}）`;
+        }
         names.add(name);
-        const appearance = portraitId ? { artMode: 'portrait', portraitId } : { artMode: 'sprite', sprite: art.sprite };
+        let appearance = { artMode: 'sprite' };
+        if (!slot.survivor) {
+            const portraitId = survivalEnemyPortraitId({ name: base, portraitId: art.portraitId,
+                type: art.type, art: art.art, ring: plan.ring, usedPortraits });
+            usedPortraits.add(portraitId);
+            appearance = { artMode: 'portrait', portraitId };
+        }
         return buildSingleEnemyUnit({ ...slot, id: `foe_${i + 1}`, name, hp: slot.hp * partyScale,
             appearance, templateCode: art.templateCode }, context);
     });
@@ -497,7 +506,7 @@ export function buildSurvivalCombatSetup({
     enemyName = '废土暴徒',
     enemyThreat = 18,
     enemyList = null,
-    ring, biome, llmEnemies, enemyPlan, fixedSurvivor,
+    ring, biome, llmEnemies, enemyPlan, fixedSurvivor, portraitNames,
     defenseBonus = 0,
     campDefense = null,
     battleBuff = null,
@@ -737,7 +746,7 @@ export function buildSurvivalCombatSetup({
     }
 
     const foeUnits = buildEnemySquad({
-        seedKey, ring, biome, llmEnemies, enemyPlan, fixedSurvivor,
+        seedKey, ring, biome, llmEnemies, enemyPlan, fixedSurvivor, portraitNames,
         difficulty: difficulty === 'relaxed' ? 'easy' : difficulty === 'standard' ? 'normal' : difficulty,
         tacticalPackage,
         enemyName,

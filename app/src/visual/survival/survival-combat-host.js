@@ -9,7 +9,7 @@ import { applyEnemyAtlasVars, enemyAtlasSources, enemyAtlasUrlOf, ensureEnemyAtl
 import { BATTLE_FX_STYLE_TEXT } from '../igs-ui/fx-battle.js';
 import { CLASH_STYLE_TEXT } from '../igs-ui/fx-clash.js';
 import { RESULT_FX_STYLE_TEXT } from '../igs-ui/fx-result.js';
-import { SURVIVAL_ENEMY_PORTRAIT_IDS, resolveSurvivalEnemyPortrait, survivalEnemySpriteOptions,
+import { SURVIVAL_ENEMY_PORTRAIT_IDS, SURVIVAL_ENEMY_PORTRAIT_OPTIONS, SURVIVAL_ENEMY_PORTRAITS,
     survivalEnemySpriteRecipe } from '../../survival/survival-enemy-assets.js';
 import { createSurvivalCombatSession, planSurvivalEnemies } from '../../survival/survival-combat-session.js';
 import { validateOp } from '../../survival/turn-journal/ops-schema.js';
@@ -97,7 +97,7 @@ function survivorFor(name, survivors) {
     return survivors.find(s => s?.name && (s.name === name || name?.startsWith(`${s.name}（`)));
 }
 
-export async function requestSurvivalEnemies({ llm, plan, encounterTitle, kit, signal, timeoutMs = 6000 }) {
+export async function requestSurvivalEnemies({ llm, plan, encounterTitle, signal, timeoutMs = 6000 }) {
     if (!llm || signal?.aborted) return null;
     const controller = new AbortController();
     const cancel = () => controller.abort();
@@ -109,10 +109,10 @@ export async function requestSurvivalEnemies({ llm, plan, encounterTitle, kit, s
             [tier, items.map(({ code, text }) => [code, text])]));
         const prompt = {
             system: '按槽位顺序编组硬核诡异废土敌人，结合地貌、事件和本环名册，人数不变、名称不重复。只输出严格JSON：'
-                + '{"enemies":[{"name":"兵种名","templateCode":"同tier编码","artMode":"portrait或sprite","portraitId":"专属ID","sprite":{"gender":"masc或fem","base":"","outfit":"","hair":"","hairColor":""}}]}。'
-                + '野兽、异常体、机兵和专属兵种用portrait；普通人类用sprite，部件须同组且各用不同素体。省略未用的外观字段。',
+                + '{"enemies":[{"name":"兵种名","templateCode":"同tier编码","portraitId":"专属ID"}]}。'
+                + '从 portraits 中按中文标签为每个敌人选择最贴切的 portraitId，同队不得重复。',
             user: JSON.stringify({ ring, biome, encounterTitle, count: slots.length, slots: slots.map(({ name, tier }) => ({ name, tier })),
-                roster, templates, portraits: SURVIVAL_ENEMY_PORTRAIT_IDS, sprite: survivalEnemySpriteOptions(kit) }),
+                roster, templates, portraits: SURVIVAL_ENEMY_PORTRAIT_OPTIONS }),
         };
         const opts = { signal: controller.signal, shouldStart: () => !controller.signal.aborted, leaseKey: 'survival-enemies', max_tokens: 900 };
         const aborted = new Promise(resolve => controller.signal.addEventListener('abort', () => resolve(null), { once: true }));
@@ -120,13 +120,11 @@ export async function requestSurvivalEnemies({ llm, plan, encounterTitle, kit, s
         if (!raw || controller.signal.aborted || raw.length > 8000) return null;
         const { enemies } = typeof raw === 'string' ? JSON.parse(raw) : raw;
         if (!Array.isArray(enemies) || enemies.length !== slots.length || !enemies.every(e =>
-            typeof e?.name === 'string' && e.name.trim() && e.name.length <= 24 && ['portrait', 'sprite'].includes(e.artMode))) return null;
-        return enemies.map(({ name, templateCode, artMode, portraitId, sprite }, i) => ({
-            name: name.trim(), artMode,
+            typeof e?.name === 'string' && e.name.trim() && e.name.length <= 24)) return null;
+        return enemies.map(({ name, templateCode, portraitId }, i) => ({
+            name: name.trim(), artMode: 'portrait',
             templateCode: pools[slots[i].tier].find(item => item.code === templateCode)?.code,
             portraitId: SURVIVAL_ENEMY_PORTRAIT_IDS.includes(portraitId) ? portraitId : undefined,
-            sprite: sprite && Object.fromEntries(['gender', 'base', 'outfit', 'hair', 'hairColor']
-                .filter(key => typeof sprite[key] === 'string').map(key => [key, sprite[key]])),
         }));
     } catch { return null; }
     finally {
@@ -366,7 +364,6 @@ export function createSurvivalCombatHost({
     let isOpen = false;
     let destroyed = false;
     const portraitMap = new Map();
-    const enemyRecipeMap = new Map();
     const knownPortraitNames = new Set();
     const portraitSubscribers = new Set();
 
@@ -451,10 +448,7 @@ export function createSurvivalCombatHost({
         if (portraitMap.has(key)) return portraitMap.get(key) || '';
         if (spriteProvider && typeof spriteProvider.resolveSync === 'function') {
             try {
-                const raiderRecipe = enemyRecipeMap.get(key) || null;
-                const sync = raiderRecipe
-                    ? spriteProvider.resolveSync(key, '愤怒', { recipe: raiderRecipe, gender: raiderRecipe.gender, ignoreManual: true })
-                    : spriteProvider.resolveSync(key, '紧张');
+                const sync = spriteProvider.resolveSync(key, '紧张');
                 if (sync?.url) {
                     portraitMap.set(key, sync.url);
                     return sync.url;
@@ -520,9 +514,8 @@ export function createSurvivalCombatHost({
         return hostEl;
     }
 
-    async function prewarmPortraits({ protagonist, allies, foeUnits, survivors, kit, seed, signal }) {
+    async function prewarmPortraits({ protagonist, allies, foeUnits, slots, signal }) {
         knownPortraitNames.clear();
-        enemyRecipeMap.clear();
         const tasks = [];
         const resolveOne = (name, emotion, ctx = {}) => {
             const key = String(name || '').trim();
@@ -542,25 +535,13 @@ export function createSurvivalCombatHost({
         for (const ally of Array.isArray(allies) ? allies : []) {
             if (ally?.name) resolveOne(ally.name, '紧张', { survivor: ally });
         }
-        const usedBases = new Set();
         for (const [slotIndex, foe] of foeUnits.entries()) {
-            const name = foe.name;
-            const matched = survivorFor(name, survivors);
-            if (matched) {
-                resolveOne(name, '愤怒', { survivor: matched });
-                continue;
-            }
-            const portrait = resolveSurvivalEnemyPortrait(foe);
-            if (portrait) {
-                knownPortraitNames.add(name);
-                portraitMap.set(name, portrait);
-                continue;
-            }
-            if (foe.artMode !== 'sprite' && isMonsterEnemyArtKey(foe.art)) continue;
-            if (spriteProvider && typeof spriteProvider.resolveAsync === 'function') {
-                const recipe = buildWastelandRaiderRecipe(name, foe, kit, { seed, slotIndex, usedBases });
-                enemyRecipeMap.set(name, recipe);
-                resolveOne(name, '愤怒', { recipe, gender: recipe.gender, ignoreManual: true });
+            const survivor = slots[slotIndex].survivor;
+            if (survivor) {
+                resolveOne(foe.name, '愤怒', { survivor });
+            } else {
+                knownPortraitNames.add(foe.name);
+                portraitMap.set(foe.name, SURVIVAL_ENEMY_PORTRAITS[foe.portraitId]);
             }
         }
         await Promise.all(tasks);
@@ -632,16 +613,20 @@ export function createSurvivalCombatHost({
         }
 
         const survivors = Object.values(survivorsById || {});
-        const fixedSurvivor = Boolean(survivorFor(enemyName, survivors) || enemyList?.some(e => survivorFor(e?.name, survivors)));
-        const activeKit = spriteProvider?.getKit?.('wasteland-v3');
-        const kit = activeKit?.kitId === 'wasteland-v3' ? activeKit : undefined;
+        // 只认遭遇原始名单，副模型起名撞上营地熟人也不能借用其档案。
+        const registered = enemyList?.length
+            ? enemyList.slice(0, 3).map(e => survivorFor(e?.name || enemyName, survivors))
+            : [survivorFor(enemyName, survivors)];
+        const fixedSurvivor = registered.some(Boolean);
         const generate = !fixedSurvivor && Boolean(llm);
         const enemyPlan = planSurvivalEnemies({ kind, combatId, enemyName, enemyThreat, enemyList, tacticalPackage,
             ring, biome, fixedSurvivor, generate });
-        const llmEnemies = generate ? await requestSurvivalEnemies({ llm, plan: enemyPlan, encounterTitle, kit, signal }) : null;
+        for (const [i, slot] of enemyPlan.slots.entries()) if (registered[i]) slot.survivor = registered[i];
+        const llmEnemies = generate ? await requestSurvivalEnemies({ llm, plan: enemyPlan, encounterTitle, signal }) : null;
         if (signal.aborted) return { ok: false, reason: 'request-stale' };
         const session = createSurvivalCombatSession({
             enemyPlan, llmEnemies, biome, resolveRewardCards,
+            portraitNames: [protagonist.name, ...(allies || []).map(a => a?.name)],
             kind,
             difficulty,
             combatId,
@@ -777,7 +762,7 @@ export function createSurvivalCombatHost({
         };
 
         const foeUnits = (meta.setup?.units || []).filter((u) => u.side === 'enemy');
-        await prewarmPortraits({ protagonist, allies, foeUnits, survivors, kit, seed: combatId, signal });
+        await prewarmPortraits({ protagonist, allies, foeUnits, slots: enemyPlan.slots, signal });
         if (signal.aborted) return { ok: false, reason: 'request-stale' };
 
         isOpen = true;

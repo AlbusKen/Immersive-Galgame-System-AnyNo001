@@ -6,6 +6,7 @@ import {
     buildSurvivalCombatSetup,
     normalizeEnemyDisplayName,
 } from '../src/survival/survival-combat-session.js';
+import { resolveSurvivalEnemyPortrait } from '../src/survival/survival-enemy-assets.js';
 import { enemyArtKeyFor } from '../src/combat/enemy-art.js';
 import {
     SURVIVAL_COMBAT_HOST_ID,
@@ -119,7 +120,7 @@ test('M2.2 enemyArtKeyFor matches wasteland beasts, undead, and raiders accurate
     assert.equal(enemyArtKeyFor({ name: '锈刀掠夺者头目', tier: 'elite' }), 'chief-m');
 });
 
-test('M2.2 buildWastelandRaiderRecipe produces deterministic valid wasteland-v2 recipes and host stitches human raiders only', async () => {
+test('M2.2 legacy wasteland-v2 recipes remain deterministic; host renders painted raiders and beasts', async () => {
     const names = ['锈刀掠夺者头目', '铁锈帮突击手', '铁锈帮哨兵', '废土纵火手', '女劫匪'];
     for (const name of names) {
         const r1 = buildWastelandRaiderRecipe(name, { tier: name.includes('头目') ? 'boss' : 'normal' });
@@ -136,7 +137,7 @@ test('M2.2 buildWastelandRaiderRecipe produces deterministic valid wasteland-v2 
     assert.equal(isMonsterEnemyArtKey('grunt-m'), false);
     assert.equal(isMonsterEnemyArtKey('chief-m'), false);
 
-    // 验证宿主挂载 data-combat-theme="wasteland"，且人类匪徒走 spriteProvider 多层配方缝合、野兽怪物不走人形缝合
+    // 验证废土主题下人类匪徒和野兽都不使用纸娃娃。
     const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
     const calls = [];
     const fakeSpriteProvider = {
@@ -158,7 +159,7 @@ test('M2.2 buildWastelandRaiderRecipe produces deterministic valid wasteland-v2 
     });
 
     try {
-        // 1) 人类匪徒遭遇：应调用 spriteProvider.resolveAsync 传入确定性废土配方与愤怒情绪，并在敌方立绘渲染 <img>
+        // 1) 人类匪徒遭遇：面板应显示会话分配的专属 WebP。
         const raiderRes = await host.open({
             kind: 'raid',
             combatId: 'm2_raider_test',
@@ -173,16 +174,12 @@ test('M2.2 buildWastelandRaiderRecipe produces deterministic valid wasteland-v2 
         const hostEl = dom.window.document.getElementById(SURVIVAL_COMBAT_HOST_ID);
         assert.equal(hostEl.getAttribute('data-combat-theme'), 'wasteland');
 
-        const raiderCall = calls.find((c) => c.name === '铁锈帮突击手');
-        assert.ok(raiderCall, 'human raider must be stitched via spriteProvider.resolveAsync');
-        assert.equal(raiderCall.mood, '愤怒');
-        assert.equal(raiderCall.ctx?.ignoreManual, true);
-        assert.equal(raiderCall.ctx?.recipe?.kitId, 'wasteland-v2');
-        assert.ok(raiderCall.ctx?.recipe?.picks?.base);
-        assert.ok(raiderCall.ctx?.recipe?.picks?.outfit);
+        const raider = raiderRes.session.getMeta().setup.units.find(u => u.name === '铁锈帮突击手');
+        assert.equal(raider.artMode, 'portrait');
+        assert.equal(calls.some(c => c.name === raider.name), false);
 
-        const enemyImg = hostEl.querySelector('.igs-combat-lobby-figure[data-side="enemy"] .igs-combat-portrait img');
-        assert.ok(enemyImg, 'human raider portrait should render stitched <img> instead of urban atlas agent');
+        // Node 下素材为 file，面板安全策略只放行线上协议；此处验证会话与图库绑定。
+        assert.ok(resolveSurvivalEnemyPortrait(raider).endsWith(`/survival-enemies/${raider.portraitId}.webp`));
 
         // 2) 野兽/怪物遭遇：不应为怪物调用人形 spriteProvider.resolveAsync
         calls.length = 0;
