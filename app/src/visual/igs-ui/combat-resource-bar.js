@@ -1,5 +1,6 @@
 // 规则 v5 主战者资源条（法珠与专注、心境与乐势、圣辉、锻造、随从）：初始方案使用这份标记。
 // 每项是图形加数值，名称与机制说明在 data-scale-tip（悬停或点按弹出）与 aria-label；外壳类由调用方传入，底色、字号与颜色随面板样式。
+import { localizeCombatText } from './combat-terminology.js';
 import { esc } from './reader-value-utils.js';
 import { RESOURCE_TIPS } from './combat-status-tips.js';
 
@@ -30,7 +31,7 @@ const orbHtml = (o) => (o
 export function resourceBarHtml(r, { row = 'igs-combat-res', item = 'igs-combat-res-item' } = {}) {
     if (!r) return '';
     const cell = (key, label, body, attrs = '', tips = [RESOURCE_TIPS[key]]) => {
-        const text = [label, ...tips.filter(Boolean)].join('\n');
+        const text = localizeCombatText([label, ...tips.filter(Boolean)].join('\n'));
         return `<span class="${item} cx-res" data-res="${key}"${attrs} role="img" tabindex="0" aria-label="${esc(text)}" data-scale-tip="${esc(text)}">${body}</span>`;
     };
     const parts = [];

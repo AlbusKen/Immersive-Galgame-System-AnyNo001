@@ -49,8 +49,8 @@ function makeTurn(turnId, parentTurnId, ops, body = '', playerText = '') {
     return { turnId, parentTurnId, input, body };
 }
 
-test('R3-CORE-1: 主角自动建档（4 职业 + 通用兜底 + 自定义微调兼容）并在 replayJournal 自动落盘至 lead 与 state.protagonist', () => {
-    assert.deepEqual([...STARTER_OCCUPATION_IDS], ['退役工兵', '战地医护', '荒原斥候', '拾荒木工']);
+test('R3-CORE-1: 主角自动建档（8 职业 + 通用兜底 + 自定义微调兼容）并在 replayJournal 自动落盘至 lead 与 state.protagonist', () => {
+    assert.deepEqual([...STARTER_OCCUPATION_IDS], ['退役工兵', '战地医护', '荒原斥候', '拾荒木工', '暗巷猎手', '磁暴电工', '机犬驯手', '短波联络员']);
 
     for (const occ of [...STARTER_OCCUPATION_IDS, '流浪拾荒客']) {
         const profile = buildProtagonistProfile({ name: '林野', occupation: occ });

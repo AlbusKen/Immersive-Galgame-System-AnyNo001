@@ -1,3 +1,4 @@
+import { combatRoleLabel, localizeCombatCardName, localizeCombatText } from './combat-terminology.js';
 import { COMBAT_RULES, cardCopyLimit, signatureCardAt, signatureUnlockLevel, validateDeck } from '../../combat/rules.js';
 import { cardFaceView } from '../../combat/battle-state.js';
 import { createAttributePolicy } from '../../combat/attribute-policy.js';
@@ -85,8 +86,8 @@ export function manualBuildView(attr, draft, { readonly = false } = {}) {
     const prefs = prefsFromScores(scores);
     const rows = ABILITY_KEYS.map((key) => ({ key, label: ABILITY_LABELS[key] || key, score: scores[key], add: scores[key] - MANUAL_BUILD.base, modText: signed(abilityMod(scores[key])),
         canAdd: editable && left > 0 && scores[key] < MANUAL_BUILD.max, canRemove: editable && scores[key] > MANUAL_BUILD.min }));
-    return { editable, table: attr.table, left, total, max: MANUAL_TOTAL, role, className: String(d.className ?? attr.className ?? ''), scores, rows, dirty: Boolean(draft),
-        roles: Object.entries(COMBAT_RULES.archetypes).map(([key, a]) => ({ key, label: a.label || key })),
+    return { editable, table: attr.table, left, total, max: MANUAL_TOTAL, role, className: combatRoleLabel(String(d.className ?? attr.className ?? '')), scores, rows, dirty: Boolean(draft),
+        roles: Object.entries(COMBAT_RULES.archetypes).map(([key, a]) => ({ key, label: combatRoleLabel(a.label || key) })),
         prefLabels: { major: ABILITY_LABELS[prefs.major], minor: ABILITY_LABELS[prefs.minor], weak: ABILITY_LABELS[prefs.weak] },
         ok: editable && Boolean(normalizeManualScores(scores)) };
 }
@@ -121,7 +122,7 @@ export function deckRosterView(state) {
     if (!state?.ok) return [];
     const list = [...state.characters.values()].map((v) => ({
         id: v.id, kind: v.kind, kindLabel: DECK_KIND_LABELS[v.kind] || v.kind, name: v.name, level: v.attributes?.level ?? v.level,
-        exp: v.exp, into: v.into, next: v.next, className: v.attributes?.className || v.className || '',
+        exp: v.exp, into: v.into, next: v.next, className: combatRoleLabel(v.attributes?.className || v.className || ''),
         protagonist: v.attributes?.protagonist === true,
         deckSize: v.kind === 'deck-character' ? v.deck.length : 0,
         needsAdjust: v.kind === 'deck-character' && v.deckNeedsAdjust === true,
@@ -143,11 +144,11 @@ export function validateDraft(view, draft) {
 
 // 人物特性（P-d）：名称、稀有度、来历、联动与效果说明（被动数值已按稀有度加强）；v4 主动特性（kind: 'active'）另给费用，说明取技能效果。
 // 规则 v6 战斗外遗物特性不带被动，说明取遗物表的用途描述，与普通特性同样呈现。
-const traitView = (t) => ({ traitId: t.traitId, name: t.name, rarity: t.rarity, origin: t.origin || '', link: t.link || null,
+const traitView = (t) => ({ traitId: t.traitId, name: localizeCombatText(t.name), rarity: t.rarity, origin: t.origin || '', link: t.link || null,
     ...(t.kind === 'active' && t.skill ? { kind: 'active', cost: t.skill.cost } : {}),
-    text: t.passive ? passiveText(t.passive) : t.skill ? describeEffects(t.skill.effects) : relicText(t.relic) });
+    text: t.passive ? passiveText(t.passive) : t.skill ? describeEffects(t.skill.effects) : localizeCombatText(relicText(t.relic)) });
 // 规则 v6 积分抽卡：未翻时 3 张背面朝上，只给张数、不透露牌面；翻开一张后给出全部牌面与翻开的位置（flipped），再决定加入卡组或放弃。
-const drawCardView = (card, character) => ({ cardId: card.id, name: card.name || card.id, type: card.type || '', rarity: card.rarity || '', ...cardPreview(card, character) });
+const drawCardView = (card, character) => ({ cardId: card.id, name: localizeCombatCardName(card) || card.id, type: card.type || '', rarity: card.rarity || '', ...cardPreview(card, character) });
 const pendingDrawView = (pending, character) => {
     if (!pending) return null;
     const base = { drawId: pending.drawId, count: (pending.choices || []).length };
@@ -162,8 +163,8 @@ function traitSlotView(view) {
     const skill = view.profile?.heroSkill || defaultHeroSkill(view.classProfile?.archetype, view.id);
     const own = view.profile?.personalPassive;
     const innate = kept.map((k) => (k === 'active'
-        ? { traitId: ids.active, name: skill.name, kind: 'active', innate: true, cost: COMBAT_RULES.heroSkillCost, text: describeEffects(skill.effects) }
-        : { traitId: ids.passive, name: own.name, kind: 'passive', innate: true, text: passiveText(own) }));
+        ? { traitId: ids.active, name: localizeCombatText(skill.name), kind: 'active', innate: true, cost: COMBAT_RULES.heroSkillCost, text: describeEffects(skill.effects) }
+        : { traitId: ids.passive, name: localizeCombatText(own.name), kind: 'passive', innate: true, text: passiveText(own) }));
     const slots = traitSlots(view);
     const locked = [];
     for (let slot = slots + 1; slot <= TRAIT_SLOT_MAX; slot += 1) locked.push({ slot, cost: TRAIT_SLOT_COSTS[slot] });
@@ -188,7 +189,7 @@ function relicInscribeView(view) {
             const nth = (seen.get(row.cardId) || 0) + 1;
             seen.set(row.cardId, nth);
             const label = [row.upgraded ? '已升级' : '', row.bonus?.damage ? `伤害 +${row.bonus.damage}` : '', row.bonus?.block ? `格挡 +${row.bonus.block}` : ''].filter(Boolean).join(' · ');
-            return { copyId, cardId: row.cardId, name: card.name || row.cardId, type: card.type || '', rarity: card.rarity || '', nth, label,
+            return { copyId, cardId: row.cardId, name: localizeCombatCardName(card) || row.cardId, type: card.type || '', rarity: card.rarity || '', nth, label,
                 cost: face.cost, text: face.text, textParts: face.textParts, after: { cost: after.cost, text: after.text, textParts: after.textParts } };
         }).filter(Boolean);
         const twins = new Set(copies.filter((c) => c.nth > 1).map((c) => c.cardId));
@@ -214,10 +215,10 @@ export function deckDetailView(view, draft) {
         abilities: allocView(view.attributes)?.rows || [] };
     if (view.kind === 'skill-character') {
         const tier = Object.hasOwn(COMBAT_RULES.allyTiers, view.profile?.tier) ? view.profile.tier : COMBAT_RULES.defaultAllyTier;
-        return { ...base, gear: gearView(view), className: view.attributes?.className || view.className || '', tier, tierLabel: COMBAT_RULES.allyTiers[tier].label,
+        return { ...base, gear: gearView(view), className: combatRoleLabel(view.attributes?.className || view.className || ''), tier, tierLabel: COMBAT_RULES.allyTiers[tier].label,
             tiers: Object.entries(COMBAT_RULES.allyTiers).map(([key, t]) => ({ key, label: t.label })),
-            skills: view.skills.map((s) => ({ id: s.id, name: s.name, intent: s.intent })),
-            passives: (view.passives || []).map((p) => ({ id: p.id, name: p.name })) };
+            skills: view.skills.map((s) => ({ id: s.id, name: localizeCombatText(s.name), intent: s.intent })),
+            passives: (view.passives || []).map((p) => ({ id: p.id, name: localizeCombatText(p.name) })) };
     }
     const cards = draft || view.deck;
     const check = validateDraft(view, cards);
@@ -258,7 +259,7 @@ export function deckDetailView(view, draft) {
     const cardView = (id, n) => {
         const card = view.catalog.get(id);
         const learnedCopyId = learnedCopyByCard.get(id) || null;
-        return { cardId: id, name: card?.name || id, type: card?.type || '', cost: card?.cost ?? '', rarity: card?.rarity || '', owned: n,
+        return { cardId: id, name: localizeCombatCardName(card) || id, type: card?.type || '', cost: card?.cost ?? '', rarity: card?.rarity || '', owned: n,
             source: personalIds.has(id) ? '个人牌' : isClassCard(id) ? '职业牌' : card?.rarity === 'basic' ? '基础牌' : card?.rarity === 'signature' ? '专属牌' : learnedCopyId ? '剧情习得' : '其他已持有',
             upgraded: view.upgraded.get(id) || 0, inDeck: inDeck.get(id) || 0, errors: check.byCard.get(id) || [],
             variants: [...(variants.get(id)?.values() || [])],
@@ -273,24 +274,24 @@ export function deckDetailView(view, draft) {
         const slot = i + 1;
         const card = signatureCardAt(profile, slot);
         const unlocked = Boolean(card) && (view.owned.get(card.id) || 0) > 0;
-        return unlocked ? { slot, level: signatureUnlockLevel(slot), unlocked, cardId: card.id, name: card.name, cost: card.cost, type: card.type } : { slot, level: signatureUnlockLevel(slot), unlocked };
+        return unlocked ? { slot, level: signatureUnlockLevel(slot), unlocked, cardId: card.id, name: localizeCombatCardName(card), cost: card.cost, type: card.type } : { slot, level: signatureUnlockLevel(slot), unlocked };
     });
     return {
-        ...base, gear: gearView(view), className: view.attributes?.className || view.className || '', hpMax: view.hpMax,
+        ...base, gear: gearView(view), className: combatRoleLabel(view.attributes?.className || view.className || ''), hpMax: view.hpMax,
         traitSlots: base.canSell ? traitSlotView(view) : null,
         relicInscribe: base.canSell ? relicInscribeView(view) : [],
         freeDraws: [...(view.freeDraws || [])], freeUpgrades: [...(view.freeUpgrades || [])],
         upgradeCards: upgradableRows(view).map((row, index) => {
             const card = view.catalog.get(row.cardId);
             const preview = cardPreview(card, view, row);
-            return { copyId: row.copyId, name: card.name, nth: index + 1,
+            return { copyId: row.copyId, name: localizeCombatCardName(card), nth: index + 1,
                 cost: preview.cost, text: preview.text, textParts: preview.textParts,
                 after: { cost: preview.upgradedCost, text: preview.upgradedText, textParts: preview.upgradedTextParts } };
         }),
         // 职业阶（P-c）：classTier 一阶起，tierName 为阶名；expLevel 为按 EXP 推导的等级，升阶门槛按它判断（与账本归并一致）。
-        classRef: view.classRef ?? null, classTier: view.classTier || 1, tierName: view.tierName || '', expLevel: view.level ?? 1,
-        classPassive: view.classProfile?.classPassive ? { name: view.classProfile.classPassive.name, text: passiveText(view.classProfile.classPassive) } : null,
-        personalPassive: profile.personalPassive ? { name: profile.personalPassive.name, text: passiveText(profile.personalPassive) } : null,
+        classRef: view.classRef ?? null, classTier: view.classTier || 1, tierName: combatRoleLabel(view.tierName || ''), expLevel: view.level ?? 1,
+        classPassive: view.classProfile?.classPassive ? { name: localizeCombatText(view.classProfile.classPassive.name), text: passiveText(view.classProfile.classPassive) } : null,
+        personalPassive: profile.personalPassive ? { name: localizeCombatText(profile.personalPassive.name), text: passiveText(profile.personalPassive) } : null,
         owned, signature, deck: cards, check, dirty: Boolean(draft) && draft.join('|') !== view.deck.join('|'),
         // 规则 v6 卡组即持有：只有旧档案卡组需要调整时才开放加入 / 移出 / 保存。
         deckEditable: view.deckNeedsAdjust === true,
@@ -300,5 +301,5 @@ export function deckDetailView(view, draft) {
 // 手动生成卡组档案的职业选项：已登记职业可沿用（不再请求职业部分），也可请副 LLM 新建职业。
 export function classChoices(state) {
     if (!state?.ok || !state.classes) return [];
-    return [...state.classes.values()].map((c) => ({ id: c.id, name: c.className }));
+    return [...state.classes.values()].map((c) => ({ id: c.id, name: combatRoleLabel(c.className) }));
 }

@@ -20,7 +20,8 @@ import {
 import { applyAction, createBattle, seedFor } from '../src/combat/engine.js';
 import { chooseCard, emptyPick, flipCard, flipOrder, flipView, hasCardChoices, lootOf, pickCardChoice } from '../src/combat/flip.js';
 import { createCombatLedger } from '../src/combat/ledger.js';
-import { fixedCardGroup } from '../src/combat/fixed-cards/index.js';
+import { fixedCard, fixedCardGroup } from '../src/combat/fixed-cards/index.js';
+import { localizeCombatCardName } from '../src/visual/igs-ui/combat-terminology.js';
 import {
     buildSurvivalCombatLedgerEntries,
     buildSurvivalFlipContext,
@@ -139,7 +140,12 @@ test('磁暴电工与暗巷猎手零层战斗翻牌：首轮与重抽均按职�
             for (const group of [offer.slots, offer.reserve]) {
                 const cards = group.filter(slot => slot.kind === 'card');
                 assert.ok(cards.length);
-                for (const { card } of cards) assert.equal(fixedCardGroup(card.id), archetype);
+                for (const { card, choices, name } of cards) {
+                    assert.equal(fixedCardGroup(card.id), archetype);
+                    assert.equal(name, localizeCombatCardName(fixedCard(card.id), 'wasteland'));
+                    assert.equal(card.name, name);
+                    assert.equal(choices[0].name, name);
+                }
             }
         }
     }

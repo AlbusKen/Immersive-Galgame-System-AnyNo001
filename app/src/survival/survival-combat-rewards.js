@@ -3,6 +3,7 @@ import { createSeededRng } from './seeded-rng.js';
 import { COMBAT_RULES, cardCopyLimit } from '../combat/rules.js';
 import { planRewardSlots } from '../combat/rewards.js';
 import { planRewardMarks, settleRewardOffer } from '../combat/reward-cards.js';
+import { localizeCombatCardName } from '../visual/igs-ui/combat-terminology.js';
 import { FIXED_GENERAL_CARDS, fixedClassPool } from '../combat/fixed-cards/index.js';
 import { resolveRelic, relicText } from '../combat/relics/draw.js';
 import { upgradedCardFace } from '../combat/card-upgrade.js';
@@ -163,6 +164,7 @@ function materializeCardSlot(slot, seed, heroView) {
     }
 
     if (!primary) return null;
+    primary.name = localizeCombatCardName(primary, 'wasteland');
     const choices = [primary];
     const resolvedRarity = lootRarities.has(primary.rarity) ? primary.rarity : 'common';
     const marks = slot.inscribeCount > 0 ? planRewardMarks(choices, `${seed}|${slot.index}`, slot.inscribeCount) : undefined;
@@ -262,16 +264,17 @@ function materializeSlot(slot, seed, heroView, encounterTitle = '') {
         return materializeItemSlot({ ...slot, kind: 'item' }, seed, encounterTitle);
     }
     if (slot.kind === 'inscribe' && slot.cardId && slot.copyId && slot.inscription) {
+        const cardName = String(localizeCombatCardName(slot.cardName, 'wasteland') || slot.cardId).slice(0, 20);
         return {
             index: slot.index,
             kind: 'inscribe',
             rarity: slot.rarity || 'uncommon',
             name: INSCRIPTION_LABELS[slot.inscription].slice(0, 20),
-            origin: `为「${slot.cardName || slot.cardId}」铭刻强化`.slice(0, 30),
+            origin: `为「${cardName}」铭刻强化`.slice(0, 30),
             inscription: slot.inscription,
             cardId: slot.cardId,
             copyId: slot.copyId,
-            cardName: String(slot.cardName || slot.cardId).slice(0, 20),
+            cardName,
         };
     }
     if (slot.kind === 'gear') return materializeGearSlot(slot, seed, encounterTitle);
@@ -304,7 +307,7 @@ export function buildPurgeCardRows(deckEntries, catalog) {
         return {
             copyId: row.copyId,
             cardId: row.cardId,
-            name: card.name || row.cardId,
+            name: localizeCombatCardName(card, 'wasteland') || row.cardId,
             type: card.type || '',
             cost: card.cost ?? '',
             rarity: card.rarity || '',
@@ -326,7 +329,7 @@ export function buildUpgradeCardRows(rows, catalog) {
         return {
             copyId: row.copyId,
             cardId: row.cardId,
-            name: card.name || row.cardId,
+            name: localizeCombatCardName(card, 'wasteland') || row.cardId,
             type: card.type || '',
             rarity: card.rarity || '',
             cost: card.cost ?? '',

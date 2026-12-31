@@ -23,6 +23,50 @@ import { buildSurvivalCombatSetup, createSurvivalCombatSession } from '../src/su
 import { bootstrapIGS } from '../src/core/bootstrap-survival.js';
 import { combatBattleOn } from '../src/visual/igs-ui/combat-settings.js';
 import { createCombatDeckPanelController } from '../src/visual/igs-ui/combat-deck-panel.js';
+import { fixedClassPool } from '../src/combat/fixed-cards/index.js';
+import { getCombatTerminologyTheme, localizeCombatCardName, localizeCombatText, setCombatTerminologyTheme } from '../src/visual/igs-ui/combat-terminology.js';
+import { describeEffects, describeEffectParts, describeKeywordParts, describeTrigger } from '../src/visual/igs-ui/combat-card-art.js';
+import { rewardHandView } from '../src/visual/igs-ui/combat-panel-model.js';
+import { resourceBarHtml } from '../src/visual/igs-ui/combat-resource-bar.js';
+import { markTip, statusTipText } from '../src/visual/igs-ui/combat-status-tips.js';
+
+test('八职业初始牌和固定牌：废土展示不改 ID、不重名，默认经典文案不变', t => {
+    const cold = fixedClassPool('mage').find(card => card.name === '寒击');
+    assert.equal(getCombatTerminologyTheme(), 'classic');
+    assert.match(describeEffects(cold.effects), /凝结 1 颗霜珠/);
+    assert.equal(rewardHandView(cold).name, '寒击');
+    t.after(() => setCombatTerminologyTheme('classic'));
+    setCombatTerminologyTheme('wasteland');
+    const fantasy = /霜珠|雷珠|蚀珠|源珠|晶珠|法珠|圣辉|契灵|雷蕴|辉源|神临|乐势|随从|仆从|骷髅|女妖|死灵|诸神|召唤|心境|灾厄|魂牌|锻刃|寒击|噬影/;
+    for (const occupation of STARTER_OCCUPATION_IDS) {
+        const preview = describeOccupationStarterPreview(occupation);
+        const cards = [...preview.cards, ...fixedClassPool(preview.archetype)];
+        assert.equal(new Set(cards.map(card => localizeCombatCardName(card))).size, cards.length, occupation);
+        for (const card of cards) {
+            const view = rewardHandView(card);
+            assert.equal(view.id, card.id);
+            assert.equal(localizeCombatCardName(view.name), view.name);
+            assert.doesNotMatch([view.name, view.text, view.extra, view.fxText, view.keywords, ...view.keywordNames].join(' '), fantasy);
+            for (const face of [card, card.upgraded].filter(Boolean)) {
+                const parts = describeEffectParts(face.effects);
+                assert.equal(parts.map(p => p.text).join(''), describeEffects(face.effects), card.name);
+                assert.doesNotMatch(JSON.stringify([...parts, ...describeKeywordParts(face)]), fantasy, card.name);
+            }
+        }
+    }
+    assert.equal(localizeCombatText('奇迹工程'), '奇迹工程');
+    assert.equal(localizeCombatText('生成 1 张「奇迹」'), '生成 1 张「备用电池」');
+    assert.equal(describeTrigger('orb-channel', null, { orb: 'frost' }), '每次充入冷却电容后');
+    assert.match(markTip('res:stance:neutral'), /常规：没有态势效果/);
+    assert.match(statusTipText({ key:'arc-core', label:'雷蕴', stacks:2 }), /电弧蓄能 2 层：电弧电容伤害/);
+    const bar = resourceBarHtml({ orbs:{ list:[{ kind:'frost' }], slots:3 }, focus:1, stance:'neutral', momentum:2,
+        radiance:1, forge:2, minion:{ hp:5, maxHp:10 } });
+    assert.doesNotMatch(bar, fantasy);
+    assert.match(bar, /冷却电容，调谐 1/);
+    assert.match(bar, /态势 常规，讯号 2/);
+    assert.equal(localizeCombatCardName(cold, 'classic'), '寒击');
+    assert.match(describeEffects(cold.effects, 'classic'), /凝结 1 颗霜珠/);
+});
 
 function createStartTurnApi({ occupation = '退役工兵', heroName = '林野' } = {}) {
     const startBlock = formatTurnBlock({

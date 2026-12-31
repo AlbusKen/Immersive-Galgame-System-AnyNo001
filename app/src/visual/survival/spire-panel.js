@@ -4,6 +4,7 @@ import { checkSpireLoad, spireWeight, SPIRE_LOAD_LIMIT, computeExpeditionCarrySt
 import { spireRoomEvent } from '../../survival/spire-events.js';
 import { getSkillStatLabel } from '../../survival/camp-skill-check.js';
 import { spireBagItem } from '../../survival/survival-combat-rewards.js';
+import { localizeCombatCardName, localizeCombatText } from '../igs-ui/combat-terminology.js';
 import { CARD_TYPE_LABELS, cardArtSvg, cardMoodArtUrl, describeEffects, describeKeywords, describeTrigger } from '../igs-ui/combat-card-art.js';
 import { inventoryIconKey, RECORD_ICONS } from '../igs-ui/record-icons.js';
 import { getSpireRoomSceneBgUrl, getSpireMapBgUrl } from './camp-panel-icons.js';
@@ -240,30 +241,30 @@ function roomChoice(id, { name, icon, card, status, meta, effects = [], gain, co
 }
 
 function cardEffects(card) {
-    return [describeKeywords(card.keywords || card), describeEffects(card.effects)].filter(Boolean).join('；');
+    return [describeKeywords(card.keywords || card, 'wasteland'), describeEffects(card.effects, 'wasteland')].filter(Boolean).join('；');
 }
 
 function rewardPreview(slot) {
     const { name, card, gear, item, rarity } = slot;
-    if (card) return { name, card, meta:join(['卡牌', rarityName[rarity], CARD_TYPE_LABELS[card.type], `${card.cost} 费`]), effects:[cardEffects(card)] };
+    if (card) return { name:localizeCombatCardName(name || card, 'wasteland'), card, meta:join(['卡牌', rarityName[rarity], CARD_TYPE_LABELS[card.type], `${card.cost} 费`]), effects:[cardEffects(card)] };
     const key = inventoryIconKey(name);
     const icon = key !== 'generic' ? key : ({ weapon:'weapon', armor:'armor', accessory:'ring', treasure:'gem' })[gear?.slot] || (item ? 'potion' : 'box');
     if (gear) {
         const { bonus, passive } = gear;
         const meta = join(['装备', rarityName[rarity], slotName[gear.slot], bonus && `${getSkillStatLabel(bonus.ability)} +${bonus.amount}`]);
-        const effect = passive && `${passive.name} · ${describeTrigger(passive.trigger, passive.cardType, passive)}${describeEffects(passive.effects)}`;
-        return { name, icon, meta, effects:[effect || gear.description] };
+        const effect = passive && `${localizeCombatText(passive.name, 'wasteland')} · ${describeTrigger(passive.trigger, passive.cardType, passive, 'wasteland')}${describeEffects(passive.effects, 'wasteland')}`;
+        return { name, icon, meta, effects:[effect || localizeCombatText(gear.description, 'wasteland')] };
     }
     return { name, icon:tacticalIcon[item?.itemId] || icon, meta:join([item ? '道具' : '杂物', rarityName[rarity], item?.count > 1 && `× ${item.count}`]),
-        effects:[describeEffects(item?.effects) || item?.description || slot.origin] };
+        effects:[describeEffects(item?.effects, 'wasteland') || localizeCombatText(item?.description || slot.origin, 'wasteland')] };
 }
 
 function deckChoice(mode, card, index) {
     const upgrade = mode === 'upgrade';
-    const meta = join([rarityName[card.rarity], CARD_TYPE_LABELS[card.type], describeKeywords({ inscription:card.inscription }),
+    const meta = join([rarityName[card.rarity], CARD_TYPE_LABELS[card.type], describeKeywords({ inscription:card.inscription }, 'wasteland'),
         card.bonus?.damage && `伤害 +${card.bonus.damage}`, card.bonus?.block && `格挡 +${card.bonus.block}`]);
     const gain = upgrade && `打磨后 · ${cardEffects({ effects:card.upEffects, keywords:card.upKeywords ?? card.keywords })}`;
-    return roomChoice(`${mode}:${index}`, { card:{ ...card, id:card.cardId }, name:card.name + (card.upgraded ? '+' : ''),
+    return roomChoice(`${mode}:${index}`, { card:{ ...card, id:card.cardId }, name:localizeCombatCardName(card, 'wasteland') + (card.upgraded ? '+' : ''),
         meta, effects:[cardEffects(card)], gain,
         status:upgrade && card.cost !== card.upCost ? `${card.cost} → ${card.upCost} 费` : `${card.cost} 费` });
 }

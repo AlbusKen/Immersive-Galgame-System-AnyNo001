@@ -581,6 +581,28 @@ async function heroOf(api) {
     return [...state.characters.values()].find(hero => hero.kind === 'deck-character');
 }
 
+test('独立游商面板兼容旧存档卡名并按废土术语显示电容效果', async t => {
+    const dom = new JSDOM('<!doctype html><body></body>');
+    const ops = beforeThirdFloor();
+    ops[0] = { ...start, protagonist: { ...start.protagonist, occupation: '磁暴电工' } };
+    const state = replay([...ops, move('f3_0')]);
+    const { goods } = state.expeditions.byId.run.pendingRoom.stock;
+    assert.equal(goods[0].slot.name, '冷媒冲击');
+    assert.equal(goods[2].slot.name, '自动放电');
+    goods[0].slot.name = goods[0].slot.card.name = '寒击';
+    const panel = createSpirePanel({ global:dom.window, replayState:() => state,
+        readDeck:() => ({ points:0, removals:[] }) });
+    t.after(() => { panel.destroy(); dom.window.close(); });
+    await panel.open();
+    const text = i => dom.window.document.querySelector(`[data-choice="buy:${i}"]`).textContent;
+    assert.match(text(0), /冷媒冲击/);
+    assert.match(text(0), /充入 1 枚冷却电容/);
+    assert.match(text(2), /自动放电/);
+    assert.match(text(2), /释放最前一枚电容/);
+    assert.doesNotMatch(text(0) + text(2), /法师|寒击|噬影|霜珠|法珠/);
+    assert.equal(goods[0].slot.card.name, '寒击');
+});
+
 test('游商购买前直接显示真实商品效果；售罄、缺积分、超重均保留预览，不提交交易', async t => {
     const dom = new JSDOM('<!doctype html><body></body>');
     const state = replay([...beforeThirdFloor(), move('f3_0')]);
