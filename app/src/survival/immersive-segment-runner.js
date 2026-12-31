@@ -11,6 +11,7 @@
 //   - 存储 JSON 损坏时返回结构化可诊断错误，不静默伪装为空状态，也不隐式覆盖损坏数据。
 
 import { parseBodySurvivalTags, parseEventChoicesTag } from './turn-journal/replay.js';
+import { extractCombatStart } from '../scene/combat-directives.js';
 
 export const SEGMENT_RUNNER_STORAGE_PREFIX = 'igs.survival.segmentRunner.v1:';
 const LEGACY_CAMP_RUNNER_STORAGE_PREFIX = 'igs_surv_immersive_event_runner_v1:';
@@ -96,7 +97,18 @@ function buildAdvancePlayerText(option) {
 
 // 解析单段正文尾部的结构化标签：
 // - 结案标签：营地事件为 [surv:event-resolve|eventId|结果...]，探险为 [surv:exp-return|expId或目的地|返营简述]
-// - 未结案标签：[surv:event-choices|标题|短标|advance::...|settle::...|旧格式...]
+// - 未结案标签：[surv:event-choices|标题|短标|advance::...|combat::...|settle::...|旧格式...]
+function withLegacyCombat(choices, body) {
+    if (choices.some(c => c?.type === 'combat')) return choices;
+    const { start } = extractCombatStart(body);
+    if (!start) return choices;
+    const { encounter, enemies, allies, tier } = start;
+    return [...choices, {
+        id: 'legacy_combat', type: 'combat', label: '迎战', desc: encounter,
+        encounter: { encounter, enemies, allies, tier },
+    }];
+}
+
 export function parseSegmentOutcome(bodyText, { kind = null, id = '', title = '' } = {}) {
     const tags = parseBodySurvivalTags(bodyText || '');
     const diagnostics = [];
@@ -185,9 +197,9 @@ export function parseSegmentOutcome(bodyText, { kind = null, id = '', title = ''
     const parsedChoices = lastChoicesTag
         ? (lastChoicesTag.parsed ? structuredClone(lastChoicesTag.parsed) : parseEventChoicesTag(lastChoicesTag))
         : null;
-    const choices = Array.isArray(parsedChoices?.choices) ? parsedChoices.choices : [];
+    const choices = withLegacyCombat(parsedChoices?.choices || [], bodyText);
 
-    if (!lastChoicesTag || !choices.length) {
+    if (!choices.length) {
         diagnostics.push({
             code: 'missing-choices-tag',
             message: '未结案段落未输出有效的 [surv:event-choices|...] 标签',
@@ -236,6 +248,8 @@ export function createImmersiveSegmentRunner({
     let manualScope = normalizeScopeInput({ sessionId, branchId });
     let loadedScopeKey = null;
     let records = {};
+    // 楼层可从目录、内嵌阅读器直接打开；在读档/提交时登记归属，翻页不扫描历史记录。
+    const segmentOrdinals = new Map();
     let loadError = null;
     let migrationDiagnostic = null;
     let corruptBlocked = false;
@@ -299,7 +313,8 @@ export function createImmersiveSegmentRunner({
                 isFinalSegment: Boolean(rec.isFinalSegment),
                 title: rec.title || '',
                 badgeLabel: rec.badgeLabel || '',
-                pendingActionSummary: rec.pendingAction?.summary || rec.pendingAction?.label || '',
+                pendingActionSummary: rec.pendingAction?.kind === 'custom' ? rec.title
+                    : rec.pendingAction?.label || rec.pendingAction?.summary || '',
                 forceResolveRequired: Boolean(rec.forceResolveRequired),
             };
         }
@@ -365,6 +380,10 @@ export function createImmersiveSegmentRunner({
 
             const currentSeg = rec.segments.find((s) => s && s.segmentIndex === rec.segmentIndex) || null;
             const hasCurrentBody = Boolean(currentSeg && typeof currentSeg.body === 'string' && currentSeg.body.trim().length > 0);
+            if (hasCurrentBody && !rec.isConclusionSegment && rec.phase !== SEGMENT_PHASES.RESOLVED) {
+                // 旧段落原文原样保留，仅恢复当前决策，避免每次阅读器渲染重扫正文。
+                rec.choices = withLegacyCombat(rec.choices, currentSeg.body);
+            }
 
             if (rec.phase === SEGMENT_PHASES.GENERATING || rec.phase === SEGMENT_PHASES.PROCESSING) {
                 if (!hasCurrentBody) {
@@ -401,6 +420,9 @@ export function createImmersiveSegmentRunner({
                 }
             }
 
+            for (const seg of rec.segments) {
+                if (seg?.committed && seg.ordinal) segmentOrdinals.set(seg.ordinal, seg.turnId);
+            }
             nextRecords[key] = rec;
         }
 
@@ -426,7 +448,7 @@ export function createImmersiveSegmentRunner({
             const committed = Number.isInteger(old.openingOrdinal) && old.openingOrdinal >= 1;
             const parsed = parseSegmentOutcome(body, { kind: 'camp-event', id, title: old.title });
             const choices = (Array.isArray(old.choices) && old.choices.length ? old.choices : parsed.choices)
-                .filter(isPlainObject).map((choice) => ({ ...choice, type: choice.type === 'advance' ? 'advance' : 'settle' }));
+                .filter(isPlainObject).map(choice => ({ ...choice, type: choice.type || 'settle' }));
             const segments = [];
             const makeSegment = (segmentIndex, text, ordinal, turnId, input) => ({
                 segmentIndex, markerId: makeDefaultMarkerId('camp-event', id, segmentIndex, 'legacy'),
@@ -523,6 +545,7 @@ export function createImmersiveSegmentRunner({
         const key = storageKeyFor(scope.scopeKey);
         loadedScopeKey = scope.scopeKey;
         records = {};
+        segmentOrdinals.clear();
         loadError = null;
         corruptBlocked = false;
         migrationDiagnostic = null;
@@ -641,6 +664,7 @@ export function createImmersiveSegmentRunner({
         }
         loadedScopeKey = scope.scopeKey;
         records = {};
+        segmentOrdinals.clear();
         loadError = null;
         corruptBlocked = false;
         notify('storage-cleared', null, scope.scopeKey);
@@ -777,6 +801,7 @@ export function createImmersiveSegmentRunner({
 
             const segment = {
                 segmentIndex: rec.segmentIndex,
+                ...(requestSpec.action?.reportId ? { reportId: requestSpec.action.reportId } : {}),
                 markerId: requestSpec.markerId,
                 input: String(res.input ?? requestSpec.input ?? requestSpec.playerText ?? ''),
                 playerText: String(requestSpec.playerText ?? ''),
@@ -838,7 +863,7 @@ export function createImmersiveSegmentRunner({
                 rec.phase = SEGMENT_PHASES.FORCE_RESOLVE_PENDING;
                 rec.isConclusionSegment = false;
                 rec.pendingResolution = null;
-                rec.choices = settleChoices;
+                rec.choices = outcome.choices.filter(c => c.type !== 'advance');
                 rec.forceResolveRequired = true;
                 rec.forceResolveDiagnostic = diag;
                 rec.diagnostics.push(diag);
@@ -1107,6 +1132,7 @@ export function createImmersiveSegmentRunner({
                 kind: rec.kind,
                 id: rec.id,
                 segmentIndex: seg.segmentIndex,
+                reportId: seg.reportId,
                 input: opts.input != null ? String(opts.input) : seg.input,
                 body: seg.body,
                 markerId: opts.markerId || seg.markerId,
@@ -1163,6 +1189,7 @@ export function createImmersiveSegmentRunner({
         seg.turnId = commitRes.turnId ?? seg.turnId ?? null;
         seg.ordinal = Number.isInteger(commitRes.ordinal) ? commitRes.ordinal : (seg.ordinal ?? null);
         seg.committedAt = nowMs();
+        if (seg.ordinal && records === originRecords) segmentOrdinals.set(seg.ordinal, seg.turnId);
 
         rec.engaged = true;
         rec.lastError = null;
@@ -1205,7 +1232,12 @@ export function createImmersiveSegmentRunner({
         if (typeof submitSegment !== 'function') {
             return { ok: false, reason: 'submit-segment-unavailable', message: '未注入 submitSegment 回调' };
         }
-        if (rec.phase === SEGMENT_PHASES.FORCE_RESOLVE_PENDING || rec.segmentIndex >= rec.maxSegments) {
+        const postCombat = Boolean(action.reportId);
+        if (postCombat && (rec.pendingAction?.reportId === action.reportId || rec.segments.some(s => s.reportId === action.reportId))) {
+            return { ok: true, duplicate: true };
+        }
+        // 上限段的旧开战标签仍须容纳战报结局，不放开普通行动的段数限制。
+        if (!postCombat && (rec.phase === SEGMENT_PHASES.FORCE_RESOLVE_PENDING || rec.segmentIndex >= rec.maxSegments)) {
             return {
                 ok: false,
                 reason: 'segment-limit-reached',
@@ -1221,7 +1253,7 @@ export function createImmersiveSegmentRunner({
                 await openSegment(rec.id);
             } catch { /* ignore */ }
         }
-        if (rec.phase !== SEGMENT_PHASES.VIEWING) {
+        if (rec.phase !== SEGMENT_PHASES.VIEWING && !(postCombat && rec.phase === SEGMENT_PHASES.FORCE_RESOLVE_PENDING)) {
             return {
                 ok: false,
                 reason: 'invalid-phase-for-action',
@@ -1392,6 +1424,9 @@ export function createImmersiveSegmentRunner({
             return { ok: false, reason: 'choice-not-found', message: '未找到匹配的选项' };
         }
 
+        if (option.type === 'combat') {
+            return { ok: true, mode: 'combat', encounter: structuredClone(option.encounter), phase: rec.phase };
+        }
         const optionType = option.type === 'advance' ? 'advance' : 'settle';
 
         if (optionType === 'settle') {
@@ -1478,10 +1513,11 @@ export function createImmersiveSegmentRunner({
         const action = {
             kind: 'custom',
             choiceId: 'custom',
-            label: normalizeText(cleanInput, 48),
+            label: rec.title,
             desc: '',
             text: cleanInput,
-            summary: normalizeText(cleanInput, 48),
+            summary: rec.title,
+            ...(opts.reportId ? { reportId: opts.reportId } : {}),
         };
         return advanceWithAction(scope, rec, {
             stage: 'custom',
@@ -1801,6 +1837,11 @@ export function createImmersiveSegmentRunner({
         abort,
         clearRecord,
         getState,
+        isSegmentFloor(ordinal, turnId) {
+            ensureLoaded();
+            const saved = segmentOrdinals.get(ordinal);
+            return segmentOrdinals.has(ordinal) && (!turnId || !saved || turnId === saved);
+        },
         listActive,
         listAll,
         isProtagonistLocked,

@@ -94,7 +94,7 @@ import {
     settleDueDelegatedExpeditions,
 } from '../expedition-planner.js';
 import { applyRadioRespondOp, finishExpeditionRadio, tickCampRadioCalls, tickSpireRadioCalls } from '../radio-engine.js';
-import { extractGainDirectives } from '../../scene/combat-directives.js';
+import { extractGainDirectives, parseStartFields } from '../../scene/combat-directives.js';
 import { buildProtagonistProfile } from '../protagonist-profile.js';
 import {
     advanceAwayCampRaid,
@@ -417,6 +417,7 @@ function parseChoiceTypeToken(rawToken) {
         .toLowerCase()
         .replace(/^type\s*[:=]\s*/, '');
     if (norm === 'advance' || norm === '推进' || norm === 'continue' || norm === 'next') return 'advance';
+    if (norm === 'combat' || norm === '迎战') return 'combat';
     if (norm === 'settle' || norm === '结算' || norm === 'resolve' || norm === 'end') return 'settle';
     return null;
 }
@@ -433,6 +434,13 @@ export function parseEventChoiceSegment(rawSegment, index = 0) {
     const label = cleanChoiceTagField(fields[0] || '', 48);
     if (!label) return null;
     const desc = cleanChoiceTagField(fields[1] || '', 160);
+    if (type === 'combat') {
+        // combat::选项名::说明::遭遇名::敌人*数量::阶级；与旧开战标签共用敌阵校验。
+        const parsed = parseStartFields([fields[2], fields[3], '', fields[4]]);
+        return parsed.ok
+            ? { id: `choice_${index + 1}`, type, explicitType, label, desc, encounter: parsed.value }
+            : null;
+    }
     const actionText = type === 'advance' ? cleanChoiceTagField(fields[2] || '', 220) : '';
     const presetOutcome = type === 'settle' ? cleanChoiceTagField(fields[2] || '', 280) : '';
     const presetEffectsSpec = type === 'settle' ? cleanChoiceTagField(fields[3] || '', 120) : '';

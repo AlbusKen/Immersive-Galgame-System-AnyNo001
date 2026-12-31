@@ -2791,7 +2791,9 @@ export function createCampPanel({
             const rec = segmentRunner?.getState?.(segLock.id) || null;
             const linkedEv = preview?.events?.byId?.[segLock.id] || null;
             const summary = segLock.pendingActionSummary || lbl;
-            let message = `${leadName}正在进行「${summary}」，待告一段落后方可离开`;
+            let message = rec?.pendingAction?.kind === 'custom'
+                ? `${leadName}正在应对：${segLock.title || linkedEv?.title || lbl}，待告一段落后方可离开`
+                : `${leadName}正在进行「${summary}」，待告一段落后方可离开`;
             if (segLock.phase === 'segment-ready' || segLock.phase === 'viewing') {
                 message = '主角正在忙，无法进行探索';
             } else if (segLock.phase === 'failed') {

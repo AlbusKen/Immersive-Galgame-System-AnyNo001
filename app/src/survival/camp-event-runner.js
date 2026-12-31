@@ -304,6 +304,8 @@ export function extractOutcomeSettlementLines(bodyText) {
 }
 
 // 构造阶段 0（主AI后台静默预生成完整 IGS 事件开篇；支持绑定营地地图具体特殊事件 linkedEvent）
+export const EVENT_COMBAT_RULE = '如可交战，正文停在开战前，不写开战标签；在文末选择标签内与交涉、撤离等方案并列添加 combat::拔枪迎战::说明::遭遇名::敌人名*数量::普通（阶级可选普通、精英、首领），由玩家决定是否开战。';
+
 export function buildImmersiveEventOpeningPrompt({ state, config = null, linkedEvent = null } = {}) {
     const day = Number(state?.clock?.day) || 1;
     const slotName = state?.clock?.slotName || '白天';
@@ -355,7 +357,8 @@ export function buildImmersiveEventOpeningPrompt({ state, config = null, linkedE
         '【演出硬性要求】',
         '1. 这是一场即将弹在据点地图上的完整沉浸式事件开篇：请直接用标准 IGS 舞台标签创作（[igs-scene:场景|时间|天气]、[igs-char:角色全名|表情|对白]、[igs-thought:主角|表情|心里话] 与生动细腻的环境/冲突描写），把矛盾冲突推到需要营长立刻决断的悬念高潮处停下——**本轮绝不要替营长做决定，也不要提前写出结局！**',
         '2. 严禁虚构不在名单中的营地成员。',
-        '3. 务必在正文最末尾另起一行输出严格格式化的选择标签（2~3个选项，每项必须显式声明类型前缀 `advance::` 推进下一幕或 `settle::` 当场本地结案，且至少包含 1 个 `settle::` 选项；`settle::` 项必须附带 50~100 字生动预制结果文案与简短数值变动，使用 `::` 分隔）：',
+        EVENT_COMBAT_RULE,
+        '3. 务必在正文最末尾另起一行输出严格格式化的选择标签（2~3个选项，每项必须显式声明类型前缀 `advance::` 推进下一幕、`combat::` 迎战或 `settle::` 当场本地结案，且至少包含 1 个 `settle::` 选项；`settle::` 项必须附带 50~100 字生动预制结果文案与简短数值变动，使用 `::` 分隔）：',
         `[surv:event-choices|${linkedEvent?.title ? String(linkedEvent.title).slice(0, 18) : '12字内事件标题'}|${linkedEvent?.badgeLabel ? String(linkedEvent.badgeLabel).slice(0, 8) : '6字内地图标'}|advance::推进选项标题::简短说明与风险::营长进一步行动的描述句|settle::结案选项标题::简短说明与风险::选择后50~100字生动结果画面::资源或士气变动如口粮-2,士气+2]`,
     ].filter(Boolean).join('\n');
 }
@@ -412,7 +415,9 @@ export function buildImmersiveEventSegmentPrompt({
         ? `[营地沉浸事件·第${segIdx}/${maxSeg}段（终段必须结案）｜「${evTitle}」｜第${day}天·${slotName}]`
         : `[营地沉浸事件·第${segIdx}/${maxSeg}段推进｜「${evTitle}」｜第${day}天·${slotName}]`;
 
-    const rules = finalSeg
+    const rules = action?.reportId ? [
+        `以程序战报中的胜负、撤退、伤势和消耗为准，用标准 IGS 舞台标签写完事件结局，文末必须输出 ${resolveTagSpec}。不要重复发放奖励、扣除损耗、再次开战或给出选项。`,
+    ] : finalSeg
         ? [
             '【演出硬性要求】',
             `1. 本段已到达营地事件最大段数上限（第 ${segIdx}/${maxSeg} 段），请承接现场用标准 IGS 舞台标签（[igs-scene:]、[igs-char:]、[igs-thought:]）写出尘埃落定的完整结局——**本段必须正式结案，严禁继续留白或输出 [surv:event-choices]！**`,
@@ -421,6 +426,7 @@ export function buildImmersiveEventSegmentPrompt({
         ]
         : [
             '【演出硬性要求】',
+            EVENT_COMBAT_RULE,
             `1. 请承接当前营地事件现场，直接用标准 IGS 舞台标签（[igs-scene:]、[igs-char:]、[igs-thought:]）写出主角按此方案推进后的现场演变与人物反应（当前第 ${segIdx}/${maxSeg} 段）。`,
             `2. 若事态自然尘埃落定，请在文末输出合法数值结算标签并附带 ${resolveTagSpec} 完成结案（结案时不要输出 [surv:event-choices]）；若局势仍有后续转折需要营长继续决断，请在文末另起一行输出选择标签（同时包含 \`advance::\` 推进项与至少 1 个 \`settle::\` 结案项）：`,
             `[surv:event-choices|${String(evTitle).slice(0, 18)}|${String(evBadge).slice(0, 8)}|advance::继续追查::说明::推进动作句|settle::当场收尾::说明::50~100字预制结果::士气+2]`,

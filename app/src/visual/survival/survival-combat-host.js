@@ -623,6 +623,7 @@ export function createSurvivalCombatHost({
         kind = 'expedition',
         difficulty = 'standard',
         combatId = `cbt_${Date.now()}`,
+        eventSegment = null,
         encounterTitle = '',
         enemyName = '废土暴徒',
         enemyThreat = 18,
@@ -730,6 +731,9 @@ export function createSurvivalCombatHost({
             canEscape,
             onCommitReport: async (reportOp, summary) => {
                 const scope = typeof getScope === 'function' ? await getScope() : null;
+                if (eventSegment && (!scope || eventSegment.scopeKey !== `${scope.sessionId}|${scope.branchId}`)) {
+                    return { ok: false, reason: 'scope-changed' };
+                }
                 if (draftsStore && typeof draftsStore.enqueueOp === 'function' && scope) {
                     const committedIds = [];
                     const rollbackEnqueued = async () => {
@@ -807,12 +811,12 @@ export function createSurvivalCombatHost({
                 }
                 if (typeof onCombatSettled === 'function') {
                     // 战报已入草稿，结算即完成；后续交接失败不得重发战报。
-                    void Promise.resolve().then(() => onCombatSettled(reportOp, summary)).then((result) => {
+                    void Promise.resolve().then(() => onCombatSettled(reportOp, summary, eventSegment)).then((result) => {
                         if (result?.ok === false) {
                             throw Object.assign(new Error(result.error?.message || result.message || result.reason), { phase: result.phase });
                         }
                     }).catch((err) => {
-                        const guidance = (getHandoffPhase?.() || err?.phase) === 'failed'
+                        const guidance = (getHandoffPhase?.(eventSegment) || err?.phase) === 'failed'
                             ? '请使用段落重试入口。' : '可继续行动。';
                         global?.toastr?.error?.(
                             `战报已保存，下一段交接失败：${err?.message || String(err)}。${guidance}`,
@@ -828,6 +832,7 @@ export function createSurvivalCombatHost({
         activeSession = session;
         activeMeta = {
             combatId: meta.combatId,
+            eventSegment,
             kind,
             heroName: protagonist.name || '主角',
             encounterTitle: meta.title,
@@ -894,6 +899,7 @@ export function createSurvivalCombatHost({
             open: isOpen,
             combatId: activeMeta?.combatId || null,
             kind: activeMeta?.kind || null,
+            eventSegment: activeMeta?.eventSegment || null,
             status: snap?.status || 'idle',
             outcome: snap?.battle?.outcome || null,
             turn: snap?.battle?.turn || 0,
