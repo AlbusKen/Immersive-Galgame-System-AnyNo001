@@ -2105,7 +2105,10 @@ export function createSurvivalIgsHud({
     function cancelConclusion() {
         clearTimeout(conclusionTimer);
         conclusionTimer = null;
-        if (eventStageOverlay?.reading) eventStageOverlay = eventStageOverlay.reading;
+        if (eventStageOverlay?.reading) {
+            eventStageOverlay = eventStageOverlay.reading;
+            if (!destroyed) render();
+        }
     }
 
     // 点击和计时结束共用 waiting；过场中回翻或关闭阅读器不提交。

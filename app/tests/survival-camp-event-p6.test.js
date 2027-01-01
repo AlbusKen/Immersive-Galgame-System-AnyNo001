@@ -2689,7 +2689,10 @@ test('自动结案：只计结案楼末页、回翻和关闭取消、重开后�
         clock.tick(1);
         assert.equal(hud.getEventStageOverlay().mode, 'waiting');
         assert.match(overlay.textContent, /返回营地……/);
-        if (length !== 36) page(3, false);
+        if (length !== 36) {
+            page(3, false);
+            assert.doesNotMatch(overlay.textContent, /返回营地……/);
+        }
     }
     clock.tick(999);
     assert.match(overlay.textContent, /返回营地……/);
