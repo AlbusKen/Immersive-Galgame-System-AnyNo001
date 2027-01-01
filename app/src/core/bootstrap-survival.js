@@ -50,7 +50,6 @@ import {
     parsePresetEffectsSpec,
     resolvePresetChoicePayload,
 } from '../survival/camp-event-runner.js';
-import { encodeEventSettlements } from '../survival/event-settlement-encoder.js';
 import { createImmersiveSegmentRunner, SEGMENT_PHASES } from '../survival/immersive-segment-runner.js';
 import { settleCampEventIgnore } from '../survival/camp-events.js';
 import { getOutcomeIllustrationSpec } from '../visual/survival/camp-panel-icons.js';
