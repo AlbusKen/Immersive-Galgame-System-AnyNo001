@@ -332,8 +332,6 @@ export function renderImmersiveEventStatusBarHtml(rec) {
     if (!phase || phase === 'idle' || phase === 'resolved') return '';
     const id = String(rec.id || rec.eventId || '');
     const title = String(rec.title || rec.badgeLabel || '营地事件');
-    const segIdx = Number.isInteger(rec.segmentIndex) ? rec.segmentIndex : 1;
-    const maxSeg = Number.isInteger(rec.maxSegments) ? rec.maxSegments : 6;
     const abandonTitle = rec.meta?.kind === 'npc_visit'
         ? '放弃本事件，后果等同于「改日再聊」并解锁主角'
         : '放弃本事件，后果等同于「不管了」并解锁主角';
@@ -387,7 +385,7 @@ export function renderImmersiveEventStatusBarHtml(rec) {
     }
 
     if (phase === 'force-resolve-pending') {
-        const diagText = String(rec.forceResolveDiagnostic?.message || `已达段数上限（${segIdx}/${maxSeg}段）但未检出结案标记`);
+        const diagText = String(rec.forceResolveDiagnostic?.message || '未检出结案标记，请强制结案或放弃。');
         const hasSegBody = Array.isArray(rec.segments) && rec.segments.some((s) => s && typeof s.body === 'string' && s.body.trim());
         return `
           <div class="igs-camp-event-status-bar" data-camp-event-status-bar="force-resolve-pending" data-event-id="${escapeHtml(id)}">
@@ -839,7 +837,7 @@ export function renderRingMapHtml({
             actionAttr = 'open-special-event';
             icon = '⚠';
             label = `待结案 · ${shortName}`;
-            titleAttr = evImState?.forceResolveDiagnostic?.message || '已达段数上限，请强制结案或放弃';
+            titleAttr = evImState?.forceResolveDiagnostic?.message || '待结案，请强制结案或放弃';
         } else if (isImFailed) {
             actionAttr = imPhase === 'error' ? 'retry-immersive-event' : 'open-special-event';
             icon = '!';
@@ -1081,7 +1079,7 @@ export function renderRingMapHtml({
                 data-im-phase="force-resolve-pending"
                 ${imEdgeAttrs}
                 style="left:${ix.toFixed(2)}%;top:${iy.toFixed(2)}%;"
-                title="${escapeHtml(immersiveEvent.forceResolveDiagnostic?.message || '已达段数上限，请结案')}"
+                title="${escapeHtml(immersiveEvent.forceResolveDiagnostic?.message || '待结案，请结案')}"
               >
                 <span class="igs-iso-event-dot" aria-hidden="true">⚠</span>
                 <span class="igs-iso-event-label">待结案 · ${escapeHtml(shortLbl)}</span>
