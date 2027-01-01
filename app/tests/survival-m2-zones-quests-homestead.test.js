@@ -1,6 +1,7 @@
 // M2 单元测试：动态无限拓疆多区域 RPG 营地 × 点击自由移动主角棋子 × 跨区寻人/外部带队搜救任务链 × 末世农牧天灾毁损
 
 import test from 'node:test';
+import { questStartFixture } from './survival-director-fixture.js';
 import assert from 'node:assert/strict';
 
 import { buildSampleSurvivalConfig } from '../src/survival/config/schema.js';
@@ -129,11 +130,15 @@ test('M2-2 click-to-move protagonist pawn: stays player-controlled, walks smooth
 
 test('M2-3 cross-zone quest chain: inspecting clues across zones unlocks timed external rescue expedition & resolves on return', () => {
     const cfg = buildSampleSurvivalConfig();
+    const start = questStartFixture({ victimName: '小安', recruitsSurvivor: false });
+    start.steps.splice(1, 0,
+        { ...start.steps[0], zoneId: 'farm_slope', markerLabel: '破损的天线', hint: '查看农坡。', discoveryText: '天线折向外墙。' },
+        { ...start.steps[0], zoneId: 'outer_wall', markerLabel: '碎纸', hint: '检查外墙。', discoveryText: '补齐了坐标。' });
     const t1 = makeTurn('t1', null, 1, [
         { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'm2-quest' },
         { v: 1, op: 'zone-expand', zoneId: 'farm_slope', free: true },
         { v: 1, op: 'zone-expand', zoneId: 'outer_wall', free: true },
-        { v: 1, op: 'quest-start', archetypeId: 'missing_child', victimName: '小安' },
+        start,
     ]);
     const st1 = replayJournal([t1], cfg, { sessionId: 's-q' });
     const active = listActiveQuests(st1);
@@ -151,7 +156,7 @@ test('M2-3 cross-zone quest chain: inspecting clues across zones unlocks timed e
     const q2 = st2.quests.byId[q.id];
     assert.equal(q2.status, 'expedition_unlocked');
 
-    // 动态解锁限时外部搜救目的地「[搜救] 旧公路加油站」
+    // 动态解锁导演给出的限时外部搜救目的地
     const rescueDests = listUnlockedQuestDestinations(st2);
     assert.equal(rescueDests.length, 1);
     assert.ok(rescueDests[0].name.includes('搜救'));
@@ -212,7 +217,7 @@ test('M2-5 map dual-mode strict separation in multi-zone: Oil shows portals, gro
     const t1 = makeTurn('t1', null, 1, [
         { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'm2-map' },
         { v: 1, op: 'zone-expand', zoneId: 'farm_slope', free: true },
-        { v: 1, op: 'quest-start', archetypeId: 'missing_child' },
+        questStartFixture(),
     ]);
     const st = replayJournal([t1], cfg, { sessionId: 's-map' });
     const farmZone = st.zones.byId.farm_slope;

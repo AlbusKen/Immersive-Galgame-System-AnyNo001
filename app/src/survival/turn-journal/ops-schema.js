@@ -784,14 +784,29 @@ const BASE_OP_SPECS = Object.freeze({
         },
     },
     'quest-start': {
-        allowed: ['v', 'op', 'archetypeId', 'questId', 'title', 'summary', 'victimName', 'deadlineDays'],
+        allowed: ['v', 'op', 'questId', 'title', 'shortLabel', 'summary', 'victimName', 'steps', 'expeditionDest',
+            'deadlineDays', 'rewardResources', 'penaltyResources', 'recruitsSurvivor', 'threatClueOnResolve'],
         validate(raw) {
-            if (raw.archetypeId !== undefined && !isNonEmptyString(raw.archetypeId, 48)) return 'archetypeId';
-            if (raw.questId !== undefined && !isNonEmptyString(raw.questId, 64)) return 'questId';
-            if (!isOptionalString(raw.title, 60)) return 'title';
-            if (!isOptionalString(raw.summary, 220)) return 'summary';
-            if (!isOptionalString(raw.victimName, 32)) return 'victimName';
-            if (raw.deadlineDays !== undefined && !isPosInt(raw.deadlineDays, 1, 14)) return 'deadlineDays';
+            // 远征 destId 为 quest_ 加任务 ID，上限 64 字符。
+            if (raw.questId !== undefined && !isNonEmptyString(raw.questId, 64 - 'quest_'.length)) return 'questId';
+            for (const field of ['title', 'shortLabel', 'summary', 'threatClueOnResolve']) {
+                if (typeof raw[field] !== 'string') return field;
+            }
+            if (!isOptionalString(raw.victimName)) return 'victimName';
+            if (!Number.isInteger(raw.deadlineDays)) return 'deadlineDays';
+            if (typeof raw.recruitsSurvivor !== 'boolean') return 'recruitsSurvivor';
+            if (!Array.isArray(raw.steps) || !raw.steps.every(s => isPlainObject(s)
+                && ['kind', 'zoneId', 'markerLabel', 'hint', 'discoveryText'].every(k => typeof s[k] === 'string')
+                && (s.npcId == null || typeof s.npcId === 'string') && isOptionalString(s.npcName)
+                && Number.isFinite(s.xPct) && Number.isFinite(s.yPct))) return 'steps';
+            const dest = raw.expeditionDest;
+            if (!isPlainObject(dest) || !['name', 'description', 'danger'].every(k => typeof dest[k] === 'string')
+                || !Number.isInteger(dest.travelSlots) || !isStringArray(dest.enemyPool)
+                || !Array.isArray(dest.lootTable) || !dest.lootTable.every(row => isPlainObject(row)
+                    && typeof row.resource === 'string' && [row.min, row.max, row.weight].every(Number.isInteger))) return 'expeditionDest';
+            for (const field of ['rewardResources', 'penaltyResources']) {
+                if (!isPlainObject(raw[field]) || !Object.values(raw[field]).every(Number.isInteger)) return field;
+            }
             return null;
         },
     },

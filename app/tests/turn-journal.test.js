@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { questStartFixture } from './survival-director-fixture.js';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 
@@ -212,7 +213,7 @@ test('ops-schema.js: validates all 17 v1 ops and rejects unknown fields, unknown
         { v: 1, op: 'camp-work-start', kind: 'prep', targetId: 'acid_tarps', jobId: 'job_1' },
         { v: 1, op: 'camp-work-complete', jobId: 'job_1' },
         { v: 1, op: 'zone-expand', zoneId: 'west_scrapyard', parentZoneId: 'kiln_yard', edge: 'west', biome: 'wall' },
-        { v: 1, op: 'quest-start', archetypeId: 'missing_child', victimName: '小安', deadlineDays: 2 },
+        questStartFixture({ questId: 'qc_1', victimName: '小安', deadlineDays: 2, recruitsSurvivor: false }),
         { v: 1, op: 'quest-step', questId: 'qc_1', stepId: 's1' },
         { v: 1, op: 'quest-resolve', questId: 'qc_1', outcome: 'good' },
         { v: 1, op: 'homestead-action', action: 'water', targetId: 'bed_1' },

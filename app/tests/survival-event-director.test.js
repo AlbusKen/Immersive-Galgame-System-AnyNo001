@@ -1,11 +1,11 @@
-import { directorReply } from './survival-director-fixture.js';
+import { directorReply, questReply } from './survival-director-fixture.js';
 import { createShujukuSecondaryLlm } from '../src/host/shujuku-secondary-llm.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
     buildDirectorPromptMessages,
-    selectDirectorType, EVENT_SLOT_CHANCE,
+    selectDirectorType, EVENT_SLOT_CHANCE, QUEST_INTERVAL_DAYS,
     buildEventSpawnOp,
     createCampEventDirector,
     evaluateDirectorEventPreconditions,
@@ -18,6 +18,7 @@ import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/surviv
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
 import { validateOps } from '../src/survival/turn-journal/ops-schema.js';
 import { replayJournal } from '../src/survival/turn-journal/replay.js';
+import { listZoneClueMarkers } from '../src/survival/quest-chain-engine.js';
 
 function getConfig() {
     const res = validateSurvivalConfig(buildSampleSurvivalConfig());
@@ -213,6 +214,7 @@ test('3. 每推进一时段掷一次，50%边界、同段去重、分支隔离�
     } });
 
     const state = makeBaseState(6);
+    state.quests = { completed: [{ resolvedDay: 5 }] };
     const rolls = [0.5, 0.4999, 0.2, 0.8];
     const ops = [];
     const director = createCampEventDirector({ secondaryLlm: mockLlm, storage, getScopeKey: () => scope,
@@ -324,6 +326,7 @@ test('5. NPC 自主处置文案修复：ammo_crate 不再错套旧收音机铜�
 
 test('时段命中后按位置分流，三类各自单飞，已投放未处理时不再出题', async () => {
     const state = makeBaseState();
+    state.quests = { completed: [{ resolvedDay: 5 }] };
     const ops = [];
     const requests = [];
     let squadRecall;
@@ -375,6 +378,7 @@ test('时段命中后按位置分流，三类各自单飞，已投放未处理�
 
 test('据点来电只追加一句；系统、名单、召回对象与普通据点题逐项相等', async () => {
     const state = makeBaseState();
+    state.quests = { completed: [{ resolvedDay: 5 }] };
     const calls = [];
     const director = createCampEventDirector({ secondaryLlm: { request(req) {
         calls.push(structuredClone(req));
@@ -417,7 +421,7 @@ test('接口错误、非单题、少选项、超长文案均尝试三次后放�
     assert.equal(sanitizeDirectorEvent(long, makeBaseState()).choices[0].outcomeText.length, 100);
 });
 
-test('早期招募优先于到期旧事，其次普通；招募名单沿用事件访客语法并拒绝擅定结果', async () => {
+test('早期招募优先于到期旧事，其次任务链、普通；招募名单沿用事件访客语法并拒绝擅定结果', async () => {
     const state = makeBaseState(4);
     delete state.survivors.byId.m2;
     state.eventCallbacks = [{ id: 'old', title: '门口', summary: '留下铜哨', type: '报复', participants: [], day: 1, count: 0 }];
@@ -444,7 +448,19 @@ test('早期招募优先于到期旧事，其次普通；招募名单沿用事�
     assert.match(requests[1].messages[0].content, /报复\/报恩\/再遇\/后果/);
     assert.equal(callback.op.choices[0].effects.persuasionRecruit, undefined);
     state.lastCallbackDay = 4;
+    assert.equal(selectDirectorType(state).profile, 'quest');
+    assert.equal(selectDirectorType(state, true).profile, 'camp');
+    state.quests = { byId: { q: { status: 'active' } }, completed: [] };
     assert.equal(selectDirectorType(state).profile, 'camp');
+    state.quests.byId.q.status = 'expedition_unlocked';
+    assert.equal(selectDirectorType(state).profile, 'camp');
+    state.quests.byId.q.status = 'expired';
+    state.quests.completed.push({ resolvedDay: 4 });
+    state.clock.day = 4 + QUEST_INTERVAL_DAYS - 1;
+    state.eventCallbacks = [];
+    assert.equal(selectDirectorType(state).profile, 'camp');
+    state.clock.day++;
+    assert.equal(selectDirectorType(state).profile, 'quest');
 });
 
 test('尖塔沿用第三层预取，无时段推进也只出一次题；实际宿主召回与未总结记录只含队员经历', async () => {
@@ -466,7 +482,7 @@ test('尖塔沿用第三层预取，无时段推进也只出一次题；实际�
         recallZeroLayerChronicles(input) { queries.push(input); return { ok: true, value: { text: '', rows: [] } }; },
         callAI(messages) { sent.push(messages); return JSON.stringify(directorReply()); },
     } });
-    const director = createCampEventDirector({ secondaryLlm, publish(op) { saved.push(op); return { ok: true }; } });
+    const director = createCampEventDirector({ secondaryLlm, random: () => 0, publish(op) { saved.push(op); return { ok: true }; } });
     await director.advance({ preview: state, config: getConfig() });
     await director.advance({ preview: state, config: getConfig() });
     assert.equal(sent.length, 1, director.getStatus().lastError);
@@ -514,4 +530,90 @@ test('第 3 天尖塔来电不消耗早期招募，主角返营再命中时才�
     assert.match(prompts[1], /persuasionRecruit/);
     assert.equal(Object.values(state.events.byId)[0].code, 'early_direct_recruit');
     assert.equal(state.events.earlyRecruitTriggered, true);
+});
+
+test('任务链只在据点出题，合法名单与校验一致；三次失败不发布', async () => {
+    assert.equal(selectDirectorType(makeBaseState(2)).profile, 'camp');
+    const state = makeBaseState(3);
+    assert.equal(selectDirectorType(state).profile, 'quest');
+    state.expeditions.byId.r = { status: 'active', squad: ['m2'] };
+    state.survivors.byId.w = { id: 'w', name: '访客', status: 'wild' };
+    state.survivors.byId.d = { id: 'd', name: '被拘者', status: 'member' };
+    state.camp.intrigue = { detainedIds: ['d'], hiddenRoles: {} };
+    const calls = [], saved = [];
+    const director = createCampEventDirector({ random: () => 0,
+        secondaryLlm: { request({ messages }) {
+            const raw = questReply();
+            Object.assign(raw.steps[0], { kind: 'npc_ask', npcId: ['m2', 'w', 'd'][calls.length] });
+            calls.push(messages);
+            return JSON.stringify(raw);
+        } }, publish(op) { saved.push(op); return { ok: true }; },
+    });
+    const advance = totalSlots => director.advance({ preview: { ...state, clock: { ...state.clock, totalSlots } } });
+    await advance(8);
+    await advance(9);
+    assert.equal(calls.length, 3);
+    assert.deepEqual(saved, []);
+    assert.match(director.getStatus().lastError, /任务链/);
+    const [system, user] = calls[0];
+    assert.match(system.content, /expeditionDest/);
+    assert.doesNotMatch(system.content, /choices 恰好 3 项/);
+    assert.match(user.content, /zoneId：kiln_yard=.*wasteland_gate=/);
+    assert.doesNotMatch(user.content, /farm_slope/);
+    assert.match(user.content, /问话对象 npcId：m1=老陶\n/);
+    assert.doesNotMatch(buildDirectorPromptMessages({ state, radio: true })[0].content, /expeditionDest/);
+});
+
+test('任务链：单题失败后重试发布 quest-start，schema 只管形状，重放确定且三个调查类型都能推进', async () => {
+    const config = getConfig();
+    const initial = [{ v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'quest-replay',
+        protagonist: { name: '陈默', occupation: '退役技师' } }];
+    const replay = ops => replayJournal([{ turnId: 't1', parentTurnId: null, ordinal: 1,
+        input: formatTurnBlock({ batchId: 'quest', ops: [...initial, ...ops] }).block, body: '' }], config);
+    const state = replay([]);
+    state.clock.day = 5;
+    const raw = questReply({ recruitsSurvivor: false });
+    raw.steps.splice(1, 0, { ...raw.steps[0], kind: 'npc_ask', npcId: 'm1', markerLabel: '询问值班人' });
+    const saved = [];
+    let calls = 0;
+    const director = createCampEventDirector({ random: () => 0,
+        secondaryLlm: { request: () => JSON.stringify(++calls === 1 ? directorReply() : raw) },
+        publish(op) { saved.push(op); return { ok: true }; },
+    });
+    const advance = totalSlots => director.advance({ config, preview: { ...state, clock: { ...state.clock, totalSlots } } });
+    await advance(16);
+    await advance(17);
+    assert.equal(calls, 2);
+    assert.equal(saved.length, 1);
+    const [op] = saved;
+    assert.equal(op.op, 'quest-start');
+    assert.equal(validateOps(saved).ok, true);
+    assert.equal(validateOps([{ ...op, expeditionDest: { ...op.expeditionDest, lootTable: [null] } }]).ok, false);
+    assert.equal(validateOps([{ ...op, penaltyResources: { food: '负二' } }]).ok, false);
+    assert.equal(validateOps([{ ...op, steps: {} }]).ok, false);
+    assert.equal(validateOps([{ ...op, deadlineDays: 5 }]).ok, true);
+    const first = replay(saved);
+    assert.deepEqual(replay(saved).quests, first.quests);
+    const questId = first.quests.order[0];
+    const quest = first.quests.byId[questId];
+    assert.equal(quest.title, raw.title);
+    assert.equal(quest.witnessId, 'm1');
+    assert.equal(quest.witnessName, state.survivors.byId.m1.name);
+    assert.equal(quest.recruitsSurvivor, false);
+    assert.equal(quest.expeditionDest.name, raw.expeditionDest.name);
+    assert.equal(quest.threatClueOnResolve, raw.threatClueOnResolve);
+    assert.equal(quest.deadlineDay, first.clock.day + raw.deadlineDays);
+    const ops = [...saved];
+    for (const step of quest.steps) {
+        const [marker] = listZoneClueMarkers(replay(ops), step.zoneId);
+        assert.equal(marker.stepId, step.id);
+        ops.push({ v: 1, op: 'quest-step', questId, stepId: marker.stepId });
+    }
+    assert.equal(replay(ops).quests.byId[questId].status, 'expedition_unlocked');
+    const resolved = replay([...ops, { v: 1, op: 'quest-resolve', questId, outcome: 'good' }]);
+    assert.deepEqual(Object.keys(resolved.survivors.byId), Object.keys(first.survivors.byId));
+    assert.equal(resolved.quests.byId[questId].status, 'resolved_good');
+    assert.equal(resolved.camp.morale, first.camp.morale + raw.rewardResources.morale);
+    assert.equal(replay([...ops, { v: 1, op: 'quest-resolve', questId, outcome: 'grim' }]).camp.morale,
+        first.camp.morale + raw.penaltyResources.morale);
 });

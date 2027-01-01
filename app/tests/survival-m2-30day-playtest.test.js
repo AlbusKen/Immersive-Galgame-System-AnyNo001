@@ -12,7 +12,8 @@ import { DEFAULT_REALTIME_DAY_MS } from '../src/survival/world-clock-sync.js';
 import { computeGameClock24h, formatSlotsAndRealTime } from '../src/survival/realtime-clock-engine.js';
 import { getBuildingUseView } from '../src/survival/building-use-engine.js';
 import { listExpandableFrontiers, listUnlockedZones } from '../src/survival/zone-map-engine.js';
-import { listActiveQuests, listUnlockedQuestDestinations, pickRecommendedQuestArchetype } from '../src/survival/quest-chain-engine.js';
+import { listActiveQuests, listUnlockedQuestDestinations } from '../src/survival/quest-chain-engine.js';
+import { questStartFixture } from './survival-director-fixture.js';
 import { listHomesteadForZone } from '../src/survival/homestead-engine.js';
 
 function makeTurn(ordinal, ops = [], body = '新的一天开始了。') {
@@ -221,7 +222,7 @@ test('30-Day Fresh-Save Full-Feature Playtest (Day 1 -> Day 30): zero crashes, z
         // 7. 跨区调查任务链 + 外部搜救出征闭环（第 3 / 11 / 19 天发起 3 条不同案件）
         const activeQuests = listActiveQuests(state);
         if (activeQuests.length === 0 && [3, 11, 19].includes(targetDay)) {
-            dayOps.push({ v: 1, op: 'quest-start', archetypeId: pickRecommendedQuestArchetype(state) });
+            dayOps.push(questStartFixture({ title: `断桥搜救·第${targetDay}日`, recruitsSurvivor: targetDay === 3 }));
         } else if (activeQuests.length > 0) {
             const q = activeQuests[0];
             if (q.status === 'active') {

@@ -14,6 +14,30 @@ export function directorReply(overrides = {}) {
     };
 }
 
+export function questReply(overrides = {}) {
+    return {
+        title: '断桥下的电讯', shortLabel: '寻讯', summary: '半夜从桥底传来一串求救短音。',
+        victimName: '', deadlineDays: 2, recruitsSurvivor: true,
+        steps: [
+            { kind: 'zone_clue', zoneId: 'kiln_yard', markerLabel: '短波记录', hint: '核对昨夜值守本。',
+                discoveryText: '记录末尾有半串经纬度。', xPct: 54, yPct: 60, npcId: null, npcName: '' },
+            { kind: 'expedition_rescue', zoneId: 'wasteland_gate', markerLabel: '桥梁图', hint: '在路口对照地图。',
+                discoveryText: '坐标落在断桥下。', xPct: 47, yPct: 52, npcId: null, npcName: '' },
+        ],
+        expeditionDest: {
+            name: '[搜救] 断桥涵洞', description: '半截桥墩下有人打着灯。', danger: 'high', travelSlots: 2,
+            lootTable: [{ resource: 'food', min: 2, max: 4, weight: 40 }], enemyPool: ['流窜土枪手'],
+        },
+        rewardResources: { morale: 6, food: 2 }, penaltyResources: { morale: -4 },
+        threatClueOnResolve: '涵洞里藏着敌军的补给箱。',
+        ...overrides,
+    };
+}
+
+export function questStartFixture(overrides) {
+    return { v: 1, op: 'quest-start', ...questReply(overrides) };
+}
+
 export function spawnFixture(state, overrides) {
     const event = sanitizeDirectorEvent(directorReply(overrides), state, { generatedDay: state.clock.day });
     return applyEventSpawnOp(state, buildEventSpawnOp(event)).event;

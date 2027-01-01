@@ -374,6 +374,7 @@ test('M1-4: early day 2-4 recruit event uses persuasion check (pass joins, fail 
     for (let i = 0; i < trials; i += 1) {
         const s = makeTestCampState(config);
         s.clock.day = 6;
+        s.quests = { completed: [{ resolvedDay: 5 }] }; // 处于任务间隔，测试普通事件概率。
         s.clock.totalSlots = 20;
         const director = createCampEventDirector({ random: () => i / trials,
             secondaryLlm: { request: () => JSON.stringify(directorReply()) },
