@@ -25,6 +25,7 @@ import { createDraftsStore, createPendingFloorNoteQueue, draftScopeKey } from '.
 import { replayJournal, replayWithPendingDrafts, extractVisibleStoryExcerpt, parseBodySurvivalTags, prepareCompanionsForCommit, takeEventRecruits } from '../survival/turn-journal/replay.js';
 import { getCampUnlockStatus, getPrologueHungerStatus } from '../survival/camp-engine.js';
 import { buildUnsummarizedLedgerBlock, MEMORY_RECALL_COUNT } from '../survival/camp-chronicles.js';
+import { createLedgerCompressionRunner } from '../survival/camp-ledger-compression-runner.js';
 import { generateBatchId, parseTurnBlock, stripSurvTurnTags } from '../survival/turn-journal/block.js';
 import { hasBatchInTurns } from '../survival/turn-journal/lineage.js';
 import { loadSurvivalConfig } from '../survival/config/load.js';
@@ -1086,9 +1087,29 @@ export function bootstrapIGS(options = {}) {
         return logicalSource.getCachedTable?.(snapshot) ?? null;
     }
 
-    function readLedger(snap) {
-        return getSillyTavernContext(globalObject)?.chatMetadata?.igsSurvivalLedger?.[snap?.sessionId];
-    }
+    const ledgerRunner = createLedgerCompressionRunner({
+        getContext: () => getSillyTavernContext(globalObject),
+        getApi: () => globalObject.AutoCardUpdaterAPI,
+        logicalSource, secondaryLlm, recover: recoverZeroLayerSafe,
+        replay(snap) {
+            const loaded = resolveActiveSurvivalConfig();
+            if (!loaded?.ok || !loaded.config) return null;
+            return replayJournal(snap.turns, replayConfig(loaded.config), {
+                sessionId: snap.sessionId, getAbilityScore: readSurvivalAbilityScore,
+            });
+        },
+        onView(snap, live) {
+            if (cachedHudPreview && cachedHudScope?.sessionId === snap.sessionId
+                && cachedHudScope.branchId === snap.branchId
+                && cachedHudPreview.ledgerCursor?.through !== live.ledgerCursor.through) {
+                cachedHudPreview = null;
+                cachedHudScope = null;
+            }
+            holdLedgerView(snap, live);
+        },
+        warn: reason => llmCallLog.add('warn', `程序纪要暂未确认：${reason}`),
+    });
+    const readLedger = ledgerRunner.read;
 
     function holdLedgerView(snap, live) {
         if (!snap || !live?.ledgerCursor) return;
@@ -5284,7 +5305,10 @@ export function bootstrapIGS(options = {}) {
     const offLogicalSource = logicalSource.subscribe((ev) => {
         if (!state.destroyed) {
             ensureZeroLayerInputTransformRegistered();
-            if (ev?.kind === 'scope-invalidated') ledgerView = null;
+            if (ev?.kind === 'scope-invalidated') {
+                ledgerRunner.reset();
+                ledgerView = null;
+            }
             events.emit('igs:logical-source-updated', ev);
             const snap = ev?.snapshot?.ok === true ? ev.snapshot : (ev?.ok === true ? ev : null);
             if (snap && snap.status === 'recovery-required') {
@@ -5294,6 +5318,7 @@ export function bootstrapIGS(options = {}) {
                 // 假流式配合：流式生成/preparing/busy 期间绝不提前消费半截文本或触发阅读器重载，待 status === 'published' 后一次性加载
                 const isPublished = !snap.status || snap.status === 'published';
                 if (isPublished) {
+                    void ledgerRunner.notify(snap);
                     const count = snap.turns.length;
                     if (snap.headTurnId && snap.headTurnId !== lastObservedHeadTurnId) {
                         lastObservedHeadTurnId = snap.headTurnId;
@@ -5326,6 +5351,7 @@ export function bootstrapIGS(options = {}) {
             if (snap && snap.ok === true) {
                 if (snap.status === 'recovery-required') maybeAutoHealRecovery(snap);
                 if (Array.isArray(snap.turns)) {
+                    void ledgerRunner.notify(snap);
                     lastObservedTurnCount = snap.turns.length;
                     maybeAutoEnterSurvivalIgs(snap);
                 }
@@ -6305,6 +6331,7 @@ export function bootstrapIGS(options = {}) {
             if (state.destroyed) return;
             clearChatChangedTimer();
             welcomeChatEpoch += 1;
+            ledgerRunner.reset();
             ledgerView = null;
             logicalSource.invalidate?.();
             pendingProtagonist = null;
@@ -6410,6 +6437,7 @@ export function bootstrapIGS(options = {}) {
     function destroy() {
         if (state.destroyed) return { ok: true, reason: 'already-destroyed' };
         state.destroyed = true;
+        ledgerRunner.reset();
         state.status = 'destroyed';
         setCombatTerminologyTheme('classic');
         let finish;

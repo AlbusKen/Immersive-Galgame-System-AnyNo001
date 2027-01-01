@@ -112,7 +112,7 @@ import {
     applyChronicleAddOp,
     createInitialChroniclesState,
 } from '../camp-chronicles.js';
-import { resolveLedgerCursor } from '../camp-ledger-compression.js';
+import { applyLedgerProgress } from '../camp-ledger-compression.js';
 import {
     applyBodyEventResolveTags,
     applyEventIgnoreOp,
@@ -2327,7 +2327,7 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
     }
 
     // 进度只影响重放结束后的视图，绝不写回确定性检查点。
-    state.ledgerCursor = resolveLedgerCursor(state, handlers.ledger?.confirmed);
+    applyLedgerProgress(state, handlers.ledger);
     return state;
 }
 

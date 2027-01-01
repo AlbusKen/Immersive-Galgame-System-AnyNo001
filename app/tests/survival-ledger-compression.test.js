@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { appendChronicleEntry, buildUnsummarizedLedgerBlock, enrichReturnedExpedition } from '../src/survival/camp-chronicles.js';
-import { ledgerBatchBoundary, resolveLedgerCursor } from '../src/survival/camp-ledger-compression.js';
+import {
+    buildLedgerRow, ledgerBatchBoundary, ledgerItems, ledgerMessages, parseLedgerSummary,
+    readChronicleContext, resolveLedgerCursor, selectLedgerBatch,
+} from '../src/survival/camp-ledger-compression.js';
 import { projectSurvivalPromptInput } from '../src/survival/turn-composer.js';
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
 import { replayJournal, replayWithPendingDrafts } from '../src/survival/turn-journal/replay.js';
@@ -74,4 +77,56 @@ test('亲征标签只能补充已有的实际返营记录，保留参与人、�
     enrichReturnedExpedition(state, rec, tags);
     assert.equal(state.chronicles.length, 1);
     assert.deepEqual([rec.title, rec.overview, rec.details, rec.impact, rec.writeSeq, rec.participants], [...tags[0].parts, 1, ['林野']]);
+});
+
+test('验收1、2：只累计已发布的未总结条目，未知和正好一万不触发', () => {
+    const { preview } = replayWithPendingDrafts(turns, [op('未发布')], config, { ledger: { confirmed: [first] } });
+    const items = ledgerItems(preview);
+    assert.deepEqual(items.map(i => i.entry.id), ['三']);
+    assert.equal(selectLedgerBatch(preview, items), null);
+    items[0].entry.tokenCount = 10000;
+    assert.equal(selectLedgerBatch(preview, items), null);
+    items[0].entry.tokenCount++;
+    const batch = selectLedgerBatch(preview, items);
+    assert.equal(batch.boundary.batchId, 'ledger:%E4%B8%89:%E4%B8%89');
+    assert.equal(batch.boundary.turnId, 't4');
+});
+
+test('验收3：只允许两个非空字符串，Unicode 字数严格为 30 / 420 以内，不截断过长回复', () => {
+    const valid = { summary: '甲'.repeat(30), chronicleText: '🚧'.repeat(420) };
+    assert.deepEqual(parseLedgerSummary(JSON.stringify(valid)), valid);
+    for (const invalid of [null, [], 1, { ...valid, participants: [] }, { summary: '缺正文' }, { ...valid, summary: 1 },
+        { ...valid, summary: '  ' }, { ...valid, summary: '甲'.repeat(31) }, { ...valid, chronicleText: '乙'.repeat(421) },
+        { ...valid, summary: '[surv:res|食物|+3]' }, { ...valid, chronicleText: '<surv-turn>' }]) {
+        assert.equal(parseLedgerSummary(JSON.stringify(invalid)), null);
+    }
+    assert.equal(parseLedgerSummary('不是 JSON'), null);
+});
+
+test('验收5：按本批最高显著度、全名去重、未结公开事实生成四字段标签及灰烬历时间跨度', () => {
+    const state = { clock: { day: 32 }, survivors: { byId: { lead: { name: '林野' }, m1: { name: '老陶' } } },
+        threat: { active: { title: '北门异响', status: 'approaching', weaknessText: '不得透露' } },
+        eventCallbacks: [{ chronicleId: 'r1', title: '堵门', type: '报复', count: 1 },
+            { chronicleId: 'r1', title: '已了结', count: 2 }, { chronicleId: 'r1', title: '过期', count: 0, expiresDay: 30 }] };
+    appendChronicleEntry(state, { id: 'r1', title: '袭营', kind: 'raid', day: 1, slotIndex: 0, participants: ['lead', 'm1'] });
+    appendChronicleEntry(state, { id: 'r2', title: '修好大门', tags: ['建设'], day: 32, slotIndex: 3, participants: ['老陶'] });
+    const summary = { summary: '北门受袭后修复', chronicleText: '老陶修好北门。' };
+    const row = buildLedgerRow(state, state.chronicles, 'AM0021', summary);
+    assert.deepEqual(row, { indexCode: 'AM0021', ...summary, timeSpan: '2029-01-01 06:00 ~ 2029-02-01 22:00',
+        participants: ['林野', '老陶'], recallTags: '人物:林野,老陶 | 主题:袭营,建设 | 重要度:milestone | 伏笔:堵门,北门异响' });
+    state.threat.active.status = 'resolved';
+    assert.equal(buildLedgerRow(state, state.chronicles.slice(1), 'AM0022', summary).recallTags,
+        '人物:老陶 | 主题:建设 | 重要度:normal | 伏笔:无');
+});
+
+test('编号按最大值续号，最近三行只放末条消息，禁止程序身份进入发模内容', () => {
+    const table = readChronicleContext({ a: { name: '纪要表', content: [['row_id', '概览', '纪要', '编码索引'],
+        [1, '远', '略', 'AM0020'], ...[1, 4, 8].map(n => [n + 1, '近', `记${n}`, `AM000${n}`])] } });
+    assert.deepEqual(table, { indexCode: 'AM0021', recent: ['近：记1', '近：记4', '近：记8'] });
+    const messages = ledgerMessages(full, full.chronicles, table.recent);
+    assert.deepEqual(messages, ledgerMessages(full, full.chronicles, table.recent));
+    assert.equal(messages[0].content, ledgerMessages(full, [], [], '重试')[0].content);
+    assert.doesNotMatch(messages[0].content, /交接|记1/);
+    assert.match(messages[1].content, /近：记8/);
+    assert.doesNotMatch(messages[1].content, /batch_|t[1-4]|AM0020|row_id|writeSeq/);
 });
