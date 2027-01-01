@@ -62,7 +62,7 @@ test('职业名优先于履历和模糊关键词，原有电工与猎手称呼�
 test('六维和专精按人叠乘一次：施工、医疗、驻防和日结产出', () => {
     const camp = createInitialCampState(config);
     const builder = { ...member('b', '木匠'), abilities: { str: 14 } };
-    const guard = member('g', '退役工兵');
+    const guard = { ...member('g', '退役工兵'), injury: 10, lightInjuryDays: 2 };
     const state = { camp, clock: { day: 1 }, survivors: { byId: { b: builder, g: guard, s_m: structuredClone(medic), s_g: structuredClone(mechanic) } } };
     const [a, b, c, d] = Object.values(camp.lots).filter((lot) => !lot.building);
     a.building = { buildingId: 'clinic', level: 1 };
@@ -81,7 +81,9 @@ test('六维和专精按人叠乘一次：施工、医疗、驻防和日结产�
     const day = settleCampDay(state, config);
     assert.equal(day.state.camp.lots[d.id].project.progress, 1.44);
     assert.equal(day.report.produce.produced.wood, 8.4);
-    assert.equal(day.report.injury.healPower, 25);
+    // 医疗岗位效率已在上方验证，日结只结算连续三天的轻伤自然恢复。
+    assert.deepEqual(day.report.injury.healed, [{ survivorId: 'g', name: 'g', recovered: 1, remaining: 9 }]);
+    assert.equal(day.state.survivors.byId.g.injury, 9);
 });
 
 test('真实营地面板派工备选显示专精对口，不为无关岗位标注', async () => {

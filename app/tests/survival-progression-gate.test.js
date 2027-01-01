@@ -2,13 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DEFAULT_CONFIG_PATH } from '../scripts/simulate-balance-30d.mjs';
-import { buildSampleSurvivalConfig } from '../src/survival/config/schema.js';
+import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
+import { settleDay } from '../src/survival/day-settle.js';
 import { loadSurvivalConfig } from '../src/survival/config/load.js';
 import {
-    applyBuildStart, applyBuildUpgrade, applyBuildUpgradeBranch, applyCampEstablish,
-    applyProductionBillSet, createInitialCampState, getBuildingDefsMap, recomputeCampDerived,
+    applyBuildCancel, applyBuildStart, applyBuildUpgrade, applyBuildUpgradeBranch, applyCampEstablish,
+    applyProductionBillSet, createInitialCampState, getBuildingDefsMap, getBuildStartCost, recomputeCampDerived,
 } from '../src/survival/camp-engine.js';
-import { ensureV2ResourcesOnCamp, getBuildingDefV2, processProductionBills } from '../src/survival/industry-engine.js';
+import { ensureV2ResourcesOnCamp, getBuildingDefV2, processProductionBills, V2_BUILDING_CATALOG } from '../src/survival/industry-engine.js';
+import { BACKBONE_TECH_MAP, BACKBONE_TECH_TREE, settleTechDailyProgress } from '../src/survival/tech-zeitgeist-engine.js';
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
 import { replayJournal } from '../src/survival/turn-journal/replay.js';
 
@@ -196,4 +198,167 @@ test('真实卡新档冷回放：科研放行、围墙逐环、探照哨塔和�
         complete(lot, id, 2);
         assert.equal(complete(lot, id, 3, 'B').lots[lot].building.branch, 'B');
     }
+});
+
+test('真实卡新档冷回放：仅凭程序目录与科研解锁 13 栋建筑，逐栋开工', () => {
+    const raw = JSON.parse(readFileSync(DEFAULT_CONFIG_PATH, 'utf8'));
+    const { config } = loadSurvivalConfig({ data: { extensions: { survival_config: raw } } });
+    const replay = journal(config);
+    const supply = ['wood', 'scrap', 'food', 'water', 'alloy', 'component'].map(id => `[surv:res|${id}|+15|补给]`).join('');
+    const defs = V2_BUILDING_CATALOG.filter(b => b.requiredTechId);
+    assert.equal(defs.length, 13);
+    assert.deepEqual([1, 2, 3, 4].map(era => defs.filter(b => BACKBONE_TECH_MAP[b.requiredTechId].era === era).length), [6, 4, 2, 1]);
+    const lotId = 'lot-1b';
+    let state = replay([start], supply);
+    const unlocked = new Set();
+    for (const techId of [
+        'eng_manual_salvage', 'eco_rain_filter', 'soc_emergency_radio', 'soc_trade_cipher', 'eng_dc_microgrid',
+        'eng_biogas_wind', 'eng_precision_machining', 'eco_acid_greenhouse', 'eco_livestock_biogas',
+        'eco_hydroponic_tower', 'eco_bio_fermentation', 'mil_melee_forging', 'mil_blackpowder_incendiary',
+        'mil_sentry_turret', 'mil_armor_welding', 'mil_radar_warning', 'eng_geothermal_drilling',
+    ]) {
+        const turns = Math.ceil(BACKBONE_TECH_MAP[techId].cost / 10);
+        state = replay([{ op: 'tech-start', techId }, ...days(turns)], supply);
+        assert.ok(state.tech.unlockedIds.includes(techId), `${techId}: ${JSON.stringify(state.rejectedOps)}`);
+        for (const def of defs.filter(b => b.requiredTechId === techId)) {
+            assert.ok(!raw.buildings.some(b => b.id === def.id));
+            const project = { lotId, buildingId: def.id };
+            state = replay([{ op: 'build-start', ...project }], supply);
+            assert.equal(state.camp.lots[lotId].project?.buildingId, def.id, JSON.stringify(state.rejectedOps));
+            unlocked.add(def.id);
+            state = replay([{ op: 'build-cancel', ...project }], supply);
+            assert.deepEqual(state.rejectedOps, []);
+        }
+    }
+    assert.equal(unlocked.size, 13);
+});
+
+test('真实卡 30 天科研对照：同一开局、派工和补给，仅改变科技研究', t => {
+    const raw = JSON.parse(readFileSync(DEFAULT_CONFIG_PATH, 'utf8'));
+    const { config } = loadSurvivalConfig({ data: { extensions: { survival_config: raw } } });
+    const resources = ['food', 'water', 'scrap'];
+    const run = research => {
+        const replay = journal(config);
+        const schedule = new Map([[1, 'eng_manual_salvage'], [4, 'eco_rain_filter'], [7, 'eco_acid_greenhouse']]);
+        const buildings = ['salvage_shed', 'well', 'garden'];
+        const series = [];
+        for (let day = 1; day <= 30; day++) {
+            const ops = day === 1 ? [start] : [];
+            if (research && schedule.has(day)) ops.push({ op: 'tech-start', techId: schedule.get(day) });
+            if ([2, 6, 10].includes(day)) {
+                const i = (day - 2) / 4;
+                const lotId = ['lot-1a', 'lot-1b', 'lot-1c'][i];
+                ops.push({ op: 'build-start', lotId, buildingId: buildings[i] }, { op: 'assign', survivorId: 'lead', post: `build:${lotId}` });
+            }
+            const state = replay([...ops, ...days(1)], day <= 4 ? '[surv:res|wood|+10|补给][surv:res|water|+10|补给][surv:res|food|+10|补给][surv:res|scrap|+10|补给]' : '');
+            assert.deepEqual(state.rejectedOps, []);
+            if (day === 30 && research) assert.deepEqual(state.tech.unlockedIds, [...schedule.values()]);
+            series.push(resources.map(id => state.camp.resources[id]));
+        }
+        return series;
+    };
+    const base = run(false);
+    const tech = run(true);
+    for (const day of [10, 20, 30]) t.diagnostic(`D${day} 口粮、净水、废铁：${base[day - 1]} → ${tech[day - 1]}`);
+    for (const [i, resource] of resources.entries()) {
+        const peak = Math.max(...tech.map((row, d) => row[i] / base[d][i]));
+        t.diagnostic(`${resource} 最大增幅 ${((peak - 1) * 100).toFixed(2)}%`);
+        assert.ok(peak < 1.4 && tech[29][i] > base[29][i], resource);
+    }
+});
+
+test('四阶纪元保留 24 个节点，门槛仅由目录声明，研究加成相加', () => {
+    assert.deepEqual([1, 2, 3, 4].map(era => BACKBONE_TECH_TREE.filter(n => n.era === era).length), [8, 5, 6, 5]);
+    for (const { effects } of BACKBONE_TECH_TREE) {
+        assert.ok(Object.keys(effects).every(key => ['researchSpeedBonus', 'buildCostDiscount', 'yieldBonus'].includes(key)));
+    }
+    const progress = (...unlockedIds) => settleTechDailyProgress({ activeTechId: 'eco_rain_filter', unlockedIds }, { researchPower: 10 }).gained;
+    assert.equal(progress(), 10);
+    assert.equal(progress('soc_emergency_radio'), 10.5);
+    assert.equal(progress('soc_emergency_radio', 'soc_apprenticeship', 'soc_regional_revival'), 14.5);
+});
+
+test('卡内等级 techId 校验引用；开工仍由同一门槛判断', () => {
+    const raw = buildSampleSurvivalConfig();
+    const level = raw.buildings.find(b => b.id === 'clinic').levels[0];
+    level.requires = { techId: 'not_a_tech' };
+    assert.ok(validateSurvivalConfig(raw).errors.some(e => e.code === 'unknown-tech'));
+    level.requires.techId = 'eco_rain_filter';
+    const { value: config } = validateSurvivalConfig(raw);
+    const camp = createInitialCampState(config);
+    const state = { camp, tech: { unlockedIds: [] } };
+    const build = () => applyBuildStart(camp, config, { lotId: 'lot-1a', buildingId: 'clinic' }, { state });
+    assert.equal(build().reason, 'building-locked');
+    state.tech.unlockedIds.push('eco_rain_filter');
+    assert.equal(build().ok, true);
+});
+
+test('四栋建筑 Lv.2 在对应科技完成前拒绝升级，完成后按原价开工', () => {
+    for (const [buildingId, techId] of [
+        ['diesel_gen', 'eng_biogas_wind'], ['battery_bank', 'eng_biogas_wind'],
+        ['radar_station', 'soc_relay_network'], ['auto_turret', 'mil_integrated_firenet'],
+    ]) {
+        const { config, camp, state } = fixture();
+        const def = getBuildingDefV2(buildingId);
+        const lotId = 'lot-1a';
+        camp.lots[lotId].building = { buildingId, level: 1 };
+        Object.assign(camp.resources, def.levels[1].cost);
+        state.tech.unlockedIds.push(def.requiredTechId, 'soc_camp_charter');
+        const upgrade = () => applyBuildUpgrade(camp, config, { lotId, buildingId, level: 2 }, { state });
+        assert.equal(upgrade().reason, 'building-locked');
+        state.tech.unlockedIds.push(techId);
+        assert.equal(upgrade().ok, true);
+        assert.deepEqual(camp.lots[lotId].project.paidCost, def.levels[1].cost);
+    }
+});
+
+test('新建折扣：材料检查、实扣、项目记录和取消退款同价，不污染目录', () => {
+    const { config, camp, state } = fixture();
+    const op = { lotId: 'lot-1a', buildingId: 'storage_hub' };
+    state.tech.unlockedIds.push('eng_manual_salvage');
+    const cost = getBuildingDefV2(op.buildingId).levels[0].cost;
+    Object.assign(camp.resources, { wood: 13, scrap: 9 });
+    const build = () => applyBuildStart(camp, config, op, { state });
+    assert.equal(build().reason, 'insufficient-resources');
+    state.tech.unlockedIds.push('soc_camp_charter');
+    assert.deepEqual(getBuildStartCost(cost, state), { wood: 13, scrap: 9 });
+    assert.deepEqual(getBuildStartCost({ wood: 0.5, scrap: 0 }, state), { wood: 0.5, scrap: 0 });
+    assert.equal(build().ok, true);
+    assert.deepEqual(camp.lots[op.lotId].project.paidCost, { wood: 13, scrap: 9 });
+    assert.deepEqual([camp.resources.wood, camp.resources.scrap], [0, 0]);
+    assert.deepEqual(applyBuildCancel(camp, config, op, { state }).refunded, { wood: 13, scrap: 9 });
+    assert.deepEqual([camp.resources.wood, camp.resources.scrap], [13, 9]);
+    assert.deepEqual(cost, { wood: 14, scrap: 10 });
+});
+
+test('科技解锁真实生产配方：未研究不能挂单，研究后可加工入库', () => {
+    const { config, camp, state } = fixture();
+    ensureV2ResourcesOnCamp(camp);
+    const lot = camp.lots['lot-1a'];
+    lot.building = { buildingId: 'salvage_shed', level: 1 };
+    lot.workers = ['lead'];
+    lot.efficiencyMult = 1;
+    const bill = { recipeId: 'salvage_to_parts', mode: 'make_count', remainingCount: 1 };
+    assert.equal(applyProductionBillSet(camp, config, bill, { state }).reason, 'recipe-locked');
+    state.tech.unlockedIds.push('eng_manual_salvage');
+    assert.equal(applyProductionBillSet(camp, config, bill, { state }).ok, true);
+    assert.deepEqual(processProductionBills(camp, camp.productionBills, { state, config }).skipped, []);
+    assert.deepEqual([camp.resources.alloy, camp.resources.component], [1, 1]);
+});
+
+test('地块产量按资源只乘一次，废铁与零件真实入库，不放大同地块木材', () => {
+    const { config, camp, state } = fixture();
+    Object.assign(camp.resources, { fuel: 20, component: 0 });
+    for (const [lotId, buildingId] of [['lot-1a', 'machine_shop'], ['lot-1b', 'salvage_shed'], ['lot-1c', 'garden'], ['lot-1d', 'diesel_gen']]) {
+        Object.assign(camp.lots[lotId], { building: { buildingId, level: 1 }, workers: [lotId], efficiencyMult: 1 });
+    }
+    const produce = () => settleDay(state, config, { difficultyId: 'standard' });
+    const base = produce().report.produce.produced;
+    state.tech.unlockedIds.push('eng_manual_salvage', 'eng_automated_lines', 'eco_acid_greenhouse', 'eco_livestock_biogas');
+    const day = produce();
+    const boosted = day.report.produce.produced;
+    assert.deepEqual([base.component, base.scrap, base.food], [3, 2, 6]);
+    assert.deepEqual([boosted.component, boosted.scrap, boosted.food], [3.75, 2.3, 7.62]);
+    assert.equal(boosted.wood, base.wood);
+    assert.equal(day.state.camp.resources.component, 3.75);
 });

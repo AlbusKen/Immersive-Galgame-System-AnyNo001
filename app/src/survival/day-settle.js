@@ -39,7 +39,7 @@ import {
     getWeatherForDay,
 } from './grid-thermal-engine.js';
 import { evaluateCustomBuildingDailyEffects } from './blueprint-compiler.js';
-import { settleTechDailyProgress } from './tech-zeitgeist-engine.js';
+import { settleTechDailyProgress, summarizeTechEffects } from './tech-zeitgeist-engine.js';
 import { settleOutpostsDaily } from './outpost-vehicle-engine.js';
 import { settleDiplomacyDaily } from './faction-diplomacy-engine.js';
 import {
@@ -183,6 +183,7 @@ function dailyEfficiency(state, lot, bDef, lvDef, fallback) {
 
 function defaultSettleProduce(state, config, resDefs, bDefs, diff, { gridReport = null, customRegistry = null, isV2Mode = false, orderMult } = {}) {
     const produced = {};
+    const { yieldBonus } = summarizeTechEffects(state.tech?.unlockedIds);
     const resourceMult = Number(diff?.resourceMult) || 1;
     const moralePenalty = Number(state.camp?.workPenalty) || 0;
     const lots = state.camp?.lots || {};
@@ -215,7 +216,7 @@ function defaultSettleProduce(state, config, resDefs, bDefs, diff, { gridReport 
         const lotBiome = lot.biome || 'yard';
         for (const [resId, baseAmt] of Object.entries(prod)) {
             const biomeMult = getBiomeResourceMultiplier(lotBiome, resId);
-            const gain = Math.round(baseAmt * mult * biomeMult * orderMult * 100) / 100;
+            const gain = Math.round(baseAmt * mult * biomeMult * orderMult * (1 + (yieldBonus[resId] || 0)) * 100) / 100;
             if (gain <= 0) continue;
             const res = applyResourceDelta(state.camp.resources, resDefs, resId, gain);
             produced[resId] = Math.round(((produced[resId] || 0) + res.delta) * 100) / 100;

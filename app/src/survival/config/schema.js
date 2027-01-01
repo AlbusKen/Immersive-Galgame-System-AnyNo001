@@ -5,6 +5,8 @@
 // 3. 覆盖资源、建筑目录、地块、目的地、时间线、难度、开局方案、立绘套件引用与营地规则；
 // 4. 校验跨表引用一致性（建筑费用/产出/维护资源必须存在，地块初始建筑与等级必须存在）。
 
+import { BACKBONE_TECH_MAP } from '../tech-zeitgeist-engine.js';
+
 export const SURVIVAL_CONFIG_VERSION = 1;
 
 export const BUILDING_CATEGORIES = Object.freeze(['shelter', 'production', 'defense', 'medical', 'facility', 'wall']);
@@ -254,8 +256,14 @@ function validateRequires(raw, path, errors) {
         addErr(errors, path, 'expected-object', 'requires 必须为对象');
         return {};
     }
-    checkAllowedKeys(raw, ['wallLevel', 'buildings', 'day'], path, errors);
+    checkAllowedKeys(raw, ['wallLevel', 'buildings', 'day', 'techId'], path, errors);
     const out = {};
+    if (raw.techId !== undefined) {
+        out.techId = checkId(raw.techId, `${path}.techId`, errors);
+        if (out.techId && !Object.hasOwn(BACKBONE_TECH_MAP, out.techId)) {
+            addErr(errors, `${path}.techId`, 'unknown-tech', `前置科技不存在：${out.techId}`);
+        }
+    }
     if (raw.wallLevel !== undefined) out.wallLevel = checkNumber(raw.wallLevel, `${path}.wallLevel`, errors, { min: 0, max: 10, integer: true });
     if (raw.day !== undefined) out.day = checkNumber(raw.day, `${path}.day`, errors, { min: 1, max: 9999, integer: true });
     if (raw.buildings !== undefined) {

@@ -22,10 +22,10 @@ export const BACKBONE_TECH_TREE = Object.freeze([
         tier: 1,
         era: 1,
         name: '手工拆解',
-        description: '规范化拆解旧世金属构件，提升废铁回收率并解锁基础工坊改造。',
+        description: '按材质分类拆解旧世构件，回收更多可用的金属。',
         cost: 25,
         prereqs: Object.freeze([]),
-        effects: Object.freeze({ salvageYieldBonus: 0.15, unlocks: ['salvage_bench'] }),
+        effects: Object.freeze({ yieldBonus: Object.freeze({ scrap: 0.15 }) }),
     }),
     Object.freeze({
         id: 'eng_dc_microgrid',
@@ -33,10 +33,10 @@ export const BACKBONE_TECH_TREE = Object.freeze([
         tier: 2,
         era: 1,
         name: '直流微电网',
-        description: '架设低损直流配电母线与蓄电池组，解锁营地实时电网与单设施断电调度。',
+        description: '架设直流配电母线，让发电、储能和冶炼设备接入营地电网。',
         cost: 40,
         prereqs: Object.freeze(['eng_manual_salvage']),
-        effects: Object.freeze({ gridCapBonusKw: 8, batteryCapBonus: 20, unlocks: ['dc_grid'] }),
+        effects: Object.freeze({}),
     }),
     Object.freeze({
         id: 'eng_biogas_wind',
@@ -44,10 +44,10 @@ export const BACKBONE_TECH_TREE = Object.freeze([
         tier: 3,
         era: 2,
         name: '沼气风电微网',
-        description: '结合沼气发电与废旧扇叶风电，降低纯柴油依赖并支持中程工业负荷。',
+        description: '改造多路供电设备，扩大营地的发电和储能规模。',
         cost: 65,
         prereqs: Object.freeze(['eng_dc_microgrid']),
-        effects: Object.freeze({ gridCapBonusKw: 15, fuelSaveRate: 0.15, unlocks: ['wind_turbine', 'biogas_gen'] }),
+        effects: Object.freeze({}),
     }),
     Object.freeze({
         id: 'eng_precision_machining',
@@ -55,21 +55,21 @@ export const BACKBONE_TECH_TREE = Object.freeze([
         tier: 4,
         era: 2,
         name: '精密机床工艺',
-        description: '修复车床与铣床，实现精炼钢材与精密零件的稳定自产，并解锁载具深度改装。',
+        description: '修复车床与铣床，按图纸加工细小而精确的金属部件。',
         cost: 90,
         prereqs: Object.freeze(['eng_biogas_wind']),
-        effects: Object.freeze({ craftSpeedBonus: 0.2, unlocks: ['machine_shop', 'vehicle_mods'] }),
+        effects: Object.freeze({}),
     }),
     Object.freeze({
         id: 'eng_geothermal_drilling',
         track: 'engineering',
         tier: 5,
-        era: 3,
+        era: 4,
         name: '地热深井钻探',
-        description: '钻探地下稳定热源与地热发电井，抗衡世纪极寒并支撑高阶设施集群。',
+        description: '从深井引出稳定的地下热源，集中为营地区域供暖。',
         cost: 130,
         prereqs: Object.freeze(['eng_precision_machining']),
-        effects: Object.freeze({ gridCapBonusKw: 30, heatAuraBonus: 12, unlocks: ['geothermal_well'] }),
+        effects: Object.freeze({}),
     }),
     Object.freeze({
         id: 'eng_automated_lines',
@@ -77,10 +77,10 @@ export const BACKBONE_TECH_TREE = Object.freeze([
         tier: 6,
         era: 4,
         name: '自动化产线控制',
-        description: '引入继电器与机械臂自动产线，大幅削减人工岗需求并解锁奇迹工程核心制造。',
+        description: '用继电器和机械臂控制产线，批量加工能源核所需的精密零件。',
         cost: 180,
         prereqs: Object.freeze(['eng_geothermal_drilling']),
-        effects: Object.freeze({ productionMultBonus: 0.25, upkeepReduceRate: 0.2, unlocks: ['mega_foundry'] }),
+        effects: Object.freeze({ yieldBonus: Object.freeze({ component: 0.25 }) }),
     }),
 
     // ==================== 二、生存生态（6 项） ====================
@@ -93,7 +93,7 @@ export const BACKBONE_TECH_TREE = Object.freeze([
         description: '利用石英砂、木炭与多层滤布净化废土降水，稳定营地基础饮水安全。',
         cost: 25,
         prereqs: Object.freeze([]),
-        effects: Object.freeze({ waterYieldBonus: 0.18, unlocks: ['rain_collector'] }),
+        effects: Object.freeze({ yieldBonus: Object.freeze({ water: 0.18 }) }),
     }),
     Object.freeze({
         id: 'eco_acid_greenhouse',
@@ -101,10 +101,10 @@ export const BACKBONE_TECH_TREE = Object.freeze([
         tier: 2,
         era: 1,
         name: '防酸拱棚',
-        description: '以防蚀棚膜与波纹铁框保护作物，抵御强酸雨季对农田产出的冲击。',
+        description: '以防蚀棚膜与波纹铁框保护作物，增加日常收成。',
         cost: 40,
         prereqs: Object.freeze(['eco_rain_filter']),
-        effects: Object.freeze({ acidRainResist: 0.5, foodYieldBonus: 0.15, unlocks: ['acid_greenhouse'] }),
+        effects: Object.freeze({ yieldBonus: Object.freeze({ food: 0.15 }) }),
     }),
     Object.freeze({
         id: 'eco_livestock_biogas',
@@ -112,21 +112,21 @@ export const BACKBONE_TECH_TREE = Object.freeze([
         tier: 3,
         era: 2,
         name: '畜牧沼气闭环',
-        description: '将畜棚粪肥与厨余接入厌氧发酵池，产出肥料与可燃沼气反哺电网。',
+        description: '利用畜棚粪肥与厨余制取沼气，再把发酵残渣还田增产。',
         cost: 65,
         prereqs: Object.freeze(['eco_acid_greenhouse']),
-        effects: Object.freeze({ fuelPerDayBonus: 2, foodYieldBonus: 0.12, unlocks: ['biogas_digester'] }),
+        effects: Object.freeze({ yieldBonus: Object.freeze({ food: 0.12 }) }),
     }),
     Object.freeze({
         id: 'eco_hydroponic_tower',
         track: 'ecology',
         tier: 4,
-        era: 2,
+        era: 3,
         name: '密闭水培塔',
         description: '垂直多层无土栽培与循环营养液系统，大幅提高单位地块粮食产出。',
         cost: 90,
         prereqs: Object.freeze(['eco_livestock_biogas']),
-        effects: Object.freeze({ foodYieldBonus: 0.3, waterSaveRate: 0.2, unlocks: ['hydroponic_tower'] }),
+        effects: Object.freeze({ yieldBonus: Object.freeze({ food: 0.3 }) }),
     }),
     Object.freeze({
         id: 'eco_bio_fermentation',
@@ -134,10 +134,10 @@ export const BACKBONE_TECH_TREE = Object.freeze([
         tier: 5,
         era: 3,
         name: '抗疫生物发酵',
-        description: '建立洁净菌种培养与抗生素提纯工艺，全面遏制感染、瘟疫与重伤恶化。',
+        description: '建立洁净的药剂生产线，保障营地医疗和野外急救补给。',
         cost: 130,
         prereqs: Object.freeze(['eco_hydroponic_tower']),
-        effects: Object.freeze({ healingBonus: 0.35, plagueResist: 0.65, unlocks: ['bio_lab'] }),
+        effects: Object.freeze({}),
     }),
     Object.freeze({
         id: 'eco_biosphere_dome',
@@ -145,10 +145,10 @@ export const BACKBONE_TECH_TREE = Object.freeze([
         tier: 6,
         era: 4,
         name: '生态自循环穹顶',
-        description: '闭合空气、水文与温控微生态循环，为地热穹顶城邦奇迹奠定最终技术基础。',
+        description: '在密闭穹顶内循环空气和水，让作物与集水系统彼此补给。',
         cost: 180,
         prereqs: Object.freeze(['eco_bio_fermentation']),
-        effects: Object.freeze({ foodYieldBonus: 0.35, waterYieldBonus: 0.35, moraleDailyBonus: 4, unlocks: ['mega_dome'] }),
+        effects: Object.freeze({ yieldBonus: Object.freeze({ food: 0.35, water: 0.35 }) }),
     }),
 
     // ==================== 三、军工反制（6 项） ====================
@@ -158,10 +158,10 @@ export const BACKBONE_TECH_TREE = Object.freeze([
         tier: 1,
         era: 1,
         name: '冷兵器锻造',
-        description: '以弹簧钢与废铁批量锻造长矛、砍刀与护臂，提高初期自卫与拾荒胜率。',
+        description: '回收废旧弹簧钢，锻打耐磨的近战刀刃。',
         cost: 25,
         prereqs: Object.freeze([]),
-        effects: Object.freeze({ campDefenseBonus: 6, squadAtkBonus: 1, unlocks: ['forge_melee'] }),
+        effects: Object.freeze({}),
     }),
     Object.freeze({
         id: 'mil_blackpowder_incendiary',
@@ -169,10 +169,10 @@ export const BACKBONE_TECH_TREE = Object.freeze([
         tier: 2,
         era: 1,
         name: '黑火药与燃烧剂',
-        description: '掌握硝石提纯与凝胶燃烧弹工艺，解锁破片雷与火焰战术道具量产。',
+        description: '让营地具备为守卫与远征小队补给弹药的能力。',
         cost: 40,
         prereqs: Object.freeze(['mil_melee_forging']),
-        effects: Object.freeze({ squadAtkBonus: 2, unlocks: ['arsenal_incendiary'] }),
+        effects: Object.freeze({}),
     }),
     Object.freeze({
         id: 'mil_sentry_turret',
@@ -180,21 +180,21 @@ export const BACKBONE_TECH_TREE = Object.freeze([
         tier: 3,
         era: 2,
         name: '哨戒机枪塔',
-        description: '在外围防线部署半自动哨戒火力点，保卫战中每回合提供自动齐射压制。',
+        description: '在外围防线部署通电后可自行运转的哨戒火力点。',
         cost: 65,
         prereqs: Object.freeze(['mil_blackpowder_incendiary']),
-        effects: Object.freeze({ campDefenseBonus: 14, turretSalvoBonus: 2, unlocks: ['sentry_turret'] }),
+        effects: Object.freeze({}),
     }),
     Object.freeze({
         id: 'mil_armor_welding',
         track: 'military',
         tier: 4,
-        era: 2,
+        era: 3,
         name: '装甲钢板焊接',
-        description: '掌握复合装甲焊接技术，强化城墙耐久、成员护甲与废土载具抗伏击能力。',
+        description: '把多层钢板焊成复合护甲，供外勤人员穿戴。',
         cost: 90,
         prereqs: Object.freeze(['mil_sentry_turret']),
-        effects: Object.freeze({ campDefenseBonus: 18, squadDefBonus: 2, unlocks: ['vehicle_armor_bay'] }),
+        effects: Object.freeze({}),
     }),
     Object.freeze({
         id: 'mil_radar_warning',
@@ -202,10 +202,10 @@ export const BACKBONE_TECH_TREE = Object.freeze([
         tier: 5,
         era: 3,
         name: '雷达预警网络',
-        description: '架设低频脉冲警戒雷达，提前数日锁定掠夺者动向并大幅降低补给线遇袭率。',
+        description: '利用低频脉冲雷达监视营地外围的动静。',
         cost: 130,
         prereqs: Object.freeze(['mil_armor_welding']),
-        effects: Object.freeze({ intelBonus: 0.35, raidDelayDays: 2, unlocks: ['radar_array'] }),
+        effects: Object.freeze({}),
     }),
     Object.freeze({
         id: 'mil_integrated_firenet',
@@ -213,10 +213,10 @@ export const BACKBONE_TECH_TREE = Object.freeze([
         tier: 6,
         era: 4,
         name: '重型联防火力网',
-        description: '将高压电网、多座自动炮台与雷达火控并网联动，正面抗衡终末联军围城。',
+        description: '改进自动炮台火控系统，强化营地的外围防线。',
         cost: 180,
         prereqs: Object.freeze(['mil_radar_warning']),
-        effects: Object.freeze({ campDefenseBonus: 35, turretSalvoBonus: 4, unlocks: ['mega_firenet'] }),
+        effects: Object.freeze({}),
     }),
 
     // ==================== 四、社会通讯（6 项） ====================
@@ -226,10 +226,10 @@ export const BACKBONE_TECH_TREE = Object.freeze([
         tier: 1,
         era: 1,
         name: '基础应急广播',
-        description: '修复短波收发机，监听周边幸存者频段并开启营地初步对外联络。',
+        description: '修复短波收发机，从幸存者广播里收集实用技术资料。',
         cost: 25,
         prereqs: Object.freeze([]),
-        effects: Object.freeze({ intelBonus: 0.15, recruitChanceBonus: 0.1, unlocks: ['radio_desk'] }),
+        effects: Object.freeze({ researchSpeedBonus: 0.05 }),
     }),
     Object.freeze({
         id: 'soc_trade_cipher',
@@ -237,10 +237,10 @@ export const BACKBONE_TECH_TREE = Object.freeze([
         tier: 2,
         era: 1,
         name: '区域贸易密码本',
-        description: '掌握废土商帮通用暗号与信用券验真规则，降低交易价差并解锁委托合同。',
+        description: '掌握商帮暗号与信用券验真规则，接待过境商队。',
         cost: 40,
         prereqs: Object.freeze(['soc_emergency_radio']),
-        effects: Object.freeze({ tradeDiscount: 0.1, unlocks: ['trade_contracts'] }),
+        effects: Object.freeze({}),
     }),
     Object.freeze({
         id: 'soc_apprenticeship',
@@ -248,21 +248,21 @@ export const BACKBONE_TECH_TREE = Object.freeze([
         tier: 3,
         era: 2,
         name: '标准学徒制',
-        description: '建立以老带新的工种培训规范，加速全体幸存者工种熟练度与科研产出。',
+        description: '让熟练工带学徒整理实验记录，缩短研发周期。',
         cost: 65,
         prereqs: Object.freeze(['soc_trade_cipher']),
-        effects: Object.freeze({ skillXpMultBonus: 0.25, researchSpeedBonus: 0.15, unlocks: ['training_hall'] }),
+        effects: Object.freeze({ researchSpeedBonus: 0.15 }),
     }),
     Object.freeze({
         id: 'soc_camp_charter',
         track: 'society',
         tier: 4,
-        era: 2,
+        era: 3,
         name: '营地宪章议会',
-        description: '确立透明配给与营火议事制度，稳固大规模营地士气并扩容工程设计室蓝图名额。',
+        description: '议会统一调配建材，减少新建工程的材料损耗。',
         cost: 90,
         prereqs: Object.freeze(['soc_apprenticeship']),
-        effects: Object.freeze({ moraleDailyBonus: 3, blueprintSlotBonus: 3, unlocks: ['council_hall'] }),
+        effects: Object.freeze({ buildCostDiscount: 0.1 }),
     }),
     Object.freeze({
         id: 'soc_relay_network',
@@ -270,10 +270,10 @@ export const BACKBONE_TECH_TREE = Object.freeze([
         tier: 5,
         era: 3,
         name: '跨区中继电台',
-        description: '在外围前哨与山脊架设中继站，实现远郊禁区实时通讯与跨聚落联防协约。',
+        description: '在山脊架设中继电台，扩大雷达侦察站的通讯范围。',
         cost: 130,
         prereqs: Object.freeze(['soc_camp_charter']),
-        effects: Object.freeze({ diplomacyRepBonus: 0.25, convoyAmbushReduce: 0.15, unlocks: ['relay_tower'] }),
+        effects: Object.freeze({}),
     }),
     Object.freeze({
         id: 'soc_regional_revival',
@@ -281,16 +281,33 @@ export const BACKBONE_TECH_TREE = Object.freeze([
         tier: 6,
         era: 4,
         name: '区域复兴总控',
-        description: '整合跨省频段广播、聚落盟约与物资调度网络，解锁跨省复兴电台塔终局奇迹。',
+        description: '通过跨区广播网共享各聚落的研究成果。',
         cost: 180,
         prereqs: Object.freeze(['soc_relay_network']),
-        effects: Object.freeze({ diplomacyRepBonus: 0.35, moraleDailyBonus: 5, researchSpeedBonus: 0.25, unlocks: ['mega_radio_tower'] }),
+        effects: Object.freeze({ researchSpeedBonus: 0.25 }),
     }),
 ]);
 
 export const BACKBONE_TECH_MAP = Object.freeze(
     Object.fromEntries(BACKBONE_TECH_TREE.map((t) => [t.id, t])),
 );
+
+// 日结、报价传已研究 ID；面板传单个节点的 ID。解锁关系只存在于建筑和配方目录。
+export function summarizeTechEffects(techIds = []) {
+    const yieldBonus = {};
+    let researchSpeedBonus = 0;
+    let buildCostDiscount = 0;
+    for (const id of techIds) {
+        const effects = BACKBONE_TECH_MAP[id]?.effects;
+        if (!effects) continue;
+        researchSpeedBonus += effects.researchSpeedBonus || 0;
+        buildCostDiscount += effects.buildCostDiscount || 0;
+        for (const key in effects.yieldBonus) {
+            yieldBonus[key] = (yieldBonus[key] || 0) + effects.yieldBonus[key];
+        }
+    }
+    return { yieldBonus, researchSpeedBonus, buildCostDiscount };
+}
 
 // 三大互斥营地思潮路线（纪元 II 起三选一，确立后永久互斥锁定）
 export const ZEITGEIST_ROUTES = Object.freeze({
@@ -726,13 +743,7 @@ export function settleTechDailyProgress(
     const labMult = hasLab ? 1.35 : 1.0;
     const zeitgeistMult = getZeitgeistModifiers(tech).researchSpeedMult;
 
-    let techSpeedBonus = 0;
-    for (const id of tech.unlockedIds) {
-        const uNode = BACKBONE_TECH_MAP[id];
-        if (uNode?.effects?.researchSpeedBonus) {
-            techSpeedBonus += uNode.effects.researchSpeedBonus;
-        }
-    }
+    const { researchSpeedBonus: techSpeedBonus } = summarizeTechEffects(tech.unlockedIds);
 
     const totalGained = round2(Math.max(0, Number(researchPower) || 0) * labMult * pScale * zeitgeistMult * (1 + techSpeedBonus));
     let remainingBudget = totalGained;
