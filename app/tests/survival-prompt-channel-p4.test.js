@@ -586,24 +586,30 @@ test('P4-3: camp event opening & outcome prompts split playerText from system gu
     assert.ok(midSys.content.includes('【当前权威实时状态'), 'mid segment system guide carries authoritative state');
     assert.ok(midSys.content.includes('【演出硬性要求】'), 'mid segment system guide carries rules');
     assert.ok(midSys.content.includes(`[surv:event-resolve|${ev.id}|`), 'mid segment system guide carries resolve protocol');
-    assert.ok(midSys.content.includes('advance::') && midSys.content.includes('settle::'), 'mid segment system guide teaches advance/settle choices');
+    for (const guide of [openSys.content, midSys.content]) {
+        assert.doesNotMatch(guide, /advance::/);
+        assert.match(guide, /\[surv:event-choices\|[^\n]+\|settle::.*\|settle::/);
+        assert.match(guide, /开篇段禁止输出结案标签.*本段写完结局并输出当前目标的结案标签/);
+    }
     assert.doesNotMatch(midSys.content, /^营长没有采用预设选项/m, 'player action is moved out of system guide into playerText');
     assert.ok(midD0, 'mid segment has depth-0 reminder');
     assert.match(midD0.content, /【极速精炼约束】/);
 
     const finalSegment = buildImmersiveEventSegmentTurnPayload({
         event: { id: ev.id, title: ev.title, meta: { linkedEventId: ev.id, npcName: ev.npcName || '' } },
-        action: { kind: 'conclude', text: '收束' },
+        action: { kind: 'custom', text: '谈妥后放行' },
         state,
         linkedEvent: ev,
         segmentIndex: 3,
     });
     const finalSys = finalSegment.turnPrompts.find((p) => p.position === 'system');
     const finalD0 = finalSegment.turnPrompts.find((p) => p.position === 'depth' && p.depth === 0);
-    assert.ok(finalSys.content.includes('终段必须结案'), 'final segment enforces mandatory conclusion');
+    assert.equal(finalSegment.playerText, '谈妥后放行');
+    assert.match(finalSys.content, /若营长行动本身是收尾.*本段写完结局并输出当前目标的结案标签/);
     assert.ok(finalSys.content.includes(`[surv:event-resolve|${ev.id}|`), 'final segment carries resolve tag');
-    assert.match(finalD0.content, /必须输出 \[surv:event-resolve/);
-    assert.doesNotMatch(finalSys.content, /event-choices|event-check|最大段数/);
+    assert.match(finalD0.content, /【极速精炼约束】/);
+    assert.match(finalSys.content, /正文照常写出完整结局.*60–120 字结局叙述.*不再输出选项/);
+    assert.doesNotMatch(finalSys.content, /advance::|最大段数/);
 });
 
 test('P4-4: 探险指令与引导分离，后台预生成使用混合召回并在区域后注入完整账本', async t => {

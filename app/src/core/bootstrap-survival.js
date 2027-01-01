@@ -40,6 +40,8 @@ import { compileInitialCampTerrain } from '../survival/region-compiler.js';
 import { createWorldClockSync } from '../survival/world-clock-sync.js';
 import {
     buildImmersiveEventOpeningPrompt,
+    segmentPacingGuide,
+    CONCLUSION_NARRATIVE,
     buildImmersiveEventSegmentPrompt,
     EVENT_COMBAT_RULE,
     eventDisplayText,
@@ -1435,7 +1437,6 @@ export function bootstrapIGS(options = {}) {
                 ? await publicApi.replayCampWithDrafts().catch(() => null)
                 : null;
             if (epoch !== welcomeChatEpoch) return { ok: false, reason: 'scope-changed' };
-            const concluding = action?.kind === 'conclude';
             const spire = record.meta?.spire;
             const expedition = kind === 'expedition' ? view?.preview?.expeditions?.byId?.[spire?.expId || id] : null;
             if (spire) {
@@ -1453,32 +1454,24 @@ export function bootstrapIGS(options = {}) {
                         `已知缴获：${JSON.stringify(expedition.bagLoot)}，${expedition.bagItems.map(i => i.name).join('、')}。此前决断：${(expedition.storyLogs || []).join('；')}。`,
                         '只写此处的沉浸式正文，尊重伤亡和行动，不编造途中变化，不复述或重复发放已有物资，不自行返营或推进时间。',
                         '真实获得才写 [igs-fx:item|获得|名称|描述|类别|稀有度]，结伴写 [surv:companion|姓名|职业身份|外貌简述]。',
-                        concluding ? `本段必须结束此处剧情，文末用 [surv:exp-return|${id}|此处事件的结果] 收束，不再给选项。`
-                            : `文末输出 [surv:event-choices|地名|探险|settle::抉择::做法::预写结果::废铁+1，物品:旧钥匙|advance::追问::做法::追问内容]。按情境改写，至少一项 settle。${EVENT_COMBAT_RULE}`,
+                        segmentPacingGuide('spire', segmentIndex, action),
+                        segmentIndex > 1 ? `结案时正文照常写出完整结局，文末输出 [surv:exp-return|${id}|${CONCLUSION_NARRATIVE}]，不再给选项。` : '',
+                        `需要选择时文末输出 [surv:event-choices|地名|探险|settle::抉择::做法::预写结果::废铁+1，物品:旧钥匙|settle::绕行::做法::预写结果|settle::交换::做法::预写结果::口粮+1]。按情境改写。${EVENT_COMBAT_RULE}`,
                     ].join('\n'),
                 }];
             } else if (kind === 'expedition') {
                 const exp = expedition;
-                if (!concluding) {
-                    const squadMembers = exp.squad.map((memberId) => view.preview.survivors.byId[memberId]);
-                    const dest = getAvailableDestinations(view.preview, view.config).find((d) => d.id === exp.destId);
-                    const payload = segmentIndex === 1 && record.meta.departure === true
-                        ? { playerText: buildLedExpeditionDepartPrompt({ expedition: exp, squadMembers, dest, camp: view.preview.camp, clock: view.preview.clock, state: view.preview, combatRule: EVENT_COMBAT_RULE }), turnPrompts: [] }
-                        : buildLedExpeditionCommandPrompt({ expedition: exp, squadMembers, dest, commandText: playerText, camp: view.preview.camp, clock: view.preview.clock, state: view.preview, combatRule: EVENT_COMBAT_RULE });
-                    playerText = payload.playerText;
-                    turnPrompts = [...payload.turnPrompts, ...(turnPrompts || [])];
-                }
+                const squadMembers = exp.squad.map((memberId) => view.preview.survivors.byId[memberId]);
+                const dest = getAvailableDestinations(view.preview, view.config).find((d) => d.id === exp.destId);
+                const payload = segmentIndex === 1 && record.meta.departure === true
+                    ? { playerText: buildLedExpeditionDepartPrompt({ expedition: exp, squadMembers, dest, camp: view.preview.camp, clock: view.preview.clock, state: view.preview, combatRule: EVENT_COMBAT_RULE }), turnPrompts: [] }
+                    : buildLedExpeditionCommandPrompt({ expedition: exp, squadMembers, dest, commandText: playerText, camp: view.preview.camp, clock: view.preview.clock, state: view.preview, combatRule: EVENT_COMBAT_RULE });
+                playerText = payload.playerText;
+                turnPrompts = [...payload.turnPrompts, ...(turnPrompts || [])];
                 turnPrompts = [...(turnPrompts || []), {
                     id: 'igs-survival-expedition-segment', position: 'system', role: 'system',
-                    content: `${formatExpeditionScopedBrief(view.preview, exp, view.config)}\n当前第 ${segmentIndex} 段。${concluding
-                        ? `本段必须完成返营并输出 [surv:exp-return|${id}|返营简述]，不再输出选项。`
-                        : '未返营时文末输出 [surv:event-choices|探险决断|探险|advance::继续探索::行动说明|settle::撤离返营::带队撤回::小队返营]。'}`,
+                    content: `${formatExpeditionScopedBrief(view.preview, exp, view.config)}\n当前第 ${segmentIndex} 段。未返营时文末输出 [surv:event-choices|探险决断|探险|advance::继续探索::行动说明|settle::撤离返营::带队撤回::小队返营]。`,
                 }];
-            } else if (concluding) {
-                const linkedEvent = view?.preview?.events?.byId?.[record.meta?.linkedEventId || id];
-                ({ playerText, turnPrompts } = buildImmersiveEventSegmentTurnPayload({
-                    event: record, state: view?.preview, linkedEvent, action, segmentIndex,
-                }));
             }
             // 亲征沿用同一份区域和完整账本，但不把营地幕后暗线带到外部现场。
             const perTurnCtx = kind === 'expedition'
@@ -1542,7 +1535,7 @@ export function bootstrapIGS(options = {}) {
                 branchId: previewRes.branchId || snap?.branchId || 'default',
             };
         },
-        commitSegment: async ({ kind, id, segmentIndex, action, input, body, markerId, expectedSessionId, expectedBranchId, reportId, checkId }) => {
+        commitSegment: async ({ kind, id, segmentIndex, input, body, markerId, expectedSessionId, expectedBranchId, reportId, checkId }) => {
             const api = globalObject && globalObject.AutoCardUpdaterAPI;
             if (!api || typeof api.commitZeroLayerPreparedTurn !== 'function') {
                 return { ok: false, code: 'commit-api-unavailable', message: '零层回写接口不可用' };
@@ -1593,7 +1586,7 @@ export function bootstrapIGS(options = {}) {
                 committed = scopeChanged();
             }
             if (committed?.ok === false && (committed.code || committed.reason) === 'scope-changed') {
-                if (checkId || action?.kind === 'conclude') return scopeChanged();
+                if (checkId) return scopeChanged();
                 if (id.startsWith('spire_')) {
                     // 只允许预取的旧期望值失效；真正切档、换节点或草稿所在楼层变更不能重投。
                     const view = await publicApi.replayCampWithDrafts({ force: true });
@@ -2897,14 +2890,18 @@ export function bootstrapIGS(options = {}) {
         const message = `结案保存失败（${result?.reason || 'storage-write-error'}）：${result?.message || result?.error?.message || '请重试结案或放弃，事件记录与主角锁已保留'}`;
         try { globalObject?.toastr?.error?.(message, '结案失败'); } catch { /* ignore */ }
         const seg = rec.segments?.[rec.segments.length - 1];
-        if (seg?.committed) survivalIgsHud?.setEventStageOverlay?.({
-            mode: rec.isConclusionSegment ? 'conclusion' : 'force-resolve-pending',
+        if (seg?.committed && rec.isConclusionSegment) {
+            survivalIgsHud?.setEventStageOverlay?.({ mode: 'failed', eventId: rec.id, title: rec.title,
+                targetOrdinal: seg.ordinal, error: message, failureTitle: '结案保存失败',
+                onRetry: () => confirmImmersiveCampEventConclusion(rec.id),
+                onAbandon: () => abandonImmersiveCampEvent(rec.id) });
+        } else if (seg?.committed) survivalIgsHud?.setEventStageOverlay?.({
+            mode: 'force-resolve-pending',
             eventId: rec.id, title: rec.title || '营地事件',
             segmentIndex: rec.segmentIndex,
             targetOrdinal: seg.ordinal, diagnostic: rec.forceResolveDiagnostic,
             choices: rec.choices, disableCustomInput: true,
             settlementLines: extractOutcomeSettlementLines(seg.body || ''),
-            onConfirmOutcome: () => confirmImmersiveCampEventConclusion(rec.id),
             onForceResolve: () => forceResolveImmersiveCampEvent(rec.id),
             onAbandon: () => abandonImmersiveCampEvent(rec.id),
         });
@@ -3233,6 +3230,7 @@ export function bootstrapIGS(options = {}) {
             return {
                 mode: 'conclusion',
                 kind: openRec.kind,
+                returnLabel: openRec.meta?.spire ? '返回探险' : openRec.kind === 'camp-event' ? '返回营地' : '',
                 eventId: openRec.id,
                 title: openRec.title || liveEv?.title || '事态落定',
                 segmentIndex: openRec.segmentIndex,
@@ -3271,7 +3269,6 @@ export function bootstrapIGS(options = {}) {
             targetOrdinal: resolvedOrdinal,
             choices: enrichedChoices,
             onSubmitAction: (action) => handleImmersiveSegmentAction(openRec.id, action),
-            onConclude: () => followSegment(openRec.id, segmentRunner.requestConclusion(openRec.id)),
         };
     }
 
@@ -4634,9 +4631,9 @@ export function bootstrapIGS(options = {}) {
             }
             return { handled: false };
         },
-        onReaderPageChanged: ({ isLastPage, messageId } = {}) => {
+        onReaderPageChanged: ({ isLastPage, messageId, mode } = {}) => {
             survivalAudioController?.refresh();
-            survivalIgsHud?.setReaderLastPage?.(Boolean(isLastPage), { messageId });
+            survivalIgsHud?.setReaderLastPage?.(Boolean(isLastPage), { messageId, mode });
         },
         enrichStatusHud: enrichSurvivalStatusHud,
         resolveInputPlaceholder: resolveSurvivalInputPlaceholder,
@@ -4759,7 +4756,10 @@ export function bootstrapIGS(options = {}) {
             return list;
         },
         onReaderClosed: ({ mode }) => {
-            if (mode !== 'embedded') readerEvent = null;
+            if (mode !== 'embedded') {
+                readerEvent = null;
+                survivalIgsHud?.setReaderLastPage?.(false);
+            }
             survivalAudioController?.refresh();
             if (state.destroyed || pendingProtagonist) return;
             if (!mode || mode === 'embedded') return;

@@ -794,6 +794,11 @@ export function mountEventTransition(parent, label) {
     return layer;
 }
 
+function conclusionDwellMs(text) {
+    const count = [...text.replace(/\s/g, '')].length;
+    return Math.round(1000 * Math.min(6, Math.max(2, count / 12)));
+}
+
 export function renderEventStageDockHtml(eventStageOverlay, { campResources = null } = {}) {
     if (!eventStageOverlay || typeof eventStageOverlay !== 'object') return '';
     const mode = String(eventStageOverlay.mode || '');
@@ -832,14 +837,10 @@ export function renderEventStageDockHtml(eventStageOverlay, { campResources = nu
 
     if (mode === 'opening' || mode === 'segment') {
         const choicesHtml = renderChoicesHtml(eventStageOverlay.choices, { galgame: true });
-        const concludeHtml = typeof eventStageOverlay.onConclude === 'function'
-            ? '<button type="button" class="igs-sh-galgame-bar igs-sh-choice-btn" data-sh-action="conclude-event"><div class="igs-sh-choice-label">收束</div></button>'
-            : '';
         return `
             <div class="igs-sh-event-dock" data-sh-event-dock="${escapeHtml(mode)}" data-sh-galgame="1">
               <div class="igs-sh-galgame-choices">
                 ${choicesHtml}
-                ${concludeHtml}
               </div>
             </div>
         `;
@@ -848,19 +849,12 @@ export function renderEventStageDockHtml(eventStageOverlay, { campResources = nu
     const art = getOutcomeIllustrationSpec({ kind: eventStageOverlay.kind, title: eventStageOverlay.title });
     const illustration = `<img src="${escapeHtml(art.url)}" alt="" decoding="async" style="object-position:${escapeHtml(art.focalPos)}">`;
     if (mode === 'conclusion' || mode === 'outcome') {
+        const lines = eventStageOverlay.settlementLines || [];
         return `
-            <div class="igs-sh-event-dock igs-sh-cinema" data-sh-event-dock="${escapeHtml(mode)}">
-              ${illustration}
-              <div class="igs-sh-event-head">
-                <div class="igs-sh-event-title">${escapeHtml(eventStageOverlay.title || '事态落定')}</div>
-              </div>
-              <div class="igs-sh-settle-list">
-                ${(Array.isArray(eventStageOverlay.settlementLines) && eventStageOverlay.settlementLines.length
-                    ? eventStageOverlay.settlementLines.map((ln) => `<span class="igs-sh-settle-chip" data-kind="${escapeHtml(ln.kind || 'note')}">${escapeHtml(ln.text || '')}</span>`).join('')
-                    : '<span class="igs-sh-settle-chip">事态已尘埃落定</span>')}
-              </div>
-              <div class="igs-sh-custom-row igs-sh-decisions">
-                <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="confirm-event-outcome">结束</button>
+            <div class="igs-sh-event-dock" data-sh-event-dock="${escapeHtml(mode)}" data-sh-galgame="1">
+              ${lines.length ? `<div class="igs-sh-settle-list">${lines.map(ln => `<span class="igs-sh-settle-chip" data-kind="${escapeHtml(ln.kind || 'note')}">${escapeHtml(ln.text || '')}</span>`).join('')}</div>` : ''}
+              <div class="igs-sh-galgame-choices">
+                <button type="button" class="igs-sh-galgame-bar igs-sh-choice-btn" data-sh-action="confirm-event-outcome"><div class="igs-sh-choice-label">${escapeHtml(eventStageOverlay.returnLabel || '结束')}</div></button>
               </div>
             </div>
         `;
@@ -892,12 +886,12 @@ export function renderEventStageDockHtml(eventStageOverlay, { campResources = nu
             <div class="igs-sh-event-dock igs-sh-cinema" data-sh-event-dock="failed">
               ${illustration}
               <div class="igs-sh-event-head">
-                <div class="igs-sh-event-title">${escapeHtml(eventStageOverlay.title || '营地事件')} · 生成中断</div>
+                <div class="igs-sh-event-title">${escapeHtml(eventStageOverlay.title || '营地事件')} · ${escapeHtml(eventStageOverlay.failureTitle || '生成中断')}</div>
               </div>
               <div class="igs-sh-event-diag" data-tone="bad">${escapeHtml(errMsg)}</div>
               <div class="igs-sh-custom-row igs-sh-decisions">
                 <button type="button" class="igs-sh-btn" data-primary="1" data-sh-action="retry-event-segment">重试</button>
-                <button type="button" class="igs-sh-btn" data-sh-action="force-resolve-event">强制结案</button>
+                ${eventStageOverlay.onForceResolve ? '<button type="button" class="igs-sh-btn" data-sh-action="force-resolve-event">强制结案</button>' : ''}
                 <button type="button" class="igs-sh-btn" data-warn="1" data-sh-action="abandon-event" title="放弃本事件，后果等同于「不管了」并解锁主角">放弃</button>
               </div>
             </div>
@@ -1064,6 +1058,7 @@ export function createSurvivalIgsHud({
     let dismissedEstablishTurnKey = '';
     const dismissedCombatIds = new Set();
     let autoJumpTimer = null;
+    let conclusionTimer = null;
     let observer = null;
     let offSource = null;
 
@@ -1437,7 +1432,7 @@ export function createSurvivalIgsHud({
                 if (eventStageOverlay.combatError) {
                     dockHtml = `<div role="alert" style="color:#eceae4;text-align:center;background:rgba(28,28,28,.96);padding:8px">${escapeHtml(eventStageOverlay.combatError)}</div>${dockHtml}`;
                 }
-                if (eventStageOverlay.mode === 'opening' || eventStageOverlay.mode === 'segment') {
+                if (['opening', 'segment', 'conclusion', 'outcome'].includes(eventStageOverlay.mode)) {
                     dockLayout = 'galgame';
                 }
             } else if (showEstablishStage) {
@@ -1916,30 +1911,8 @@ export function createSurvivalIgsHud({
             }
             return;
         }
-        if (action === 'conclude-event' || action === 'confirm-event-outcome') {
-            const prev = eventStageOverlay;
-            const fn = action === 'conclude-event' ? prev?.onConclude : prev?.onConfirmOutcome;
-            if (typeof fn !== 'function') return;
-            const waiting = { mode: 'waiting', targetOrdinal: prev.targetOrdinal, eventId: prev.eventId };
-            eventStageOverlay = waiting;
-            render();
-            try {
-                await fn();
-            } finally {
-                if (eventStageOverlay === waiting) {
-                    eventStageOverlay = prev;
-                    render();
-                }
-            }
-            return;
-        }
-        if (action === 'retry-event-segment') {
-            const fn = eventStageOverlay?.onRetry;
-            eventStageOverlay = null;
-            render();
-            if (typeof fn === 'function') await fn();
-            return;
-        }
+        if (action === 'confirm-event-outcome') return finishEvent(eventStageOverlay?.onConfirmOutcome);
+        if (action === 'retry-event-segment') return finishEvent(eventStageOverlay?.onRetry);
         if (action === 'force-resolve-event') {
             const fn = eventStageOverlay?.onForceResolve;
             eventStageOverlay = null;
@@ -2103,6 +2076,7 @@ export function createSurvivalIgsHud({
     function destroy() {
         if (destroyed) return;
         destroyed = true;
+        cancelConclusion();
         if (autoJumpTimer != null) { clearTimeout(autoJumpTimer); autoJumpTimer = null; }
         if (observer) { try { observer.disconnect(); } catch { /* ignore */ } observer = null; }
         if (typeof offSource === 'function') { try { offSource(); } catch { /* ignore */ } offSource = null; }
@@ -2128,7 +2102,45 @@ export function createSurvivalIgsHud({
         return { ok: true, pending: Boolean(turnPending) };
     }
 
+    function cancelConclusion() {
+        clearTimeout(conclusionTimer);
+        conclusionTimer = null;
+        if (eventStageOverlay?.reading) {
+            eventStageOverlay = eventStageOverlay.reading;
+            if (!destroyed) render();
+        }
+    }
+
+    // 点击和计时结束共用 waiting；过场中回翻或关闭阅读器不提交。
+    async function finishEvent(fn, automatic = false) {
+        const prev = eventStageOverlay;
+        if (typeof fn !== 'function') return;
+        cancelConclusion();
+        const waiting = { mode: 'waiting', targetOrdinal: prev.targetOrdinal, eventId: prev.eventId };
+        if (automatic) {
+            waiting.reading = prev;
+            waiting.label = prev.returnLabel + '……';
+        }
+        eventStageOverlay = waiting;
+        render();
+        try {
+            if (automatic) {
+                await new Promise(resolve => setTimeout(resolve, 1000));
+                const ov = getActiveOverlay();
+                if (eventStageOverlay !== waiting || destroyed || !ov || isEmbeddedOverlay(ov)) return;
+                delete waiting.reading;
+            }
+            return await fn();
+        } finally {
+            if (eventStageOverlay === waiting && !destroyed) {
+                eventStageOverlay = prev;
+                render();
+            }
+        }
+    }
+
     function setEventStageOverlay(next) {
+        cancelConclusion();
         eventStageOverlay = next && typeof next === 'object' ? { ...next } : null;
         if (eventStageOverlay) {
             readerIsLastPage = eventStageOverlay.startAtEnd !== false;
@@ -2148,6 +2160,23 @@ export function createSurvivalIgsHud({
         if (Number.isFinite(nextMsgId)) currentReaderMessageId = nextMsgId;
         // 若事件选项浮层或战斗提示处于激活态，即使 isLastPage 数值未变（如从内嵌切到全屏单页）也必须重绘
         if (eventStageOverlay || changed) render();
+        const ending = eventStageOverlay?.reading || eventStageOverlay;
+        if (ending?.mode !== 'conclusion' || !ending.returnLabel) return;
+        if (!nextVal || meta?.mode === 'embedded' || (meta && meta.messageId == null)
+            || !ending.targetOrdinal || currentReaderMessageId !== ending.targetOrdinal) {
+            cancelConclusion();
+            return;
+        }
+        if (conclusionTimer !== null || ending !== eventStageOverlay) return;
+        const ov = getActiveOverlay();
+        if (!ov || isEmbeddedOverlay(ov)) return;
+        const text = ov.querySelector('#igs-text')?.textContent || '';
+        conclusionTimer = setTimeout(() => {
+            conclusionTimer = null;
+            if (ending === eventStageOverlay && ov === getActiveOverlay() && !isEmbeddedOverlay(ov)) {
+                void finishEvent(ending.onConfirmOutcome, true);
+            }
+        }, conclusionDwellMs(text));
     }
 
     function showOutcomeModal(next) {

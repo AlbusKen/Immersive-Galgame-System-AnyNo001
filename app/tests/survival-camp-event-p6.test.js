@@ -430,7 +430,7 @@ test('P6-3 & P6-4: advance + custom action enter processing with HUD status, con
         assert.equal(procBar2.querySelector('strong').textContent, '东门铁网异响');
         assert.equal(procBar2.querySelector('em').textContent, '进行中');
 
-        // 4. 第 3 段输出结案标签 [surv:event-resolve|...] -> 继续观看 -> 末页显示「结束」-> 弹结果并解锁主角
+        // 4. 第 3 段输出结案标签 [surv:event-resolve|...] -> 继续观看 -> 末页显示「返回营地」-> 弹结果并解锁主角
         api.concurrentCalls[2].resolve([
             '[igs-scene:东门铁丝网|夜晚|微风]',
             '[igs-char:林野|冷静|暗号对上了，是隔壁哨站派来的联络员。]',
@@ -447,20 +447,33 @@ test('P6-3 & P6-4: advance + custom action enter processing with HUD status, con
         const dockSlot3 = win.document.getElementById(IGS_EVENT_DOCK_SLOT_ID);
         const endBtn = dockSlot3.querySelector('[data-sh-action="confirm-event-outcome"]');
         assert.ok(endBtn, 'conclusion segment dock shows confirm button');
-        assert.equal(endBtn.textContent.trim(), '结束');
+        assert.equal(endBtn.textContent.trim(), '返回营地');
         endBtn.click();
         await new Promise((r) => setTimeout(r, 80));
 
-        assert.equal(igs.segmentRunner.isProtagonistLocked(), false, 'protagonist unlocked after clicking 结束');
+        assert.equal(igs.segmentRunner.isProtagonistLocked(), false, 'protagonist unlocked after clicking 返回营地');
         assert.equal(igs.segmentRunner.getState('ev_p6_gate')?.phase, SEGMENT_PHASES.RESOLVED);
         const outcomeModal = campEl.querySelector('[data-camp-event-outcome-modal="1"]');
-        assert.ok(outcomeModal, 'outcome modal pops up after clicking 结束');
+        assert.ok(outcomeModal, 'outcome modal pops up after clicking 返回营地');
         assert.match(outcomeModal.textContent, /核实联络员身份/);
     } finally {
         await igs.shutdown();
         dom.window.close();
     }
 });
+
+// 旧存档仍可手工强制结案或放弃；新段落不再产生这个阶段。
+function restorePendingLegacyConclusion(runner, storage, id) {
+    const key = runner.getStorageKey();
+    const envelope = JSON.parse(storage.getItem(key));
+    const rec = envelope.records[id];
+    rec.phase = SEGMENT_PHASES.FORCE_RESOLVE_PENDING;
+    rec.choices = [];
+    rec.forceResolveRequired = true;
+    rec.forceResolveDiagnostic = { code: 'conclusion-without-resolution', message: '旧结案段缺少标签' };
+    storage.setItem(key, JSON.stringify(envelope));
+    assert.equal(runner.load().ok, true);
+}
 
 test('P6-5: failed (no auto-retry) and force-resolve-pending expose visible retry / forceResolve / abandon exits that unlock protagonist', async () => {
     // Part A: failed 状态（不自动重发）提供「重试」「强制结案」「放弃」，强制结案与放弃均可解锁
@@ -542,6 +555,7 @@ test('P6-5: failed (no auto-retry) and force-resolve-pending expose visible retr
         await logicalSource.read();
 
         const customRunner = createImmersiveSegmentRunner({
+            storage: win.localStorage,
             submitSegment: async ({ playerText }) => {
                 const res = await api.submitZeroLayerConcurrent(playerText, { previewOnly: true });
                 return res;
@@ -572,11 +586,8 @@ test('P6-5: failed (no auto-retry) and force-resolve-pending expose visible retr
             await igs.openImmersiveCampEvent('opening', 'ev_p6_gate');
 
             igs.survivalIgsHud.setReaderLastPage(true);
-            win.document.querySelector(`#${IGS_EVENT_DOCK_SLOT_ID} [data-sh-action="conclude-event"]`).click();
-            await new Promise((r) => setTimeout(r, 30));
-            api.concurrentCalls[1].resolve('第2段仍未结案[surv:event-choices|东门铁网异响|铁网异响|advance::还要追::还要追::还要追]');
-            await new Promise((r) => setTimeout(r, 50));
-
+            restorePendingLegacyConclusion(customRunner, win.localStorage, 'ev_p6_gate');
+            await igs.campPanel.refresh();
             assert.equal(customRunner.getState('ev_p6_gate')?.phase, SEGMENT_PHASES.FORCE_RESOLVE_PENDING);
             assert.equal(customRunner.isProtagonistLocked(), true);
 
@@ -1163,6 +1174,7 @@ test('P6a-2: abandon in failed, force-resolve-pending (HUD + camp), and processi
         await logicalSource.read();
 
         const customRunner = createImmersiveSegmentRunner({
+            storage: win.localStorage,
             submitSegment: async ({ playerText, signal }) => api.submitZeroLayerConcurrent(playerText, { previewOnly: true, signal }),
             commitSegment: async ({ input, body, markerId }) => api.commitZeroLayerPreparedTurn({ input, body, markerId }),
         });
@@ -1192,13 +1204,10 @@ test('P6a-2: abandon in failed, force-resolve-pending (HUD + camp), and processi
             await p1;
             await igs.openImmersiveCampEvent('opening', 'ev_p6a_gate');
 
-            // 收束回复未结案 -> force-resolve-pending
+            // 载入旧档 force-resolve-pending
             igs.survivalIgsHud.setReaderLastPage(true);
-            win.document.querySelector(`#${IGS_EVENT_DOCK_SLOT_ID} [data-sh-action="conclude-event"]`).click();
-            await new Promise((r) => setTimeout(r, 30));
-            api.concurrentCalls[1].resolve('第2段仍未结案[surv:event-choices|净水箱渗漏告警|净水渗漏|advance::再查::再查::再查]');
-            await new Promise((r) => setTimeout(r, 50));
-
+            restorePendingLegacyConclusion(customRunner, win.localStorage, 'ev_p6a_gate');
+            await igs.campPanel.refresh();
             assert.equal(customRunner.getState('ev_p6a_gate')?.phase, SEGMENT_PHASES.FORCE_RESOLVE_PENDING);
             // 点「继续观看」进入阅读器并在 HUD 停靠栏点「放弃」
             await igs.openImmersiveCampEvent('continue', 'ev_p6a_gate');
@@ -1689,6 +1698,7 @@ test('P6a-6: failed settleCampEventIgnore leaves processing/failed event recover
         };
 
         const customRunner = createImmersiveSegmentRunner({
+            storage: win.localStorage,
             submitSegment: async ({ playerText, signal }) => api.submitZeroLayerConcurrent(playerText, { previewOnly: true, signal }),
             commitSegment: async ({ input, body, markerId }) => api.commitZeroLayerPreparedTurn({ input, body, markerId }),
         });
@@ -1717,11 +1727,8 @@ test('P6a-6: failed settleCampEventIgnore leaves processing/failed event recover
             await p1;
             await igs.openImmersiveCampEvent('opening', 'ev_p6a_gate');
             igs.survivalIgsHud.setReaderLastPage(true);
-            win.document.querySelector(`#${IGS_EVENT_DOCK_SLOT_ID} [data-sh-action="conclude-event"]`).click();
-            await new Promise((r) => setTimeout(r, 30));
-            api.concurrentCalls[1].resolve('第2段仍未结案[surv:event-choices|净水箱渗漏告警|净水渗漏|advance::再查::再查::再查]');
-            await new Promise((r) => setTimeout(r, 50));
-
+            restorePendingLegacyConclusion(customRunner, win.localStorage, 'ev_p6a_gate');
+            await igs.campPanel.refresh();
             assert.equal(customRunner.getState('ev_p6a_gate')?.phase, SEGMENT_PHASES.FORCE_RESOLVE_PENDING);
             await igs.openImmersiveCampEvent('continue', 'ev_p6a_gate');
             const hudAbandon1 = win.document.querySelector(`#${IGS_EVENT_DOCK_SLOT_ID} [data-sh-action="abandon-event"]`);
@@ -1783,7 +1790,7 @@ for (const failure of ['enqueue-false', 'enqueue-throw', 'replay-rejected', 'rep
         let runner = makeRunner();
         await runner.start('camp-event', 'ev_p6_gate', { title: '东门铁网异响' });
         await runner.openSegment('ev_p6_gate');
-        await runner.requestConclusion('ev_p6_gate');
+        restorePendingLegacyConclusion(runner, storage, 'ev_p6_gate');
         const boot = async () => {
             const logicalSource = createLogicalChatSource(() => api);
             await logicalSource.read();
@@ -1852,8 +1859,9 @@ test('FX1-B1: mismatched narrative tag leaves linked event active; failed fallba
     const logicalSource = createLogicalChatSource(() => api);
     await logicalSource.read();
     const realStore = createDraftsStore({ indexedDB: null });
-    let fail = true;
-    const store = { ...realStore, enqueueOp: (...args) => fail ? Promise.resolve({ ok: false, reason: 'narrative-write-failure' }) : realStore.enqueueOp(...args) };
+    let attempts = 0;
+    const store = { ...realStore, enqueueOp: (...args) => ++attempts === 1
+        ? Promise.resolve({ ok: false, reason: 'narrative-write-failure' }) : realStore.enqueueOp(...args) };
     const igs = bootstrapIGS({ global: win, igsUi: createFakeIgsUi(), indexedDB: null,
         draftsStore: store, segmentRunner: runner, logicalSource, survivalConfig: getConfig(),
         autoAttachExplorationPill: false, autoAttachCampLauncher: false, autoEnterSurvivalUi: false,
@@ -1866,10 +1874,16 @@ test('FX1-B1: mismatched narrative tag leaves linked event active; failed fallba
         await new Promise((resolve) => setTimeout(resolve, 60));
         assert.equal(runner.getState('ev_p6_gate').phase, 'viewing');
         assert.equal(runner.isProtagonistLocked(), true);
-        assert.ok(win.document.querySelector('[data-sh-action="confirm-event-outcome"]'));
-        fail = false;
-        win.document.querySelector('[data-sh-action="confirm-event-outcome"]').click();
+        const failure = win.document.querySelector('[data-sh-event-dock="failed"]');
+        assert.match(failure.textContent, /结案保存失败/);
+        assert.ok(failure.querySelector('[data-sh-action="abandon-event"]'));
+        assert.equal(failure.querySelector('[data-sh-action="confirm-event-outcome"]'), null);
+        igs.survivalIgsHud.setReaderLastPage(true);
+        await new Promise(resolve => setTimeout(resolve, 100));
+        assert.equal(attempts, 1);
+        failure.querySelector('[data-sh-action="retry-event-segment"]').click();
         await new Promise((resolve) => setTimeout(resolve, 60));
+        assert.equal(attempts, 2);
         assert.equal(runner.getState('ev_p6_gate').phase, 'resolved');
         assert.equal((await igs.replayCampWithDrafts({ force: true })).preview.events.byId.ev_p6_gate.status, 'resolved');
     } finally { await igs.shutdown(); dom.window.close(); }
@@ -1970,6 +1984,7 @@ test('FX4-E1: B1 force-resolution followed by a committed late tag never settles
     const api = createMockHost();
     win.AutoCardUpdaterAPI = api;
     const runner = createImmersiveSegmentRunner({
+        storage: win.localStorage,
         submitSegment: async () => ({ ok: true, body: '等待营长拍板。' }),
         commitSegment: (req) => api.commitZeroLayerPreparedTurn(req),
     });
@@ -1983,7 +1998,7 @@ test('FX4-E1: B1 force-resolution followed by a committed late tag never settles
     try {
         await runner.start('camp-event', 'ev_p6_gate', { title: '东门铁网异响' });
         await runner.openSegment('ev_p6_gate');
-        await runner.requestConclusion('ev_p6_gate');
+        restorePendingLegacyConclusion(runner, win.localStorage, 'ev_p6_gate');
         await igs.openImmersiveCampEvent('opening', 'ev_p6_gate');
         assert.equal((await igs.forceResolveImmersiveCampEvent('ev_p6_gate')).ok, true);
         const forced = await igs.replayCampWithDrafts({ force: true });
@@ -2542,7 +2557,7 @@ test('F3: bootstrap observes report snapshot write failure without reopening com
     } finally { await h.close(); }
 });
 
-test('M4b：营地无选项也可收束，等待中不可重复提交，结案落账一次且回到营地', async () => {
+test('营地三项处置无收束按钮，自定义行动后的结案楼自动落账一次并回到营地', async () => {
     const { dom, win } = createFakeReaderDom();
     win.document.querySelector('#igs-overlay').remove();
     win.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
@@ -2556,46 +2571,43 @@ test('M4b：营地无选项也可收束，等待中不可重复提交，结案�
         autoAttachCampLauncher: false, autoEnterSurvivalUi: false,
         startupDelayMs: 60000, eventPregenDelayMs: 60000 });
     const tick = () => new Promise(resolve => setTimeout(resolve, 80));
-    const conclude = () => win.document.querySelector('[data-sh-action="conclude-event"]');
     try {
         const id = 'ev_p6_gate';
         const opening = igs.pregenerateImmersiveCampEvent({ linkedEvent: { id, title: '东门铁网异响' } });
-        await tick();
-        api.concurrentCalls[0].resolve('[igs-scene:砖窑营地|黄昏|阴]\n风声里传来一阵铁网撞击声。');
+        await waitForGate(() => api.concurrentCalls[0]);
+        api.concurrentCalls[0].resolve(gateOpening);
         await opening;
         await igs.openImmersiveCampEvent('opening', id);
-        igs.survivalIgsHud.setReaderLastPage(true);
-        const button = conclude();
-        assert.equal(button.textContent.trim(), '收束');
-        assert.equal(win.document.querySelector('[data-sh-action="pick-event-choice"]'), null);
-        button.click();
-        button.click();
-        await tick();
-        assert.equal(conclude(), null);
-        assert.equal(api.concurrentCalls.length, 2);
+        igs.survivalIgsHud.setReaderLastPage(true, { messageId: 2 });
+        const dock = win.document.querySelector('[data-sh-event-dock="segment"]');
+        assert.equal(dock.querySelectorAll('button').length, 3);
+        assert.equal(dock.querySelector('[data-sh-action="conclude-event"]'), null);
+        const next = igs.submitReaderInput('绑好松动的铁网，放行哨兵');
+        await waitForGate(() => api.concurrentCalls[1]);
         const { opts, inputText } = api.concurrentCalls[1];
         assert.equal(opts.previewOnly, true);
-        assert.equal(inputText, '收束');
+        assert.equal(inputText, '绑好松动的铁网，放行哨兵');
         const guide = opts.turnPrompts.find(p => p.id === 'igs-survival-event-segment-guide').content;
-        assert.ok(guide.includes(`[surv:event-resolve|${id}|简短结果]`));
-        assert.doesNotMatch(guide, /event-choices|event-check|最大段数/);
-        api.concurrentCalls[1].resolve(`风停了，铁网牢牢固定在木桩上。[surv:event-resolve|${id}|修好了东门的铁网，哨兵重新上岗。]`);
-        await tick();
-        igs.survivalIgsHud.setReaderLastPage(true);
-        assert.equal(conclude(), null);
-        assert.equal(api.commitCalls.length, 2);
+        assert.ok(guide.includes(`[surv:event-resolve|${id}|供结局弹窗使用的 60–120 字结局叙述]`));
+        assert.doesNotMatch(guide, /advance::|最大段数/);
+        api.concurrentCalls[1].resolve(`风停了，铁网牢牢固定在木桩上。[surv:morale|+1|东门安定][surv:event-resolve|${id}|${gateOutcome}]`);
+        await next;
+        igs.survivalIgsHud.setReaderLastPage(true, { messageId: 3 });
         assert.equal(igs.segmentRunner.isProtagonistLocked(), true);
-        const finish = win.document.querySelector('[data-sh-action="confirm-event-outcome"]');
-        finish.click();
-        finish.click();
-        await tick();
+        assert.equal(win.document.querySelector('[data-sh-event-dock="conclusion"] button').textContent.trim(), '返回营地');
+        await waitForGate(() => win.document.querySelector('[data-camp-event-outcome-modal]'));
+        assert.equal(win.document.querySelector('[data-sh-action="conclude-event"]'), null);
+        assert.equal(api.commitCalls.length, 2);
+        assert.equal(igs.segmentRunner.getState(id).phase, SEGMENT_PHASES.RESOLVED);
+        assert.equal(win.document.querySelector('[data-sh-action="confirm-event-outcome"]'), null);
         const view = await igs.replayCampWithDrafts({ force: true });
         assert.equal(view.authoritative.events.byId[id].status, 'resolved');
         assert.equal(view.pendingOps.filter(op => op.op === 'event-resolve').length, 0);
         assert.equal(igs.segmentRunner.isProtagonistLocked(), false);
         assert.equal(igs.campPanel.getState().open, true);
         const modal = win.document.querySelector('[data-camp-event-outcome-modal]');
-        assert.match(modal.textContent, /修好了东门的铁网/);
+        assert.ok(modal.textContent.includes(gateOutcome));
+        assert.equal(modal.querySelector('[data-camp-action="open-outcome-story"]').dataset.turnOrdinal, '3');
         modal.querySelector('[data-camp-action="close-event-outcome"]').click();
         for (let i = 0; i < 15 && modal.isConnected; i++) await tick();
         assert.equal(win.document.querySelector('[data-camp-event-outcome-modal]'), null);
@@ -2604,7 +2616,7 @@ test('M4b：营地无选项也可收束，等待中不可重复提交，结案�
     } finally { await igs.shutdown(); dom.window.close(); }
 });
 
-test('M4b：带队探险主动收束一次返营，不重演出发或混入推进要求', async () => {
+test('旧带队探险保留推进兼容，按返营标签一次结算', async () => {
     const h = await createP7Harness({ legacy: true });
     try {
         await h.igs.submitReaderInput('沿仓库后门追踪脚印');
@@ -2613,15 +2625,15 @@ test('M4b：带队探险主动收束一次返营，不重演出发或混入推�
         await h.igs.openImmersiveCampEvent('continue', h.id);
         h.igs.survivalIgsHud.setReaderLastPage(true);
         const doc = h.win.document;
-        const button = doc.querySelector('[data-sh-action="conclude-event"]');
-        assert.equal(button.textContent.trim(), '收束');
-        assert.ok(doc.querySelector('[data-choice-type="advance"]'));
-        button.click();
+        assert.equal(doc.querySelector('[data-sh-action="conclude-event"]'), null);
+        const advance = doc.querySelector('[data-choice-type="advance"]');
+        assert.ok(advance);
+        advance.click();
         await h.tick();
         assert.equal(h.api.concurrentCalls.length, 2);
         const prompt = h.api.concurrentCalls[1].opts.turnPrompts.map(p => p.content).join('\n');
-        assert.ok(prompt.includes(`本段必须完成返营并输出 [surv:exp-return|${h.id}|返营简述]，不再输出选项`));
-        assert.doesNotMatch(prompt, /主角带队探险 · 出发|指挥推进|若小队仍留在外部探险|不要输出返营标签|未返营时文末输出/);
+        assert.match(prompt, /未返营时文末输出/);
+        assert.doesNotMatch(prompt, /主角带队探险 · 出发|本段必须完成返营|本事件预计|预期篇幅/);
         await h.ready(`小队平安抵达。[surv:exp-return|${h.id}|带回补给]`);
         h.igs.survivalIgsHud.setReaderLastPage(true);
         const finish = doc.querySelector('[data-sh-action="confirm-event-outcome"]');
@@ -2637,4 +2649,152 @@ test('M4b：带队探险主动收束一次返营，不重演出发或混入推�
         assert.equal(h.igs.campPanel.getState().open, true);
         assert.match(doc.querySelector('[data-camp-event-outcome-modal]').textContent, /探险结果/);
     } finally { await h.close(); }
+});
+
+test('自动结案：只计结案楼末页、回翻和关闭取消、重开后按字数停留并转场；与点击并发只提交一次', async t => {
+    const { createSurvivalIgsHud } = await import('../src/visual/survival/survival-igs-hud.js');
+    const { dom, win } = createFakeReaderDom();
+    const hud = createSurvivalIgsHud({ global: win });
+    t.after(() => { hud.destroy(); dom.window.close(); });
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const clock = t.mock.timers;
+    const overlay = win.document.getElementById('igs-overlay');
+    const text = win.document.createElement('div');
+    text.id = 'igs-text';
+    overlay.append(text);
+    let confirmed = 0;
+    const ending = { mode: 'conclusion', kind: 'camp-event', returnLabel: '返回营地', targetOrdinal: 3, startAtEnd: false,
+        onConfirmOutcome: () => { confirmed++; hud.setEventStageOverlay(null); } };
+    const page = (id = 3, last = true) => hud.setReaderLastPage(last, { messageId: id });
+    hud.setEventStageOverlay(ending);
+    page(2);
+    clock.tick(8000);
+    assert.equal(hud.getEventStageOverlay().mode, 'conclusion');
+    page();
+    clock.tick(1999);
+    page(3, false);
+    clock.tick(8000);
+    assert.equal(hud.getEventStageOverlay().mode, 'conclusion');
+    page();
+    overlay.remove();
+    clock.tick(8000);
+    assert.equal(hud.getEventStageOverlay().mode, 'conclusion');
+    win.document.body.append(overlay);
+    for (const [length, dwell] of [[1, 2000], [102, 6000], [36, 3000]]) {
+        text.textContent = '字'.repeat(length);
+        page();
+        clock.tick(dwell - 1);
+        page();
+        assert.equal(hud.getEventStageOverlay().mode, 'conclusion');
+        clock.tick(1);
+        assert.equal(hud.getEventStageOverlay().mode, 'waiting');
+        assert.match(overlay.textContent, /返回营地……/);
+        if (length !== 36) {
+            page(3, false);
+            assert.doesNotMatch(overlay.textContent, /返回营地……/);
+        }
+    }
+    clock.tick(999);
+    assert.match(overlay.textContent, /返回营地……/);
+    assert.equal(confirmed, 0);
+    clock.tick(1);
+    await Promise.resolve();
+    assert.equal(confirmed, 1);
+    hud.setEventStageOverlay(ending);
+    page();
+    clock.tick(2999);
+    const finish = overlay.querySelector('[data-sh-action="confirm-event-outcome"]');
+    finish.click();
+    finish.click();
+    clock.tick(1);
+    await Promise.resolve();
+    assert.equal(confirmed, 2);
+    clock.tick(8000);
+    assert.equal(confirmed, 2);
+});
+
+const gateOpening = '[igs-scene:砖窑营地|黄昏|阴]\n风里传来铁网撞击声。[surv:event-choices|东门铁网异响|东门|settle::加派哨兵::轮流驻守::守住东门。::士气+1|settle::加固铁网::取来铁丝::修好了东门。::废铁-1|settle::封闭东门::改走侧门::东门暂时封闭。::士气-1]';
+const gateOutcome = '营长用铁丝重新绑紧东门的围网，又让哨兵绕着木桩检查了一圈。风从荒地吹来，铁网不再发出刺耳的响动。值夜的人点亮了门岗的灯，营地渐渐安静下来。';
+
+for (const result of [gateOutcome, '']) {
+    test(`自动结案：营地点击立即返回，弹窗使用${result ? '结果栏' : '正文摘录'}，不另发结案请求`, async t => {
+        const { igs, api, id, doc, request } = await openGateStory(t);
+        const before = await igs.replayCampWithDrafts();
+        const next = igs.submitReaderInput('修好东门后放行');
+        await waitForGate(() => api.concurrentCalls[1]);
+        const body = '风停了，铁网已被固定。';
+        api.concurrentCalls[1].resolve(`${body}[surv:morale|+1|门岗恢复][surv:event-resolve|${id}|${result}]`);
+        await next;
+        assert.equal(request.mock.callCount(), 0);
+        igs.survivalIgsHud.setReaderLastPage(true, { messageId: 3 });
+        const dock = doc.querySelector('[data-sh-event-dock="conclusion"]');
+        assert.equal(dock.querySelectorAll('button').length, 1);
+        assert.match(dock.textContent, /营地士气 \+1\s*返回营地/);
+        assert.equal(dock.classList.contains('igs-sh-cinema'), false);
+        dock.querySelector('button').click();
+        assert.equal(doc.querySelector('[data-event-transition]'), null);
+        await waitForGate(() => doc.querySelector('[data-camp-event-outcome-modal]'));
+        const modal = doc.querySelector('[data-camp-event-outcome-modal]');
+        assert.ok(modal.textContent.includes(result || body));
+        assert.equal(request.mock.callCount(), 0);
+        const view = await igs.replayCampWithDrafts({ force: true });
+        assert.equal(view.preview.camp.morale, before.preview.camp.morale + 1);
+        assert.equal(view.authoritative.events.byId[id].status, 'resolved');
+        assert.equal(api.concurrentCalls.length, 2);
+        assert.equal(api.commitCalls.length, 2);
+    });
+}
+
+async function openGateStory(t) {
+    const { dom, win } = createFakeReaderDom();
+    const api = createMockHost();
+    const reader = createFakeIgsUi();
+    win.AutoCardUpdaterAPI = api;
+    const logicalSource = createLogicalChatSource(() => api);
+    await logicalSource.read();
+    const igs = bootstrapIGS({ global: win, igsUi: reader, indexedDB: null, logicalSource, survivalConfig: getConfig(),
+        // 排除回营地时独立的导演预取，直接监测完整副请求通道。
+        campEventDirector: {}, campChatterDirector: {},
+        autoAttachExplorationPill: false, autoAttachCampLauncher: false, autoEnterSurvivalUi: false,
+        startupDelayMs: 60000, eventPregenDelayMs: 60000 });
+    t.after(async () => { await igs.shutdown(); dom.window.close(); });
+    const id = 'ev_p6_gate';
+    const request = t.mock.method(igs.secondaryLlm, 'request', async () => '');
+    const opening = igs.pregenerateImmersiveCampEvent({ linkedEvent: { id, title: '东门铁网异响' } });
+    await waitForGate(() => api.concurrentCalls[0]);
+    api.concurrentCalls[0].resolve(gateOpening);
+    await opening;
+    await igs.openImmersiveCampEvent('opening', id);
+    igs.survivalIgsHud.setReaderLastPage(true, { messageId: 2 });
+    assert.equal(reader.openedReaders.at(-1).messageId, 2);
+    return { igs, api, id, doc: win.document, request };
+}
+
+async function waitForGate(fn) {
+    for (let i = 0; i < 200; i++) {
+        if (fn()) return;
+        await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.fail(`未等到 ${fn}`);
+}
+
+test('全结案预设：重放与 HUD 正常，只有自定义输入推进，本地处置不发新请求', async t => {
+    const { igs, api, doc, id, request } = await openGateStory(t);
+    const dock = () => doc.querySelector('[data-sh-event-dock="segment"]');
+    assert.equal(dock().querySelectorAll('[data-choice-type="settle"]').length, 3);
+    assert.doesNotMatch(dock().textContent + api.turns.at(-1).body + igs.segmentRunner.getState(id).title, /推荐|建议|最佳|本事件预计/);
+    const next = igs.submitReaderInput('走近查看');
+    await waitForGate(() => api.concurrentCalls[1]);
+    api.concurrentCalls[1].resolve('门外露出一截断锁。[surv:event-choices|东门|断锁|settle::换锁::换上新锁::新锁拴好了。::废铁-1|settle::插销::装上插销::插销固定了。::士气+1|settle::加岗::加强巡逻::门口有人守着。::士气+1]');
+    await next;
+    igs.survivalIgsHud.setReaderLastPage(true, { messageId: 3 });
+    assert.deepEqual(igs.segmentRunner.getState(id).choices.map(c => c.type), ['settle', 'settle', 'settle']);
+    assert.equal(dock().querySelectorAll('[data-choice-type="settle"]').length, 3);
+    assert.equal(request.mock.callCount(), 0);
+    assert.equal(dock().querySelectorAll('button').length, 3);
+    dock().querySelector('[data-choice-type="settle"]').click();
+    await waitForGate(() => doc.querySelector('[data-camp-event-outcome-modal]'));
+    assert.equal(api.concurrentCalls.length, 2);
+    assert.equal(request.mock.callCount(), 0);
+    assert.equal((await igs.replayCampWithDrafts({ force: true })).preview.events.byId[id].status, 'resolved');
 });

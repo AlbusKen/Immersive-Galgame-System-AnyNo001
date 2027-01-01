@@ -329,7 +329,7 @@ test('immersive-segment-runner: settle option resolves immediately without trigg
     assert.equal(runner.listActive().length, 0);
 });
 
-test('immersive-segment-runner: 营地和探险越过原上限后仍可推进，只有主动收束才要求结案', async () => {
+test('immersive-segment-runner: 营地和探险越过原上限后仍可推进，自定义行动可自然结案', async () => {
     const requests = [];
     const runner = createImmersiveSegmentRunner({
         storage: createMemStorage(),
@@ -337,7 +337,7 @@ test('immersive-segment-runner: 营地和探险越过原上限后仍可推进，
         branchId: 'main',
         buildTurnRequest: ({ segmentIndex, action }) => ({
             playerText: action?.text || `第${segmentIndex}段行动`,
-            turnPrompts: [{ position: 'system', content: action?.kind === 'conclude' ? '必须输出结案标签' : '继续展开' }],
+            turnPrompts: [{ position: 'system', content: action?.kind === 'custom' ? '承接行动' : '继续展开' }],
         }),
         submitSegment: async (req) => {
             requests.push(req);
@@ -347,7 +347,7 @@ test('immersive-segment-runner: 营地和探险越过原上限后仍可推进，
                     body: `营地事件第${req.segmentIndex}段。[surv:event-choices|久拖事件|久拖事件|advance::继续僵持::试图拖到下一段|settle::强行收尾::直接拍板结束::众人散去。::士气+1]`,
                 };
             }
-            if (req.action?.kind !== 'conclude') {
+            if (req.action?.kind !== 'custom') {
                 return {
                     ok: true,
                     body: `探险第${req.segmentIndex}段。[surv:event-choices|旧医院|旧医院|advance::继续向深处推进::探索下一层楼]`,
@@ -376,41 +376,13 @@ test('immersive-segment-runner: 营地和探险越过原上限后仍可推进，
     assert.equal(custom.ok, true);
     assert.equal(custom.segment.segmentIndex, 8);
     await runner.openSegment('ev_cap');
-    const pending = await runner.requestConclusion('ev_cap');
-    assert.equal(pending.phase, SEGMENT_PHASES.FORCE_RESOLVE_PENDING);
-    assert.equal(pending.forceResolveRequired, true);
-    assert.equal(pending.forceResolveDiagnostic.code, 'conclusion-without-resolution');
-    assert.equal(pending.forceResolveDiagnostic.expectedTag, 'event-resolve');
-    assert.equal(pending.record.resolution, null, '不得擅自伪造结案结果');
-    assert.deepEqual(pending.choices, []);
-    assert.doesNotMatch(pending.segment.body, /event-choices/);
-    assert.equal(requests.length, 9);
-    assert.deepEqual(requests.map(r => r.action?.kind === 'conclude'), [...Array(8).fill(false), true]);
-    assert.equal(requests.at(-1).turnPrompts[0].content, '必须输出结案标签');
-    assert.equal((await runner.submitCustomAction('ev_cap', '继续')).reason, 'invalid-phase-for-action');
-
-    // 待决段可阅读且重复接入幂等。
-    const openFinal = await runner.openSegment('ev_cap');
-    assert.equal(openFinal.ok, true);
-    assert.equal(openFinal.phase, SEGMENT_PHASES.FORCE_RESOLVE_PENDING);
-    assert.equal(openFinal.segment.committed, true);
-    const openFinalAgain = await runner.openSegment('ev_cap');
-    assert.equal(openFinalAgain.alreadyCommitted, true);
+    assert.equal(requests.length, 8);
+    assert.equal(runner.getState('ev_cap').forceResolveRequired, false);
     assert.equal(runner.isProtagonistLocked(), true);
-
-    // 强制结案必须由调用方明确给出 summary/outcome，空载荷被拒绝
-    const badForce = runner.forceResolve('ev_cap', {});
-    assert.equal(badForce.ok, false);
-    assert.equal(badForce.reason, 'missing-force-resolution-payload');
-
-    // 显式强制结案成功，保留诊断记录并解锁主角
-    const okForce = runner.forceResolve('ev_cap', { summary: '营长强行终止争执并恢复值守', outcome: 'manual-force-close' });
-    assert.equal(okForce.ok, true);
-    assert.equal(okForce.phase, SEGMENT_PHASES.RESOLVED);
-    assert.equal(okForce.record.forceResolved, true);
-    assert.equal(okForce.resolution.mode, 'force-resolved');
-    assert.equal(okForce.resolution.diagnostic.code, 'conclusion-without-resolution');
+    assert.equal(runner.confirmResolution('ev_cap').reason, 'no-pending-conclusion');
+    assert.equal((await runner.chooseOption('ev_cap', 'choice_2')).mode, 'settle');
     assert.equal(runner.isProtagonistLocked(), false);
+    assert.equal(requests.length, 8);
 
     requests.length = 0;
     await runner.start('expedition', 'exp_hosp');
@@ -425,14 +397,14 @@ test('immersive-segment-runner: 营地和探险越过原上限后仍可推进，
         assert.equal(next.choices[0].type, 'advance');
     }
     await runner.openSegment('exp_hosp');
-    const end = await runner.requestConclusion('exp_hosp');
+    const end = await runner.submitCustomAction('exp_hosp', '带上药品撤离');
     assert.equal(end.phase, SEGMENT_PHASES.SEGMENT_READY);
     assert.equal(end.isConclusionSegment, true);
     assert.equal(end.pendingResolution.kind, 'exp-return');
     assert.equal(end.pendingResolution.targetId, 'exp_hosp');
     assert.equal(requests.length, 12);
-    assert.deepEqual(requests.map(r => r.action?.kind === 'conclude'), [...Array(11).fill(false), true]);
-    assert.equal(requests.at(-1).turnPrompts[0].content, '必须输出结案标签');
+    assert.deepEqual(requests.map(r => r.action?.kind === 'custom'), [...Array(11).fill(false), true]);
+    assert.equal(requests.at(-1).turnPrompts[0].content, '承接行动');
 
     await runner.openSegment('exp_hosp');
     const expDone = runner.confirmResolution('exp_hosp');
@@ -996,7 +968,7 @@ for (const kind of ['expedition', 'camp-event']) test(`FX10: ${kind} opening sna
     assert.equal(submits, 1);
 });
 
-test('M4b：从目录接入 segment-ready 时，收束先提交当前段再生成一次', async () => {
+test('从目录接入 segment-ready 时，自定义行动先提交当前段再生成一次', async () => {
     const requests = [];
     const runner = createImmersiveSegmentRunner({
         storage: createMemStorage(),
@@ -1008,14 +980,14 @@ test('M4b：从目录接入 segment-ready 时，收束先提交当前段再生�
     });
     const ready = await runner.start('camp-event', 'gate');
     assert.equal(ready.phase, SEGMENT_PHASES.SEGMENT_READY);
-    const result = await runner.requestConclusion('gate');
+    const result = await runner.submitCustomAction('gate', '关门');
     assert.equal(result.ok, true);
     assert.equal(result.record.segments[0].committed, true);
     assert.equal(result.isConclusionSegment, true);
-    assert.deepEqual(requests, ['opening', 'conclude']);
+    assert.deepEqual(requests, ['opening', 'custom']);
 });
 
-test('M4b：收束双击互斥；失败不重发，显式重试保留行动；提交失败不能确认', async () => {
+test('自定义行动双击互斥；失败不重发，显式重试保留行动；提交失败不能确认', async () => {
     const actions = [];
     const runner = createImmersiveSegmentRunner({
         storage: createMemStorage(),
@@ -1030,17 +1002,17 @@ test('M4b：收束双击互斥；失败不重发，显式重试保留行动；�
     });
     await runner.start('camp-event', 'gate');
     await runner.openSegment('gate');
-    const [failed, duplicate] = await Promise.all([runner.requestConclusion('gate'), runner.requestConclusion('gate')]);
+    const [failed, duplicate] = await Promise.all([runner.submitCustomAction('gate', '关门'), runner.submitCustomAction('gate', '关门')]);
     assert.equal(failed.phase, 'failed');
     assert.equal(duplicate.ok, false);
     assert.equal(actions.length, 1);
-    assert.equal(actions[0].kind, 'conclude');
+    assert.equal(actions[0].kind, 'custom');
     assert.equal(runner.isProtagonistLocked(), true);
     const retried = await runner.retry('gate');
     assert.deepEqual(actions, [actions[0], actions[0]]);
     assert.equal(retried.isConclusionSegment, true);
     assert.deepEqual(retried.choices, []);
-    assert.doesNotMatch(retried.segment.body, /event-choices/);
+    assert.equal(retried.record.diagnostics.at(-1).code, 'resolution-with-choices');
     assert.equal((await runner.openSegment('gate')).ok, false);
     assert.equal(runner.confirmResolution('gate').ok, false);
     assert.equal(runner.isProtagonistLocked(), true);
@@ -1048,7 +1020,7 @@ test('M4b：收束双击互斥；失败不重发，显式重试保留行动；�
 });
 
 for (const [kind, tag] of [['camp-event', 'event-resolve'], ['expedition', 'exp-return']]) {
-    test(`M4b：${kind} 收束目标错误，禁止重放错误标签、自动续写及解锁`, async () => {
+    test(`${kind} 自定义行动缺结案标签，保留选择且不自动续写或解锁`, async () => {
         const committed = [];
         let calls = 0;
         const runner = createImmersiveSegmentRunner({
@@ -1056,19 +1028,76 @@ for (const [kind, tag] of [['camp-event', 'event-resolve'], ['expedition', 'exp-
             submitSegment: async ({ action }) => {
                 calls++;
                 return { ok: true, body: action
-                    ? `雨停了。[surv:${tag}|wrong|错误目标][surv:event-check|cha|困难|说服两名探子|二人动摇倒戈|恼羞成怒拔刀]`
+                    ? '雨停了。[surv:event-choices|雨后|雨后|settle::回去::返回::回到原地。]'
                     : '雨还在下。' };
             },
             commitSegment: async ({ body }) => ({ ok: true, ordinal: committed.push(body), turnId: `t${committed.length}` }),
         });
         await runner.start(kind, 'here');
         await runner.openSegment('here');
-        assert.equal((await runner.requestConclusion('here')).phase, SEGMENT_PHASES.FORCE_RESOLVE_PENDING);
+        const result = await runner.submitCustomAction('here', '继续观察');
+        assert.equal(result.phase, SEGMENT_PHASES.SEGMENT_READY);
+        assert.equal(result.forceResolveRequired, false);
         const opened = await runner.openSegment('here');
         assert.equal(opened.outcomeFlight, undefined);
-        assert.deepEqual(committed, ['雨还在下。', '雨停了。']);
-        assert.equal(runner.confirmResolution('here').ok, false);
+        assert.deepEqual(opened.choices.map(c => c.type), ['settle']);
+        assert.deepEqual(committed, ['雨还在下。', result.segment.body]);
+        assert.equal(runner.confirmResolution('here').reason, 'no-pending-conclusion');
         assert.equal(runner.isProtagonistLocked(), true);
         assert.equal(calls, 2);
+        const wrong = parseSegmentOutcome(`雨停了。[surv:${tag}|wrong|错误目标]`, { kind, id: 'here' });
+        assert.equal(wrong.diagnostics[0].code, 'resolution-target-mismatch');
     });
 }
+
+
+test('旧存档待强制结案：恢复、幂等提交、拒绝空结案并保留原诊断', async () => {
+    const storage = createMemStorage();
+    let commits = 0;
+    const runner = createImmersiveSegmentRunner({
+        storage,
+        submitSegment: async () => ({ ok: true, body: '营长还没有做出决定。' }),
+        commitSegment: async () => ({ ok: true, ordinal: ++commits }),
+    });
+    await runner.start('camp-event', 'ev_cap');
+    const key = runner.getStorageKey();
+    const saved = JSON.parse(storage.getItem(key));
+    Object.assign(saved.records.ev_cap, {
+        engaged: true, phase: SEGMENT_PHASES.FORCE_RESOLVE_PENDING, forceResolveRequired: true,
+        forceResolveDiagnostic: { code: 'conclusion-without-resolution', expectedTag: 'event-resolve' },
+    });
+    storage.setItem(key, JSON.stringify(saved));
+    assert.equal(runner.load().ok, true);
+    const pending = runner.getState('ev_cap');
+    assert.equal(pending.phase, SEGMENT_PHASES.FORCE_RESOLVE_PENDING);
+    assert.equal(pending.forceResolveRequired, true);
+    assert.equal(pending.forceResolveDiagnostic.code, 'conclusion-without-resolution');
+    assert.equal(pending.forceResolveDiagnostic.expectedTag, 'event-resolve');
+    assert.equal(pending.resolution, null, '不得擅自伪造结案结果');
+    assert.deepEqual(pending.choices, []);
+    assert.equal((await runner.submitCustomAction('ev_cap', '继续')).reason, 'invalid-phase-for-action');
+
+    // 待决段可阅读且重复接入幂等。
+    const openFinal = await runner.openSegment('ev_cap');
+    assert.equal(openFinal.ok, true);
+    assert.equal(openFinal.phase, SEGMENT_PHASES.FORCE_RESOLVE_PENDING);
+    assert.equal(openFinal.segment.committed, true);
+    const openFinalAgain = await runner.openSegment('ev_cap');
+    assert.equal(openFinalAgain.alreadyCommitted, true);
+    assert.equal(runner.isProtagonistLocked(), true);
+
+    // 强制结案必须由调用方明确给出 summary/outcome，空载荷被拒绝
+    const badForce = runner.forceResolve('ev_cap', {});
+    assert.equal(badForce.ok, false);
+    assert.equal(badForce.reason, 'missing-force-resolution-payload');
+
+    // 显式强制结案成功，保留诊断记录并解锁主角
+    const okForce = runner.forceResolve('ev_cap', { summary: '营长强行终止争执并恢复值守', outcome: 'manual-force-close' });
+    assert.equal(okForce.ok, true);
+    assert.equal(okForce.phase, SEGMENT_PHASES.RESOLVED);
+    assert.equal(okForce.record.forceResolved, true);
+    assert.equal(okForce.resolution.mode, 'force-resolved');
+    assert.equal(okForce.resolution.diagnostic.code, 'conclusion-without-resolution');
+    assert.equal(runner.isProtagonistLocked(), false);
+    assert.equal(commits, 1);
+});
