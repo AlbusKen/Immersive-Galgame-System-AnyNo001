@@ -16,7 +16,7 @@ import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
 import { isLedExpeditionStoryEntry, replayJournal } from '../src/survival/turn-journal/replay.js';
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
 import { buildLedExpeditionCommandPrompt, formatExpeditionScopedBrief } from '../src/survival/expedition-planner.js';
-import { appendChronicleEntry } from '../src/survival/camp-chronicles.js';
+import { appendChronicleEntry, buildUnsummarizedLedgerBlock, MEMORY_RECALL_COUNT } from '../src/survival/camp-chronicles.js';
 import { rollDailySpecialEvent } from '../src/survival/camp-events.js';
 
 function getConfig() {
@@ -61,6 +61,10 @@ function makeStartTurn(turnId = 't-1') {
                     location: '灰烬营地',
                     outcome: 'resolved',
                     tags: ['净水井', '滤网'],
+                },
+                {
+                    v: 1, op: 'chronicle-add', chronicleId: 'chr_p4_shed',
+                    title: '库房交接', summary: '交还钥匙。',
                 },
             ],
         }).block}`,
@@ -205,6 +209,44 @@ test('调用方的 input 段保留位置和内容，不携带 depth、role，也
     ]), [{ id: 'custom-input', position: 'input', content: '额外说明' }]);
 });
 
+const expectedDbAssist = { plot: false, hybridRecall: true, hybridRecallCount: MEMORY_RECALL_COUNT };
+
+function assertLedger(prompts) {
+    const regionIndex = prompts.findIndex(p => p.id === 'igs-survival-region-prologue-ctx');
+    assert.notEqual(regionIndex, -1);
+    const ledger = prompts[regionIndex + 1];
+    assert.deepEqual(ledger, {
+        id: 'igs-survival-unsummarized-ledger', position: 'depth', depth: 1, role: 'system',
+        content: [
+            '【未总结程序记录】',
+            '第1天｜第1天·净水井滤网检修：老陶在北侧净水井换下锈穿的滤网并记下水源读数。',
+            '第1天｜库房交接：交还钥匙。',
+        ].join('\n'),
+    });
+    assert.equal(prompts.filter(p => p.id === ledger.id).length, 1);
+    assert.equal(prompts.some(p => p.id === 'igs-survival-memory-recall'), false);
+}
+
+test('M1: 未总结程序记录按天稳定排序，排除元数据，保留同日写入顺序和全文', () => {
+    const summary = '沿河岸巡查。'.repeat(70);
+    const chronicles = [
+        { day: 3, title: '巡查', summary, participants: ['a'], id: 'chr_123', createdAt: 1733210000000 },
+        { day: 1, title: '入营', overview: '新成员\n到达。', slotIndex: 3, writeSeq: 9, turnId: 'turn_a3f2', participants: ['老陶'] },
+        { day: 1, title: '建造', overview: '修好棚屋。', slotIndex: 0, writeSeq: 2, participants: ['b'] },
+    ];
+    const state = { chronicles, survivors: { byId: { a: { name: '老陶' } } } };
+    const original = structuredClone(state);
+    const block = buildUnsummarizedLedgerBlock(state);
+    assert.equal(block, `【未总结程序记录】\n第1天｜入营：新成员 到达。\n第1天｜建造：修好棚屋。\n第3天｜巡查：${summary}`);
+    assert.equal(buildUnsummarizedLedgerBlock(state), block);
+    assert.doesNotMatch(block, /chr_|turn_|\d{13}|createdAt|turnId|writeSeq|slotIndex/);
+    assert.equal(buildUnsummarizedLedgerBlock(state, { participantId: 'a' }),
+        `【未总结程序记录】\n第1天｜入营：新成员 到达。\n第3天｜巡查：${summary}`);
+    assert.equal(buildUnsummarizedLedgerBlock(state, { participantId: 'absent' }), '');
+    assert.equal(buildUnsummarizedLedgerBlock({ chronicles: [] }), '');
+    assert.deepEqual(state, original);
+});
+
 function assertFormatInput({ input, opts }) {
     const prompts = opts.turnPrompts;
     const format = prompts.at(-1);
@@ -233,6 +275,7 @@ test('开局序章、阅读器主线与营地巡视每轮只在 turnPrompts 末�
     await new Promise(resolve => setImmediate(resolve));
     assert.match(env.serialCalls[0].input, /开局主角档案/);
     assertFormatInput(env.serialCalls[0]);
+    assert.equal(env.serialCalls[0].opts.turnPrompts.some(p => p.id === 'igs-survival-unsummarized-ledger'), false);
 
     assert.equal((await igs.submitReaderInput('沿旧路前行')).ok, true);
     assertFormatInput(env.concurrentCalls[0]);
@@ -246,7 +289,7 @@ test('开局序章、阅读器主线与营地巡视每轮只在 turnPrompts 末�
     assertFormatInput(env.concurrentCalls[1]);
 });
 
-test('P4-1: turnComposer forwards full submit options and fixes dbAssist={plot:false,hybridRecall:false} on both serial & concurrent branches', async () => {
+test('P4-1: turnComposer forwards full submit options and enforces hybrid recall on both serial & concurrent branches', async () => {
     const env = createFakeZeroLayerEnv();
     const cfg = getConfig();
     const draftsStore = createDraftsStore({ indexedDB: null });
@@ -272,9 +315,9 @@ test('P4-1: turnComposer forwards full submit options and fixes dbAssist={plot:f
             { id: 'custom-d0', position: 'depth', depth: 0, role: 'system', content: '深度0短提醒' },
         ];
 
-        // 1. 并发分支：完整透传 previewOnly / turnPrompts / markerId / skipTableBackfill / signal / onPreview，且 dbAssist 固定关闭
+        // 1. 并发分支：即使输入中已有召回，也必须携带账本。
         const concRes = await igs.turnComposer.submitTurnQueued({
-            playerText: '查看北侧闸口情况',
+            playerText: '[营地记忆召回] 查看北侧闸口情况',
             concurrent: true,
             previewOnly: true,
             markerId: 'mk-conc-1',
@@ -282,7 +325,7 @@ test('P4-1: turnComposer forwards full submit options and fixes dbAssist={plot:f
             signal: controller.signal,
             onPreview,
             turnPrompts: customTurnPrompts,
-            dbAssist: { plot: true, hybridRecall: true }, // 即使调用方传 true 也必须被覆盖为 false
+            dbAssist: { plot: true, hybridRecall: false, hybridRecallCount: 1 },
         });
         assert.equal(concRes.ok, true);
         assert.equal(concRes.previewOnly, true);
@@ -295,13 +338,14 @@ test('P4-1: turnComposer forwards full submit options and fixes dbAssist={plot:f
         assert.equal(concCall.opts.skipTableBackfill, true);
         assert.equal(concCall.opts.signal, controller.signal);
         assert.equal(concCall.opts.onPreview, onPreview);
-        assert.deepEqual(concCall.opts.dbAssist, { plot: false, hybridRecall: false });
+        assert.deepEqual(concCall.opts.dbAssist, expectedDbAssist);
+        assertLedger(concCall.opts.turnPrompts);
         assert.equal('concurrent' in concCall.opts, false, 'submitZeroLayerConcurrent options should not leak concurrent flag');
         assert.ok(concCall.opts.turnPrompts.some((p) => p.id === 'custom-sys' && p.position === 'system'));
         assert.ok(concCall.opts.turnPrompts.some((p) => p.id === 'custom-d0' && p.position === 'depth' && p.depth === 0));
         assert.ok(concCall.opts.turnPrompts.some((p) => p.id === 'igs-survival-region-prologue-ctx' && p.position === 'depth' && p.depth === 1));
 
-        // 2. 非并发（串行）分支：同样完整透传并固定 dbAssist 关闭，同时保留 <surv-turn> 拼在末尾
+        // 2. 串行分支：同样使用混合召回，同时保留 <surv-turn> 拼在末尾。
         const serRes = await igs.turnComposer.submitTurn({
             playerText: '去净水井找老陶核对滤网',
             extraOps: [{ v: 1, op: 'edict', edictId: 'rest_ration' }],
@@ -322,11 +366,11 @@ test('P4-1: turnComposer forwards full submit options and fixes dbAssist={plot:f
         assert.equal(serCall.opts.skipTableBackfill, true);
         assert.equal(serCall.opts.signal, controller.signal);
         assert.equal(serCall.opts.onPreview, onPreview);
-        assert.deepEqual(serCall.opts.dbAssist, { plot: false, hybridRecall: false });
+        assert.deepEqual(serCall.opts.dbAssist, expectedDbAssist);
         assert.ok(serCall.opts.turnPrompts.some((p) => p.id === 'custom-sys' && p.position === 'system'));
         assert.ok(serCall.opts.turnPrompts.some((p) => p.id === 'custom-d0' && p.position === 'depth' && p.depth === 0));
         assert.ok(serCall.opts.turnPrompts.some((p) => p.id === 'igs-survival-region-prologue-ctx' && p.position === 'depth' && p.depth === 1));
-        assert.ok(serCall.opts.turnPrompts.some((p) => p.id === 'igs-survival-memory-recall' && p.position === 'depth' && p.depth === 1));
+        assertLedger(serCall.opts.turnPrompts);
     } finally {
         igs.destroy?.();
         env.dom.window.close();
@@ -366,6 +410,18 @@ test('P4-2: zero-layer mode keeps recall and region/prologue out of setExtension
             v: 1, op: 'expedition-depart', expId: 'exp_p4_check', leader: 'lead', squad: ['lead'], destId: cfg.destinations[0].id,
         });
         assert.equal(departure.ok, true);
+        // 回放出带队状态后走 turnComposer，与普通主线使用同一份完整账本。
+        const preview = await igs.turnComposer.submitTurn({
+            playerText: '检查营地周边旧管网',
+            previewOnly: true,
+            turnPrompts: [
+                { id: 'exp-context', position: 'system', role: 'system', content: '[探险相关过往记忆] 已知地标' },
+            ],
+        });
+        assert.equal(preview.ok, true);
+        assertLedger(env.serialCalls.at(-1).opts.turnPrompts);
+        assert.equal(igs.getLastMemoryRecall(), null);
+
         const bgRes = await igs.submitBackgroundExpeditionTurn({
             expId: 'exp_p4_check',
             playerText: '检查营地周边旧管网',
@@ -394,19 +450,21 @@ test('P4-2: zero-layer mode keeps recall and region/prologue out of setExtension
         assert.equal(reminder.role, 0, 'system');
         assert.ok(reminder.value.startsWith('本轮按系统说明中的igs标签语法输出标签。'));
 
-        // 本次提交的 turnPrompts 包含 depth=1 的区域序章段与记忆召回段
+        // 本次提交的 turnPrompts 包含 depth=1 的区域序章段与未总结账本。
         const sentPrompts = env.serialCalls[0].opts.turnPrompts || [];
         const regionSeg = sentPrompts.find((p) => p.id === 'igs-survival-region-prologue-ctx');
-        const recallSeg = sentPrompts.find((p) => p.id === 'igs-survival-memory-recall');
+        const ledgerSeg = sentPrompts.find((p) => p.id === 'igs-survival-unsummarized-ledger');
         assert.ok(regionSeg, 'region/prologue segment must enter turnPrompts');
         assert.equal(regionSeg.position, 'depth');
         assert.equal(regionSeg.depth, 1);
         assert.ok(regionSeg.content.includes('[surv:region-clue|'));
 
-        assert.ok(recallSeg, 'memory recall segment must enter turnPrompts');
-        assert.equal(recallSeg.position, 'depth');
-        assert.equal(recallSeg.depth, 1);
-        assert.match(recallSeg.content, /净水井|滤网/);
+        assert.ok(ledgerSeg, 'ledger segment must enter turnPrompts');
+        assert.equal(ledgerSeg.position, 'depth');
+        assert.equal(ledgerSeg.depth, 1);
+        assert.match(ledgerSeg.content, /净水井|滤网/);
+        assert.equal(injectedIds.includes(ledgerSeg.id), false);
+        assert.equal(ledgerSeg.id in env.extensionPrompts, false);
 
         // buildSurvivalZeroLayerContextSegment 独立输出依然符合 depth 1 契约
         const standaloneSeg = buildSurvivalZeroLayerContextSegment(view.preview, cfg);
@@ -572,7 +630,7 @@ test('P4-4: buildLedExpeditionCommandPrompt splits player command from system gu
     assert.ok(submitted[0].opts.turnPrompts.some((p) => p.id === 'igs-survival-region-prologue-ctx'));
 });
 
-test('P4-5: pregenerateImmersiveCampEvent previewOnly path sends clean playerText + turnPrompts + dbAssist disabled', async () => {
+test('P4-5: pregenerateImmersiveCampEvent previewOnly path sends clean playerText + ledger + hybrid recall', async () => {
     const env = createFakeZeroLayerEnv();
     const cfg = getConfig();
     const draftsStore = createDraftsStore({ indexedDB: null });
@@ -617,7 +675,8 @@ test('P4-5: pregenerateImmersiveCampEvent previewOnly path sends clean playerTex
         assert.match(call.input, /北侧闸口敲桶试探/);
         assert.doesNotMatch(call.input, /【演出硬性要求】|\[surv:event-choices|\[营地沉浸事件/);
         assert.equal(call.opts.previewOnly, true);
-        assert.deepEqual(call.opts.dbAssist, { plot: false, hybridRecall: false });
+        assert.deepEqual(call.opts.dbAssist, expectedDbAssist);
+        assertLedger(call.opts.turnPrompts);
         assert.ok(call.opts.turnPrompts.some((p) => p.id === 'igs-survival-event-opening-guide' && p.position === 'system'));
         assert.ok(call.opts.turnPrompts.some((p) => p.id === 'igs-survival-event-opening-reminder' && p.position === 'depth' && p.depth === 0));
         assert.ok(call.opts.turnPrompts.some((p) => p.id === 'igs-survival-region-prologue-ctx' && p.position === 'depth' && p.depth === 1));
@@ -627,7 +686,8 @@ test('P4-5: pregenerateImmersiveCampEvent previewOnly path sends clean playerTex
     }
 });
 
-test('P4-6: buildZeroLayerSubmitOptions preserves defined fields and enforces dbAssist disabled', () => {
+test('P4-6: buildZeroLayerSubmitOptions preserves defined fields and enforces hybrid recall count', () => {
+    assert.equal(MEMORY_RECALL_COUNT, 30);
     const fn = () => {};
     const sig = new AbortController().signal;
     const concOpts = buildZeroLayerSubmitOptions({
@@ -638,11 +698,11 @@ test('P4-6: buildZeroLayerSubmitOptions preserves defined fields and enforces db
         turnPrompts: [{ id: 'a', position: 'system', content: 'x' }],
         signal: sig,
         onPreview: fn,
-        dbAssist: { plot: true, hybridRecall: true },
+        dbAssist: { plot: true, hybridRecall: false, hybridRecallCount: 1 },
     }, { includeConcurrent: false });
 
     assert.deepEqual(concOpts, {
-        dbAssist: { plot: false, hybridRecall: false },
+        dbAssist: expectedDbAssist,
         markerId: 'm1',
         previewOnly: true,
         skipTableBackfill: false,
@@ -656,7 +716,7 @@ test('P4-6: buildZeroLayerSubmitOptions preserves defined fields and enforces db
         markerId: 'm2',
     }, { includeConcurrent: true });
     assert.deepEqual(serialOpts, {
-        dbAssist: { plot: false, hybridRecall: false },
+        dbAssist: expectedDbAssist,
         concurrent: false,
         markerId: 'm2',
     });

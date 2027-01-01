@@ -15,6 +15,26 @@ import {
 
 export { inferChronicleSalience, pruneChroniclesBySalience, recallCampMemories };
 
+export const MEMORY_RECALL_COUNT = 30;
+
+// 程序记录整段投影，不参与召回。只按天稳定排序，同日沿用账本顺序，不按时段重排。
+export function buildUnsummarizedLedgerBlock(state, { participantId } = {}) {
+    if (!Array.isArray(state?.chronicles) || !state.chronicles.length) return '';
+    const name = state.survivors?.byId?.[participantId]?.name;
+    const entries = state.chronicles.filter(entry => {
+        if (participantId == null) return true;
+        const people = entry.participants;
+        return Array.isArray(people) && (people.includes(participantId) || (name && people.includes(name)));
+    });
+    if (!entries.length) return '';
+
+    entries.sort((a, b) => a.day - b.day);
+    const lines = entries.map(({ day, title, overview, summary }) =>
+        `第${day}天｜${title}：${overview || summary}`.replace(/\s+/g, ' '),
+    );
+    return ['【未总结程序记录】', ...lines].join('\n');
+}
+
 function cleanText(text, maxLen = 320) {
     let s = String(text ?? '')
         .replace(/<(?:think|thinking|hidden|sumUp|pose|choices)\b[^>]*>[\s\S]*?<\/(?:think|thinking|hidden|sumUp|pose|choices)\s*>/gi, '');

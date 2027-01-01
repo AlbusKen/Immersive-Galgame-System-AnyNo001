@@ -24,7 +24,7 @@ import { createPointsFloorRecord } from '../survival/points-floor-record-surviva
 import { createDraftsStore, createPendingFloorNoteQueue, draftScopeKey } from '../survival/turn-journal/drafts-store.js';
 import { replayJournal, replayWithPendingDrafts, extractVisibleStoryExcerpt, parseBodySurvivalTags, prepareCompanionsForCommit, takeEventRecruits } from '../survival/turn-journal/replay.js';
 import { getCampUnlockStatus, getPrologueHungerStatus } from '../survival/camp-engine.js';
-import { recallChroniclesForNpc } from '../survival/camp-chronicles.js';
+import { buildUnsummarizedLedgerBlock, MEMORY_RECALL_COUNT, recallChroniclesForNpc } from '../survival/camp-chronicles.js';
 import { generateBatchId, parseTurnBlock, stripSurvTurnTags } from '../survival/turn-journal/block.js';
 import { hasBatchInTurns } from '../survival/turn-journal/lineage.js';
 import { loadSurvivalConfig } from '../survival/config/load.js';
@@ -434,15 +434,10 @@ export function buildSurvivalZeroLayerContextSegment(liveState, config = {}) {
     };
 }
 
-export const SURVIVAL_DB_ASSIST_DISABLED = Object.freeze({
-    plot: false,
-    hybridRecall: false,
-});
-
 export function buildZeroLayerSubmitOptions(submitOpts = null, { includeConcurrent = false } = {}) {
     const src = submitOpts && typeof submitOpts === 'object' ? submitOpts : {};
     const out = {
-        dbAssist: { plot: false, hybridRecall: false },
+        dbAssist: { plot: false, hybridRecall: true, hybridRecallCount: MEMORY_RECALL_COUNT },
     };
     if (includeConcurrent && src.concurrent !== undefined) {
         out.concurrent = Boolean(src.concurrent);
@@ -1130,90 +1125,29 @@ export function bootstrapIGS(options = {}) {
         }
 
         const perTurnPrompts = [];
-        const survivalWorldSegment = buildSurvivalZeroLayerContextSegment(liveState, { ...effectiveConfig, tavernUserName: resolveTavernContext()?.name1 });
-        if (survivalWorldSegment && survivalWorldSegment.content) {
+        const identity = tavernExclusion();
+        const survivalWorldSegment = buildSurvivalZeroLayerContextSegment(liveState, { ...effectiveConfig, tavernUserName: identity.tavernUserName });
+        if (survivalWorldSegment) perTurnPrompts.push(survivalWorldSegment);
+        // 正文标签也会写入账本。沿用身份隔离，不能把模型复述的宿主人设当成程序事实重新发出。
+        const leadName = liveState?.survivors?.byId?.lead?.name || liveState?.protagonist?.name;
+        const user = identity.tavernUserName;
+        let ledgerState = liveState;
+        if (user && identity.tavernUserBio && leadName && user !== leadName && liveState?.chronicles?.length) {
+            const chronicles = liveState.chronicles.filter(entry => {
+                if (entry.source !== 'body-tag') return true;
+                const description = `${entry.title} ${entry.overview || entry.summary}`;
+                return !description.includes(user) || !isPromptExampleGhostSurvivor({ name: user, description }, { ...identity, leadName });
+            });
+            ledgerState = { chronicles };
+        }
+        const content = buildUnsummarizedLedgerBlock(ledgerState);
+        if (content) {
             perTurnPrompts.push({
-                id: survivalWorldSegment.id,
+                id: 'igs-survival-unsummarized-ledger',
                 position: 'depth',
                 depth: 1,
                 role: 'system',
-                content: survivalWorldSegment.content,
-            });
-        }
-
-        if (!cleanPlayer) {
-            return { turnPrompts: perTurnPrompts };
-        }
-
-        // 营地深入互动、特殊事件与亲征探险已将定制召回块拼入 playerText 或 turnPrompts 时，避免重复注入
-        const hasRecallInTurnPrompts = callerTurnPrompts.some(
-            (tp) => tp && (tp.id === 'igs-survival-memory-recall' || /\[(相关纪要召回|营地记忆召回|探险相关过往记忆)/.test(String(tp.content || ''))),
-        );
-        if (hasRecallInTurnPrompts || /\[(相关纪要召回|营地记忆召回|探险相关过往记忆)/.test(cleanPlayer)) {
-            recordMemoryRecallSnapshot({
-                at: Date.now(),
-                mode: 'inline',
-                queryText: cleanPlayer.slice(0, 160),
-                source: hasRecallInTurnPrompts ? 'turn-prompts' : 'inline-player-prompt',
-                entries: [],
-                promptBlock: '',
-                diagnostics: { skipped: hasRecallInTurnPrompts ? 'already-in-turn-prompts' : 'already-inline' },
-            });
-            return { turnPrompts: perTurnPrompts };
-        }
-
-        if (!effectiveConfig || !liveState) {
-            return { turnPrompts: perTurnPrompts };
-        }
-
-        const activeLedExp = Object.values(liveState?.expeditions?.byId || {}).find(
-            (e) => e && e.status === 'active' && e.mode === 'led',
-        ) || null;
-        const byId = liveState?.survivors?.byId || {};
-        const squadNames = activeLedExp
-            ? Array.from(new Set((Array.isArray(activeLedExp.squad) ? activeLedExp.squad : ['lead']).map((id) => byId[id]?.name || '').filter(Boolean)))
-            : [];
-        const isImmersiveEventPrompt = /\[营地沉浸事件/.test(cleanPlayer)
-            || callerTurnPrompts.some((tp) => tp && (String(tp.id || '').startsWith('igs-survival-event-') || /\[营地沉浸事件/.test(String(tp.content || ''))));
-        const strippedQuery = isImmersiveEventPrompt
-            ? cleanPlayer
-                .replace(/【演出硬性要求】[\s\S]*$/m, '')
-                .replace(/\[营地沉浸事件[^\]]*\]/g, '')
-                .trim()
-                .slice(0, 260)
-            : cleanPlayer;
-        const mode = activeLedExp ? 'expedition' : (isImmersiveEventPrompt ? 'event' : 'main');
-        const recentTurns = readRecentMainTurnsForRecall(effectiveSnap, 2);
-        const recalled = recallChroniclesForNpc({
-            mode,
-            queryText: strippedQuery || cleanPlayer.slice(0, 200),
-            recentTurns,
-            locationHint: activeLedExp ? (activeLedExp.destName || '') : (liveState?.camp?.name || ''),
-            state: liveState,
-            config: effectiveConfig,
-            stateChronicles: liveState?.chronicles || [],
-            acuTableData: readSafeAcuTablesForRecall(effectiveSnap),
-            identity: tavernExclusion(),
-            allowedEntityNames: activeLedExp ? [...squadNames, activeLedExp.destName || ''] : null,
-            limit: activeLedExp ? 4 : 5,
-        });
-        recordMemoryRecallSnapshot({
-            at: Date.now(),
-            mode,
-            queryText: cleanPlayer.slice(0, 160),
-            recentTurnsCount: recentTurns.length,
-            source: 'turn-prompt',
-            entries: recalled.entries,
-            promptBlock: recalled.promptBlock,
-            diagnostics: recalled.diagnostics,
-        });
-        if (recalled.promptBlock) {
-            perTurnPrompts.push({
-                id: 'igs-survival-memory-recall',
-                position: 'depth',
-                depth: 1,
-                role: 'system',
-                content: recalled.promptBlock,
+                content,
             });
         }
         return { turnPrompts: perTurnPrompts };

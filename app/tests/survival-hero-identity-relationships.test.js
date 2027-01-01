@@ -745,7 +745,8 @@ test('宿主切聊立刻隔离旧快照、召回和在途提交；空开局不�
     window.SillyTavern = { getContext: () => ctx };
     const input = formatTurnBlock({ batchId: 'b-isolation', ops: [{ v: 1, op: 'start', seed: 'isolation',
         scenario: 'open_wasteland', difficulty: 'standard', prologue: true,
-        protagonist: { name: '林野', gender: 'fem', occupation: '医生', appearance: '白大褂' } }] }).block;
+        protagonist: { name: '林野', gender: 'fem', occupation: '医生', appearance: '白大褂' } },
+        { v: 1, op: 'chronicle-add', chronicleId: 'chr_isolation', title: '检修', summary: '南侧泵站已加固。' }] }).block;
     const api = createFakeZeroLayerApi([{ turnId: 't-1', ordinal: 1, input,
         body: `[surv:companion|陈默|流浪机械师|${expanded}]\n[surv:chronicle|陈默加入|陈默，${expanded}]` }]);
     window.AutoCardUpdaterAPI = api;
@@ -761,8 +762,14 @@ test('宿主切聊立刻隔离旧快照、召回和在途提交；空开局不�
     const send = () => igs.turnComposer.submitTurn({ playerText: '上次净水井滤网和陈默的情况？', previewOnly: true });
     await igs.logicalSource.read();
     await send();
-    assert.match(igs.getLastMemoryRecall().promptBlock, /北门修好/);
-    assert.doesNotMatch(igs.getLastMemoryRecall().promptBlock, /串台|陈默/);
+    // 数据库持有本分支纪要，主回合不再自行拼接表行或记录召回快照。
+    assert.match(JSON.stringify(igs.logicalSource.getCachedTable()), /北门修好/);
+    assert.equal(igs.getLastMemoryRecall(), null);
+    assert.equal(submissions[0].dbAssist.hybridRecall, true);
+    const ledger = submissions[0].turnPrompts.filter(p => p.id === 'igs-survival-unsummarized-ledger');
+    assert.deepEqual(ledger.map(p => p.content), ['【未总结程序记录】\n第1天｜检修：南侧泵站已加固。']);
+    assert.doesNotMatch(JSON.stringify(ledger), /串台|陈默|北门修好/);
+    assert.doesNotMatch(JSON.stringify(submissions[0].turnPrompts), /串台|北门修好|陈默加入/);
     const wait = Promise.withResolvers();
     const started = Promise.withResolvers();
     const old = api.zeroLayer.getSnapshot;
@@ -787,4 +794,5 @@ test('宿主切聊立刻隔离旧快照、召回和在途提交；空开局不�
     await send();
     assert.equal(submissions.length, 2);
     assert.doesNotMatch(JSON.stringify(submissions[1].turnPrompts), /串台|北门修好|流浪机械师/);
+    assert.equal(submissions[1].turnPrompts.some(p => p.id === 'igs-survival-unsummarized-ledger'), false);
 });
