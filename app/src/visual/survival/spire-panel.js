@@ -164,6 +164,22 @@ const CSS = `
 #${ROOT} .room-gain {font-size:16px; color:#a0dcbf}
 #${ROOT} .room-effect.is-gain {color:#addbc7}
 #${ROOT} .room-head .is-cost {color:#dfb3ab}
+#${ROOT} .story-veil {padding:16px; background:#1011139c; backdrop-filter:blur(5px)}
+#${ROOT} .story-sheet {width:min(540px,100%); max-height:100%; overflow:auto; overscroll-behavior:contain; text-align:left; padding:clamp(16px,3vw,32px); background:linear-gradient(145deg,#292a2c,#18191b 74%); box-shadow:0 18px 80px #0008; color:var(--ivory); overflow-wrap:anywhere}
+#${ROOT} .story-head, #${ROOT} .story-input {display:flex; align-items:center; gap:12px}
+#${ROOT} .story-head span {flex:1; color:var(--mist); letter-spacing:3px}
+#${ROOT} .story-head button {flex:none; width:40px; height:40px; font:26px/1 sans-serif; padding:0}
+#${ROOT} .story-sheet h2 {margin:12px 0; font:600 clamp(24px,4vw,32px)/1.4 var(--song); letter-spacing:3px}
+#${ROOT} .story-sheet p {font:16px/1.85 var(--song); margin-bottom:22px}
+#${ROOT} .story-sheet .story-choice {display:grid; grid-template-columns:auto 1fr; gap:4px 16px; width:100%; padding:15px 6px; border-top:1px solid #eceae42b; text-align:left; align-items:baseline}
+#${ROOT} .story-choice small {font:12px/1.6 sans-serif; letter-spacing:1px; color:var(--mist)}
+#${ROOT} .story-choice small:not(:first-child) {grid-column:2}
+#${ROOT} .story-choice:hover {background:#eceae409}
+#${ROOT} .story-input {margin-top:16px; padding:4px 8px 4px 14px; background:#0e0f11a6}
+#${ROOT} .story-input input {flex:1; font:16px/1.5 var(--song); background:none; color:inherit; border:0; box-shadow:none}
+#${ROOT} .story-input input::placeholder {color:var(--mist)}
+#${ROOT} .story-input button {flex:none; font-size:16px}
+#${ROOT} .story-input button:disabled {opacity:.45}
 @media (max-width:1120px) {
   #${ROOT} .room-stock .room-list {grid-template-columns:1fr}
 }
@@ -340,11 +356,12 @@ function skyMap(exp, available, selected) {
 
 export function createSpirePanel({
     global = globalThis.window || globalThis, replayState, onMoveNode, onExtract, onDiscardLoot,
-    resolvePortrait, readDeck, onOpenEncounter, onEnterStoryNode, onBackToCamp, onLoadGame, onNewGame,
+    resolvePortrait, readDeck, onOpenEncounter, onEnterStoryNode, onSubmitStory, onBackToCamp, onLoadGame, onNewGame,
 } = {}) {
     let root, state, config, exp, selectedId, discard, noticeTimer;
     let packOpen = false, busy = false, destroyed = false, revision = 0;
     let storyRequest = null, storyError = '', menu = '', deck, paint = 0;
+    let question = null, storyResult = null, storyText = '';
     const portraits = new Map();
 
     const isOpen = () => root?.dataset.open === '1';
@@ -360,6 +377,21 @@ export function createSpirePanel({
         noticeTimer = setTimeout(() => { el.textContent = ''; }, 3000);
     }
 
+    function storyOverlay() {
+        const event = storyResult || question;
+        const actions = storyResult ? button('story-next', '继续', 'class="story-next"') : event.choices.map((choice, index) => {
+            const { stamina, hp } = choice.effects;
+            const detail = [choice.desc, stamina && `体力 −${stamina}`, hp && `生命 −${hp}%`].filter(Boolean).join(' · ');
+            return button('story-choice', `<small>${pad(index + 1)}</small><span>${esc(choice.label)}</span>${detail ? `<small>${esc(detail)}</small>` : ''}`,
+                `class="story-choice" data-index="${index}"`);
+        }).join('') + `<div class="story-input"><input aria-label="自定义行动" placeholder="我打算……" value="${esc(storyText)}">
+            ${button('story-custom', '行动', storyText.trim() ? '' : 'disabled')}</div>`;
+        return `<div class="veil story-veil" role="dialog" aria-modal="true" aria-labelledby="spire-story-title">
+            <section class="story-sheet"><div class="story-head"><span>${pad(exp.currentFloor)} 层 · ${storyResult ? '行动结果' : esc(event.badgeLabel)}</span>
+            ${button(storyResult ? 'story-next' : 'story-close', '×', 'aria-label="关闭"')}</div>
+            <h2 id="spire-story-title">${esc(event.title)}</h2><p>${esc(event.summary)}</p>${actions}</section></div>`;
+    }
+
     function roomOverlay(node, room, load, sceneUrl) {
         const event = room?.kind === 'event' && spireRoomEvent(room);
         const title = menu ? (menu === 'upgrade' ? '打磨卡牌' : '删牌') : event ? event[0] : node.title;
@@ -373,7 +405,7 @@ export function createSpirePanel({
         let body = '', foot = '', wallet = '', gain = '';
         if (!room) {
             story = storyError || '正在展开废土遭遇…';
-            if (storyError) foot = link('retry', 'restart', '重试生成') + exit('emergency', '改走奇遇');
+            if (storyError) foot = link('retry', 'restart', '重试生成') + link('back', 'retreat', '返回营地');
         } else if (room.result) {
             story = room.result;
             gain = join(gains(room.gains));
@@ -483,7 +515,8 @@ export function createSpirePanel({
         if (exp.pendingAmbush) overlay = modal(exp.pendingAmbush.enemyName || '拦路者', button('fight-ambush', '正面突围') + button('decoy-drop', '丢弃部分行囊脱身'));
         else if (discard) overlay = modal(discard.name, button('confirm', '丢弃') + (discard.count > 1 ? button('all', `全部丢弃 · ${discard.count}`) : '') + button('cancel', '取消'));
         else if (packOpen) overlay = modal('本趟行囊', pack + button('cancel', '返回'));
-        else if (exp.pendingRoom || exp.pendingStory) overlay = roomOverlay(chosen, exp.pendingRoom, load, sceneUrl);
+        else if (question || storyResult) overlay = storyOverlay();
+        else if (exp.pendingRoom || (exp.pendingStory && (storyRequest || storyError))) overlay = roomOverlay(chosen, exp.pendingRoom, load, sceneUrl);
         const alert = raid ? `<span class="alert">${esc(raid.enemyName)} · ${esc(raid.etaSlots * 2)} 层后</span>（留守防线 ${esc(raid.defense)}）` : '';
         root.innerHTML = `${scene}<div class="top">
           <div><span class="location">${esc(exp.destName)}</span><span class="gold">${pad(chosen?.floor || 1)}</span> / 10</div>
@@ -495,8 +528,8 @@ export function createSpirePanel({
         </div>${skyMap(exp, available, chosen)}
         <div class="right"><div class="dossier"><small>${esc(chosen?.kindLabel)}</small><div class="title">${esc(chosen?.title)}</div><div class="flavor">${esc(chosen?.flavor)}</div></div>
           ${overloaded ? `<span class="alert">${SPIRE_LOAD_LIMIT}</span>` : ''}
-          ${button('advance', '继续推进', `class="advance" ${overloaded && !exp.pendingEncounter ? 'disabled' : ''}`)}
-          ${button('attempt', `提前撤离 · <span class="desktop">拦路风险 </span><span class="gold">${percent}%</span>`, `class="retreat" ${exp.pendingEncounter || exp.pendingAmbush ? 'disabled' : ''}`)}
+          ${button('advance', exp.pendingStory ? '查看遭遇' : '继续推进', `class="advance" ${overloaded && !exp.pendingEncounter && !exp.pendingStory ? 'disabled' : ''}`)}
+          ${button('attempt', `提前撤离 · <span class="desktop">拦路风险 </span><span class="gold">${percent}%</span>`, `class="retreat" ${exp.pendingEncounter || exp.pendingAmbush || exp.pendingStory ? 'disabled' : ''}`)}
         </div><div class="notice" role="status"></div>${overlay}`;
         const art = root.querySelector('.room-art');
         if (art) art.onerror = () => {
@@ -517,19 +550,21 @@ export function createSpirePanel({
         storyRequest = null;
     }
 
-    async function enterStory() {
+    async function enterStory(retry = false) {
         if (storyRequest) return;
         const request = storyRequest = new AbortController();
         storyError = '';
         render();
         try {
-            const result = await onEnterStoryNode(exp, exp.nodes.at(-1), request.signal, state);
-            if (!request.signal.aborted && result?.ok !== true) storyError = result?.message || '废土遭遇生成失败';
+            const result = await onEnterStoryNode(exp, exp.nodes.at(-1), request.signal, retry);
+            if (request.signal.aborted) return;
+            if (result?.event) question = result.event;
+            else if (result?.ok !== true) storyError = result?.message || '废土遭遇生成失败';
         } catch (error) {
             if (!request.signal.aborted) storyError = error.message || '废土遭遇生成失败';
         } finally {
             if (storyRequest === request) storyRequest = null;
-            if (!request.signal.aborted && isOpen() && storyError) render();
+            if (!request.signal.aborted && isOpen()) render();
         }
     }
 
@@ -538,7 +573,8 @@ export function createSpirePanel({
         revision++;
         paint++;
         portraits.clear();
-        storyError = menu = '';
+        storyText = storyError = menu = '';
+        question = storyResult = null;
         clearTimeout(noticeTimer);
         if (root) root.dataset.open = '0';
         return { ok: true };
@@ -581,7 +617,27 @@ export function createSpirePanel({
                 if (result?.ok !== false) close();
                 return;
             }
-            if (action === 'retry') { await enterStory(); return; }
+            if (action === 'retry') { await enterStory(true); return; }
+            if (action === 'story-close') { question = null; render(); return; }
+            if (action === 'story-next') {
+                storyResult = null;
+                const next = await refresh();
+                if (next.reason === 'spire-not-active') await onBackToCamp?.();
+                return;
+            }
+            if (action === 'story-choice' || action === 'story-custom') {
+                const custom = action === 'story-custom';
+                const result = await onSubmitStory(exp, custom ? { kind: 'custom', text: storyText.trim() }
+                    : { kind: 'choice', choiceIdx: Number(btn.dataset.index) });
+                if (!isOpen()) return;
+                if (!result.ok) { notice(result.message || '行动受阻，请重试'); return; }
+                const run = result.preview.expeditions.byId[exp.expId];
+                storyResult = { title: question.title, summary: run.nodes.at(-1).outcomeText };
+                question = null;
+                storyText = '';
+                render();
+                return;
+            }
             if (action === 'menu') { menu = btn.dataset.menu || ''; render(); return; }
             if (action === 'back') { close(); await onBackToCamp?.(); return; }
             if (action === 'node' && nodeId !== selectedId) {
@@ -647,6 +703,16 @@ export function createSpirePanel({
             root = doc.createElement('div');
             root.id = ROOT;
             root.addEventListener('click', handleClick);
+            root.addEventListener('input', event => {
+                if (!event.target.matches('.story-input input')) return;
+                storyText = event.target.value;
+                root.querySelector('[data-spire-action="story-custom"]').disabled = !storyText.trim();
+            });
+            root.addEventListener('keydown', event => {
+                if (!event.target.matches('.story-input input')) return;
+                event.stopPropagation();
+                if (event.key === 'Enter' && !event.isComposing) root.querySelector('[data-spire-action="story-custom"]').click();
+            });
             doc.documentElement.appendChild(root);
         }
         // 首次回放期间仍由来源面板显示过场，不让空白或上次的地图提前盖住它。
