@@ -4,6 +4,7 @@
 // 并支持 replayWithPendingDrafts 叠加本地待提交草稿供建设页纯程序即时演算部署（2026-11-25 助手裁决）。
 
 import { extractJournalLineage } from './lineage.js';
+import { validateEventSettlements } from '../event-settlement-rules.js';
 import { eventVisitorId, parseEventCheckParts, parseEventRecruitParts, validateOp } from './ops-schema.js';
 import {
     advanceCampOrderBySlots, applyCampDeputyOp, applyCampIntrigueActionOp, checkAwayDisobedience,
@@ -95,7 +96,7 @@ import {
     settleDueDelegatedExpeditions,
 } from '../expedition-planner.js';
 import { applyRadioRespondOp, finishExpeditionRadio, tickCampRadioCalls, tickSpireRadioCalls } from '../radio-engine.js';
-import { extractGainDirectives, parseStartFields } from '../../scene/combat-directives.js';
+import { COMBAT_GAIN_CATEGORIES, extractGainDirectives, parseStartFields } from '../../scene/combat-directives.js';
 import { canonicalizeIgsDirectives } from '../../scene/directive-tags.js';
 import { extractSceneDirectives } from '../../scene/scene-directives.js';
 import { buildProtagonistProfile } from '../protagonist-profile.js';
@@ -539,14 +540,68 @@ function survivalBodyText(body) {
     return text;
 }
 
-function applyInjuryTag(state, [name, level, reason]) {
-    const id = ['主角', '我'].includes(name) ? 'lead' : name;
-    const member = Object.values(state.survivors.byId).find(s => s.id === id || s.name === name);
-    if (!member || member.status !== 'member') return;
-    if (level === '轻伤' || level === '重伤') {
-        member.injury = Math.max(Number(member.injury) || 0, level === '重伤' ? 68 : 22);
-        applySurvivorWounds(state, member.id, [{ label: level, severity: level === '重伤' ? 'heavy' : 'light', reason }]);
+// 正文物品协议允许现场命名，目录键是分类/装备槽，不是模型写的物品名称。
+const storyItemCatalog = Object.values(COMBAT_GAIN_CATEGORIES).map(item => item.slot || item.kind);
+
+function eventBodyContext(state, entry, tags, ops) {
+    if (!tags.length) return null;
+    const ending = tags.find(tag => tag.kind === 'event-resolve');
+    const choices = tags.find(tag => tag.kind === 'event-choices');
+    const trigger = ops.find(op => op.op === 'event-trigger' || op.eventCheck);
+    if (!ending && !choices && !trigger && !tags.some(tag => tag.kind === 'event-check')) return null;
+    const spire = activeSpire(state);
+    const events = state.events?.byId || {};
+    const ref = ending?.parts[0] || trigger?.eventCheck?.eventId || trigger?.eventId || choices?.parsed.title;
+    const event = ref && (events[ref] || Object.values(events).find(ev => ev.title === ref || ev.badgeLabel === ref));
+    const participants = new Set(['lead', ...(spire?.squad || [])]);
+    if (event?.npcId) participants.add(event.npcId);
+    if (tags.some(tag => tag.kind === 'favor' || tag.kind === 'injury')) {
+        const present = eventSceneNames(survivalBodyText(entry.body));
+        for (const member of Object.values(state.survivors.byId)) {
+            if (present.includes(member.name)) participants.add(member.id);
+        }
     }
+    return { profile: spire ? 'spire' : 'camp', participants: [...participants], itemCatalog: storyItemCatalog };
+}
+
+// 仅转换正文已发生的标签；不读选项里的预写结果。保留原始标签供回放展示。
+function settlementTag(tag, state, config, context) {
+    const [ref, value, third] = tag.parts;
+    let effects;
+    if (tag.kind === 'res') {
+        const resource = config.resources.find(def => def.id === ref || def.name === ref);
+        if (!resource) return null;
+        effects = { resources: { [resource.id]: Number(value) } };
+        tag = { ...tag, parts: [resource.id, ...tag.parts.slice(1)] };
+    } else if (tag.kind === 'morale') {
+        // 词语形式沿用营地引擎的词典；用中性值换算，不改真实营地。
+        const morale = Number.isFinite(Number(ref)) ? Number(ref)
+            : applyBodyMoraleTags({ morale: 50 }, config, [tag]).applied[0]?.delta;
+        effects = { morale };
+        tag = { ...tag, parts: [String(morale), ...tag.parts.slice(1)] };
+    } else if (tag.kind === 'favor' || tag.kind === 'injury') {
+        const id = tag.kind === 'injury' && ['主角', '我'].includes(ref) ? 'lead' : ref;
+        const member = Object.values(state.survivors.byId).find(s => s.id === id || s.name === ref);
+        if (!member) return null;
+        if (tag.kind === 'injury') {
+            effects = { injury: { target: member.id, level: value } };
+            context ??= { participants: [member.id] };
+            tag = { ...tag, parts: [member.id, value, third] };
+        } else {
+            const index = ['好感', '信任'].includes(value) ? 2 : 1;
+            const delta = parseFavorDelta(tag.parts[index]);
+            effects = { favorTarget: member.id, favorDelta: delta };
+            tag = { ...tag, parts: [member.id, String(delta), tag.parts[index + 1]] };
+        }
+    } else return tag;
+    return validateEventSettlements([{ effects }], context) ? tag : null;
+}
+
+function applyInjuryTag(state, [id, level, reason]) {
+    const member = state.survivors.byId[id];
+    if (!member || member.status !== 'member') return;
+    member.injury = Math.max(Number(member.injury) || 0, level === '重伤' ? 68 : 22);
+    applySurvivorWounds(state, member.id, [{ label: level, severity: level === '重伤' ? 'heavy' : 'light', reason }]);
 }
 
 // 新生成的段落才消费提议。历史解析器不识别此标签，旧楼层的 bodyTags 也不变。
@@ -1995,6 +2050,7 @@ function replayJournalFacts(lineageOrTurns, config, handlers) {
             continue;
         }
         const tags = parseBodySurvivalTags(entry.body);
+        const eventContext = fullConfig && !onBodyTag ? eventBodyContext(state, entry, tags, effectiveValidOps) : null;
         const turnTimeTags = [];
         const turnResTags = [];
         const turnFavorTags = [];
@@ -2023,12 +2079,14 @@ function replayJournalFacts(lineageOrTurns, config, handlers) {
                     continue;
                 }
             } else if (fullConfig) {
+                const accepted = eventContext || tag.kind === 'injury' ? settlementTag(record, state, config, eventContext) : record;
+                if (!accepted) continue;
                 if (tag.kind === 'time') turnTimeTags.push(record);
-                else if (tag.kind === 'res') turnResTags.push(record);
-                else if (tag.kind === 'injury') applyInjuryTag(state, tag.parts);
-                else if (tag.kind === 'favor') turnFavorTags.push(record);
+                else if (tag.kind === 'res') turnResTags.push(accepted);
+                else if (tag.kind === 'injury') applyInjuryTag(state, accepted.parts);
+                else if (tag.kind === 'favor') turnFavorTags.push(accepted);
                 else if (tag.kind === 'trust' || tag.kind === 'intrigue-clue') dialogueTags.push(record);
-                else if (tag.kind === 'morale') turnMoraleTags.push(record);
+                else if (tag.kind === 'morale') turnMoraleTags.push(accepted);
                 else if (tag.kind === 'incident') turnIncidentTags.push(record);
                 else if (tag.kind === 'companion' || tag.kind === 'recruit' || tag.kind === 'meet') turnCompanionTags.push(record);
                 else if (tag.kind === 'camp-establish') turnEstablishTags.push(record);
@@ -2087,7 +2145,10 @@ function replayJournalFacts(lineageOrTurns, config, handlers) {
             const spire = activeSpire(state);
             if (state.protagonist && /\[igs-fx:item\|/i.test(entry.body)) {
                 const gains = extractGainDirectives(survivalBodyText(entry.body));
-                if (gains.directives.length) packStoryItems(state, spire, gains.directives);
+                const items = eventContext ? gains.directives.filter(item => validateEventSettlements(
+                    [{ effects: { item: item.slot || item.kind } }], eventContext,
+                )) : gains.directives;
+                if (items.length) packStoryItems(state, spire, items);
             }
             if (turnResTags.length) {
                 // 先在副本中按原规则解析别名和单回合额度，再逐条经过行囊门禁。拒收正增量不妨碍后续消耗。
