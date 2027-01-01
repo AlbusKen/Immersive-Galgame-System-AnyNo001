@@ -1,3 +1,4 @@
+import { createShujukuSecondaryLlm } from '../src/host/shujuku-secondary-llm.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
@@ -16,6 +17,14 @@ import { parseBodySurvivalTags, replayJournal, replayWithPendingDrafts } from '.
 
 const privateWords = /间谍|内鬼|暗线|潜伏者|叛变|叛徒|hiddenRoles|wavering|suspectIds|turncoat|spy/i;
 const excluded = /旧营密语|密室谈话|无主记录|山洞口令|前路细节|未定日|未来消息|数据库私话|秘密审讯|旁人作案|张嫌疑|全局剧透/;
+function captureChat(calls) {
+    return createShujukuSecondaryLlm({ AutoCardUpdaterAPI: {
+        zeroLayer: { getSnapshot: () => ({ ok: true, value: { status: 'published' } }) },
+        recallZeroLayerChronicles: () => ({ ok: true, value: { text: '', rows: [] } }),
+        callAI(messages) { calls.push(messages); return '我们坐下说。'; },
+    } });
+}
+
 function fixture() {
     const byId = {};
     for (const [id, name] of Object.entries({ a: '林原', b: '卓飞', c: '魏克', d: '胡宁', e: '姚临' })) {
@@ -102,23 +111,22 @@ test('四段式写实口语、零萌系泄漏；拒绝外部简报、跨角色�
     const s = fixture();
     s.protagonist = { gender: '女' };
     const calls = [];
-    const chat = createCampNpcInteraction({ getCampSummary: () => '全局剧透', secondaryLlm: {
-        request: ({ messages }) => { calls.push(messages); return '我们坐下说。'; },
-    } });
+    const chat = createCampNpcInteraction({ getCampSummary: () => '全局剧透', secondaryLlm: captureChat(calls) });
     for (const id of ['b', 'a']) {
         const response = await chat.send({ state: s, survivorId: id, playerText: `问句${id}`, locationLabel: '钟楼',
             recalledChroniclesPrompt: '全局剧透', narrativeFields: { memo: '全局剧透' }, threatCluePrompt: '全局剧透' });
         assert.ok(response.ok, response.message);
     }
-    const spy = calls[0][0].content;
+    const spy = calls[0].at(-1).content;
     assert.match(spy, /外部间谍.*你不知道营长目前到底掌握了哪些线索或证据/s);
     assert.match(spy, /不演眼神慌乱.*冷静圆谎.*步步紧逼/);
-    const prompt = calls[1][0].content;
+    assert.deepEqual(calls[0][0], calls[1][0]);
+    const prompt = calls[1].map(m => m.content).join('\n');
     assert.match(prompt, /营长性别：女/);
     assert.doesNotMatch(prompt, excluded);
     assert.doesNotMatch(prompt, privateWords);
     assert.doesNotMatch(JSON.stringify(calls), /猫神|喵|萌系|Meowssiah|小鱼干|😸/i);
-    assert.match(prompt, /【你是谁与当下心境】.*【你确实知道的事】.*钟楼.*【你绝不知道的事】.*【活人感演绎与静默事件协议】/s);
+    assert.match(prompt, /【活人感演绎与静默事件协议】.*【你是谁与当下心境】.*【你确实知道的事】.*钟楼.*【你绝不知道的事】/s);
     for (const w of ['直白生活化口语','不讨好玩家','停顿','语速','不抢话','反呛','眼里闪过一丝','语气带着不容置疑','空气仿佛凝固','绝不代写玩家']) assert.ok(prompt.includes(w), w);
     assert.equal(JSON.stringify(calls[1]).match(/问句a/g).length, 1);
     assert.doesNotMatch(JSON.stringify(calls[1]), /问句b/);
@@ -161,7 +169,7 @@ test('私聊只有本人获知苦衷、目击者只知片段，其他人、场�
     const other = Object.keys(state.survivors.byId).find(id => ![witness.targetId, actor.targetId].includes(id));
     const prompts = {};
     const chat = createCampNpcInteraction({ secondaryLlm: { request({ messages }, { leaseKey }) {
-        prompts[leaseKey.slice('camp-npc:'.length)] = messages[0].content;
+        prompts[leaseKey.slice('camp-npc:'.length)] = messages.at(-1).content;
         return '刚交班。';
     } } });
     const send = survivorId => chat.send({ survivorId, state, config: cfg, playerText: '忙完了吗？' });
@@ -282,6 +290,11 @@ test('五类静默标记剥离，回调、返回与真实零层草稿；只允�
         assert.equal(view.survivors.byId.f.dims.信任, authoritative.survivors.byId.f.dims.信任 - 2);
         assert.equal(view.chronicles.filter(c => c.source === 'chat-clue').length, 1);
         assert.doesNotMatch(JSON.stringify(buildNpcPerspectivePacket(view, 'f')), /两次说的换岗时间不同/);
+        const calls = [];
+        const next = createCampNpcInteraction({ secondaryLlm: captureChat(calls) });
+        assert.ok((await next.send({ survivorId: 'f', state: view, config: cfg, playerText: '交班了吗？' })).ok);
+        assert.equal(calls.length, 1);
+        assert.doesNotMatch(JSON.stringify(calls[0]), /两次说的换岗时间不同/);
     }
     assert.equal(authoritative.camp.intrigue.clues[0].severity, 'hint');
     const onlyTags = createCampNpcInteraction({ secondaryLlm: { request: () => '[clue:unlock]【surv:trust｜Scoutf｜大涨｜虚构】' } });

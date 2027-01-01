@@ -576,7 +576,7 @@ test('NPC 自动处置排除看管、离队、极低信任与暗线角色，留�
     assert.ok(loyal > alone);
 });
 
-test('简报高优展示秩序而不揭底，导演与零层只在系统消息注入伏笔', () => {
+test('简报高优展示秩序而不揭底，导演末条、零层系统消息分别注入伏笔', () => {
     const s = fixture();
     s.survivors.byId.a.name = '洛秋';
     s.camp.intrigue.hiddenRoles.a = 'spy';
@@ -588,11 +588,13 @@ test('简报高优展示秩序而不揭底，导演与零层只在系统消息�
     assert.doesNotMatch(brief, /间谍|叛变|洛秋|spy/);
     const [director, user] = buildDirectorPromptMessages({ state: s, config });
     const zero = buildSurvivalZeroLayerContextSegment(s, config);
-    for (const part of [director, zero]) {
-        assert.equal(part.role, 'system');
+    assert.equal(director.role, 'system');
+    assert.equal(user.role, 'user');
+    assert.equal(zero.role, 'system');
+    for (const part of [user, zero]) {
         assert.match(part.content, /洛秋（间谍）.*巡夜簿.*言行破绽.*不在场矛盾.*严禁替玩家直接揭底剧透/);
     }
-    assert.doesNotMatch(user.content, /洛秋（间谍）/);
+    assert.doesNotMatch(director.content, /洛秋（间谍）/);
 });
 
 async function mountCamp(t, state) {

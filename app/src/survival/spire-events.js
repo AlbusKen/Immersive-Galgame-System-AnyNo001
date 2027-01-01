@@ -74,12 +74,14 @@ export function validSpireStories(items) {
         && Number.isInteger(item.points) && item.points >= 10 && item.points <= 25);
 }
 
-export async function planSpireStories(llm, dest, shouldStart = () => true, timeoutMs = 6000) {
+export async function planSpireStories(llm, dest, shouldStart = () => true, timeoutMs = 6000, state) {
     if (!llm?.request || !shouldStart()) return null;
     const controller = new AbortController();
     let timer;
     try {
         const prompt = {
+            recall: { state, entities: [dest.name, dest.biome],
+                query: [dest.name, dest.biome, `第${dest.ring}环`, ...(dest.traitIds || [])].filter(Boolean).join(' ') },
             system: '结合目的地的地貌和遗迹编排2至4个废土奇遇。只输出JSON数组。每项必填kind，首项rescue（营救一名无名幸存者），其余从salvage（拆解废件）、repair（修复取水设施）、survey（勘察战术线索）选取，不重复。其余字段：title标题16字内，scene现场90字内，action冒险动作16字内，stat检定属性str/dex/con/int/wis/cha，stamina体力代价6至14，success行动成功、failure行动受挫，safe安全收集情报动作16字内，clue情报内容，points情报积分10至25。结果各60字内。不写人名、入队、奖励或标签。',
             user: JSON.stringify({ 地点: dest.name, 地貌: dest.biome, 环层: dest.ring, 特征: dest.traitIds }),
         };

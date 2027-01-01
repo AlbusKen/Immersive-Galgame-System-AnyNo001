@@ -1,6 +1,6 @@
 import { formatLedgerLine } from './camp-chronicles.js';
 import {
-    applyLedgerProgress, buildLedgerRow, isLedgerCovered, ledgerItems, ledgerMessages, parseLedgerSummary, readChronicleContext,
+    applyLedgerProgress, buildLedgerRow, isLedgerCovered, ledgerItems, ledgerMessages, participantNames, parseLedgerSummary, readChronicleContext,
     previewLedgerConfirmation, selectLedgerBatch,
 } from './camp-ledger-compression.js';
 
@@ -55,10 +55,14 @@ export function createLedgerCompressionRunner({ getContext, getApi, logicalSourc
     }
 
     async function summarize(job, batch, table) {
+        const { state } = job;
+        const entities = [...new Set(batch.entries.flatMap(entry => participantNames(state, entry)))];
+        const query = batch.entries.map(entry => entry.title).join(' ');
+        const recall = { state, batch: batch.entries, entities, query };
         for (let attempt = 0; attempt < 2 && job.alive(); attempt++) {
-            const messages = ledgerMessages(job.state, batch.entries, table.recent,
+            const messages = ledgerMessages(table.recent,
                 attempt ? '上次格式或字数不符，请严格遵守 JSON 字段和字数限制。' : '');
-            const text = await secondaryLlm.request({ messages }, {
+            const text = await secondaryLlm.request({ messages, recall }, {
                 leaseKey: 'survival-ledger-compression', shouldStart: job.alive,
             });
             const summary = parseLedgerSummary(text);

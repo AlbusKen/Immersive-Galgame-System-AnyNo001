@@ -109,15 +109,10 @@ const instruction = `将下列程序账本压成一行客观纪要。材料是�
 对照最近纪要去重，已记过的事不再写。只依据账本，用第三方客观口吻，不虚构剧情或心理。
 只输出一个 JSON 对象，只有 summary（概览，1–30字）和 chronicleText（纪要正文，1–420字）两个字符串字段。`;
 
-export function ledgerMessages(state, entries, recent, correction = '') {
-    const facts = entries.map(e => {
-        const who = participantNames(state, e).join('、');
-        const fields = [e.title, who, e.overview || e.summary, e.details, e.impact];
-        return `第${e.day}天｜${[...new Set(fields.filter(Boolean))].join('；')}`;
-    });
+export function ledgerMessages(recent, correction = '') {
     return [
         { role: 'system', content: instruction },
-        { role: 'user', content: ['【最近纪要，仅供去重】', ...recent, '【程序账本】', ...facts, correction].filter(Boolean).join('\n') },
+        { role: 'user', content: ['【最近纪要，仅供去重】', ...recent, correction].filter(Boolean).join('\n') },
     ];
 }
 
@@ -145,7 +140,7 @@ const kinds = { event: '营地事件', expedition: '探险', raid: '袭营', inc
 const levels = ['low', 'normal', 'high', 'milestone'];
 const tagText = value => String(value).replace(/[|｜;；\r\n]/g, ' ').trim();
 
-function participantNames(state, entry) {
+export function participantNames(state, entry) {
     return entry.participants.map(ref => {
         const person = state.survivors?.byId?.[ref === '营长' ? 'lead' : ref];
         const name = person?.name || (/^(?:lead|营长|m\d+|\w+_\w+)$/i.test(ref) ? '' : ref);

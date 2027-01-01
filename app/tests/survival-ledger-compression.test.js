@@ -140,9 +140,9 @@ test('编号按最大值续号，最近三行只放末条消息，禁止程序�
     const table = readChronicleContext({ a: { name: '纪要表', content: [['row_id', '概览', '纪要', '编码索引'],
         [1, '远', '略', 'AM0020'], ...[1, 4, 8].map(n => [n + 1, '近', `记${n}`, `AM000${n}`])] } });
     assert.deepEqual(table, { indexCode: 'AM0021', recent: ['近：记1', '近：记4', '近：记8'] });
-    const messages = ledgerMessages(full, full.chronicles, table.recent);
-    assert.deepEqual(messages, ledgerMessages(full, full.chronicles, table.recent));
-    assert.equal(messages[0].content, ledgerMessages(full, [], [], '重试')[0].content);
+    const messages = ledgerMessages(table.recent);
+    assert.deepEqual(messages, ledgerMessages(table.recent));
+    assert.equal(messages[0].content, ledgerMessages([], '重试')[0].content);
     assert.doesNotMatch(messages[0].content, /交接|记1/);
     assert.match(messages[1].content, /近：记8/);
     assert.doesNotMatch(messages[1].content, /batch_|t[1-4]|AM0020|row_id|writeSeq/);

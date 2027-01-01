@@ -1,12 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { createShujukuSecondaryLlm } from '../src/host/shujuku-secondary-llm.js';
 import {
-    WASTELAND_CONCEPT_SLOTS,
-    recallCampMemories,
-    tokenizeMemoryText,
-} from '../src/survival/camp-memory-recall.js';
-import {
+    createCampEventDirector,
     ALLOWED_DIRECTOR_RESOURCES,
     buildDirectorPromptMessages,
     sanitizeDirectorEvent,
@@ -118,25 +115,7 @@ function makeV2CampState({
     };
 }
 
-test('Phase 5B: WASTELAND_CONCEPT_SLOTS upgrades from 18 to 22 slots and accurately recalls 2.0 chronicles', () => {
-    assert.equal(WASTELAND_CONCEPT_SLOTS.length, 22);
-    const ids = new Set(WASTELAND_CONCEPT_SLOTS.map((s) => s.id));
-    for (const legacyId of [
-        'water', 'food', 'medical', 'wood', 'scrap', 'power', 'defense', 'raid',
-        'conflict', 'bond', 'recruit', 'expedition', 'trader', 'fire', 'weather',
-        'morale', 'quest', 'arsenal',
-    ]) {
-        assert.equal(ids.has(legacyId), true, `legacy slot must be preserved: ${legacyId}`);
-    }
-    for (const newId of ['custom_inventions', 'industry_grid', 'regional_diplomacy', 'council_megaproject']) {
-        assert.equal(ids.has(newId), true, `new 2.0 slot must exist: ${newId}`);
-    }
-
-    assert.ok(tokenizeMemoryText('昨晚废土ktv隔音棉被刚装好').slots.includes('custom_inventions'));
-    assert.ok(tokenizeMemoryText('配电箱电网过载跳闸了').slots.includes('industry_grid'));
-    assert.ok(tokenizeMemoryText('铁锈驿站商队签了新合同').slots.includes('regional_diplomacy'));
-    assert.ok(tokenizeMemoryText('营火议会表决重工铁幕与地热穹顶奇迹').slots.includes('council_megaproject'));
-
+test('Phase 5B: 事件导演通过数据库取得四类 2.0 纪要，按原文与数据库次序注入', async () => {
     const state = makeV2CampState();
     const chronicles = [
         { id: 'c_fill_1', day: 2, title: '日常整理', overview: '清点了仓库杂物并修补篱笆。', salience: 'low' },
@@ -174,21 +153,23 @@ test('Phase 5B: WASTELAND_CONCEPT_SLOTS upgrades from 18 to 22 slots and accurat
         },
     ];
 
-    const r1 = recallCampMemories({ mode: 'main', queryText: 'KTV创意发明蓝图怎么样了', state, stateChronicles: chronicles, limit: 2 });
-    assert.ok(r1.diagnostics.querySlots.includes('custom_inventions'));
-    assert.equal(r1.entries[0]?.id, 'c_inv', 'custom_inventions slot must rank custom blueprint chronicle first');
-
-    const r2 = recallCampMemories({ mode: 'main', queryText: '停电维修和燃料供暖噪音问题', state, stateChronicles: chronicles, limit: 2 });
-    assert.ok(r2.diagnostics.querySlots.includes('industry_grid'));
-    assert.equal(r2.entries[0]?.id, 'c_grid', 'industry_grid slot must rank grid accident chronicle first');
-
-    const r3 = recallCampMemories({ mode: 'main', queryText: '灰岭农社聚落声望与补给线车队', state, stateChronicles: chronicles, limit: 2 });
-    assert.ok(r3.diagnostics.querySlots.includes('regional_diplomacy'));
-    assert.equal(r3.entries[0]?.id, 'c_dip', 'regional_diplomacy slot must rank diplomacy chronicle first');
-
-    const r4 = recallCampMemories({ mode: 'main', queryText: '派系奇迹工程电台塔和大师进度', state, stateChronicles: chronicles, limit: 2 });
-    assert.ok(r4.diagnostics.querySlots.includes('council_megaproject'));
-    assert.equal(r4.entries[0]?.id, 'c_mega', 'council_megaproject slot must rank megaproject chronicle first');
+    const rows = chronicles.slice(-4).reverse();
+    const text = rows.map(row => row.overview).join('\n');
+    const calls = [];
+    const secondaryLlm = createShujukuSecondaryLlm({ AutoCardUpdaterAPI: {
+        zeroLayer: { getSnapshot: () => ({ ok: true, value: { status: 'published' } }) },
+        recallZeroLayerChronicles: () => ({ ok: true, value: {
+            text, rows: rows.map(row => ({ indexCode: row.id, participants: [] })),
+        } }),
+        callAI(messages) { calls.push(messages); return '{}'; },
+    } });
+    await createCampEventDirector({ secondaryLlm }).maybePrefetch({ state, force: true });
+    assert.equal(calls.length, 1);
+    assert.ok(calls[0].at(-1).content.includes(text));
+    for (const row of chronicles) {
+        assert.equal(calls[0].at(-1).content.split(row.overview).length, rows.includes(row) ? 2 : 1);
+        assert.ok(!calls[0][0].content.includes(row.overview));
+    }
 });
 
 test('Phase 5B: camp-event-director supports all v2 resources whitelist, keeps clamping & free choice, and injects 2.0 prompt context only when present', () => {
