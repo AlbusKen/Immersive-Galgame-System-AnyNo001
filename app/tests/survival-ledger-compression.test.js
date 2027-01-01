@@ -103,6 +103,23 @@ test('验收3：只允许两个非空字符串，Unicode 字数严格为 30 / 42
     assert.equal(parseLedgerSummary('不是 JSON'), null);
 });
 
+const ledgerReply = { summary: '交接', chronicleText: '老陶交还钥匙。' };
+const ledgerJson = JSON.stringify(ledgerReply);
+
+test('整段 JSON 围栏或无语言围栏中的合法纪要可以解析', () => {
+    assert.deepEqual(parseLedgerSummary('```json\n' + ledgerJson + '\n```'), ledgerReply);
+    assert.deepEqual(parseLedgerSummary('```\n' + ledgerJson + '\n```'), ledgerReply);
+});
+
+test('纪要 JSON 首尾有空行时可以解析', () => {
+    assert.deepEqual(parseLedgerSummary(`\n\n${ledgerJson}\r\n\r\n`), ledgerReply);
+});
+
+test('围栏内含额外字段的纪要仍然拒绝', () => {
+    const extra = JSON.stringify({ ...ledgerReply, participants: ['老陶'] });
+    assert.equal(parseLedgerSummary('```json\n' + extra + '\n```'), null);
+});
+
 test('验收5：按本批最高显著度、全名去重、未结公开事实生成四字段标签及灰烬历时间跨度', () => {
     const state = { clock: { day: 32 }, survivors: { byId: { lead: { name: '林野' }, m1: { name: '老陶' } } },
         threat: { active: { title: '北门异响', status: 'approaching', weaknessText: '不得透露' } },

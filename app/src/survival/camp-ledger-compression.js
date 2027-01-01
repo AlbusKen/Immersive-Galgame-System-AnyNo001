@@ -122,8 +122,10 @@ export function ledgerMessages(state, entries, recent, correction = '') {
 }
 
 export function parseLedgerSummary(text) {
+    const raw = String(text ?? '').trim();
+    const fenced = /^```(?:json)?([\s\S]*)```$/.exec(raw);
     let value;
-    try { value = JSON.parse(text); } catch { return null; }
+    try { value = JSON.parse(fenced ? fenced[1].trim() : raw); } catch { return null; }
     if (!value || Array.isArray(value) || Object.keys(value).length !== 2) return null;
     for (const [field, limit] of [['summary', 30], ['chronicleText', 420]]) {
         if (typeof value[field] !== 'string') return null;
