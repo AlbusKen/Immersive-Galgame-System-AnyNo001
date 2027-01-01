@@ -147,7 +147,7 @@ test('FX4-E1: active conclusion accepts once; independent body rewards still set
     assert.equal(after.camp.resources.water, before.camp.resources.water + 2);
     assert.equal(after.camp.morale, before.camp.morale + 3);
     assert.equal(after.survivors.byId.m1.dims.好感, before.survivors.byId.m1.dims.好感 + 4);
-    assert.equal(after.chronicles.filter((c) => c.id === 'chr_turn_t2').length, 1);
+    assert.equal(after.chronicles.filter((c) => c.id === 'chr_turn_t2').length, 0);
     assert.equal(after.diagnostics.filter((d) => d.code === 'event-not-active').length, 1);
 });
 

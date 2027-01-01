@@ -456,7 +456,10 @@ test('沉浸正文仅在同层回执和实际结案同时存在时派生；旧�
     const s = replayJournal([history[0], t, turn(3, [marker], body)], config);
     assert.equal(s.eventCallbacks.length, 1);
     assert.equal(s.eventCallbacks[0].disposition, '放');
-    assert.equal(s.eventCallbacks[0].chronicleId, s.chronicles[0].id);
+    assert.equal(s.eventCallbacks[0].chronicleId, undefined);
+    assert.equal(s.eventCallbacks[0].eventId, 'gate');
+    assert.equal(s.eventCallbacks[0].summary, '放走了探子');
+    assert.deepEqual(s.chronicles, []);
     assert.doesNotMatch(projectSurvivalPromptInput(t.input), silent);
 });
 

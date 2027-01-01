@@ -1128,19 +1128,7 @@ export function bootstrapIGS(options = {}) {
         const identity = tavernExclusion();
         const survivalWorldSegment = buildSurvivalZeroLayerContextSegment(liveState, { ...config, tavernUserName: identity.tavernUserName });
         if (survivalWorldSegment) perTurnPrompts.push(survivalWorldSegment);
-        // 正文标签也会写入账本。沿用身份隔离，不能把模型复述的宿主人设当成程序事实重新发出。
-        const leadName = liveState?.survivors?.byId?.lead?.name || liveState?.protagonist?.name;
-        const user = identity.tavernUserName;
-        let ledgerState = liveState;
-        if (user && identity.tavernUserBio && leadName && user !== leadName && liveState?.chronicles?.length) {
-            const chronicles = liveState.chronicles.filter(entry => {
-                if (entry.source !== 'body-tag') return true;
-                const description = `${entry.title} ${entry.overview || entry.summary}`;
-                return !description.includes(user) || !isPromptExampleGhostSurvivor({ name: user, description }, { ...identity, leadName });
-            });
-            ledgerState = { chronicles };
-        }
-        const content = buildUnsummarizedLedgerBlock(ledgerState);
+        const content = buildUnsummarizedLedgerBlock(liveState);
         if (content) {
             perTurnPrompts.push({
                 id: 'igs-survival-unsummarized-ledger',

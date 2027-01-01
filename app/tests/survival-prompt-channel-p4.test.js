@@ -834,7 +834,7 @@ test('P4-7: replayJournal identifies led expedition turns via persisted <surv-tu
     }
 });
 
-test('P4-8: replayJournal archives fallback event chronicle on P4 outcome turn (prefix stripped from playerText) when [surv:event-resolve] is emitted without [surv:chronicle]', () => {
+test('P4-8: 正文事件结案保留实际结果，不生成重复的程序纪要', () => {
     const cfg = getConfig();
     const t1 = makeStartTurn('t-1');
     const t2 = {
@@ -861,7 +861,7 @@ test('P4-8: replayJournal archives fallback event chronicle on P4 outcome turn (
     };
     const s3 = replayJournal([t1, t2, t3], cfg, { sessionId: 'sess-p4-ev' });
     assert.equal(s3.events.byId[activeEv.id].status, 'resolved');
-    const fallbackChr = (s3.chronicles || []).find((c) => c.id === 'chr_turn_t-3');
-    assert.ok(fallbackChr, 'should archive fallback event chronicle when [surv:event-resolve] is present');
-    assert.ok(fallbackChr.title.includes(activeEv.title.slice(0, 12)), `fallback chronicle title should include resolved event title (${activeEv.title}), got: ${fallbackChr.title}`);
+    assert.equal(s3.chronicles.filter(c => c.id === 'chr_turn_t-3').length, 0);
+    assert.equal(s3.events.byId[activeEv.id].title, activeEv.title);
+    assert.equal(s3.events.byId[activeEv.id].resolution, '局势平息');
 });

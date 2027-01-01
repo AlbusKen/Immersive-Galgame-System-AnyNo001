@@ -108,10 +108,9 @@ import {
 } from '../edict-raid-engine.js';
 import {
     appendChronicleEntry,
-    applyBodyChronicleTags,
+    enrichReturnedExpedition,
     applyChronicleAddOp,
     createInitialChroniclesState,
-    formatInteractionChronicle,
 } from '../camp-chronicles.js';
 import {
     applyBodyEventResolveTags,
@@ -2107,7 +2106,6 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                     state.diagnostics.push({ ...d, turnId: entry.turnId, ordinal: entry.ordinal });
                 }
             }
-            const dialogueImpacts = [];
             const handled = new Set();
             for (const tag of dialogueTags) {
                 const ref = tag.parts[tag.kind === 'trust' ? 0 : 1];
@@ -2125,7 +2123,6 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                     continue;
                 }
                 handled.add(key);
-                if (tag.kind === 'trust') dialogueImpacts.push(`${member.name}信任${tag.parts[1]}`);
             }
             if (turnMoraleTags.length) {
                 const moraleOutcome = applyBodyMoraleTags(state.camp, config, turnMoraleTags);
@@ -2139,14 +2136,12 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                     state.diagnostics.push({ ...d, turnId: entry.turnId, ordinal: entry.ordinal });
                 }
             }
-            let resolvedEventIds = [];
             if (turnEventResolveTags.length) {
                 const afterwords = new Set(effectiveValidOps.filter(o => o.op === 'event-afterword').map(o => o.eventId));
                 const evResolveOutcome = applyBodyEventResolveTags(state, turnEventResolveTags, {
                     combatReport: effectiveValidOps.find(o => o.op === 'combat-report'),
-                    afterwords, chronicleId: turnChronicleTags.length ? `chr_tag_${entry.turnId}_${turnChronicleTags[0].index}` : `chr_turn_${entry.turnId}`,
+                    afterwords,
                 });
-                resolvedEventIds = Array.isArray(evResolveOutcome?.resolved) ? evResolveOutcome.resolved : [];
                 state.diagnostics.push(...evResolveOutcome.diagnostics);
             }
             if (turnClueTags.length) {
@@ -2160,84 +2155,9 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
                     }
                 }
             }
-            let expReturnChronicleId = '';
             if (turnExpReturnTags.length) {
                 const expRet = applyBodyExpeditionReturnTags(state, config, turnExpReturnTags);
-                expReturnChronicleId = expRet?.settled?.[0]?.chronicle?.id || '';
-            }
-            const rawInput = String(entry.playerText || entry.input || '');
-            const isInteractTurn = rawInput.includes('[营地深入互动');
-            const interactionTarget = isInteractTurn && rawInput.match(/主要对话对象：\s*-\s*([^\s（(]+)/)?.[1];
-            if (turnChronicleTags.length) {
-                const { applied } = applyBodyChronicleTags(state, turnChronicleTags, {
-                    ...ctx,
-                    mergeExpeditionChronicleId: expReturnChronicleId,
-                });
-                // 交谈提及外出或突发事件时，不能因标题自动分类而公开私聊。
-                if (interactionTarget) for (const rec of applied) {
-                    if (rec.id === expReturnChronicleId) continue;
-                    rec.kind = 'interaction';
-                    rec.participants = ['lead', interactionTarget];
-                }
-            } else {
-                // 若正文未显式输出 [surv:chronicle|...]，为营地深入互动与特殊事件自动兜底归档包含「概要 + 经过 + 变动」的结构化纪要
-                // 被拒绝/重复的结案标签不生成「已妥善收尾」的兜底结算纪要。
-                // 独立正文数值与显式纪要标签仍按原日志重放，避免追溯撤销旧档收益。
-                const isEventTurn = turnEventResolveTags.length > 0
-                    ? resolvedEventIds.length > 0
-                    : rawInput.includes('[营地特殊事件')
-                        || rawInput.includes('[营地沉浸事件·结局结算');
-                if (isInteractTurn || isEventTurn) {
-                    const cleanBody = extractVisibleStoryExcerpt(entry.body, 260);
-                    const excerpt = revealsPrivateRole(cleanBody) ? '' : cleanBody;
-                    const impactBits = [
-                        ...dialogueImpacts,
-                        ...turnFavorTags.map((t) => `${t.parts?.[0] || ''}好感${t.parts?.[1] || ''}`),
-                        ...turnResTags.map((t) => `${t.parts?.[0] || ''}${t.parts?.[1] || ''}`),
-                        ...turnMoraleTags.map((t) => `士气${t.parts?.[0] || ''}`),
-                    ].filter(Boolean);
-                    const impactText = impactBits.join('、');
-                    if (isInteractTurn) {
-                        const locMatch = rawInput.match(/地点：([^｜\n]+)/);
-                        const topicMatch = rawInput.split('\n')[0]?.trim() || '';
-                        const rec = formatInteractionChronicle({
-                            targetName: interactionTarget || '营地同伴',
-                            locationLabel: locMatch?.[1]?.trim() || state.camp?.name || '营地',
-                            day: state.clock?.day || 1,
-                            slotName: state.clock?.slotName || '白天',
-                            topic: topicMatch.slice(0, 50),
-                            outcomeSummary: excerpt || '完成了一次营地深入交谈。',
-                            impactText,
-                            turnId: entry.turnId,
-                            ordinal: entry.ordinal,
-                        });
-                        appendChronicleEntry(state, rec);
-                    } else if (isEventTurn) {
-                        const evTitleMatch = rawInput.match(/事件摘要：([^\n]+)/);
-                        const resolvedEv = resolvedEventIds.length ? state.events?.byId?.[resolvedEventIds[0]] : null;
-                        const resolvedTagTitle = String(turnEventResolveTags[0]?.parts?.[0] || '').trim();
-                        const evTitle = evTitleMatch?.[1]?.trim()
-                            || resolvedEv?.title
-                            || resolvedEv?.badgeLabel
-                            || (resolvedTagTitle && !/^ev[_-]/i.test(resolvedTagTitle) ? resolvedTagTitle : '')
-                            || '营地突发状况';
-                        appendChronicleEntry(state, {
-                            id: `chr_turn_${entry.turnId}`,
-                            kind: 'event',
-                            day: state.clock?.day || 1,
-                            slotName: state.clock?.slotName || '白天',
-                            title: `第${state.clock?.day || 1}天·处置「${evTitle.slice(0, 24)}」`,
-                            overview: `主角亲赴现场处理了「${evTitle}」。`,
-                            details: excerpt || '已现场处置完毕并稳住局势。',
-                            impact: impactText || '事件已妥善收尾',
-                            summary: `【第${state.clock?.day || 1}天｜事件纪要】${evTitle}：${excerpt || '已现场处置完毕。'}`,
-                            tags: ['亲赴处理', '营地事件'],
-                            turnId: entry.turnId,
-                            ordinal: entry.ordinal,
-                            source: 'special-event',
-                        });
-                    }
-                }
+                enrichReturnedExpedition(state, expRet?.settled?.[0]?.chronicle, turnChronicleTags);
             }
             // 更新仍在进行中的主角带队探险回合进度，并摘录本轮探险关键经过供返营纪要汇总
             const cleanStoryBeat = extractVisibleStoryExcerpt(entry.body, 120);

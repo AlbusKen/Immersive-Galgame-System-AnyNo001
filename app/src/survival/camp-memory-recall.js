@@ -249,10 +249,9 @@ export function inferChronicleSalience(entry) {
         return 'milestone';
     }
 
-    // 2. 高显著度：亲征、遇险/有伤亡、正文标签、废土基石、突发事件抉择、同伴自主处置、明显关系变动
+    // 2. 高显著度：亲征、遇险/有伤亡、废土基石、突发事件抉择、同伴自主处置、明显关系变动
     if (
         source === 'led-expedition'
-        || source === 'body-tag'
         || outcome === 'rough'
         || outcome === 'defeat'
         || outcome === 'incident'

@@ -333,48 +333,6 @@ export function formatLedExpeditionChronicle({
     };
 }
 
-// 为 NPC 深入互动 / 私聊编写包含「概要 + 交流经过 + 关系变动」的纪要
-export function formatInteractionChronicle({
-    targetName = '',
-    nearbyNames = [],
-    locationLabel = '营地',
-    day = 1,
-    slotName = '白天',
-    topic = '',
-    outcomeSummary = '',
-    impactText = '',
-    turnId = null,
-    ordinal = null,
-} = {}) {
-    const participants = uniqueStrings([targetName, ...(Array.isArray(nearbyNames) ? nearbyNames : [])]);
-    const who = participants.join('、') || '营地同伴';
-    const title = `第${day}天·与${targetName || '同伴'}营地互动`;
-    const overview = topic
-        ? `在${locationLabel}与${who}围绕「${cleanText(topic, 54)}」展开深入交流。`
-        : `在${locationLabel}与${who}进行了一次营地交谈与近况交流。`;
-    const details = cleanText(outcomeSummary || '双方交换了彼此对据点现状与近期遭遇的看法。', 340);
-    const impact = cleanText(impactText || '关系与近况已记入营地档案', 140);
-    const summary = `【第${day}天 ${slotName}｜互动纪要】${overview}${details}`;
-    return {
-        id: turnId ? `chr_turn_${turnId}` : `chr_int_${day}_${targetName}_${ordinal || 0}`,
-        kind: 'interaction',
-        day,
-        slotName,
-        title,
-        overview,
-        details,
-        impact,
-        summary,
-        participants,
-        location: locationLabel,
-        outcome: 'recorded',
-        tags: ['营地互动', ...(nearbyNames.length ? ['多人同场'] : [])],
-        turnId,
-        ordinal,
-        source: 'npc-interaction',
-    };
-}
-
 // 只读提取数据库 ACU 纪要/总结表条目（用于与生存账本纪要联合召回）
 export function extractAcuChroniclesFromTables(tableData) {
     if (!tableData || typeof tableData !== 'object') return [];
@@ -499,39 +457,12 @@ export function applyChronicleAddOp(state, op, ctx = {}) {
     return { ok: true, chronicle: rec };
 }
 
-// 兼容 2~3 段旧格式 [surv:chronicle|标题|摘要] 与 4 段详版 [surv:chronicle|标题|概要|经过详情|结果变动]
-export function applyBodyChronicleTags(state, tags, ctx = {}) {
-    const applied = [];
-    const mergeIntoId = typeof ctx?.mergeExpeditionChronicleId === 'string' ? ctx.mergeExpeditionChronicleId : '';
-    let mergedOnce = false;
-    for (const tag of Array.isArray(tags) ? tags : []) {
-        if (!tag || tag.kind !== 'chronicle') continue;
-        const parts = (tag.parts || []).map((p) => String(p || '').trim()).filter(Boolean);
-        const title = cleanText(parts[0] || '营地纪要', 90);
-        const overview = cleanText(parts[1] || title, 220);
-        const details = parts.length >= 3 ? cleanText(parts[2], 380) : '';
-        const impact = parts.length >= 4 ? cleanText(parts.slice(3).join('｜'), 180) : '';
-        const summary = cleanText([overview, details, impact ? `变动：${impact}` : ''].filter(Boolean).join(' '), 400);
-        const kind = /探险|亲征|搜刮|外出/.test(title)
-            ? 'expedition'
-            : (/事件|突发|火|渗漏|异响|求救|行商|电台|暗格/.test(title) ? 'event' : 'interaction');
-        const useMergeId = mergeIntoId && !mergedOnce && kind === 'expedition';
-        if (useMergeId) mergedOnce = true;
-        const rec = appendChronicleEntry(state, {
-            id: useMergeId ? mergeIntoId : `chr_tag_${ctx.turnId || 't'}_${tag.index}`,
-            kind,
-            day: state.clock?.day || 1,
-            slotName: state.clock?.slotName || '',
-            title,
-            overview,
-            details,
-            impact,
-            summary,
-            turnId: ctx.turnId || null,
-            ordinal: ctx.ordinal ?? null,
-            source: 'body-tag',
-        });
-        if (rec) applied.push(rec);
-    }
-    return { applied };
+// 正文只补充本层返营结算已经写入的亲征条目；不能单靠标签造出一条账本记录。
+export function enrichReturnedExpedition(state, returned, tags) {
+    if (!returned) return;
+    const record = state.chronicles.find(c => c.id === returned.id && c.source === 'led-expedition');
+    const parts = tags.find(tag => /探险|亲征|搜刮|外出/.test(tag.parts[0]))?.parts;
+    if (!record || !parts) return;
+    const [title, overview, details, ...impact] = parts;
+    appendChronicleEntry(state, { id: record.id, title, overview, details, impact: impact.join('｜') });
 }

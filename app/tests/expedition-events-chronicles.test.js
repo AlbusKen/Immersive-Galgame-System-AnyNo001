@@ -426,7 +426,7 @@ test('non-protagonist squad expedition: auto-returns after time without SillyTav
         assert.ok(recalled.entries.length >= 2);
         assert.ok(recalled.promptBlock.includes('探险纪要') && recalled.promptBlock.includes('砖窑'));
 
-        // 4. 在「成员」页打开「老陶」聊一聊 -> 点击「转为剧情事件」-> 提示词自动注入 [相关纪要召回] 并走酒馆零层生成 + 正常填表；回放后互动经历也记录为纪要
+        // 4. 深入互动由零层生成和填表，正文不再重复落入程序账本。
         panel.querySelector('[data-camp-action="switch-tab"][data-tab="survivors"]').click();
         await new Promise((r) => setTimeout(r, 20));
         panel.querySelector('[data-camp-action="open-npc-chat"][data-survivor-id="m1"]').click();
@@ -437,6 +437,7 @@ test('non-protagonist squad expedition: auto-returns after time without SillyTav
         assert.ok(modal);
         // 88665af2 起「记忆召回 ×N」标签已从问候弹窗移除；召回是否生效由下方提示词注入断言校验
         assert.equal(modal.querySelector('[data-camp-recalled-tag]'), null, 'recalled-chronicles tag was retired from greeting modal');
+        const beforeInteraction = host.turns.length;
         modal.querySelector('[data-camp-action="interact-deep-start"]').click();
         await new Promise((r) => setTimeout(r, 120));
 
@@ -445,10 +446,11 @@ test('non-protagonist squad expedition: auto-returns after time without SillyTav
         assert.ok(host.submittedInputs[0].includes('探险纪要'), 'recalled delegated expedition chronicle is injected into NPC prompt');
 
         const afterInteract = await appApi.replayCampWithDrafts({ force: true });
-        assert.ok(
-            (afterInteract.preview.chronicles || []).some((c) => c.kind === 'interaction'),
-            'NPC interaction turn automatically records an interaction chronicle',
-        );
+        assert.equal(host.turns.length, beforeInteraction + 1);
+        assert.equal(afterInteract.authoritative.headTurnId, host.turns.at(-1).turnId);
+        assert.deepEqual(afterInteract.preview.chronicles.filter(c =>
+            ['npc-interaction', 'body-tag'].includes(c.source)), []);
+        assert.deepEqual(afterInteract.preview.chronicles.find(c => c.id === expChronicle.id), expChronicle);
     } finally {
         await appApi.shutdown();
         dom.window.close();
