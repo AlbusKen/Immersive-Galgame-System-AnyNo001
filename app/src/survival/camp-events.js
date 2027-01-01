@@ -15,6 +15,7 @@ import { resolveProtagonistStatScore, runCampSkillCheck } from './camp-skill-che
 import { createSeededRng } from './seeded-rng.js';
 import { SETTLEMENT_IDS, WASTELAND_SETTLEMENTS } from './faction-diplomacy-engine.js';
 import { eventCheckId, eventVisitorId } from './turn-journal/ops-schema.js';
+import { resolveStoryBlueprintOffer } from './story-blueprints.js';
 
 function hashFnv1a(str) {
     let h = 2166136261 >>> 0;
@@ -816,7 +817,7 @@ function conflictDirection(state, factionId, disposition, failed, prior, rng) {
     return rng.next() < Math.min(0.94, Math.max(0.06, anger)) ? '激怒' : '震慑';
 }
 
-function rememberEnding(state, ev, { choice, visitor, failed, chronicleId } = {}) {
+function rememberEnding(state, ev, { choice, visitor, failed, chronicleId, proposal, combatReport } = {}) {
     const day = Number(state.clock?.day || ev.day) || 1;
     const prior = (state.eventCallbacks || []).filter(h => day - h.day <= MEMORY_DAYS);
     const visitors = visitor ? [visitor] : [];
@@ -837,6 +838,7 @@ function rememberEnding(state, ev, { choice, visitor, failed, chronicleId } = {}
     const participants = [...new Set([ev.npcName || state.survivors?.byId?.[ev.npcId]?.name, ...visitors.map(v => v.name)].filter(Boolean))];
     const summary = String(ev.outcomeText || ev.resolution || ev.summary || ev.title).slice(0, 80);
     const missed = failed || (!ev.checkOutcome && check?.passed === false);
+    resolveStoryBlueprintOffer(state, ev, { proposal, failed: missed, combatReport });
     const disposition = visitors.some(v => v.status === 'member') ? '收编'
         : missed ? '失手' : dispositionOf(choice?.label || '') || dispositionOf(summary);
     const rng = createSeededRng(`${state.startConfig?.seed || 'default'}|${day}|${ev.id}|ending`);
@@ -1513,6 +1515,7 @@ export function applyEventResolveOp(state, config, op, ctx = {}) {
         source: ev.aiGenerated ? 'ai-director-event' : 'special-event',
     });
     if (op.remember === true) rememberEnding(state, ev, {
+        proposal: op.presetEffectsSpec,
         choice, visitor: spawnedVisitor, failed: isCheckFailOutcome, chronicleId: `chr_ev_res_${ev.id}_${choice.id}`,
     });
 
@@ -1989,7 +1992,7 @@ export async function settleCampEventIgnore({
     }
 }
 
-export function applyBodyEventResolveTags(state, tags, { afterwords, chronicleId } = {}) {
+export function applyBodyEventResolveTags(state, tags, { afterwords, chronicleId, combatReport } = {}) {
     if (!state?.events?.byId) return { resolved: [], diagnostics: [] };
     const resolved = [];
     const diagnostics = [];
@@ -2013,7 +2016,9 @@ export function applyBodyEventResolveTags(state, tags, { afterwords, chronicleId
         }
         ev.status = 'resolved';
         ev.resolution = note || '正文已处理';
-        if (afterwords?.has(eventId)) rememberEnding(state, ev, { chronicleId });
+        if (afterwords?.has(eventId)) rememberEnding(state, ev, {
+            chronicleId, combatReport, proposal: tag.parts.slice(2).join('|'),
+        });
         resolved.push(ev.id);
     }
     return { resolved, diagnostics };
