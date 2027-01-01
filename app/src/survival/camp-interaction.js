@@ -268,7 +268,7 @@ export function buildAmbientChatter({ speaker, listener = null, camp = {}, clock
     };
 }
 
-// 构建深入互动零层发送正文（告知正文 AI 对话对象、周围不远处自然在场的角色，以及预先召回的相关纪要）
+// 构建深入互动零层发送正文（告知正文 AI 对话对象、周围不远处自然在场的角色，以及各自亲历与公开所见）
 export function buildDeepInteractionPrompt({
     target = null,
     participants = [],
@@ -336,7 +336,7 @@ export function buildDeepInteractionPrompt({
         `地点：${campName} · ${locationLabel}｜营地士气：${camp?.morale ?? 60}/100`,
         primary ? `主要对话对象：\n${formatPerson(primary)}` : '',
         nearbyBlock,
-        '[营地记忆召回·在场视角] 每人只按自己的亲历和公开所见说话。不得串用他人记忆，不在旁白、选项或纪要中解释幕后动机。',
+        '【在场视角】 每人只按自己的亲历和公开所见说话。不得串用他人记忆，不在旁白、选项或纪要中解释幕后动机。',
         perspective && !revealsPrivateRole(perspective) ? perspective : '',
         chat && !revealsPrivateRole(chat) ? `刚才仅营长和${targetName}知道的私聊，旁人没有听见，承接话头而非复述：\n${chat}` : '',
         '若幕后另有个人隐情，照常说话，不无故自曝或故作慌乱。只有反复追问击中实际矛盾才留一句破绽，其他人不得因此全知。',

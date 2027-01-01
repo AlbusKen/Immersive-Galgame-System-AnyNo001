@@ -1,21 +1,6 @@
-// 营地纪要记录与混合记忆召回纯函数引擎：
-// - 统一管理小队代行探险纪要、主角亲征探险纪要、NPC 互动纪要、特殊事件与 NPC 自主处置纪要；
-// - 每条纪要均包含结构化「概要（overview）」「经过详情（details）」「结果变动（impact）」「参与人与标签（participants/tags）」「显著度（salience）」，
-//   同时保留兼容字段 summary 供旧逻辑与联合召回使用；
-// - 支持同时从回合重放账本（state.chronicles）与数据库 ACU 纪要表（零层分支快照）经 BM25F 混合引擎召回相关条目；
-// - 严禁导入 visual / host / core。
-
-import { isSurvivalGhostRecord } from '../data/shujuku/record-model.js';
+// 程序账本：记录、投影与分层淘汰。纪要召回由数据库负责。
 import { isLedgerCovered, participantNames } from './camp-ledger-compression.js';
 import { revealsPrivateRole } from './camp-intrigue-engine.js';
-import {
-    inferChronicleSalience,
-    parseDayFromText,
-    pruneChroniclesBySalience,
-    recallCampMemories,
-} from './camp-memory-recall.js';
-
-export { inferChronicleSalience, pruneChroniclesBySalience, recallCampMemories };
 
 export const MEMORY_RECALL_COUNT = 30;
 export const MEMORY_RECALL_RECENT_TURNS = 2;
@@ -59,6 +44,88 @@ export function buildUnsummarizedLedgerBlock(state, { participantId, ambient, ba
         }
     }
     return lines.length ? ['【未总结程序记录】', ...lines].join('\n') : '';
+}
+
+const SALIENCE_LEVELS = Object.freeze({
+    milestone: 3,
+    high: 2,
+    normal: 1,
+    low: 0,
+});
+
+export function inferChronicleSalience(entry) {
+    const explicit = String(entry?.salience || '').trim().toLowerCase();
+    if (explicit && Object.prototype.hasOwnProperty.call(SALIENCE_LEVELS, explicit)) {
+        return explicit;
+    }
+    const kind = String(entry?.kind || '').toLowerCase();
+    const source = String(entry?.source || '').toLowerCase();
+    const outcome = String(entry?.outcome || '').toLowerCase();
+    const tagsText = Array.isArray(entry?.tags) ? entry.tags.join(' ') : '';
+    const text = `${entry?.title || ''} ${entry?.overview || ''} ${entry?.impact || ''} ${tagsText}`;
+
+    // 1. 里程碑级：绝不因上限被日常刷掉
+    if (
+        kind === 'raid'
+        || kind === 'milestone'
+        || kind === 'incident'
+        || /里程碑|满月破围|满月|正式建营|建立据点|正式入营|招募|宿敌|结仇|叛乱|哗变|暗杀|破坏|心愿.*达成|重伤|阵亡|死亡|离队|逐出|驱逐/.test(text)
+    ) {
+        return 'milestone';
+    }
+
+    // 2. 高显著度：亲征、遇险/有伤亡、废土基石、突发事件抉择、同伴自主处置、明显关系变动
+    if (
+        source === 'led-expedition'
+        || outcome === 'rough'
+        || outcome === 'defeat'
+        || outcome === 'incident'
+        || /主角亲征|遇险突围|有伤亡|废土基石|突发抉择|同伴自主处置|击退|伏击|重创|怨恨|好感\+|好感-|大涨|暴跌|信任/.test(text)
+    ) {
+        return 'high';
+    }
+
+    // 3. 低显著度：常规战备制作 / 例行琐事
+    if (
+        source === 'camp-craft'
+        || (kind === 'note' && /战备制作|补给整理|例行/.test(text))
+    ) {
+        return 'low';
+    }
+
+    return 'normal';
+}
+
+// 分层保底淘汰：日常低显著度优先淘汰，里程碑与高显著度受保护
+export function pruneChroniclesBySalience(list, { maxTotal = 140, maxProtected = 64 } = {}) {
+    const arr = Array.isArray(list) ? list : [];
+    if (arr.length <= maxTotal) return arr;
+
+    const indexed = arr.map((item, idx) => ({
+        item,
+        idx,
+        salience: inferChronicleSalience(item),
+    }));
+
+    const milestones = indexed.filter((x) => x.salience === 'milestone');
+    const highs = indexed.filter((x) => x.salience === 'high');
+    const normals = indexed.filter((x) => x.salience === 'normal');
+    const lows = indexed.filter((x) => x.salience === 'low');
+
+    // 先保留全部 milestone（若 milestone 自身超过 maxProtected 才裁最早）
+    const keptProtected = milestones.length >= maxProtected
+        ? milestones.slice(-maxProtected)
+        : [...milestones, ...highs.slice(-(maxProtected - milestones.length))];
+
+    const remainingSlots = Math.max(0, maxTotal - keptProtected.length);
+    // 其余配额优先给近期 normal，若还有空再给近期 low
+    const keptNormals = remainingSlots > 0 ? normals.slice(-remainingSlots) : [];
+    const leftForLow = Math.max(0, remainingSlots - keptNormals.length);
+    const keptLows = leftForLow > 0 ? lows.slice(-leftForLow) : [];
+
+    return [...keptProtected, ...keptNormals, ...keptLows]
+        .sort((a, b) => a.idx - b.idx)
+        .map((x) => x.item);
 }
 
 function cleanText(text, maxLen = 320) {
@@ -380,107 +447,6 @@ export function formatLedExpeditionChronicle({
         tags: ['主角亲征', names.length <= 1 ? '独行' : `${names.length}人小队`, outcomeTag],
         source: 'led-expedition',
     };
-}
-
-// 只读提取数据库 ACU 纪要/总结表条目（用于与生存账本纪要联合召回）
-export function extractAcuChroniclesFromTables(tableData) {
-    if (!tableData || typeof tableData !== 'object') return [];
-    const results = [];
-    const sheetNameRe = /纪要|总结|摘要|大纲|大事记|经历|chronicle|summary|outline/i;
-
-    for (const [key, sheet] of Object.entries(tableData)) {
-        if (!key.startsWith('sheet_') || !sheet || typeof sheet !== 'object') continue;
-        const name = String(sheet.name || '');
-        if (!sheetNameRe.test(name)) continue;
-        const content = Array.isArray(sheet.content) ? sheet.content : [];
-        if (content.length <= 1) continue;
-        const headers = Array.isArray(content[0]) ? content[0].map((h) => String(h ?? '').trim()) : [];
-        for (let r = 1; r < content.length; r += 1) {
-            const row = content[r];
-            if (!Array.isArray(row)) continue;
-            let preferredOverview = '';
-            let inferredLocation = '';
-            const cells = row
-                .slice(1) // 跳过 ACU 第 0 列 rowId
-                .map((cell, idx) => {
-                    const val = cleanText(cell, 160);
-                    if (!val) return '';
-                    const h = headers[idx + 1] || '';
-                    if (!preferredOverview && /概要|概览|摘要|事件|纪要|标题|经过/i.test(h)) {
-                        preferredOverview = val;
-                    }
-                    if (!inferredLocation && /地点|位置|场景|区域/i.test(h)) {
-                        inferredLocation = cleanText(val, 64);
-                    }
-                    return h ? `${h}:${val}` : val;
-                })
-                .filter(Boolean);
-            if (!cells.length) continue;
-            const joined = cleanText(cells.join('｜'), 340);
-            const parsedDay = parseDayFromText(joined);
-            results.push({
-                id: `acu_${key}_r${r}`,
-                kind: 'acu-summary',
-                day: parsedDay,
-                slotName: '',
-                title: `${name}#${r}`,
-                overview: cleanText(preferredOverview || cells[0] || joined, 160),
-                details: joined,
-                impact: '',
-                summary: joined,
-                participants: [],
-                location: inferredLocation,
-                outcome: '',
-                tags: ['数据库纪要'],
-                source: 'acu-table',
-            });
-        }
-    }
-    return results;
-}
-
-// 统一混合记忆召回入口（向后兼容旧 recallChroniclesForNpc 参数，升级为 BM25F + 同义词槽 + 显著度配额 + 指代补全）
-export function recallChroniclesForNpc({
-    mode = 'npc',
-    queryText = '',
-    recentTurns = [],
-    target = null,
-    nearby = [],
-    locationHint = '',
-    state = null,
-    config = null,
-    stateChronicles = [],
-    acuTableData = null,
-    identity = config,
-    allowedEntityNames = null,
-    limit = 6,
-    minMainScore = 1.65,
-} = {}) {
-    const leadName = state?.survivors?.byId?.lead?.name || state?.protagonist?.name;
-    const user = String(identity?.tavernUserName || '').trim();
-    const keep = entry => {
-        if (!leadName || !user || user === leadName || !identity?.tavernUserBio) return true;
-        const description = [entry?.title, entry?.overview, entry?.details, entry?.summary].join(' ');
-        return !description.includes(user) || !isSurvivalGhostRecord({ name: user, description }, { ...identity, leadName });
-    };
-    const acuRecords = extractAcuChroniclesFromTables(acuTableData).filter(keep);
-    const ledger = Array.isArray(stateChronicles) && stateChronicles.length
-        ? stateChronicles : (Array.isArray(state?.chronicles) ? state.chronicles : []);
-    return recallCampMemories({
-        mode,
-        queryText,
-        recentTurns,
-        target,
-        nearby,
-        locationHint,
-        state,
-        config,
-        stateChronicles: ledger.filter(keep),
-        acuRecords,
-        allowedEntityNames,
-        limit,
-        minMainScore,
-    });
 }
 
 export function applyChronicleAddOp(state, op, ctx = {}) {

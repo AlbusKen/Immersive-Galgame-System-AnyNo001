@@ -26,7 +26,7 @@ import { replayJournal, replayWithPendingDrafts, extractVisibleStoryExcerpt, par
 import { getCampUnlockStatus, getPrologueHungerStatus } from '../survival/camp-engine.js';
 import { buildUnsummarizedLedgerBlock, MEMORY_RECALL_COUNT } from '../survival/camp-chronicles.js';
 import { createLedgerCompressionRunner } from '../survival/camp-ledger-compression-runner.js';
-import { generateBatchId, parseTurnBlock, stripSurvTurnTags } from '../survival/turn-journal/block.js';
+import { generateBatchId, parseTurnBlock } from '../survival/turn-journal/block.js';
 import { hasBatchInTurns } from '../survival/turn-journal/lineage.js';
 import { loadSurvivalConfig } from '../survival/config/load.js';
 import { collectPendingDraftsForSnapshot, compactPendingDraftOps, composeTurnInput, createTurnComposer, mergeTurnPrompts, projectSurvivalPromptInput } from '../survival/turn-composer.js';
@@ -331,7 +331,7 @@ export function sanitizeSurvivalPromptChat(chat, { leadName, tavernUserName, tav
     if (!lead || !user || lead === user || !Array.isArray(chat)) return chat;
     const bio = String(tavernUserBio || '').trim();
     const current = chat.findLastIndex(msg => msg?.role === 'user');
-    const survivalBlock = /【主角身份锁】|【序章随身口粮|【当前已解锁废土探索区域|\[相关纪要召回|\[营地记忆召回|\[探险相关过往记忆|重要角色表|\[surv:|\[igs-/;
+    const survivalBlock = /【主角身份锁】|【序章随身口粮|【当前已解锁废土探索区域|【召回纪要】|【未总结程序记录】|纪要表|重要角色表|\[surv:|\[igs-/;
     return chat.flatMap((msg, i) => {
         if (!msg) return [msg];
         let content = msg.content;
@@ -348,7 +348,7 @@ export function sanitizeSurvivalPromptChat(chat, { leadName, tavernUserName, tav
                 let archive = false;
                 content = content.split('\n').map(line => {
                     if (!line.trim()) archive = false;
-                    if (/重要角色表|\[(?:相关纪要召回|营地记忆召回|探险相关过往记忆)/.test(line)) archive = true;
+                    if (/重要角色表|【召回纪要】|【未总结程序记录】|纪要表/.test(line)) archive = true;
                     const start = line.search(survivalBlock);
                     if (start >= 0) return replaceName(line.slice(0, start)) + line.slice(start);
                     if (archive && !/^\s*(?:主角|用户名?|玩家|user|persona)\s*[:：]/i.test(line)) return line;
@@ -1031,33 +1031,8 @@ export function bootstrapIGS(options = {}) {
         return inputOk;
     }
     let welcomeChatEpoch = 0;
-    let lastMemoryRecallSnapshot = null;
 
-    function stripTextForMemoryRecall(raw, maxLen = 320) {
-        return stripSurvTurnTags(String(raw ?? ''))
-            .replace(/\[igs-[a-z0-9_-]+(?::[^\]]*)?\]/gi, ' ')
-            .replace(/\[surv:[a-z0-9_-]+\|[^\]]*\]/gi, ' ')
-            .replace(/\s+/g, ' ')
-            .trim()
-            .slice(0, maxLen);
-    }
-
-    function readRecentMainTurnsForRecall(snapOverride = null, count = 2) {
-        const snap = snapOverride || logicalSource.getCached();
-        const turns = Array.isArray(snap?.turns) ? snap.turns : [];
-        const out = [];
-        for (let i = Math.max(0, turns.length - count); i < turns.length; i += 1) {
-            const t = turns[i];
-            if (!t) continue;
-            const userPart = stripTextForMemoryRecall(t.input, 140);
-            const bodyPart = stripTextForMemoryRecall(t.body, 220);
-            const combined = [userPart, bodyPart].filter(Boolean).join(' ');
-            if (combined) out.push(combined);
-        }
-        return out;
-    }
-
-    function readSafeAcuTablesForRecall(snapshot) {
+    function readCachedAppearanceTables(snapshot) {
         return logicalSource.getCachedTable?.(snapshot) ?? null;
     }
 
@@ -1090,15 +1065,6 @@ export function bootstrapIGS(options = {}) {
         ledgerView = {
             sessionId: snap.sessionId, branchId: snap.branchId, cursor: live.ledgerCursor,
         };
-    }
-
-    function recordMemoryRecallSnapshot(snapshot) {
-        lastMemoryRecallSnapshot = snapshot;
-        try {
-            if (globalObject && typeof globalObject === 'object') {
-                globalObject.__IGS_SURVIVAL_LAST_RECALL__ = snapshot;
-            }
-        } catch { /* ignore */ }
     }
 
     function prepareMainMemoryRecallBeforeSubmit({
@@ -1275,7 +1241,7 @@ export function bootstrapIGS(options = {}) {
         const clues = [];
         let tableGender = null;
         // 同名行的性别列是权威值，不能因已有 appearanceText 或存档配方而跳过。
-        const raw = readSafeAcuTablesForRecall();
+        const raw = readCachedAppearanceTables();
         const tables = raw?.value ?? raw?.data ?? raw?.tables ?? raw;
         for (const [key, sheet] of Object.entries(tables || {})) {
             if (!name || !/角色|幸存者|人物/.test(sheet?.name || key)) continue;
@@ -3649,10 +3615,6 @@ export function bootstrapIGS(options = {}) {
         onAbandonImmersiveEvent: abandonImmersiveCampEvent,
         ...(Number.isFinite(options.eventPregenDelayMs) ? { eventPregenDelayMs: options.eventPregenDelayMs } : {}),
         turnComposer,
-        readAcuTables: readSafeAcuTablesForRecall,
-        getRecallIdentity: tavernExclusion,
-        getRecentMainTurns: () => readRecentMainTurnsForRecall(null, 2),
-        onRecordMemoryRecall: recordMemoryRecallSnapshot,
         ...(Number.isFinite(options.delegatedSlotMs) ? { delegatedSlotMs: options.delegatedSlotMs } : {}),
         ...(options.departureAnimMs ? { departureAnimMs: options.departureAnimMs } : {}),
         onOpenReader: async (opts = {}) => {
@@ -5069,7 +5031,6 @@ export function bootstrapIGS(options = {}) {
         zeroLayerRuntime.submitTurnHandler = typeof handler === 'function' ? handler : null;
         if (typeof hostAdapter.setSubmitTurnHandler === 'function') hostAdapter.setSubmitTurnHandler(handler);
     };
-    publicApi.getLastMemoryRecall = () => lastMemoryRecallSnapshot;
     publicApi.eventDirector = campEventDirector;
     publicApi.regionDirector = regionDirector;
     publicApi.parseRegionClueBodyTags = parseRegionClueBodyTags;
@@ -6242,7 +6203,6 @@ export function bootstrapIGS(options = {}) {
             pendingProtagonist = null;
             lastPrologueRetry = null;
             survivalIgsHud?.setProloguePending?.(null);
-            recordMemoryRecallSnapshot(null);
             lastObservedHeadTurnId = null;
             resetPregenFailureGuard();
             welcomeChecked = false;
