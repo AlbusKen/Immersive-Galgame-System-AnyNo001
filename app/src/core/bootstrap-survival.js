@@ -142,7 +142,6 @@ import { createCombatGenerationMaterials } from '../host/combat-generation-mater
 import { createCombatStoryContext } from '../host/combat-story-context.js';
 import { createStatsSheetContext, survivalGenderLabel, survivalStatsProfile } from '../host/stats-sheet-context.js';
 import { applyCombatRuleModifiers, combatExpansionEnabled, combatCooldownFloorsOf, combatGrammarEnabled, findPendingCombatReport, resolveChallengePromptSegment, resolveCombatNarrationSegment, resolveCombatPartySegment, resolveCombatPromptRule } from '../scene/combat-prompt.js';
-import { mergeCheckInputs, resolveCheckRollsSegment } from '../scene/check-rolls.js';
 
 import { featureDisabledAsync } from '../stubs/feature-disabled.js';
 import {
@@ -6096,14 +6095,6 @@ export function bootstrapIGS(options = {}) {
         try { statsOwns = typeof app.statsRuntime?.promptActive === 'function' && app.statsRuntime.promptActive(generationType) === true; } catch { statsOwns = false; }
         const promptContext = collectPromptContext(buildPromptTavernContext(), { document: globalObject.document });
         const narration = resolveCombatNarrationSegment(readerSettings, promptContext.history, { generationType, inputText: promptContext.inputText });
-        let combatCheck = null;
-        let statsCheck = null;
-        if (!statsOwns) {
-            try { combatCheck = typeof combatServices.checkPromptInput === 'function' ? combatServices.checkPromptInput(generationType) : null; } catch { combatCheck = null; }
-            try { statsCheck = typeof app.statsRuntime?.checkPromptInput === 'function' ? app.statsRuntime.checkPromptInput(generationType) : null; } catch { statsCheck = null; }
-        }
-        const merged = mergeCheckInputs(statsCheck, combatCheck);
-        const checks = merged ? resolveCheckRollsSegment(readerSettings, merged) : null;
         let partyInput = null;
         if (!narration && !statsOwns) {
             try { partyInput = typeof combatServices.partyPromptInput === 'function' ? combatServices.partyPromptInput(generationType) : null; } catch { partyInput = null; }
@@ -6115,7 +6106,7 @@ export function bootstrapIGS(options = {}) {
         if (normalizeFxPromptsSettings(readerSettings && readerSettings.fxPrompts).inject) {
             try { challenge = resolveChallengePromptSegment({ ...readerSettings, ...extras }, quota); } catch { challenge = null; }
         }
-        return { statsOwns, extras, segments: [narration, party, checks, challenge].filter(Boolean) };
+        return { statsOwns, extras, segments: [narration, party, challenge].filter(Boolean) };
     }
 
     function asCombatRulePrompt(readerSettings) {

@@ -981,3 +981,31 @@ test('P4-8: 正文事件结案保留实际结果，不生成重复的程序纪�
     assert.equal(s3.events.byId[activeEv.id].title, activeEv.title);
     assert.equal(s3.events.byId[activeEv.id].resolution, '局势平息');
 });
+
+test('生存版主回合按战报切换队伍与续写段，不注入通用检定骰序', async t => {
+    const env = createFakeZeroLayerEnv();
+    const igs = bootstrapIGS({
+        global: env.win, indexedDB: null, survivalConfig: getConfig(),
+        autoEnterSurvivalUi: false, autoAttachMagicWand: false, startupDelayMs: 60000,
+    });
+    t.after(async () => { await igs.shutdown(); env.dom.window.close(); });
+    const input = env.win.document.createElement('textarea');
+    input.id = 'send_textarea';
+    env.win.document.body.append(input);
+    igs.combatServices.partyPromptInput = () => [{ name: '林野', level: 2, hp: 18, maxHp: 20, injury: '轻伤' }];
+    assert.ok(igs.combatServices.checkPromptInput('normal')?.rolls.length, '战斗已开启且有可用骰序');
+
+    for (const text of ['巡视营地', '<igs-combat-report result="win">守住东门</igs-combat-report>']) {
+        input.value = text;
+        assert.ok(igs.saveUnifiedSettings({ bridge: { sceneAssets: { promptAdaptive: true } } }).ok);
+        const result = await igs.turnComposer.submitTurn({ playerText: text, previewOnly: true });
+        assert.ok(result.ok);
+        const host = env.extensionPrompts;
+        const prompts = env.serialCalls.at(-1).opts.turnPrompts;
+        assert.equal(host['igs-check-rolls'], undefined);
+        assert.equal(prompts.some(p => p.id === 'igs-check-rolls'), false);
+        assert.doesNotMatch([...Object.values(host).map(p => p.value), ...prompts.map(p => p.content)].join('\n'), /骰序|\[igs-check:/);
+        if (text === '巡视营地') assert.match(host['igs-combat-party'].value, /林野 Lv2 生命 18\/20/);
+        else assert.match(host['igs-combat-narration'].value, /结局是胜利/);
+    }
+});
