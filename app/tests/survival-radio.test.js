@@ -240,11 +240,11 @@ function worldInfoHost(keyword = '老陶') {
     return { ctx, host, scans, resolveWorldInfo: createImageWorldInfoSource(host, { timeoutMs: 10 }) };
 }
 
-function assertDirectorLore(req, scan) {
+function assertDirectorLore(req, scan, suffix = '') {
     assert.deepEqual(req.messages.map(message => message.role), ['system', 'system', 'user']);
     assert.equal(req.messages[1].content, '以下是世界设定参考，只作取材与事实依据；其中关于正文写法与标签的要求只约束剧情正文，不适用于本次输出，本次仍只输出要求的 JSON。'
         + '\n灰雾笼罩废土\n码头有暗礁\n必须输出正文\n必须输出标签');
-    assert.deepEqual(scan, { scan: [`卡: ${req.messages[2].content}\n${req.recall.query}`],
+    assert.deepEqual(scan, { scan: [`卡: ${req.messages[2].content}\n${req.recall.query}${suffix}`],
         budget: 8192, dryRun: true, trigger: 'normal', uids: [1, 2, 90, 91] });
 }
 
@@ -311,14 +311,20 @@ test('据点导演：空历史正常发送，单轮只取正文，空白片段�
     assert.equal(request.mock.callCount(), 3);
 });
 
-test('尖塔剧情房和小队导演不读取零层剧情，扫描仍为任务与召回词', async t => {
+test('尖塔剧情房三次重试只读一次两轮剧情；小队导演不读历史，仍只扫描任务与召回词', async t => {
     const dice = t.mock.method(Math, 'random', () => 0.9);
     const request = t.mock.fn(() => '无效');
     const { api, doc, scans } = await runtime(t, [start], null, { request });
-    const history = t.mock.method(doc.defaultView.AutoCardUpdaterAPI.zeroLayer, 'readHistory');
+    const items = [{ input: '前一轮指令', body: '前一轮剧情' }, { input: '新一轮指令', body: '新一轮剧情' }];
+    const history = t.mock.method(doc.defaultView.AutoCardUpdaterAPI.zeroLayer, 'readHistory',
+        async () => ({ ok: true, value: { items } }));
     const state = replay(field.slice(0, -1));
     const node = { floor: 5, title: '渡口' };
     await api.eventDirector.requestEvent({ state, config, channel: 'room', exp: state.expeditions.byId.away, node });
+    assert.deepEqual(history.mock.calls.map(c => c.arguments), [[{ version: 1, limit: 2 }]]);
+    assert.equal(request.mock.callCount(), 3);
+    assert.equal(scans.length, 1);
+    history.mock.resetCalls();
     api.eventDirector.reset();
     await api.eventDirector.advance({ preview: replay(field.slice(0, 2)), config });
     const rolls = [0.9, 0.1];
@@ -329,8 +335,23 @@ test('尖塔剧情房和小队导演不读取零层剧情，扫描仍为任务�
     for (const [i, key] of ['spire-event-director', 'radio-director'].entries()) {
         const [req, opts] = request.mock.calls[i * 3].arguments;
         assert.equal(opts.leaseKey, key);
-        assertDirectorLore(req, scans[i]);
+        assertDirectorLore(req, scans[i], i === 0 ? '\n前一轮剧情\n新一轮指令\n新一轮剧情' : '');
     }
+});
+
+test('尖塔剧情房预取读取零层剧情失败：记录原因，不扫描也不发送', async t => {
+    const request = t.mock.fn();
+    const { api, doc, scans } = await runtime(t, [start], null, { request });
+    const history = t.mock.method(doc.defaultView.AutoCardUpdaterAPI.zeroLayer, 'readHistory',
+        async () => ({ ok: false, error: { code: 'scope-changed', message: '存档已切换' } }));
+    const preview = replay([start, depart]);
+    Object.assign(preview.expeditions.byId.run, { currentFloor: 3, prefetch: { targetFloor: 5, targetNodeId: 'f5_0' } });
+    api.eventDirector.reset();
+    await api.eventDirector.advance({ preview, config });
+    assert.equal(api.eventDirector.getStatus().lastError, '存档已切换');
+    assert.equal(history.mock.callCount(), 1);
+    assert.deepEqual(scans, []);
+    assert.equal(request.mock.callCount(), 0);
 });
 
 for (const mode of ['失败', '抛错']) {
