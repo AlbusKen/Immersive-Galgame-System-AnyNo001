@@ -160,6 +160,19 @@ test('科技草案、图鉴、非原子直写和遗物衍生协议均不能注�
     assert.equal(Object.hasOwn(result.preview.tech, 'derivedNodes'), false);
 });
 
+test('遗物草稿即使指定了合法研究目标，也必须拒收衍生模式和已删除字段', () => {
+    const op = { v: 1, op: 'relic-reverse', targetTechId: 'eng_manual_salvage' };
+    const result = replayWithPendingDrafts([initial], [
+        { ...op, mode: 'derived_tech' }, { ...op, customTechBlueprint: { id: 'old' } },
+    ], config);
+    assert.deepEqual(result.pendingRejected.map(r => r.reason), ['invalid-field-value', 'unknown-field']);
+    assert.deepEqual(result.pendingAccepted, []);
+    assert.deepEqual(result.preview.tech, result.authoritative.tech);
+    const valid = replayWithPendingDrafts([initial], [op], config);
+    assert.deepEqual(valid.pendingRejected, []);
+    assert.equal(valid.preview.tech.progressById.eng_manual_salvage, 12);
+});
+
 test('事件派发仍在草稿中结案：真实段落提交带入派发，候选不丢不重复', async t => {
     const { window: win } = new JSDOM('<!doctype html><div id="chat"></div>', { url: 'http://localhost/' });
     const scope = { sessionId: 'gate', branchId: 'main' };

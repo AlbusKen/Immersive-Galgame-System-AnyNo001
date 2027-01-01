@@ -2419,7 +2419,7 @@ export function replayWithPendingDrafts(lineageOrTurns, pendingOps = [], config 
         if (!op) continue;
         if (op.op === 'camp-deputy' || op.op === 'camp-intrigue-action'
             || op.op === 'event-blueprint-pick' || op.op === 'relic-reverse'
-            || op.op === 'event-afterword' || op.op === 'event-resolve'
+            || op.op === 'event-afterword' || (op.op === 'event-resolve' && op.remember !== undefined)
             || (op.op === 'event-spawn' && op.continuation !== undefined)
             || (op.op === 'chronicle-add' && op.eventCheck)
             || ((op.op === 'survivor-meet' || op.op === 'recruit') && op.eventCheck !== undefined)
