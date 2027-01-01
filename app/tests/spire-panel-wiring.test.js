@@ -814,3 +814,33 @@ test('尖塔剧情房从开篇起仅后台引导节奏，超出四段仍可继�
         assert.doesNotMatch(input + ctx.turns.at(-1).body + renderEventStageDockHtml(ctx.getOverlay()) + ctx.getOverlay().title, /本事件预计|预期篇幅|推荐|建议|最佳/);
     }
 });
+
+test('自动结案：尖塔自然结案，末页停留后回地图并呈现预生成的房间结果', async t => {
+    const ctx = runtime(t, beforeThirdFloor());
+    const { doc, api, getOverlay, outcomes } = ctx;
+    await walkToStory(ctx);
+    await until(() => ctx.reader.length);
+    const host = doc.defaultView.AutoCardUpdaterAPI;
+    const submit = host.submitZeroLayerConcurrent;
+    host.submitZeroLayerConcurrent = async (...args) => ({ ...await submit(...args),
+        body: `木门在风中合拢。[surv:exp-return|${storyId}|离开木屋]` });
+    const request = t.mock.method(api.secondaryLlm, 'request', async () => JSON.stringify({ narrative: '门后的脚步渐渐远了。', impacts: ['消除了疑虑', '队伍重整'] }));
+    await api.submitReaderInput('查看脚印');
+    assert.equal(request.mock.callCount(), 1);
+    const { createSurvivalIgsHud } = await import('../src/visual/survival/survival-igs-hud.js');
+    const hud = createSurvivalIgsHud({ global: doc.defaultView });
+    t.after(() => hud.destroy());
+    doc.body.insertAdjacentHTML('beforeend', '<div id="igs-overlay" class="igs-floating"><div id="igs-text">木门在风中合拢。</div></div>');
+    hud.setEventStageOverlay(getOverlay());
+    hud.setReaderLastPage(true, { messageId: 3 });
+    assert.match(doc.querySelector('[data-sh-event-dock="conclusion"]').textContent, /返回探险/);
+    await new Promise(resolve => setTimeout(resolve, 3100));
+    await until(() => outcomes.length);
+    assert.equal(outcomes.length, 1);
+    assert.equal(outcomes[0].outcomeText, '门后的脚步渐渐远了。');
+    assert.deepEqual(outcomes[0].detailLines, ['消除了疑虑', '队伍重整']);
+    assert.equal(api.spirePanel.isOpen(), true);
+    const view = await api.replayCampWithDrafts();
+    assert.equal(view.preview.expeditions.byId.run.status, 'active');
+    assert.equal(view.pendingOps.filter(op => op.op === 'spire-story-settle').length, 1);
+});

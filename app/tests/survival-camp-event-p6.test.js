@@ -447,7 +447,7 @@ test('P6-3 & P6-4: advance + custom action enter processing with HUD status, con
         const dockSlot3 = win.document.getElementById(IGS_EVENT_DOCK_SLOT_ID);
         const endBtn = dockSlot3.querySelector('[data-sh-action="confirm-event-outcome"]');
         assert.ok(endBtn, 'conclusion segment dock shows confirm button');
-        assert.equal(endBtn.textContent.trim(), '结束');
+        assert.equal(endBtn.textContent.trim(), '返回营地');
         endBtn.click();
         await new Promise((r) => setTimeout(r, 80));
 
@@ -1866,9 +1866,12 @@ test('FX1-B1: mismatched narrative tag leaves linked event active; failed fallba
         await new Promise((resolve) => setTimeout(resolve, 60));
         assert.equal(runner.getState('ev_p6_gate').phase, 'viewing');
         assert.equal(runner.isProtagonistLocked(), true);
-        assert.ok(win.document.querySelector('[data-sh-action="confirm-event-outcome"]'));
+        const failure = win.document.querySelector('[data-sh-event-dock="failed"]');
+        assert.match(failure.textContent, /结案保存失败/);
+        assert.ok(failure.querySelector('[data-sh-action="abandon-event"]'));
+        assert.equal(failure.querySelector('[data-sh-action="confirm-event-outcome"]'), null);
         fail = false;
-        win.document.querySelector('[data-sh-action="confirm-event-outcome"]').click();
+        failure.querySelector('[data-sh-action="retry-event-segment"]').click();
         await new Promise((resolve) => setTimeout(resolve, 60));
         assert.equal(runner.getState('ev_p6_gate').phase, 'resolved');
         assert.equal((await igs.replayCampWithDrafts({ force: true })).preview.events.byId.ev_p6_gate.status, 'resolved');
@@ -2637,6 +2640,96 @@ test('M4b：带队探险主动收束一次返营，不重演出发或混入推�
         assert.equal(h.igs.campPanel.getState().open, true);
         assert.match(doc.querySelector('[data-camp-event-outcome-modal]').textContent, /探险结果/);
     } finally { await h.close(); }
+});
+
+test('自动结案：只计结案楼末页、回翻和关闭取消、重开后等文案再转场；与点击并发只提交一次', async t => {
+    const { createSurvivalIgsHud } = await import('../src/visual/survival/survival-igs-hud.js');
+    const { dom, win } = createFakeReaderDom();
+    const hud = createSurvivalIgsHud({ global: win });
+    t.after(() => { hud.destroy(); dom.window.close(); });
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const clock = t.mock.timers;
+    const overlay = win.document.getElementById('igs-overlay');
+    const text = win.document.createElement('div');
+    text.id = 'igs-text';
+    overlay.append(text);
+    const pending = createDeferred();
+    let confirmed = 0;
+    const ending = { mode: 'conclusion', kind: 'camp-event', targetOrdinal: 3, startAtEnd: false,
+        prepareOutcome: () => pending.promise, onConfirmOutcome: () => { confirmed++; hud.setEventStageOverlay(null); } };
+    const page = (id = 3, last = true) => hud.setReaderLastPage(last, { messageId: id });
+    hud.setEventStageOverlay(ending);
+    page(2);
+    clock.tick(8000);
+    assert.equal(hud.getEventStageOverlay().mode, 'conclusion');
+    page();
+    clock.tick(1999);
+    page(3, false);
+    clock.tick(8000);
+    assert.equal(hud.getEventStageOverlay().mode, 'conclusion');
+    page();
+    overlay.remove();
+    clock.tick(8000);
+    assert.equal(hud.getEventStageOverlay().mode, 'conclusion');
+    win.document.body.append(overlay);
+    for (const [length, dwell] of [[1, 2000], [102, 6000], [36, 3000]]) {
+        text.textContent = '字'.repeat(length);
+        page();
+        clock.tick(dwell - 1);
+        page();
+        assert.equal(hud.getEventStageOverlay().mode, 'conclusion');
+        clock.tick(1);
+        assert.equal(hud.getEventStageOverlay().mode, 'waiting');
+        assert.match(overlay.textContent, /结算整理中/);
+        if (length !== 36) page(3, false);
+    }
+    clock.tick(8000);
+    assert.equal(confirmed, 0);
+    pending.resolve();
+    await Promise.resolve();
+    clock.tick(999);
+    assert.match(overlay.textContent, /返回营地……/);
+    assert.equal(confirmed, 0);
+    clock.tick(1);
+    await Promise.resolve();
+    assert.equal(confirmed, 1);
+    hud.setEventStageOverlay(ending);
+    page();
+    clock.tick(2999);
+    const finish = overlay.querySelector('[data-sh-action="confirm-event-outcome"]');
+    finish.click();
+    finish.click();
+    clock.tick(1);
+    await Promise.resolve();
+    assert.equal(confirmed, 2);
+    clock.tick(8000);
+    assert.equal(confirmed, 2);
+});
+
+test('自动结案：营地推进到末页，点击等待副请求，结局窗用文案、士气只按标签', async t => {
+    const { igs, api, id, doc, copy, request } = await openGateStory(t);
+    const before = await igs.replayCampWithDrafts();
+    const next = igs.submitReaderInput('前往东门');
+    await waitForGate(() => api.concurrentCalls[1]);
+    api.concurrentCalls[1].resolve(`风停了，铁网已被固定。[surv:morale|+1|门岗恢复][surv:event-resolve|${id}|东门已修好]`);
+    await next;
+    assert.equal(request.mock.callCount(), 1);
+    igs.survivalIgsHud.setReaderLastPage(true, { messageId: 3 });
+    const dock = doc.querySelector('[data-sh-event-dock="conclusion"]');
+    assert.equal(dock.querySelectorAll('button').length, 1);
+    assert.match(dock.textContent, /营地士气 \+1\s*返回营地/);
+    dock.querySelector('button').click();
+    assert.match(doc.querySelector('[data-event-transition]').textContent, /结算整理中/);
+    assert.equal(igs.segmentRunner.isProtagonistLocked(), true);
+    copy.resolve(JSON.stringify({ narrative: '东门的铁网不再晃动，门岗重新亮起了灯。', impacts: ['守夜人安心了', '士气提高了九点'] }));
+    await waitForGate(() => doc.querySelector('[data-camp-event-outcome-modal]'));
+    const modal = doc.querySelector('[data-camp-event-outcome-modal]');
+    assert.match(modal.textContent, /东门的铁网不再晃动/);
+    assert.match(modal.textContent, /守夜人安心了/);
+    const view = await igs.replayCampWithDrafts({ force: true });
+    assert.equal(view.preview.camp.morale, before.preview.camp.morale + 1);
+    assert.equal(view.authoritative.events.byId[id].status, 'resolved');
+    assert.equal(request.mock.callCount(), 1);
 });
 
 async function openGateStory(t) {

@@ -2938,14 +2938,18 @@ export function bootstrapIGS(options = {}) {
         const message = `结案保存失败（${result?.reason || 'storage-write-error'}）：${result?.message || result?.error?.message || '请重试结案或放弃，事件记录与主角锁已保留'}`;
         try { globalObject?.toastr?.error?.(message, '结案失败'); } catch { /* ignore */ }
         const seg = rec.segments?.[rec.segments.length - 1];
-        if (seg?.committed) survivalIgsHud?.setEventStageOverlay?.({
-            mode: rec.isConclusionSegment ? 'conclusion' : 'force-resolve-pending',
+        if (seg?.committed && rec.isConclusionSegment) {
+            survivalIgsHud?.setEventStageOverlay?.({ mode: 'failed', eventId: rec.id, title: rec.title,
+                targetOrdinal: seg.ordinal, error: message, failureTitle: '结案保存失败',
+                onRetry: () => confirmImmersiveCampEventConclusion(rec.id),
+                onAbandon: () => abandonImmersiveCampEvent(rec.id) });
+        } else if (seg?.committed) survivalIgsHud?.setEventStageOverlay?.({
+            mode: 'force-resolve-pending',
             eventId: rec.id, title: rec.title || '营地事件',
             segmentIndex: rec.segmentIndex,
             targetOrdinal: seg.ordinal, diagnostic: rec.forceResolveDiagnostic,
             choices: rec.choices, disableCustomInput: true,
             settlementLines: extractOutcomeSettlementLines(seg.body || ''),
-            onConfirmOutcome: () => confirmImmersiveCampEventConclusion(rec.id),
             onForceResolve: () => forceResolveImmersiveCampEvent(rec.id),
             onAbandon: () => abandonImmersiveCampEvent(rec.id),
         });
@@ -3274,6 +3278,9 @@ export function bootstrapIGS(options = {}) {
             return {
                 mode: 'conclusion',
                 kind: openRec.kind,
+                ...((openRec.kind === 'camp-event' || openRec.meta?.spire) && {
+                    prepareOutcome: () => segmentRunner.prepareOutcomeCopy(openRec.id),
+                }),
                 eventId: openRec.id,
                 title: openRec.title || liveEv?.title || '事态落定',
                 segmentIndex: openRec.segmentIndex,
@@ -3425,6 +3432,7 @@ export function bootstrapIGS(options = {}) {
         const liveView = outcomeFlight ? null : await publicApi?.replayCampWithDrafts?.().catch(() => null);
         if (invalidated()) return { ok: false, reason: 'scope-changed' };
         const overlayPayload = buildEventStageOverlayForRecord(openRec, { openOrdinal, liveView });
+        void overlayPayload?.prepareOutcome?.();
         // 只有已读过的段落才跳末页；第一次进入 ready 段不因「继续观看」跳过全文。
         const openAtEnd = Boolean(cur.segments.at(-1)?.committed);
         readerEvent = { id: targetId, ordinal: openOrdinal, scopeKey: originScope };
@@ -4679,9 +4687,9 @@ export function bootstrapIGS(options = {}) {
             }
             return { handled: false };
         },
-        onReaderPageChanged: ({ isLastPage, messageId } = {}) => {
+        onReaderPageChanged: ({ isLastPage, messageId, mode } = {}) => {
             survivalAudioController?.refresh();
-            survivalIgsHud?.setReaderLastPage?.(Boolean(isLastPage), { messageId });
+            survivalIgsHud?.setReaderLastPage?.(Boolean(isLastPage), { messageId, mode });
         },
         enrichStatusHud: enrichSurvivalStatusHud,
         resolveInputPlaceholder: resolveSurvivalInputPlaceholder,
@@ -4804,7 +4812,10 @@ export function bootstrapIGS(options = {}) {
             return list;
         },
         onReaderClosed: ({ mode }) => {
-            if (mode !== 'embedded') readerEvent = null;
+            if (mode !== 'embedded') {
+                readerEvent = null;
+                survivalIgsHud?.setReaderLastPage?.(false);
+            }
             survivalAudioController?.refresh();
             if (state.destroyed || pendingProtagonist) return;
             if (!mode || mode === 'embedded') return;
