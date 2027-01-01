@@ -73,8 +73,10 @@ const record = value => value !== null && typeof value === 'object' && !Array.is
 const resourceKey = key => key === 'meds' ? 'medicine' : key;
 
 // 旧导演对数值明确要求硬钳位；新编码的非法字段则丢弃，不猜数值。
-function amount(value, [min, max], director) {
-    if (director && (typeof value === 'number' || typeof value === 'string' && value.trim())) {
+function amount(value, [min, max], source) {
+    // 正文已发生的变动由原标签落账逻辑按单回合、单楼及每日额度处理。
+    if (source === 'story') return value;
+    if (source === 'director' && (typeof value === 'number' || typeof value === 'string' && value.trim())) {
         const n = Number(value);
         if (Number.isFinite(n)) return Math.min(max, Math.max(min, Math.round(n)));
     }
@@ -89,7 +91,7 @@ function sanitizeResourceMap(raw, range, context) {
         const id = resourceKey(context.director ? key.trim().toLowerCase() : key);
         if (!RESOURCES.includes(id) || !context.resources.includes(id)) continue;
 
-        const n = amount(value, range, context.director);
+        const n = amount(value, range, context.source);
         if (!n) continue;
         out[id] = n;
         if (++count === range[2]) break;
@@ -108,10 +110,10 @@ function sanitizeCheck(raw, context) {
     if (!record(raw)) return null;
     const { director } = context;
     const stat = director && typeof raw.stat === 'string' ? raw.stat.trim().toLowerCase() : raw.stat;
-    const dc = amount(raw.dc ?? (director ? 12 : undefined), DC, director);
+    const dc = amount(raw.dc ?? (director ? 12 : undefined), DC, context.source);
     if (!STATS.includes(stat) || !dc) return null;
     const resources = sanitizeResourceMap(raw.failEffects?.resources, FAIL_RESOURCE, context);
-    const morale = amount(raw.failEffects?.morale ?? (director ? -1 : undefined), FAIL_MORALE, director);
+    const morale = amount(raw.failEffects?.morale ?? (director ? -1 : undefined), FAIL_MORALE, context.source);
     const failEffects = {};
     if (Object.keys(resources).length) failEffects.resources = resources;
     if (morale) failEffects.morale = morale;
@@ -131,7 +133,7 @@ function collectBase(raw, input, code, context) {
     const resources = sanitizeResourceMap(input.resources, RESOURCE, context);
     if (Object.keys(resources).length) effects.resources = resources;
     for (const [key, { range }] of Object.entries(CAMP)) {
-        const delta = amount(input[key], range, director);
+        const delta = amount(input[key], range, context.source);
         if (!delta) continue;
         if (key === 'favorDelta') {
             const target = input.favorTarget === undefined && participants.length === 1 ? participants[0] : input.favorTarget;
@@ -153,7 +155,7 @@ function collectBase(raw, input, code, context) {
 
 function collectSpire(raw, input, { effects }, { itemCatalog }) {
     for (const [key, { range }] of Object.entries(SPIRE)) {
-        const value = amount(input[key], range, false);
+        const value = amount(input[key], range);
         if (value) effects[key] = value;
     }
     if (HP_COSTS.includes(input.hp)) effects.hp = input.hp;
@@ -173,7 +175,7 @@ export function validateEventSettlements(codes, {
 } = {}) {
     if (!Array.isArray(codes) || !codes.length) return null;
     const enabled = enabledSections(profile);
-    const context = { director: source === 'director', participants, resources: resources.map(resourceKey), itemCatalog };
+    const context = { source, director: source === 'director', participants, resources: resources.map(resourceKey), itemCatalog };
     const results = [];
     for (const raw of codes) {
         if (!record(raw)) return null;

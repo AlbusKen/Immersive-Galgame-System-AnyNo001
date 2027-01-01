@@ -29,7 +29,12 @@ export async function encodeEventSettlements(secondaryLlm, {
         try {
             raw = await secondaryLlm.request(req, { leaseKey: 'event-settlement', signal, shouldStart });
         } catch (error) {
-            return { ok: false, reason: error?.reason || 'event-settlement-request' };
+            const reason = error?.reason || 'event-settlement-request';
+            if (reason === 'request-stale' || reason === 'secondary-llm-busy' || signal?.aborted
+                || shouldStart?.() === false || attempt + 1 === MAX_ATTEMPTS) {
+                return { ok: false, reason };
+            }
+            continue;
         }
         if (signal?.aborted || shouldStart?.() === false) return { ok: false, reason: 'event-settlement-cancelled' };
         if (typeof raw !== 'string') continue;

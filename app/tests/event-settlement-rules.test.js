@@ -109,9 +109,23 @@ test('重放：只记正文所得和伤势，不提前兑现预写结果；普�
         + '[igs-fx:item|获得|铁牌|残缺|宝物|稀有][surv:event-choices|水箱|修补|settle::修补::检查::完成::口粮+4]';
     const state = replay(body);
     assert.equal(state.camp.resources.wood, base.camp.resources.wood + 3);
-    assert.equal(state.camp.resources.food, base.camp.resources.food);
+    assert.equal(state.camp.resources.food, base.camp.resources.food + 9);
     assert.equal(state.camp.morale, base.camp.morale + 2);
     assert.ok(state.survivors.byId.lead.injury >= 22);
     assert.equal(state.protagonist.bagItems.at(-1).name, '铁牌');
     assert.equal(replay('[surv:res|food|+9]').camp.resources.food, base.camp.resources.food + 9);
+    const capped = replay('[surv:res|food|+20][surv:morale|+10][surv:event-resolve|gate|收尾]');
+    assert.equal(capped.camp.resources.food, base.camp.resources.food + 15);
+    assert.equal(capped.camp.morale, base.camp.morale + 10);
+});
+
+test('重放：事件正文不能给未在场的已有成员增加好感', () => {
+    const cfg = validateSurvivalConfig(buildSampleSurvivalConfig()).value;
+    const { block } = formatTurnBlock({ batchId: 'event_favor', ops: [{ v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard',
+        seed: 'settlement', protagonist: { name: '林野', occupation: '工兵' } }], brief: '' });
+    const favor = body => replayJournal([{ turnId: 't1', parentTurnId: null, ordinal: 1, input: block, body }], cfg)
+        .survivors.byId.m1.dims.好感;
+    const tag = '[surv:favor|m1|+2|帮忙]';
+    assert.equal(favor(tag), favor('') + 2);
+    assert.equal(favor(`${tag}[surv:event-choices|水箱|修补|settle::修补::检查::完成]`), favor(''));
 });

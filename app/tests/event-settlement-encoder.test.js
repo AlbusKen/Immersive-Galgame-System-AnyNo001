@@ -83,3 +83,35 @@ test('取消或租约忙时不会再次发起或交付结果', async () => {
     assert.deepEqual(busy, { ok: false, reason: 'secondary-llm-busy' });
     assert.equal(calls, 2);
 });
+
+test('副 API 前两次调用失败，第三次成功时交付完整代码', async () => {
+    let calls = 0;
+    const result = await encodeEventSettlements({ async request() {
+        if (++calls < 3) throw Object.assign(new Error(), { reason: 'secondary-llm-call-failed' });
+        return JSON.stringify(valid);
+    } }, { choices });
+    assert.equal(calls, 3);
+    assert.deepEqual(result, { ok: true, codes: valid.map(code => ({ cost: {}, ...code })) });
+});
+
+test('请求异常与解析失败共用三次尝试，耗尽返回最后一次原因', async () => {
+    let calls = 0;
+    const result = await encodeEventSettlements({ request() {
+        if (++calls === 2) return '{';
+        throw Object.assign(new Error(), { reason: calls === 1 ? 'secondary-llm-call-failed' : 'request-timeout' });
+    } }, { choices });
+    assert.equal(calls, 3);
+    assert.deepEqual(result, { ok: false, reason: 'request-timeout' });
+});
+
+test('过期或请求异常时已失去启动条件，不重试', async () => {
+    for (const reason of ['request-stale', 'secondary-llm-call-failed']) {
+        let calls = 0;
+        const result = await encodeEventSettlements({ request() {
+            calls++;
+            throw Object.assign(new Error(), { reason });
+        } }, { choices, shouldStart: () => reason === 'request-stale' || !calls });
+        assert.equal(calls, 1);
+        assert.deepEqual(result, { ok: false, reason });
+    }
+});

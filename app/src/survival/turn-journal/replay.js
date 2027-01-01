@@ -561,7 +561,7 @@ function eventBodyContext(state, entry, tags, ops) {
             if (present.includes(member.name)) participants.add(member.id);
         }
     }
-    return { profile: spire ? 'spire' : 'camp', participants: [...participants], itemCatalog: storyItemCatalog };
+    return { source: 'story', profile: spire ? 'spire' : 'camp', participants: [...participants], itemCatalog: storyItemCatalog };
 }
 
 // 仅转换正文已发生的标签；不读选项里的预写结果。保留原始标签供回放展示。
