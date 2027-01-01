@@ -78,6 +78,39 @@ function makePanelHarness(cfg, { initialOps = [], mutatePreview = null, body = '
     return { dom, draftsStore, scope, panel };
 }
 
+test('据点检视：互动窗与人物聚焦共用成员实测血量、伤势、体精和岗位', async t => {
+    const cfg = getConfig();
+    cfg.starterMembers = [{ id: 'guard', name: '许棠' }];
+    cfg.lots[1].initialBuilding = { buildingId: 'clinic', level: 1 };
+    const { dom, panel } = makePanelHarness(cfg, {
+        mutatePreview(preview) {
+            Object.assign(preview.survivors.byId.guard, { hp: 37, maxHp: 72, injury: 18, stamina: 81, energy: 53 });
+            preview.camp.assignments.guard = cfg.lots[1].id;
+        },
+    });
+    t.after(() => { panel.destroy(); dom.window.close(); });
+    await panel.open();
+    const query = selector => dom.window.document.querySelector(selector);
+    const click = async selector => {
+        query(selector).click();
+        await new Promise(resolve => setImmediate(resolve));
+    };
+    await click('[data-camp-action="interact-survivor"][data-survivor-id="guard"]');
+    const head = query('[data-camp-interact-modal] .igs-member-head').textContent;
+    for (const text of ['血量 37/72', '轻伤 18%', '体力 81', '精力 53', '值守 急救帐篷']) {
+        assert.ok(head.includes(text), text);
+    }
+    await click('[data-camp-action="interact-close"]');
+    await click('[data-camp-roamer-id="lead"]');
+    assert.equal(panel.getState().activeTab, 'survivors');
+    assert.ok(query('[data-surv-card="lead"][data-selected="1"]'));
+    assert.equal(query('[data-camp-interact-modal]'), null);
+    assert.doesNotMatch(query('.igs-camp-op-stats').textContent, /血量/);
+    await click('[data-camp-action="select-survivor"][data-survivor-id="guard"]');
+    assert.match(query('.igs-camp-op-stats').textContent, /血量 37\/72/);
+    assert.equal(query('[data-camp-action="sync-and-open-reader"]'), null);
+});
+
 test('成员卡按作业时长提示疗伤，取消等待期间防重入，保留伤势并恢复派工', async t => {
     const cfg = getConfig();
     cfg.starterMembers = [{ id: 'guard', name: '柯林' }];
@@ -103,6 +136,7 @@ test('成员卡按作业时长提示疗伤，取消等待期间防重入，保�
     const { gameText } = formatSlotsAndRealTime(job.durationSlots);
     assert.equal(query('[data-camp-toast]').textContent, `已安排 柯林 疗伤，预计 ${gameText}后完成`);
     assert.equal(assign().reason, 'under-treatment');
+    assert.match(query('.igs-member-head').textContent, /疗伤中/);
     const cancel = query('[data-camp-action="cancel-treatment"]');
     assert.equal(cancel.textContent, '取消疗伤');
     cancel.click();

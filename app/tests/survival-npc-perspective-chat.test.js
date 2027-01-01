@@ -521,6 +521,12 @@ test('人物窗：轮换首句、私聊合并关系变化、核对口供、衔�
     assert.match(stories[1].playerText, /\[surv:incident\|sabotage\|guard\|踢倒了柜子\]/);
     assert.equal(ops.some(op => op.op === 'incident-resolve'), false);
     await open('lead');
-    assert.match(modal().textContent, /巡视据点/);
+    assert.equal(modal(), null);
+    assert.ok(q('[data-surv-card="lead"][data-selected="1"]'));
     assert.equal(q('[data-camp-action="send-npc-chat"]'), null);
+    const patrol = '.igs-camp-op-stage [data-camp-action="sync-and-open-reader"]';
+    assert.equal(q(patrol).textContent, '巡视据点');
+    await click(patrol);
+    assert.equal(stories[2].kind, 'patrol');
+    assert.match(stories[2].title, /^巡视「.+」$/);
 });
