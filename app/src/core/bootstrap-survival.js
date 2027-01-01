@@ -76,7 +76,8 @@ import { createSpriteEditorPanel } from '../visual/survival/sprite-editor-panel.
 import { createExpeditionPanel, expeditionSupplies } from '../visual/survival/expedition-panel.js';
 import { createSpirePanel } from '../visual/survival/spire-panel.js';
 import { createRadioPanel } from '../visual/survival/radio-panel.js';
-import { validateOp as validateRadioOp } from '../survival/turn-journal/ops-schema.js';
+import { requestSquadEvent } from '../survival/radio-director.js';
+import { encodeEventSettlements } from '../survival/event-settlement-encoder.js';
 import { createProtagonistCreatorPanel } from '../visual/survival/protagonist-creator.js';
 import { createSurvivalWelcomePanel } from '../visual/survival/welcome-panel.js';
 import { buildStoryCombatEncounter, createSurvivalIgsHud, deriveActiveSystemQuest, extractPendingStoryCombat, IGS_HUD_STYLE_ID } from '../visual/survival/survival-igs-hud.js';
@@ -1364,7 +1365,7 @@ export function bootstrapIGS(options = {}) {
         getPresetName: readSecondaryPresetName,
         storage: safeLocalStorage,
         getScopeKey: resolveSyncScopeKey,
-        requestSquadEvent: options.requestSquadEvent,
+        requestSquadEvent: options.requestSquadEvent || (input => requestSquadEvent(secondaryLlm, input, readSecondaryPresetName())),
         async publish(op, scope) {
             if (state.destroyed || resolveSyncScopeKey() !== `${scope.sessionId}|${scope.branchId || 'main'}`) {
                 return { ok: false, reason: 'request-stale' };
@@ -3422,38 +3423,42 @@ export function bootstrapIGS(options = {}) {
     }
 
     // 只请求独立预览；把最终答复固化在草稿中，回放不接触网络。
-    async function generateRadioReply(op, call, camp) {
+    async function generateRadioReply(op, call, preview, shouldStart) {
         const api = globalObject.AutoCardUpdaterAPI;
-        if (typeof api?.submitZeroLayerConcurrent !== 'function') return op;
+        const failure = { ok: false, reason: 'radio-reply-failed' };
+        if (typeof api?.submitZeroLayerConcurrent !== 'function') return failure;
         const controller = new AbortController();
-        let timeout;
+        let timeout, reply, ending;
         try {
+            const names = call.participants.map(id => preview.survivors.byId[id]?.name).filter(Boolean);
             const prompt = {
                 id: 'igs-radio-reply', position: 'system', role: 'system',
-                content: `你是${call.speakerName}。用第一人称一句话回报眼前结果。指令只代表倾向，危险行动百分判定为${call.roll}（低于30失手）。只返回JSON，格式 {"outcomeText":"口语，不加姓名或注释","resources":{},"morale":0}。物资变化只允许 food、water、scrap、wood、medicine、meds，至多两项；物资与士气每项整数 -4 到 4，没发生则零。`,
+                content: `你是${call.speakerName}，地点：${call.source}，在场成员仅有${names.join('、')}。按营长指令收束这次来电。只返回 JSON：{"reply":"第一人称简短回电，不加姓名","ending":"结局结果栏，写清人物、所得、代价或伤势"}。不写标签、选项或结算代码。`,
             };
-            const preview = api.submitZeroLayerConcurrent(`${call.message}\n我的回话：${op.customReply}`,
-                buildZeroLayerSubmitOptions({ markerId: `igs_${call.id}`, previewOnly: true, skipTableBackfill: true,
-                    turnPrompts: [prompt], signal: controller.signal }));
-            const result = await Promise.race([preview, new Promise(resolve => {
-                timeout = setTimer(() => { controller.abort(); resolve(null); }, options.radioTimeoutMs ?? 6000);
+            const opts = buildZeroLayerSubmitOptions({ markerId: `igs_${call.id}`, previewOnly: true, skipTableBackfill: true,
+                turnPrompts: [prompt], signal: controller.signal });
+            // 外派小队只延续导演按本队召回的来电，不让零层再混入全营记忆。
+            if (call.context === 'camp') opts.dbAssist.hybridRecall = false;
+            const body = api.submitZeroLayerConcurrent(`${call.storyLead || call.summary}\n${call.message}\n我的回话：${op.customReply}`, opts);
+            const result = await Promise.race([body, new Promise(resolve => {
+                timeout = setTimer(() => { controller.abort(); resolve(null); }, options.radioTimeoutMs ?? 60000);
             })]);
-            if (!result || result.ok === false) return op;
+            if (!result || result.ok === false) return failure;
             const data = JSON.parse(String(result.body).trim().replace(/^```(?:json)?\s*|\s*```$/gi, ''));
-            const { outcomeText, resources = {}, morale = 0 } = data;
-            const reply = { ...op, outcomeText, resources, morale };
-            if (!validateRadioOp(reply).ok || !outcomeText?.trim() || /[<>\[\]]/.test(outcomeText)
-                || Math.abs(morale) > 4 || Object.keys(resources).length > 2) return op;
-            for (const [key, delta] of Object.entries(resources)) {
-                if (!['food', 'water', 'scrap', 'wood', 'medicine', 'meds'].includes(key)
-                    || !Object.hasOwn(camp.resources, key) || Math.abs(delta) > 4 || camp.resources[key] + delta < 0) return op;
-            }
-            return reply;
+            reply = data.reply.trim();
+            ending = data.ending.trim();
+            if (!reply || !ending) return failure;
         } catch {
-            return op;
+            return failure;
         } finally {
             clearTimer(timeout);
         }
+        const encoded = await encodeEventSettlements(secondaryLlm, {
+            ending, participants: call.participants, resources: Object.keys(preview.camp.resources),
+            profile: call.continuation ? 'callback' : 'camp', shouldStart,
+        });
+        if (!encoded.ok) return encoded;
+        return { ok: true, op: { ...op, outcomeText: `${reply}\n${ending}`, settlement: encoded.codes[0] } };
     }
 
     async function respondRadio(op, call) {
@@ -3461,7 +3466,9 @@ export function bootstrapIGS(options = {}) {
         let before = await publicApi.replayCampWithDrafts();
         if (!before.ok) return before;
         if (op.customReply) {
-            op = await generateRadioReply(op, call, before.preview.camp);
+            const result = await generateRadioReply(op, call, before.preview, () => !state.destroyed && scopeKey === resolveSyncScopeKey());
+            if (!result.ok) return result;
+            op = result.op;
             before = await publicApi.replayCampWithDrafts();
         }
         const live = before.preview?.radioCalls?.byId[op.callId];

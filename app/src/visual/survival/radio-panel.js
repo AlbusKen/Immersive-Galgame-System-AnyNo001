@@ -1,4 +1,5 @@
-import { canAffordRadioChoice, listPendingRadioCalls } from '../../survival/radio-engine.js';
+import { canAffordRadioChoice, listPendingRadioCalls, radioChoiceCosts } from '../../survival/radio-engine.js';
+import { getResourceDefsMap } from '../../survival/camp-resources.js';
 import { escapeHtml as esc } from './expedition-panel.js';
 
 export const RADIO_PANEL_STYLE_ID = 'igs-survival-radio-panel-style';
@@ -7,75 +8,81 @@ const CSS = `
 #${ROOT} {
   position:fixed; inset:0; z-index:2147483075; pointer-events:none; isolation:isolate; color-scheme:dark;
   --song:"Noto Serif SC","Source Han Serif SC","Songti SC","STSong","SimSun",serif;
-  --line:linear-gradient(90deg,transparent,#b4c8dc24 18%,#b4c8dc32 50%,#b4c8dc24 82%,transparent);
-  --gold:linear-gradient(90deg,transparent,#b4d2e452 20%,#e0a86090 65%,transparent);
-  color:#f0ebe1; font:14px/1.55 var(--song); letter-spacing:.12em; text-shadow:0 2px 14px #000;
+  --line:linear-gradient(90deg,transparent,#cac9c524 18%,#cac9c532 50%,#cac9c524 82%,transparent);
+  --accent:linear-gradient(90deg,transparent,#cac9c552 20%,#eceae490 65%,transparent);
+  color:#eceae4; font:14px/1.55 var(--song); letter-spacing:.12em; text-shadow:0 2px 14px #000;
 }
 #${ROOT} * {box-sizing:border-box; margin:0; padding:0; min-width:0}
 #${ROOT} button, #${ROOT} input {appearance:none; border:0; border-radius:0; box-shadow:none; background:none; color:inherit; font:inherit; letter-spacing:inherit; text-shadow:inherit}
 #${ROOT} button {cursor:pointer; min-height:38px}
 #${ROOT} button:disabled {opacity:.45; cursor:default}
-#${ROOT} button:enabled:hover, #${ROOT} button:focus-visible {color:#f4dfc0; text-shadow:0 0 14px #e0a86070}
-#${ROOT} button:focus-visible {outline:1px dotted #a4c8de; outline-offset:1px}
+#${ROOT} button:enabled:hover, #${ROOT} button:focus-visible {color:#eceae4; text-shadow:0 0 14px #eceae470}
+#${ROOT} button:focus-visible {outline:1px dotted #eceae4; outline-offset:1px}
 #${ROOT} .strip, #${ROOT} .notice {position:absolute; right:2.5vw; top:max(22px,env(safe-area-inset-top)); max-width:95vw; display:flex; align-items:center; gap:16px; padding:4px 20px;
-  background:var(--gold) top/100% 1px no-repeat,var(--line) bottom/100% 1px no-repeat,linear-gradient(90deg,#080c1133,#0a0f16ef 14%,#0c121aef 86%,#080c1147);
-  font-size:13px; color:#ece6dae0; pointer-events:auto; animation:igsIncomingBreath 3.2s ease-in-out infinite}
+  background:var(--accent) top/100% 1px no-repeat,var(--line) bottom/100% 1px no-repeat,linear-gradient(90deg,#19191933,#191919ef 14%,#191919ef 86%,#19191947);
+  font-size:13px; color:#eceae4e0; pointer-events:auto; animation:igsIncomingBreath 3.2s ease-in-out infinite}
 #${ROOT} .strip {top:max(78px,env(safe-area-inset-top)); pointer-events:none}
 #${ROOT} .strip button {pointer-events:auto}
 #${ROOT} .notice {pointer-events:none; top:auto; right:50%; transform:translateX(50%); bottom:10%; padding:14px 28px; width:max-content; overflow-wrap:anywhere; animation:none}
-#${ROOT} .mini {width:44px; height:16px; flex:none; filter:drop-shadow(0 0 5px #a4c8de55)}
+#${ROOT} .mini {width:44px; height:16px; flex:none; filter:drop-shadow(0 0 5px #eceae455)}
 #${ROOT} svg path {transform-origin:center; vector-effect:non-scaling-stroke}
 #${ROOT} .mini path {animation:igsIncomingPulse 1.8s ease-in-out infinite}
 #${ROOT} .caller, #${ROOT} .origin {white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
-#${ROOT} .channel, #${ROOT} .mhz {font:12.5px Bahnschrift,"Cascadia Mono",monospace; color:#b4d2e4da; letter-spacing:.18em; white-space:nowrap}
-#${ROOT} .strip button {flex:none; color:#f0ebe1; letter-spacing:.22em; font-size:15px; background:var(--gold) 50% 90%/100% 1px no-repeat}
+#${ROOT} .channel, #${ROOT} .mhz {font:12.5px Bahnschrift,"Cascadia Mono",monospace; color:#cac9c5da; letter-spacing:.18em; white-space:nowrap}
+#${ROOT} .strip button {flex:none; color:#eceae4; letter-spacing:.22em; font-size:15px; background:var(--accent) 50% 90%/100% 1px no-repeat}
 #${ROOT} .curtain {position:absolute; inset:0; pointer-events:auto; overflow:auto; overscroll-behavior:contain;
-  backdrop-filter:blur(3.2px) brightness(.6) saturate(.84) contrast(1.05);
-  background:radial-gradient(ellipse 38% 30% at 30% 38%,#84adc517,transparent 72%),radial-gradient(ellipse 40% 22% at 62% 18%,#e0a8600c,transparent 70%),
-  radial-gradient(ellipse 68% 66% at 50% 50%,#070a0ee0,#080c11cc 52%,#070a0e70 80%,#05080c9e),linear-gradient(#06090d75,#080b1024 18%,#080b1029 82%,#06090d8f)}
-#${ROOT} .curtain::before {content:''; position:fixed; inset:0; pointer-events:none; background:repeating-linear-gradient(0deg,#cde0ee08 0 1px,transparent 1px 3px); mask-image:radial-gradient(ellipse 80% 78%,#000 36%,#0003); animation:igsScanDrift 11s linear infinite}
+  backdrop-filter:blur(4px) saturate(.28); background:radial-gradient(ellipse at 50% 36%,#272727f5,#121212e8 66%,#101010bc)}
+#${ROOT} .curtain::before {content:''; position:fixed; inset:0; pointer-events:none; background:repeating-linear-gradient(0deg,#cac9c508 0 1px,transparent 1px 3px); mask-image:radial-gradient(ellipse 80% 78%,#000 36%,#0003); animation:igsScanDrift 11s linear infinite}
 #${ROOT} .curtain::-webkit-scrollbar {width:4px; height:4px}
 #${ROOT} .curtain::-webkit-scrollbar-track {background:transparent}
-#${ROOT} .curtain::-webkit-scrollbar-thumb {background:#acc4da38; border-radius:4px}
+#${ROOT} .curtain::-webkit-scrollbar-thumb {background:#cac9c538; border-radius:4px}
 @supports not selector(::-webkit-scrollbar) {
-  #${ROOT} .curtain {scrollbar-width:thin; scrollbar-color:#acc4da38 transparent}
+  #${ROOT} .curtain {scrollbar-width:thin; scrollbar-color:#cac9c538 transparent}
 }
-#${ROOT} .shell {position:relative; width:min(980px,92%); margin:clamp(24px,8vh,78px) auto 32px}
-#${ROOT} .freq {display:grid; grid-template-columns:1fr auto 1fr; gap:12px; align-items:center; background:var(--line) top/100% 1px no-repeat; padding:14px 8px 10px; color:#ece6dae0; letter-spacing:.24em}
+#${ROOT} .shell {position:relative; width:min(880px,92%); margin:clamp(20px,6vh,62px) auto 32px}
+#${ROOT} .freq {display:grid; grid-template-columns:1fr auto 1fr; gap:12px; align-items:center; background:var(--line) top/100% 1px no-repeat; padding:14px 8px 10px; color:#eceae4e0; letter-spacing:.24em}
 #${ROOT} .ticks {display:inline-flex; align-items:end; gap:4px; margin-left:14px}
-#${ROOT} .ticks i {width:1px; height:5px; background:currentColor; box-shadow:0 0 6px #84adc572}
+#${ROOT} .ticks i {width:1px; height:5px; background:currentColor; box-shadow:0 0 6px #cac9c572}
 #${ROOT} .ticks i:nth-child(2) {height:8px}
 #${ROOT} .ticks i:nth-child(3) {height:11px}
-#${ROOT} .weak .ticks {color:#df867c}
 #${ROOT} .wave {display:block; width:100%; height:36px; overflow:hidden}
 #${ROOT} .primary {animation:igsRadioWaveBreath 4.2s ease-in-out infinite}
 #${ROOT} .ghost {animation:igsRadioWaveDrift 6.5s ease-in-out infinite}
 #${ROOT} .weak .primary {animation:igsRadioWaveJitter 3.4s ease-in-out infinite}
 #${ROOT} .weak .ghost {animation:igsRadioWaveBreak 4.8s steps(4,end) infinite}
-#${ROOT} .transmission {display:grid; grid-template-columns:256px 1fr; gap:44px; align-items:center; padding:28px 8px 24px; background:var(--line) bottom/100% 1px no-repeat}
+#${ROOT} .transmission {display:grid; grid-template-columns:212px 1fr; gap:36px; align-items:center; padding:22px 8px 20px; background:var(--line) bottom/100% 1px no-repeat}
 #${ROOT} figure {text-align:center}
 #${ROOT} .portrait {position:relative; width:100%; max-width:246px; aspect-ratio:246/206; margin:auto; overflow:hidden;
   mask-image:radial-gradient(ellipse 66% 74%,#000 42%,#000a 66%,transparent 97%),linear-gradient(90deg,transparent,#000 18% 82%,transparent),linear-gradient(transparent,#000 10% 74%,transparent); mask-composite:intersect}
 #${ROOT} .portrait img {position:absolute; inset:2px 3% auto; width:94%; height:100%; object-fit:cover; object-position:top center; filter:saturate(.32) contrast(1.12) brightness(.76) hue-rotate(-6deg); opacity:.94}
-#${ROOT} .portrait img:nth-child(2) {clip-path:inset(37% 0 56.5%); animation:igsSliceA 5.8s steps(2,end) infinite; filter:saturate(.26) contrast(1.24) brightness(.88) drop-shadow(-2px 0 #84adc585) drop-shadow(2px 0 #d4696057)}
+#${ROOT} .portrait img:nth-child(2) {clip-path:inset(37% 0 56.5%); animation:igsSliceA 5.8s steps(2,end) infinite; filter:saturate(.26) contrast(1.24) brightness(.88) drop-shadow(-2px 0 #cac9c585) drop-shadow(2px 0 #eceae457)}
 #${ROOT} .portrait img:nth-child(3) {clip-path:inset(66% 0 30%); animation:igsSliceB 7.3s steps(2,end) infinite}
 #${ROOT} .weak .portrait img:nth-child(2) {clip-path:inset(21% 0 72%); animation-duration:4.6s}
 #${ROOT} .weak .portrait img:nth-child(3) {clip-path:inset(58% 0 34%); animation-duration:5.9s}
-#${ROOT} .portrait::after {content:''; position:absolute; inset:0; background:var(--gold) 50% 43%/80% 1px no-repeat,repeating-linear-gradient(0deg,#070a0e57 0 1px,transparent 1px 3px),radial-gradient(ellipse 68% 68% at 50% 42%,#84adc50f,#070a0e85),linear-gradient(#070a0e57,transparent 14% 68%,#070a0ef0)}
+#${ROOT} .portrait::after {content:''; position:absolute; inset:0; background:var(--accent) 50% 43%/80% 1px no-repeat,repeating-linear-gradient(0deg,#19191957 0 1px,transparent 1px 3px),radial-gradient(ellipse 68% 68% at 50% 42%,#cac9c50f,#19191985),linear-gradient(#19191957,transparent 14% 68%,#191919f0)}
 #${ROOT} figcaption {margin-top:6px; font:600 19.5px var(--song); letter-spacing:.22em}
-#${ROOT} .dialogue {padding-right:12px; font:18.5px/2.08 var(--song); color:#f0ebe1ef; letter-spacing:.05em; overflow-wrap:anywhere}
-#${ROOT} .dialogue em {color:#a4c8de90; letter-spacing:.11em; text-shadow:-1.5px 0 #84adc54d,1.5px 0 #d4696038}
+#${ROOT} .dialogue {padding-right:12px; font:18.5px/2.08 var(--song); color:#eceae4ef; letter-spacing:.05em; overflow-wrap:anywhere}
+#${ROOT} .dialogue em {color:#eceae490; letter-spacing:.11em; text-shadow:-1.5px 0 #cac9c54d,1.5px 0 #eceae438}
 #${ROOT} .choices {display:grid; gap:10px; margin-top:18px}
-#${ROOT} .choice {display:flex; align-items:baseline; justify-content:space-between; gap:20px; padding:15px 26px; text-align:left; font:500 17px/1.5 var(--song); color:#e8e2d6ce;
-  background:var(--line) top/100% 1px no-repeat,var(--line) bottom/100% 1px no-repeat,linear-gradient(90deg,transparent,#0e141c80 14% 86%,transparent)}
-#${ROOT} .choice:enabled:is(:hover,:focus-visible) {--line:var(--gold); color:#f0ebe1}
-#${ROOT} .cost {font-size:13px; color:#b4c2d0bf; letter-spacing:.08em; white-space:nowrap}
+#${ROOT} .choice {display:flex; align-items:baseline; justify-content:space-between; gap:20px; padding:15px 26px; text-align:left; font:500 17px/1.5 var(--song); color:#eceae4ce;
+  background:var(--line) top/100% 1px no-repeat,var(--line) bottom/100% 1px no-repeat,linear-gradient(90deg,transparent,#19191980 14% 86%,transparent)}
+#${ROOT} .choice:enabled:is(:hover,:focus-visible) {--line:var(--accent); color:#eceae4}
+#${ROOT} .cost {font-size:13px; color:#cac9c5bf; letter-spacing:.08em; overflow-wrap:anywhere}
 #${ROOT} footer {margin:24px 26px 0; display:grid; grid-template-columns:1fr auto; gap:12px 32px; align-items:end}
-#${ROOT} input {width:100%; padding:8px 0 10px; outline:none; font-size:15px; background:linear-gradient(90deg,#a4c8de94,#a4c8de3d 68%,transparent) bottom/100% 1px no-repeat}
-#${ROOT} input::placeholder {color:#b0becc96}
-#${ROOT} input:focus {background-image:linear-gradient(90deg,#e0a860ae,transparent)}
-#${ROOT} .reply {font-size:17.5px; letter-spacing:.24em; padding-bottom:7px; text-align:right; min-width:68px; background:linear-gradient(270deg,#e0a860db,transparent) bottom/100% 1px no-repeat}
-#${ROOT} .hang {grid-column:2; text-align:right; font-size:13px; color:#b8c2ccab; letter-spacing:.22em}
+#${ROOT} input {width:100%; padding:8px 0 10px; outline:none; font-size:15px; background:linear-gradient(90deg,#eceae494,#eceae43d 68%,transparent) bottom/100% 1px no-repeat}
+#${ROOT} input::placeholder {color:#cac9c596}
+#${ROOT} input:focus {background-image:linear-gradient(90deg,#eceae4ae,transparent)}
+#${ROOT} .reply {font-size:17.5px; letter-spacing:.24em; padding-bottom:7px; text-align:right; min-width:68px; background:linear-gradient(270deg,#eceae4db,transparent) bottom/100% 1px no-repeat}
+#${ROOT} .hang {grid-column:2; text-align:right; font-size:13px; color:#cac9c5ab; letter-spacing:.22em}
+#${ROOT} .subject {font:600 22px/1.5 var(--song); margin-bottom:10px; letter-spacing:.12em; overflow-wrap:anywhere}
+#${ROOT} .response {display:grid; align-items:center; outline:none}
+#${ROOT} .response .shell {width:min(620px,90%); margin:24px auto; text-align:center; padding:20px 0; background:var(--line) bottom/100% 1px no-repeat}
+#${ROOT} .response .subject {margin:22px 0 14px; font-size:24px}
+#${ROOT} .response p {margin:14px auto; max-width:36em; line-height:1.95; font-size:16px; white-space:pre-line; text-wrap:balance; letter-spacing:.06em; overflow-wrap:anywhere}
+#${ROOT} .response .impact {font:15px/1.75 system-ui,sans-serif; color:#cac9c5; letter-spacing:.07em}
+#${ROOT} .actions {display:flex; gap:24px; justify-content:center; padding:18px 0 10px}
+#${ROOT} .actions button {padding:6px 26px; font-size:16px; background:var(--accent) bottom/100% 1px no-repeat}
+#${ROOT} .actions button+button {color:#cac9c5; background-image:var(--line)}
 @keyframes igsScanDrift {to {background-position:0 36px}}
 @keyframes igsIncomingBreath {0%,100% {opacity:.94} 50% {opacity:1}}
 @keyframes igsIncomingPulse {0%,100% {transform:scaleY(.86); opacity:.84} 50% {transform:scaleY(1.22); opacity:1}}
@@ -95,8 +102,9 @@ const CSS = `
   #${ROOT} .ticks {margin-left:6px}
   #${ROOT} .wave {height:26px}
   #${ROOT} .transmission {grid-template-columns:1fr; gap:14px; padding:8px 6px 16px}
-  #${ROOT} .portrait {width:min(46vw,21vh)}
+  #${ROOT} .portrait {width:min(36vw,16vh)}
   #${ROOT} figcaption {font-size:17px}
+  #${ROOT} .subject {font-size:18px; margin-bottom:6px}
   #${ROOT} .dialogue {font-size:15px; line-height:1.9; padding:0}
   #${ROOT} .choices {gap:6px; margin-top:12px}
   #${ROOT} .choice {padding:12px; font-size:15px; flex-direction:column; gap:4px; letter-spacing:.06em}
@@ -108,7 +116,7 @@ const CSS = `
 `;
 
 const MINI = `<svg class="mini" viewBox="0 0 44 16" fill="none" aria-hidden="true">
-  <path stroke="#c4dcea" stroke-width="1" d="M0 8 L7 8 C9 8 10 4 12 4 S15 12 17 12 S20 2 22 2 S25 14 27 14 S30 5 32 5 S35 10 37 8 L44 8"/></svg>`;
+  <path stroke="#eceae4" stroke-width="1" d="M0 8 L7 8 C9 8 10 4 12 4 S15 12 17 12 S20 2 22 2 S25 14 27 14 S30 5 32 5 S35 10 37 8 L44 8"/></svg>`;
 
 const TRACKS = {
     strong: [
@@ -153,27 +161,27 @@ const TRACKS = {
 
 function waveform(weak) {
     const [ghost, primary] = weak ? TRACKS.weak : TRACKS.strong;
-    const accent = weak ? '#df867c' : '#e0a860';
+    const accent = '#eceae4';
     return `<svg class="wave" viewBox="0 0 980 36" preserveAspectRatio="none" fill="none" aria-hidden="true">
       <defs><linearGradient id="igsRadioSilver">
-        <stop stop-color="#9ec2d8" stop-opacity="0"/><stop offset="36%" stop-color="#cfe2ee" stop-opacity=".88"/>
-        <stop offset="50%" stop-color="${accent}"/><stop offset="64%" stop-color="#cfe2ee" stop-opacity=".88"/>
-        <stop offset="100%" stop-color="#9ec2d8" stop-opacity="0"/></linearGradient></defs>
+        <stop stop-color="#cac9c5" stop-opacity="0"/><stop offset="36%" stop-color="#eceae4" stop-opacity=".88"/>
+        <stop offset="50%" stop-color="${accent}"/><stop offset="64%" stop-color="#eceae4" stop-opacity=".88"/>
+        <stop offset="100%" stop-color="#cac9c5" stop-opacity="0"/></linearGradient></defs>
       <path class="ghost" stroke="${accent}" stroke-opacity=".46" stroke-width="1" d="${ghost}"/>
       <path class="primary" stroke="url(#igsRadioSilver)" stroke-width="1" d="${primary}"/></svg>`;
 }
 
-const labels = { food: '口粮', medicine: '药品', meds: '药品', wood: '木材', water: '净水' };
-function choices(call, camp) {
+function choices(call, camp, config) {
+    const defs = getResourceDefsMap(config);
     return call.choices.map(c => {
-        const cost = Object.entries(c.resources).filter(([, n]) => n < 0)
-            .map(([key, n]) => `${labels[key] || key} −${-n}`).join(' · ');
+        const cost = Object.entries(radioChoiceCosts(camp, c))
+            .map(([key, n]) => `${defs.get(key)?.name || key} −${n}`).join(' · ');
         return `<button type="button" class="choice" data-radio-choice="${esc(c.id)}" ${canAffordRadioChoice(camp, c) ? '' : 'disabled'}>
           ${esc(c.text)}${cost ? `<span class="cost">${esc(cost)}</span>` : ''}</button>`;
     }).join('');
 }
 
-function curtain(call, camp, portrait) {
+function curtain(call, camp, portrait, config) {
     const weak = call.signal === 1;
     const image = portrait ? `<img src="${esc(portrait)}" alt="">` : '';
     return `<section data-radio-open="1" class="curtain${weak ? ' weak' : ''}" role="dialog" aria-modal="true" aria-labelledby="igs-radio-name">
@@ -182,16 +190,31 @@ function curtain(call, camp, portrait) {
       </div>${waveform(weak)}</header>
       <div class="transmission"><figure><div class="portrait">${image.repeat(3)}</div>
         <figcaption id="igs-radio-name" data-radio-name>${esc(call.speakerName)}</figcaption></figure>
-        <p class="dialogue"><em>${weak ? '……滋啦……' : '……滋……'}</em>${esc(call.message)}</p></div>
-      <div class="choices">${choices(call, camp)}</div>
+        <div><h2 class="subject">${esc(call.title)}</h2><p class="dialogue"><em>${weak ? '……滋啦……' : '……滋……'}</em>${esc(call.message)}</p></div></div>
+      <div class="choices">${choices(call, camp, config)}</div>
       <footer><input type="text" maxlength="400" aria-label="回复" placeholder="回复…" autocomplete="off">
         <button type="button" class="reply" data-radio-action="reply">回复</button>
         <button type="button" class="hang" data-radio-action="hang">挂断</button></footer></div></section>`;
 }
 
+function responseWindow(call, phase, failure) {
+    const result = phase === 'result';
+    const failed = phase === 'failed';
+    const title = result ? call.title : failed ? '推演中断' : '等待回电…';
+    const text = result ? call.resolutionText : failed ? failure : `${call.speakerName} 正在回应你的指令。`;
+    return `<section class="curtain response" data-radio-${phase}="1" data-radio-context="${call.context}" role="dialog" aria-modal="true" aria-labelledby="igs-radio-title" tabindex="-1">
+      <div class="shell"><header><div class="freq"><span class="origin">${esc(call.source)}</span>
+        <span class="channel">${esc(call.channel)} · ${esc(call.freq)}</span><span class="caller">${esc(call.speakerName)}</span></div>
+        ${waveform(call.signal === 1)}</header><h2 id="igs-radio-title" class="subject">${esc(title)}</h2>
+        <p role="status">${esc(text)}</p>${result && call.impactText ? `<p class="impact">${esc(call.impactText)}</p>` : ''}
+        ${result ? '<div class="actions"><button type="button" data-radio-action="hang">收起</button></div>' : ''}
+        ${failed ? '<div class="actions"><button type="button" data-radio-action="retry">重试</button><button type="button" data-radio-action="abandon">放弃</button></div>' : ''}
+      </div></section>`;
+}
+
 export function createRadioPanel({ global = globalThis.window || globalThis, onRespond, spriteProvider } = {}) {
     const doc = global.document;
-    let root, style, view, current, noticeTimer, sending;
+    let root, style, view, current, noticeTimer, sending, config, failure, retryOp, resolved;
     let opened = false, destroyed = false;
 
     function mount() {
@@ -209,7 +232,9 @@ export function createRadioPanel({ global = globalThis.window || globalThis, onR
             if (!button || button.disabled) return;
             if (button.dataset.radioAction === 'answer') openCall(current.id);
             else if (button.dataset.radioAction === 'hang') close();
-            else void respond(button.dataset.radioChoice);
+            else if (button.dataset.radioAction === 'abandon') openCall(current.id);
+            else if (button.dataset.radioAction === 'retry') void respond(retryOp);
+            else void sendInput(button.dataset.radioChoice);
         });
         root.addEventListener('keydown', event => {
             if (!opened) return;
@@ -226,13 +251,19 @@ export function createRadioPanel({ global = globalThis.window || globalThis, onR
             if (event.key === 'Escape') close();
             if (event.key === 'Enter' && event.target.matches('input')) {
                 event.preventDefault();
-                void respond();
+                void sendInput();
             }
         });
         doc.documentElement.appendChild(root);
     }
 
     function render() {
+        if (resolved || failure || sending?.customReply) {
+            const phase = resolved ? 'result' : failure ? 'failed' : 'waiting';
+            root.innerHTML = responseWindow(resolved || current, phase, failure);
+            root.querySelector(phase === 'waiting' ? '[role=dialog]' : 'button').focus({ preventScroll: true });
+            return;
+        }
         if (!current) { root?.replaceChildren(); return; }
         mount();
         if (!opened) {
@@ -244,7 +275,7 @@ export function createRadioPanel({ global = globalThis.window || globalThis, onR
         const resolve = spriteProvider?.resolveSync?.bind(spriteProvider) || global.__IGS_SURVIVAL_SPRITE_RESOLVE__;
         const sprite = resolve?.(current.speakerName, '平和', { survivor: member });
         const portrait = (sprite?.source !== 'silhouette' && sprite?.url) || member?.portraitUrl || sprite?.url;
-        root.innerHTML = curtain(current, view.camp, portrait);
+        root.innerHTML = curtain(current, view.camp, portrait, config);
         const stage = root.querySelector('.portrait');
         if ((!portrait || sprite?.source === 'silhouette') && spriteProvider?.resolveAsync) {
             void Promise.resolve(spriteProvider.resolveAsync(current.speakerName, '平和', { survivor: member })).then(res => {
@@ -256,7 +287,7 @@ export function createRadioPanel({ global = globalThis.window || globalThis, onR
     }
 
     function updateControls() {
-        if (!opened) return;
+        if (!opened || resolved || failure || sending?.customReply) return;
         const busy = Boolean(sending);
         root.querySelector('input').disabled = busy;
         root.querySelector('.reply').disabled = busy;
@@ -265,20 +296,32 @@ export function createRadioPanel({ global = globalThis.window || globalThis, onR
         });
     }
 
-    async function respond(choiceId) {
+    function sendInput(choiceId) {
         const customReply = root.querySelector('input').value.trim();
         if (sending || (!choiceId && !customReply)) return;
+        return respond({ v: 1, op: 'radio-respond', callId: current.id, ...(choiceId ? { choiceId } : { customReply }) });
+    }
+
+    async function respond(op) {
         const call = current;
-        sending = call.id;
-        updateControls();
+        sending = op;
+        failure = retryOp = null;
+        if (op.customReply) render();
+        else updateControls();
+        let result;
         try {
-            const result = await onRespond?.({ v: 1, op: 'radio-respond', callId: call.id, ...(choiceId ? { choiceId } : { customReply }) }, call);
-            if (result?.preview && current?.id === call.id && current.expId === call.expId) sync(result, call.context);
+            result = await onRespond?.(op, call);
         } catch (error) {
             console.warn('[IGS Survival] radio reply failed', error);
-        } finally {
-            sending = null;
-            updateControls();
+        }
+        if (destroyed || sending !== op) return;
+        sending = null;
+        if (result?.ok && result.preview) sync(result, call.context);
+        else {
+            retryOp = op;
+            failure = result?.reason === 'radio-insufficient-resources' ? '物资不足，指令未执行。'
+                : result?.reason === 'radio-reply-failed' ? '未能收到完整回电。' : '未能确认行动结果，尚未结算。';
+            render();
         }
     }
 
@@ -289,6 +332,14 @@ export function createRadioPanel({ global = globalThis.window || globalThis, onR
             root?.querySelector('.notice')?.remove();
         }
         view = next?.preview || next;
+        config = next?.config || (next ? config : null);
+        if (resolved) {
+            const live = view?.radioCalls?.byId[resolved.id];
+            if (context === resolved.context && live?.status === 'resolved' && live.expId === resolved.expId) return;
+            resolved = null;
+            opened = false;
+            root.replaceChildren();
+        }
         const previous = current;
         const pending = context && !view?.gameOver?.gameOver ? listPendingRadioCalls(view, context) : [];
         current = pending.find(c => c.id === previous?.id) || pending[0];
@@ -297,9 +348,15 @@ export function createRadioPanel({ global = globalThis.window || globalThis, onR
             return;
         }
         if (!previous && !current && context) return;
+        sending = failure = retryOp = null;
+        const done = previous && view?.radioCalls?.byId[previous.id];
+        if (opened && done?.status === 'resolved' && done.context === context && done.expId === previous.expId) {
+            resolved = done;
+            render();
+            return;
+        }
         opened = false;
         render();
-        const done = previous && view?.radioCalls?.byId[previous.id];
         if (context === 'camp' && done?.resolutionText && done.context === context && done.expId === previous.expId) {
             const notice = doc.createElement('div');
             notice.className = 'notice';
@@ -313,11 +370,14 @@ export function createRadioPanel({ global = globalThis.window || globalThis, onR
 
     function openCall(callId) {
         if (!current || current.id !== callId) return { ok: false, reason: 'radio-not-pending' };
+        failure = retryOp = null;
         opened = true;
         render();
         return { ok: true };
     }
     function close() {
+        if (sending) return;
+        resolved = failure = retryOp = null;
         opened = false;
         render();
         root?.querySelector('button')?.focus({ preventScroll: true });
