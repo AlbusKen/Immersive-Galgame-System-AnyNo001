@@ -603,10 +603,7 @@ export function applyEventSpawnOp(state, op, ctx = {}) {
     }
     if (radio) {
         const result = applyRadioSpawnOp(state, op);
-        if (result.ok) {
-            if (source) redeemCallback(state, source, result.call);
-            if (op.earlyRecruit) state.events.earlyRecruitTriggered = true;
-        }
+        if (result.ok && source) redeemCallback(state, source, result.call);
         return result;
     }
     if (op.bypassCooldown !== true) {

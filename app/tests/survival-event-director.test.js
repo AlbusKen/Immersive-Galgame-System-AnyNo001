@@ -12,6 +12,7 @@ import {
     extractDirectorJson,
     sanitizeDirectorEvent,
 } from '../src/survival/camp-event-director.js';
+import { applyEventSpawnOp } from '../src/survival/camp-events.js';
 import { getEventBehaviorSpec } from '../src/survival/camp-npc-autonomy.js';
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
@@ -480,4 +481,37 @@ test('尖塔沿用第三层预取，无时段推进也只出一次题；实际�
     assert.equal(saved[0].op, 'spire-story-spawn');
     assert.equal(saved[0].nodeId, node.id);
     assert.ok(validateOps(saved).ok);
+});
+
+test('第 3 天尖塔来电不消耗早期招募，主角返营再命中时才投放招募', async () => {
+    const state = makeBaseState(3);
+    delete state.survivors.byId.m2;
+    state.events.earlyRecruitTriggered = false;
+    state.radioCalls = { byId: {}, order: [], seq: 0 };
+    state.expeditions.byId.run = { expId: 'run', status: 'active', spire: true, squad: ['lead'], currentFloor: 2 };
+    const prompts = [];
+    const director = createCampEventDirector({
+        random: () => 0,
+        secondaryLlm: { request({ messages }) {
+            prompts.push(messages[0].content);
+            const raw = directorReply({ speakerId: 'm1', message: '桥上有人招手。' });
+            raw.choices[0].effects.persuasionRecruit = { visitor: { name: '余霜', gender: 'fem', description: '短发信使' } };
+            return JSON.stringify(raw);
+        } },
+        publish: op => applyEventSpawnOp(state, op),
+    });
+    const advance = totalSlots => director.advance({ preview: { ...state, clock: { ...state.clock, totalSlots } } });
+    await advance(8);
+    await advance(9);
+    const call = state.radioCalls.byId[state.radioCalls.order[0]];
+    assert.equal(call.context, 'spire');
+    assert.doesNotMatch(prompts[0], /persuasionRecruit/);
+    assert.equal(call.choices[0].effects.persuasionRecruit, undefined);
+    assert.equal(state.events.earlyRecruitTriggered, false);
+    state.expeditions.byId.run.status = 'returned';
+    await advance(10);
+    assert.equal(prompts.length, 2);
+    assert.match(prompts[1], /persuasionRecruit/);
+    assert.equal(Object.values(state.events.byId)[0].code, 'early_direct_recruit');
+    assert.equal(state.events.earlyRecruitTriggered, true);
 });

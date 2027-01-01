@@ -399,9 +399,9 @@ const EVENT_FORMAT = '只输出一件事件的 JSON 对象：kind（npc_visit/an
 
 // 顺序就是出题优先级。只有时段掷中才选题，不提前消费旧事或招募机会。
 const eventTypes = [
-    state => {
+    (state, radio) => {
         const day = state.clock?.day || 1;
-        if (day < 2 || day > 4 || state.events?.earlyRecruitTriggered
+        if (radio || day < 2 || day > 4 || state.events?.earlyRecruitTriggered
             || state.events?.onceTriggeredIds?.includes('early_direct_recruit')) return null;
         const members = Object.values(state.survivors?.byId || {}).filter(s => s.status === 'member');
         return members.length <= 2 ? { profile: 'recruit' } : null;
@@ -413,9 +413,9 @@ const eventTypes = [
     () => ({ profile: 'camp' }),
 ];
 
-export function selectDirectorType(state) {
+export function selectDirectorType(state, radio = false) {
     for (const select of eventTypes) {
-        const type = select(state);
+        const type = select(state, radio);
         if (type) return type;
     }
 }
@@ -637,7 +637,7 @@ export function createCampEventDirector({
     async function requestEvent({ state, config, channel = 'event', exp, node, shouldStart = () => true }) {
         const room = channel === 'room';
         const radio = channel === 'spire';
-        const type = room ? { profile: 'spire' } : selectDirectorType(state);
+        const type = room ? { profile: 'spire' } : selectDirectorType(state, radio);
         const trip = room ? expeditionRecall(state, config, exp, node) : null;
         const scope = resolveScopeKey();
         const current = () => enabled && scope === resolveScopeKey() && shouldStart();
