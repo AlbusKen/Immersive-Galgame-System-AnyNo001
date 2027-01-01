@@ -191,7 +191,7 @@ test('亲征爬塔：制作与图纸解锁经日志回放，绷带、干粮和�
     }
 });
 
-test('industry gates and backbone frontier agree with tech progress and keep legacy probes usable', () => {
+test('industry gates and backbone frontier agree with tech progress and reject missing state', () => {
     const state = start();
     const { camp, tech } = state;
     assert.deepEqual(tech, createInitialTechState());
@@ -202,7 +202,7 @@ test('industry gates and backbone frontier agree with tech progress and keep leg
     const bill = { recipeId: 'craft_component' };
     assert.equal(applyBuildStart(camp, config, build, { state }).reason, 'building-locked');
     assert.equal(applyProductionBillSet(camp, config, bill, { state }).reason, 'recipe-locked');
-    assert.equal(applyProductionBillSet(camp, config, bill).ok, true);
+    assert.equal(applyProductionBillSet(camp, config, bill).reason, 'recipe-locked');
     for (const [defs, check] of [[V2_BUILDING_CATALOG, isBuildingUnlocked], [PRODUCTION_RECIPES, isProductionRecipeUnlocked]]) {
         for (const def of defs) {
             assert.equal(check(def, state), !def.requiredTechId, def.id);

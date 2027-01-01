@@ -192,7 +192,7 @@ test('R4-ENG-3: salvage_shed Lv.1/Lv.2 wood output (7/11), wall Lv.1 cost ({wood
     assert.deepEqual(wallLv1.cost, { wood: 10, scrap: 8 });
     assert.equal(wallLv1.buildDays, 2);
     assert.equal(wallLv1.effects.defense, 18);
-    assert.equal(wallLv1.effects.unlock.ring, 2);
+    assert.equal(wallLv1.effects.unlock?.ring, undefined);
 
     // 3 人营地拥有 Lv.1 拆柴工棚，验证在 D7-D10 窗口内可自然攒够资源开工并建成锈铁围墙
     const st = makeBaseState(v2Cfg);
@@ -229,7 +229,7 @@ test('R4-ENG-3: salvage_shed Lv.1/Lv.2 wood output (7/11), wall Lv.1 cost ({wood
             const buildRes = applyBuildStart(cur.camp, v2Cfg, {
                 lotId: 'lot-1b',
                 buildingId: 'wall',
-            }, { survivors: cur.survivors, currentDay: day });
+            }, { state: cur, survivors: cur.survivors, day });
             assert.equal(buildRes.ok, true, `wall build-start should succeed on day ${day}: ${buildRes.message}`);
             wallStartedDay = day;
         }

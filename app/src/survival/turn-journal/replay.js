@@ -908,16 +908,28 @@ function syncCustomRegistryBucketsFromById(state) {
         } else if (kind === 'custom_recipe') {
             reg.recipes[bp.id] = buildCustomRecipeDefFromBlueprint(bp);
         } else if (kind === 'custom_tech') {
-            reg.techs[bp.id] = bp;
-            if (state.tech && !state.tech.derivedNodes?.[bp.id]) {
+            if (!state.tech?.derivedNodes?.[bp.id]) {
                 const rawParent = String(bp.techSpec?.parentTechId || '').trim();
-                const parentHint = (rawParent && BACKBONE_TECH_MAP[rawParent] && state.tech.unlockedIds?.includes(rawParent))
+                const unlocked = state.tech?.unlockedIds;
+                const parentHint = (rawParent && BACKBONE_TECH_MAP[rawParent] && unlocked?.includes(rawParent))
                     ? rawParent
-                    : (Array.isArray(state.tech.unlockedIds) && state.tech.unlockedIds.length > 0
-                        ? state.tech.unlockedIds[state.tech.unlockedIds.length - 1]
+                    : (Array.isArray(unlocked) && unlocked.length > 0
+                        ? unlocked[unlocked.length - 1]
                         : (rawParent && BACKBONE_TECH_MAP[rawParent] ? rawParent : 'eng_manual_salvage'));
-                registerDerivedTechNode(state, bp, parentHint);
+                const result = registerDerivedTechNode(state.tech, bp, parentHint);
+                if (!result.ok) {
+                    // 每次跨日都会重试挂载；同一拒收原因只记录一次。
+                    if (reg.techs[bp.id]?.registrationError !== result.reason) {
+                        state.diagnostics.push({
+                            code: result.reason, op: 'custom-blueprint-register', blueprintId: bp.id,
+                            message: `自定义科技「${bp.name}」挂载失败：${result.message}`,
+                        });
+                    }
+                    reg.techs[bp.id] = { ...bp, registrationError: result.reason };
+                    continue;
+                }
             }
+            reg.techs[bp.id] = bp;
         } else if (kind === 'custom_tactical_card') {
             reg.cards[bp.id] = bp;
         }

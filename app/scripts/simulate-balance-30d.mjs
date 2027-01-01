@@ -52,7 +52,8 @@ function countBuilding(camp, bId) {
     return n;
 }
 
-function findUpgradeCandidate(camp, config, buildingId, day) {
+function findUpgradeCandidate(context, config, buildingId) {
+    const { camp } = context.state;
     const bDef = (config.buildings || []).find((b) => b.id === buildingId);
     if (!bDef) return null;
     for (const lot of Object.values(camp.lots || {})) {
@@ -63,14 +64,15 @@ function findUpgradeCandidate(camp, config, buildingId, day) {
             clone(camp),
             config,
             { v: 1, op: 'build-upgrade', lotId: lot.id, buildingId, level: nextLevel },
-            { day },
+            context,
         );
         if (probe.ok) return { lotId: lot.id, buildingId, level: nextLevel };
     }
     return null;
 }
 
-function pickNextBuildOp(camp, config, day, difficultyId) {
+function pickNextBuildOp(context, config, difficultyId) {
+    const { camp } = context.state;
     // 优先核心循环建筑：净水 -> 菜圃 -> 围墙(迎战 Day 14) -> 外环哨塔(迎战 Day 28) -> 工坊 -> 医疗 -> 帐篷
     const buildOrder = [
         { id: 'well', ring: 1, max: 1 },
@@ -89,7 +91,7 @@ function pickNextBuildOp(camp, config, day, difficultyId) {
             clone(camp),
             config,
             { v: 1, op: 'build-start', lotId: lot.id, buildingId: plan.id },
-            { day },
+            context,
         );
         if (probe.ok) {
             return { v: 1, op: 'build-start', lotId: lot.id, buildingId: plan.id };
@@ -103,7 +105,7 @@ function pickNextBuildOp(camp, config, day, difficultyId) {
         ? ['wall', 'well', 'garden', 'hearth']
         : ['well', 'garden', 'wall', 'hearth'];
     for (const bId of upgradeOrder) {
-        const cand = findUpgradeCandidate(camp, config, bId, day);
+        const cand = findUpgradeCandidate(context, config, bId);
         if (cand) {
             return { v: 1, op: 'build-upgrade', lotId: cand.lotId, buildingId: cand.buildingId, level: cand.level };
         }
@@ -251,15 +253,16 @@ export function simulateSingleRun(config, {
             for (const ev of listActiveSpecialEvents(state)) {
                 ops.push({ v: 1, op: 'event-trigger', eventId: ev.id, resolution: 'handled' });
             }
-            const buildOp = pendingRaids.length === 0 ? pickNextBuildOp(camp, config, day, difficultyId) : null;
+            const context = { day, state, customRegistry: state.customRegistry };
+            const buildOp = pendingRaids.length === 0 ? pickNextBuildOp(context, config, difficultyId) : null;
             if (buildOp) ops.push(buildOp);
 
             // 若本回合刚开工，先在试算副本中预览项目以便同回合派工
             const previewCamp = clone(camp);
             if (buildOp?.op === 'build-start') {
-                applyBuildStart(previewCamp, config, buildOp, { day });
+                applyBuildStart(previewCamp, config, buildOp, context);
             } else if (buildOp?.op === 'build-upgrade') {
-                applyBuildUpgrade(previewCamp, config, buildOp, { day });
+                applyBuildUpgrade(previewCamp, config, buildOp, context);
             }
             ops.push(...planWorkerAssignments(previewCamp, config));
 
@@ -273,10 +276,11 @@ export function simulateSingleRun(config, {
                 input: formatTurnBlock({ batchId: 'b_probe', ops: [{ v: 1, op: 'start', scenario: scenarioId, difficulty: difficultyId, seed }] }).block,
                 body: '',
             }], config, { sessionId });
-            const buildOp = pickNextBuildOp(startState.camp, config, 1, difficultyId);
+            const context = { day, state: startState, customRegistry: startState.customRegistry };
+            const buildOp = pickNextBuildOp(context, config, difficultyId);
             if (buildOp) {
                 ops.push(buildOp);
-                applyBuildStart(startState.camp, config, buildOp, { day: 1 });
+                applyBuildStart(startState.camp, config, buildOp, context);
             }
             for (const ev of listActiveSpecialEvents(startState)) {
                 ops.push({ v: 1, op: 'event-trigger', eventId: ev.id, resolution: 'handled' });
