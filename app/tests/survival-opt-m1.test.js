@@ -1,4 +1,4 @@
-import { directorReply, recruitFixture } from './survival-director-fixture.js';
+import { directorReply, emptyWorldInfo, recruitFixture } from './survival-director-fixture.js';
 import { createCampEventDirector } from '../src/survival/camp-event-director.js';
 // M1 核心生存闭环与前 15 天数值重构：定向单元测试 + 16 天确定性模拟回归
 import test from 'node:test';
@@ -377,6 +377,7 @@ test('M1-4: early day 2-4 recruit event uses persuasion check (pass joins, fail 
         s.quests = { completed: [{ resolvedDay: 5 }] }; // 处于任务间隔，测试普通事件概率。
         s.clock.totalSlots = 20;
         const director = createCampEventDirector({ random: () => i / trials,
+            resolveWorldInfo: emptyWorldInfo,
             secondaryLlm: { request: () => JSON.stringify(directorReply()) },
             publish(op) {
                 const result = applyEventSpawnOp(s, op);

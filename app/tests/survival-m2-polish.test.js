@@ -1,4 +1,4 @@
-import { questStartFixture, spawnFixture } from './survival-director-fixture.js';
+import { emptyWorldInfo, questStartFixture, spawnFixture } from './survival-director-fixture.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -1361,6 +1361,7 @@ test('导演单题、既有开篇 staging 恢复与单气泡去重', async () =>
         removeItem: (k) => dirMem.delete(k),
     };
     const director = createCampEventDirector({
+        resolveWorldInfo: emptyWorldInfo,
         storage: dirStorage,
         getScopeKey: () => 'sess_pool|main',
         secondaryLlm: {

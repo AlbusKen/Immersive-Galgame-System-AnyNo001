@@ -35,7 +35,7 @@ import { collectPendingDraftsForSnapshot, compactPendingDraftOps, composeTurnInp
 import { SURVIVAL_FORMAT_INPUT_PROMPT } from '../survival/format-input-prompt.js';
 import { createNoTagSpeakerFallback } from '../survival/no-tag-speaker-fallback.js';
 import { createCampNpcInteraction } from '../survival/camp-npc-interaction.js';
-import { createCampEventDirector, expeditionMemory } from '../survival/camp-event-director.js';
+import { buildDirectorMessages, createCampEventDirector, expeditionMemory } from '../survival/camp-event-director.js';
 import { createCampChatterDirector } from '../survival/camp-chatter-director.js';
 import { createRegionDirector } from '../survival/region-director.js';
 import { compileInitialCampTerrain } from '../survival/region-compiler.js';
@@ -1315,12 +1315,14 @@ export function bootstrapIGS(options = {}) {
             }).brief || '';
         },
     });
+    const resolveWorldInfo = createImageWorldInfoSource(globalObject, { readExclude: readWorldInfoExclude });
     const campEventDirector = options.campEventDirector || createCampEventDirector({
-        secondaryLlm,
+        secondaryLlm, resolveWorldInfo,
         getPresetName: readSecondaryPresetName,
         storage: safeLocalStorage,
         getScopeKey: resolveSyncScopeKey,
-        requestSquadEvent: options.requestSquadEvent || (input => requestSquadEvent(secondaryLlm, input, readSecondaryPresetName())),
+        requestSquadEvent: options.requestSquadEvent || (input => requestSquadEvent(secondaryLlm,
+            { ...input, resolveWorldInfo }, readSecondaryPresetName())),
         async publish(op, scope) {
             if (state.destroyed || resolveSyncScopeKey() !== `${scope.sessionId}|${scope.branchId || 'main'}`) {
                 return { ok: false, reason: 'request-stale' };
@@ -3308,9 +3310,13 @@ export function bootstrapIGS(options = {}) {
             let body;
             if (squadReply) {
                 const recall = { ...expeditionMemory(preview, call.participants, call.source), query: call.source };
-                body = secondaryLlm.request({ system: prompt.content, user: input, recall }, {
-                    leaseKey: 'radio-reply', presetName: readSecondaryPresetName(), shouldStart, signal: controller.signal,
-                });
+                const { signal } = controller;
+                body = buildDirectorMessages({
+                    system: prompt.content, user: input, description: [input, recall.query].filter(Boolean).join('\n'),
+                    resolveWorldInfo, signal, shouldStart,
+                }).then(result => result.ok ? secondaryLlm.request({ recall, messages: result.messages }, {
+                    leaseKey: 'radio-reply', presetName: readSecondaryPresetName(), shouldStart, signal,
+                }) : failure);
             } else {
                 const opts = buildZeroLayerSubmitOptions({ markerId: `igs_${call.id}`, previewOnly: true, skipTableBackfill: true,
                     turnPrompts: [prompt], signal: controller.signal });
@@ -4298,7 +4304,7 @@ export function bootstrapIGS(options = {}) {
         readStoryContext: createCombatStoryContext(globalObject, {
             runtimeMode: 'survival',
             getUserPersona: () => survivalStatsProfile(getSurvivalProtagonist()),
-            resolveWorldInfo: createImageWorldInfoSource(globalObject, { readExclude: readWorldInfoExclude }),
+            resolveWorldInfo,
         }),
         readFloor: (id) => illustrationMessageHost.readFloor(id),
         writeFloor: (id, text, floor, writeOptions) => illustrationMessageHost.writeFloor(id, text, floor, writeOptions),
@@ -5325,7 +5331,7 @@ export function bootstrapIGS(options = {}) {
     attachChatChangedReinjection();
     attachMetaDigestSync();
 
-    const statsWorldInfo = createImageWorldInfoSource(globalObject, { readExclude: readWorldInfoExclude });
+    const statsWorldInfo = resolveWorldInfo;
     const PERSONA_FLOORS = 20;
     const stripNotes = (text) => String(text || '').replace(/<!--[\s\S]*?-->/g, '').trim();
     const aliasGroupOf = (name) => {

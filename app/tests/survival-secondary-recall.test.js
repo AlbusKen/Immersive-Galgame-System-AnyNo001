@@ -1,4 +1,4 @@
-import { directorReply } from './survival-director-fixture.js';
+import { directorReply, emptyWorldInfo } from './survival-director-fixture.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createShujukuSecondaryLlm } from '../src/host/shujuku-secondary-llm.js';
@@ -70,7 +70,7 @@ const tasks = {
         api.callAI = (...args) => { send(...args); return JSON.stringify(directorReply()); };
         state.events = { earlyRecruitTriggered: true };
         state.quests = { completed: [{ resolvedDay: state.clock.day - 1 }] }; // 任务链间隔内，验证普通事件的单次召回。
-        return createCampEventDirector({ secondaryLlm: llm }).requestEvent({ state });
+        return createCampEventDirector({ secondaryLlm: llm, resolveWorldInfo: emptyWorldInfo }).requestEvent({ state });
     },
     威胁: (state, llm) => createCampEventDirector({ secondaryLlm: llm }).generateDynamicThreatPlan({ state }),
     私聊: (state, llm, n) => createCampNpcInteraction({ secondaryLlm: llm }).send({ state, survivorId: 'a', playerText: `巡夜${n}` }),

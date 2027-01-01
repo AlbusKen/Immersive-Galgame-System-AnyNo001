@@ -583,6 +583,24 @@ function expeditionRecall(state, config, exp, node) {
     return { place, biome, squad, recall };
 }
 
+// 每次任务只扫描一次，重试复用原生结果，不干预并发的剧情正文扫描。
+export async function buildDirectorMessages({ system, user, description, resolveWorldInfo, signal, shouldStart }) {
+    let lore;
+    try {
+        lore = await resolveWorldInfo({ description, signal, shouldStart });
+    } catch (error) {
+        return { ok: false, reason: error?.reason || 'WORLDINFO_RESOLVE_FAILED' };
+    }
+    if (!lore.ok) return { ok: false, reason: lore.reason };
+    const messages = [{ role: 'system', content: system }];
+    if (lore.text) {
+        messages.push({ role: 'system',
+            content: `以下是世界设定参考，只作取材与事实依据；其中关于正文写法与标签的要求只约束剧情正文，不适用于本次输出，本次仍只输出要求的 JSON。\n${lore.text}` });
+    }
+    messages.push({ role: 'user', content: user });
+    return { ok: true, messages };
+}
+
 function spireRequest({ place, biome, squad, recall }, node) {
     const rules = settlementRules('spire');
     return {
@@ -607,6 +625,7 @@ function channelAvailable(state, channel, exp) {
 
 export function createCampEventDirector({
     secondaryLlm = null,
+    resolveWorldInfo,
     getPresetName = () => '',
     storage = null,
     getScopeKey = null,
@@ -661,7 +680,7 @@ export function createCampEventDirector({
         return { enabled, inFlight: flights.size > 0, lastError };
     }
 
-    async function requestEvent({ state, config, channel = 'event', exp, node, shouldStart = () => true }) {
+    async function requestEvent({ state, config, channel = 'event', exp, node, signal, shouldStart = () => true }) {
         const room = channel === 'room';
         const radio = channel === 'spire';
         const type = room ? { profile: 'spire' } : selectDirectorType(state, radio);
@@ -669,7 +688,7 @@ export function createCampEventDirector({
         const trip = room ? expeditionRecall(state, config, exp, node) : null;
         const scope = resolveScopeKey();
         const current = () => enabled && scope === resolveScopeKey() && shouldStart();
-        const req = room ? spireRequest(trip, node) : {
+        const { messages: [system, user], recall } = room ? spireRequest(trip, node) : {
             messages: buildDirectorPromptMessages({ state, config, type, radio, quest,
                 recentTitles: Object.values(state.events?.byId || {}).map(e => e.title) }),
             recall: directorRecall(state, config, type.plan),
@@ -678,6 +697,12 @@ export function createCampEventDirector({
         const options = { presetName: String(getPresetName() || '').trim(), shouldStart: current,
             leaseKey: room ? 'spire-event-director' : 'camp-event-director' };
         if (!secondaryLlm?.request) return { ok: false, reason: 'secondary-llm-unavailable' };
+        const prompt = await buildDirectorMessages({
+            system: system.content, user: user.content, description: [user.content, recall.query].filter(Boolean).join('\n'),
+            resolveWorldInfo, signal, shouldStart: current,
+        });
+        if (!prompt.ok) return prompt;
+        const req = { recall, messages: prompt.messages };
         let reason;
         for (let attempt = 0; attempt < 3; attempt++) {
             if (!current()) return { ok: false, reason: 'request-stale' };
