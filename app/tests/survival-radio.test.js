@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import { EventEmitter } from 'node:events';
 import { createImageWorldInfoSource } from '../src/host/image-world-info.js';
-import { emptyWorldInfo } from './survival-director-fixture.js';
+import { emptyRecentStory, emptyWorldInfo } from './survival-director-fixture.js';
 import { bootstrapSurvivalIGS } from '../src/core/bootstrap-survival.js';
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
 import { applyRadioRespondOp, applyRadioSpawnOp, listPendingRadioCalls, tickCampRadioCalls } from '../src/survival/radio-engine.js';
@@ -258,7 +258,10 @@ async function runtime(t, ops, generate, secondaryLlm, world = worldInfoHost()) 
                 return { ok: true, value: { protocolVersion: 1, ...scope, carrierRef: { carrierId: 'c0', swipeId: 0 }, revision: 1,
                     headTurnId: 't1', currentBody: '风声渐远。', status: 'published', snapshotToken: 's1' } };
             },
-            async readHistory() { return { ok: true, value: { items: [turn(ops)], hasMore: false, nextCursor: null } }; },
+            async readHistory(query) {
+                const items = query.limit === 2 ? [] : [turn(ops)];
+                return { ok: true, value: { items, hasMore: false, nextCursor: null } };
+            },
             subscribe() { return () => {}; },
         },
     };
@@ -268,6 +271,85 @@ async function runtime(t, ops, generate, secondaryLlm, world = worldInfoHost()) 
     t.after(async () => { await api.shutdown(); dom.window.close(); });
     await api.replayCampWithDrafts();
     return { api, doc: dom.window.document, scans: world.scans };
+}
+
+for (const channel of ['event', 'spire']) {
+    test(`据点导演 ${channel}：三次重试只读一次最近两轮，剧情只用于原生扫描`, async t => {
+        const request = t.mock.fn(() => '无效');
+        const world = worldInfoHost('新一轮指令');
+        const { api, doc, scans } = await runtime(t, [start], null, { request }, world);
+        const items = [{ input: '前一轮指令', body: '前一轮剧情' }, { input: '新一轮指令', body: '新一轮剧情' }];
+        const history = t.mock.method(doc.defaultView.AutoCardUpdaterAPI.zeroLayer, 'readHistory',
+            async () => ({ ok: true, value: { items } }));
+        const state = replay(channel === 'spire' ? [start, depart] : [start]);
+        await api.eventDirector.requestEvent({ channel, state, config, exp: state.expeditions.byId.run });
+        assert.deepEqual(history.mock.calls.map(c => c.arguments), [[{ version: 1, limit: 2 }]]);
+        assert.equal(request.mock.callCount(), 3);
+        assert.equal(scans.length, 1);
+        for (const { arguments: [req] } of request.mock.calls) {
+            assert.deepEqual(scans[0].scan, [`卡: ${req.messages[2].content}\n${req.recall.query}\n前一轮剧情\n新一轮指令\n新一轮剧情`]);
+            assert.match(req.messages[1].content, /码头有暗礁/);
+            assert.doesNotMatch(JSON.stringify(req), /前一轮|新一轮/);
+        }
+    });
+}
+
+test('据点导演：空历史正常发送，单轮只取正文，空白片段不占行', async t => {
+    const request = t.mock.fn(() => JSON.stringify(callOp('camp')));
+    const { api, doc, scans } = await runtime(t, [start], null, { request });
+    const state = replay([start]);
+    const pages = [[], [{ input: '首轮指令', body: '首轮正文' }],
+        [{ input: '前一轮', body: '  ' }, { input: '', body: '最新正文' }]];
+    t.mock.method(doc.defaultView.AutoCardUpdaterAPI.zeroLayer, 'readHistory',
+        async () => ({ ok: true, value: { items: pages.shift() } }));
+    for (const suffix of ['', '\n首轮正文', '\n最新正文']) {
+        const result = await api.eventDirector.requestEvent({ state, config });
+        assert.ok(result.ok, result.reason);
+        const [req] = request.mock.calls.at(-1).arguments;
+        assert.deepEqual(scans.at(-1).scan, [`卡: ${req.messages[2].content}\n${req.recall.query}${suffix}`]);
+    }
+    assert.equal(request.mock.callCount(), 3);
+});
+
+test('尖塔剧情房和小队导演不读取零层剧情，扫描仍为任务与召回词', async t => {
+    const dice = t.mock.method(Math, 'random', () => 0.9);
+    const request = t.mock.fn(() => '无效');
+    const { api, doc, scans } = await runtime(t, [start], null, { request });
+    const history = t.mock.method(doc.defaultView.AutoCardUpdaterAPI.zeroLayer, 'readHistory');
+    const state = replay(field.slice(0, -1));
+    const node = { floor: 5, title: '渡口' };
+    await api.eventDirector.requestEvent({ state, config, channel: 'room', exp: state.expeditions.byId.away, node });
+    api.eventDirector.reset();
+    await api.eventDirector.advance({ preview: replay(field.slice(0, 2)), config });
+    const rolls = [0.9, 0.1];
+    dice.mock.mockImplementation(() => rolls.shift());
+    await api.eventDirector.advance({ preview: state, config });
+    assert.equal(history.mock.callCount(), 0);
+    assert.equal(scans.length, 2);
+    for (const [i, key] of ['spire-event-director', 'radio-director'].entries()) {
+        const [req, opts] = request.mock.calls[i * 3].arguments;
+        assert.equal(opts.leaseKey, key);
+        assertDirectorLore(req, scans[i]);
+    }
+});
+
+for (const mode of ['失败', '抛错']) {
+    test(`零层剧情读取${mode}：导演记录原因，不扫描也不发送`, async t => {
+        t.mock.method(Math, 'random', () => 0.1);
+        const request = t.mock.fn();
+        const { api, doc, scans } = await runtime(t, [start], null, { request });
+        const history = t.mock.method(doc.defaultView.AutoCardUpdaterAPI.zeroLayer, 'readHistory', async () => {
+            if (mode === '抛错') throw Error('读取中断');
+            return { ok: false, error: { code: 'scope-changed', message: '存档已切换' } };
+        });
+        api.eventDirector.reset();
+        await api.eventDirector.advance({ preview: replay([start]), config });
+        await api.eventDirector.advance({ preview: replay([start, clock(1)]), config });
+        assert.equal(api.eventDirector.getStatus().lastError, mode === '抛错' ? '读取中断' : '存档已切换');
+        assert.equal(history.mock.callCount(), 1);
+        assert.deepEqual(scans, []);
+        assert.equal(request.mock.callCount(), 0);
+    });
 }
 
 test('尖塔界面时段推进：据点导演只请求一次，草稿订阅自动显示来电', async t => {
@@ -677,7 +759,7 @@ test('据点、尖塔和小队导演：每次触发只原生扫描一次，三�
     const { ctx, resolveWorldInfo, scans } = worldInfoHost('老陶');
     const request = t.mock.fn(() => '无效');
     const secondaryLlm = { request };
-    const director = createCampEventDirector({ secondaryLlm, resolveWorldInfo });
+    const director = createCampEventDirector({ secondaryLlm, resolveWorldInfo, readRecentStory: emptyRecentStory });
     const camp = replay([start]);
     await director.requestEvent({ state: camp, config });
     await director.requestEvent({ state, config, channel: 'room', exp, node });
@@ -697,7 +779,7 @@ test('导演保留正文与标签规则并声明本次只输出 JSON，排除名
     const { ctx, scans, resolveWorldInfo } = worldInfoHost();
     const on = t.mock.method(ctx.eventSource, 'on');
     const request = t.mock.fn(() => JSON.stringify(callOp('camp')));
-    const director = createCampEventDirector({ secondaryLlm: { request }, resolveWorldInfo });
+    const director = createCampEventDirector({ secondaryLlm: { request }, resolveWorldInfo, readRecentStory: emptyRecentStory });
     await director.requestEvent({ state: replay([start]), config });
     assertDirectorLore(request.mock.calls[0].arguments[0], scans[0]);
     assert.equal(on.mock.callCount(), 0);
@@ -716,7 +798,8 @@ for (const reason of ['WORLDINFO_RESOLVE_FAILED', 'WORLDINFO_TIMEOUT']) {
         });
         const request = t.mock.fn(), publish = t.mock.fn();
         const secondaryLlm = { request };
-        const director = createCampEventDirector({ secondaryLlm, publish, resolveWorldInfo, random: () => 0 });
+        const director = createCampEventDirector({ secondaryLlm, publish, resolveWorldInfo,
+            readRecentStory: emptyRecentStory, random: () => 0 });
         const view = { preview: replay([start, clock(1)]), config };
         await director.advance({ preview: replay([start]), config });
         await director.advance(view);
@@ -769,7 +852,7 @@ for (const mode of ['reject', 'timeout']) {
 test('原生扫描成功但无参考内容时只发送任务与用户消息；接口缺失则不发送', async t => {
     const { ctx, resolveWorldInfo } = worldInfoHost();
     const request = t.mock.fn(() => JSON.stringify(callOp('camp')));
-    const director = createCampEventDirector({ secondaryLlm: { request }, resolveWorldInfo });
+    const director = createCampEventDirector({ secondaryLlm: { request }, resolveWorldInfo, readRecentStory: emptyRecentStory });
     const state = replay([start]);
     ctx.getWorldInfoPrompt = () => ({ worldInfoString: '' });
     await director.requestEvent({ state, config });

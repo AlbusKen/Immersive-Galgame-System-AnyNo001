@@ -3,6 +3,8 @@ import { buildEventSpawnOp, sanitizeDirectorEvent, selectDirectorType } from '..
 import { applyEventSpawnOp } from '../src/survival/camp-events.js';
 
 export const emptyWorldInfo = async () => ({ ok: true, text: '' });
+export const emptyRecentStory = async () => ({ ok: true, text: '' });
+export const emptyDirectorContext = { resolveWorldInfo: emptyWorldInfo, readRecentStory: emptyRecentStory };
 
 export function directorReply(overrides = {}) {
     return {
