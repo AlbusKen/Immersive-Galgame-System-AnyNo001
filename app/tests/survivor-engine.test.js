@@ -197,12 +197,17 @@ test('joinSurvivorNarrativeTable: distinguishes read-error from no-data and matc
 
 test('camp-npc-interaction: runs asynchronously via callAI during zero-layer busy without blocking main line', async () => {
     const callLog = [];
+    const recalls = [];
     const fakeGlobal = {
         AutoCardUpdaterAPI: {
             zeroLayer: {
                 getSnapshot() {
                     return { ok: true, value: { status: 'busy', sessionId: 's1', branchId: 'main' } };
                 },
+            },
+            async recallZeroLayerChronicles(input) {
+                recalls.push(input);
+                return { ok: true, value: { text: '', rows: [] } };
             },
             async callAI(messages, options) {
                 callLog.push({ messages, options });
@@ -230,6 +235,8 @@ test('camp-npc-interaction: runs asynchronously via callAI during zero-layer bus
     });
 
     assert.equal(res.ok, true);
+    assert.equal(recalls.length, 1);
+    assert.deepEqual(recalls[0].participants, ['林晚']);
     assert.equal(callLog.length, 1);
     assert.equal(callLog[0].options.presetName, 'Minimax-直连');
     assert.ok(res.reply.includes('火堆还算暖和'));

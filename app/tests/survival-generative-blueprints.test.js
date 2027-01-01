@@ -79,10 +79,10 @@ test('1. generative-atoms.js：30 个正交原子五大类完备、15 外壳 / 2
 });
 
 test('2. 废土 KTV 完整编译链路：副 API 容错解析 → 点数天平核价 → toBuildingDef() 适配 → 通电/断电日结评估', async () => {
-    let capturedReq = null;
+    let capturedOptions = null;
     const mockSecondaryLlm = {
-        async request(req) {
-            capturedReq = req;
+        async request(req, options) {
+            capturedOptions = options;
             return {
                 ok: true,
                 text: `<thought>把旧铁皮棚改成废土KTV，加霓虹灯管和大喇叭，附带耗电与噪音制约。</thought>
@@ -122,7 +122,7 @@ test('2. 废土 KTV 完整编译链路：副 API 容错解析 → 点数天平�
 
     assert.equal(res.ok, true);
     assert.equal(res.source, 'llm');
-    assert.equal(capturedReq.leaseKey, BLUEPRINT_DIRECTOR_LEASE_KEY);
+    assert.equal(capturedOptions.leaseKey, BLUEPRINT_DIRECTOR_LEASE_KEY);
 
     const bp = res.blueprint;
     assert.equal(bp.kind, 'custom_building');

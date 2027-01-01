@@ -5,7 +5,7 @@ import { JSDOM } from 'jsdom';
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
 import { replayJournal } from '../src/survival/turn-journal/replay.js';
-import { extractAcuChroniclesFromTables, recallChroniclesForNpc } from '../src/survival/camp-chronicles.js';
+import { buildUnsummarizedLedgerBlock } from '../src/survival/camp-chronicles.js';
 import { listActiveSpecialEvents } from '../src/survival/camp-events.js';
 import { deriveNpcBehaviorProfile, evaluateAutonomousEventHandling } from '../src/survival/camp-npc-autonomy.js';
 import {
@@ -415,16 +415,11 @@ test('non-protagonist squad expedition: auto-returns after time without SillyTav
         assert.ok(panel.querySelector('.igs-camp-chr-details'), 'exploration tab must render 经过 details block');
         assert.ok(panel.querySelector('.igs-camp-chr-impact'), 'exploration tab must render 变动 impact line');
 
-        // 3. 验证纪要召回（同时合并小队探险纪要与 ACU 纪要表）
-        const acuRows = extractAcuChroniclesFromTables(fakeAcuTables);
-        assert.equal(acuRows.length, 1);
-        const recalled = recallChroniclesForNpc({
-            target: afterAutoReturn.preview.survivors.byId.m1,
-            stateChronicles: afterAutoReturn.preview.chronicles,
-            acuTableData: fakeAcuTables,
-        });
-        assert.ok(recalled.entries.length >= 2);
-        assert.ok(recalled.promptBlock.includes('探险纪要') && recalled.promptBlock.includes('砖窑'));
+        // 3. 真实探险记录按参与人可见，ACU 表交给零层而不再由卡侧拼接。
+        const personal = buildUnsummarizedLedgerBlock(afterAutoReturn.preview, { participantId: 'm1' });
+        assert.ok(personal.includes(expChronicle.title));
+        assert.ok(personal.includes(expChronicle.overview));
+        assert.ok(!personal.includes(fakeAcuTables.sheet_summary_1.content[1][2]));
 
         // 4. 深入互动由零层生成和填表，正文不再重复落入程序账本。
         panel.querySelector('[data-camp-action="switch-tab"][data-tab="survivors"]').click();
@@ -442,7 +437,8 @@ test('non-protagonist squad expedition: auto-returns after time without SillyTav
         await new Promise((r) => setTimeout(r, 120));
 
         assert.equal(host.submittedInputs.length, 1, 'NPC deep interaction triggers SillyTavern generation + table-fill');
-        assert.ok(host.submittedInputs[0].includes('[相关纪要召回'), 'NPC deep interaction recalls chronicles before talking');
+        assert.ok(host.submittedInputs[0].includes('【在场视角】'));
+        assert.doesNotMatch(host.submittedInputs[0], /老陶修补了北侧砖窑的漏风墙缝|【召回纪要】/);
         assert.ok(host.submittedInputs[0].includes('探险纪要'), 'recalled delegated expedition chronicle is injected into NPC prompt');
 
         const afterInteract = await appApi.replayCampWithDrafts({ force: true });
