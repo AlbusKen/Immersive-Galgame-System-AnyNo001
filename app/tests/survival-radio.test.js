@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import { bootstrapSurvivalIGS } from '../src/core/bootstrap-survival.js';
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
-import { applyRadioRespondOp, listPendingRadioCalls } from '../src/survival/radio-engine.js';
-import { createCampEventDirector } from '../src/survival/camp-event-director.js';
+import { applyRadioRespondOp, applyRadioSpawnOp, listPendingRadioCalls, tickCampRadioCalls } from '../src/survival/radio-engine.js';
+import { buildEventSpawnOp, createCampEventDirector, sanitizeDirectorEvent } from '../src/survival/camp-event-director.js';
 import { requestSquadEvent } from '../src/survival/radio-director.js';
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
 import { validateOp } from '../src/survival/turn-journal/ops-schema.js';
@@ -150,7 +150,7 @@ test('预设扣费、库存不足拒绝、重复结案拒绝、自定义指令�
 test('radio-spawn 的手动与超时结算均按代码给伤势、收益及道具，草稿与正式重放一致', () => {
     const spawn = callOp('camp');
     Object.assign(spawn.choices[0].effects, { injury: { target: 'm1', level: '轻伤' }, item: 'smoke_bomb',
-        favorDelta: 2, raidWeaken: 2 });
+        favorTarget: 'm1', favorDelta: 2, raidWeaken: 2 });
     const ops = [...field.slice(0, -1), spawn];
     const before = replay(ops);
     assert.equal(Object.hasOwn(before.radioCalls.byId.radio_1, 'roll'), false);
@@ -489,5 +489,76 @@ test('支付不能借用尚未到手的资源；有 check 的预设与自定义�
         assert.equal(after.camp.resources.wood, before.camp.resources.wood + (passed ? 1 : -1));
         assert.equal(after.camp.morale, before.camp.morale + (passed ? 1 : -2));
         assert.deepEqual(replayJournal([turn([...ops, choice])], config, scope).radioCalls, after.radioCalls);
+    }
+});
+
+test('小队导演只保留本队好感对象：在营成员不受影响，合法目标不改指领队', async () => {
+    const state = replay(field.slice(0, -1));
+    const exp = state.expeditions.byId.away;
+    const members = state.survivors.byId;
+    members.m2 = { ...structuredClone(members.m1), id: 'm2', name: '阿九' };
+    members.m3 = { id: 'm3', name: '林舟', status: 'member', dims: { 好感: 10, 信任: 10 } };
+    exp.squad.push('m2');
+    const raw = callOp('camp');
+    raw.choices[0].effects = { favorTarget: 'm3', favorDelta: 6, morale: 1 };
+    raw.choices[1].effects = { favorTarget: 'm2', favorDelta: 6 };
+    const result = await requestSquadEvent({ request: () => JSON.stringify(raw) }, {
+        state, exp, recall: { query: exp.destName }, shouldStart: () => true,
+    });
+    assert.ok(result.ok);
+    assert.deepEqual(result.op.choices[0].effects, { morale: 1 });
+    assert.deepEqual(result.op.choices[1].effects, { favorTarget: 'm2', favorDelta: 6 });
+    assert.ok(applyRadioSpawnOp(state, result.op).ok);
+    for (const choiceId of ['clear', 'wait']) {
+        const next = structuredClone(state);
+        assert.ok(applyRadioRespondOp(next, config, { ...respond({ choiceId }), callId: result.op.eventId }).ok);
+        const after = next.survivors.byId;
+        assert.deepEqual(after.m3.dims, members.m3.dims);
+        assert.deepEqual(after.m1.dims, members.m1.dims);
+        assert.equal(after.m2.dims.好感, members.m2.dims.好感 + (choiceId === 'wait' ? 6 : 0));
+        assert.equal(after.m2.dims.信任, members.m2.dims.信任 + (choiceId === 'wait' ? 3 : 0));
+    }
+});
+
+test('据点导演未写单人好感对象时仍绑定事件 NPC，按原好感和信任公式结算一次', () => {
+    const state = replay([start]);
+    const member = state.survivors.byId.m1;
+    const raw = { ...callOp('camp'), npcName: member.name };
+    raw.choices[0].effects = { favorDelta: 5 };
+    const spawn = buildEventSpawnOp(sanitizeDirectorEvent(raw, state), 1);
+    assert.equal(spawn.npcId, member.id);
+    assert.deepEqual(spawn.choices[0].effects, { favorTarget: member.id, favorDelta: 5 });
+    const after = replay([start, spawn, { v: 1, op: 'event-resolve', eventId: spawn.eventId, choiceId: 'clear' }]);
+    assert.equal(after.events.byId[spawn.eventId].status, 'resolved');
+    assert.equal(after.survivors.byId.m1.dims.好感, member.dims.好感 + 5);
+    assert.equal(after.survivors.byId.m1.dims.信任, member.dims.信任 + 3);
+});
+
+test('未接来电优先改选付得起且无 cost 的项，再选可支付项，均不可支付只落文案', () => {
+    const spawn = callOp('camp');
+    spawn.choices[0].effects = { resources: { food: -1 }, morale: 3, injury: { target: 'm1', level: '重伤' } };
+    spawn.choices[0].check = { stat: 'dex', dc: 12, failEffects: { morale: -2 } };
+    spawn.choices[1].cost = { wood: 1 };
+    spawn.choices[2].effects.resources = { water: -1 };
+    for (const [wood, water, expected] of [[1, 1, 'leave'], [1, 0, 'wait'], [0, 0, 'clear']]) {
+        const state = replay([...field.slice(0, -1), spawn]);
+        const [call] = listPendingRadioCalls(state);
+        assert.equal(call.autoIndex, 0);
+        Object.assign(state.camp.resources, { food: 0, wood, water });
+        const before = structuredClone(state);
+        tickCampRadioCalls(state, config, 2);
+        assert.equal(call.status, 'auto-resolved');
+        assert.equal(call.resolutionText, spawn.choices.find(c => c.id === expected).outcomeText);
+        assert.ok(state.pendingBriefLines.at(-1).includes(call.resolutionText));
+        assert.equal(call.checkOutcome, undefined);
+        assert.deepEqual(state.survivors, before.survivors);
+        assert.deepEqual(state.camp.resources, { ...before.camp.resources,
+            wood: wood - Number(expected === 'wait'), water: water - Number(expected === 'leave') });
+        assert.equal(state.camp.morale, before.camp.morale + ({ leave: 1, wait: -1, clear: 0 })[expected]);
+        if (expected === 'clear') {
+            assert.equal(call.impactText, '');
+            assert.deepEqual(state.camp, before.camp);
+            assert.deepEqual(state.expeditions, before.expeditions);
+        }
     }
 });

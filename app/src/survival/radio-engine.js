@@ -36,7 +36,7 @@ export function radioChoiceCosts(camp, option) {
     return costs;
 }
 
-// 账本重放只信统一规则接受的字段；自动处理与手动接听消费同一批选项。
+// 与 event-spawn 一致：导演已经校验过选项，重放仅恢复来电与面板字段。
 export function applyRadioSpawnOp(state, op) {
     const { eventId: id, context, expId, speakerId } = op;
     const calls = state.radioCalls;
@@ -47,16 +47,9 @@ export function applyRadioSpawnOp(state, op) {
     if (exp?.status !== 'active' || (spire ? !exp.spire : exp.mode !== 'delegated') || !speaker
         || listPendingRadioCalls(state, context).length) return { ok: false, reason: 'radio-stale' };
     const participants = spire ? [...new Set([op.npcId, speakerId].filter(Boolean))] : [...exp.squad];
-    const targets = spire ? [op.npcId || speakerId] : participants;
-    const codes = validateEventSettlements(op.choices, { source: 'director', profile: op.continuation ? 'callback' : 'camp',
-        participants: targets, resources: Object.keys(state.camp.resources) });
-    if (!codes) return { ok: false, reason: 'radio-invalid-settlement' };
-    const choices = op.choices.map((c, i) => {
-        const code = codes[i];
-        const { effects } = code;
-        if (effects.favorDelta) effects.favorTarget = c.effects.favorTarget ?? targets[0];
-        return { id: c.id, label: c.label, desc: c.desc, outcomeText: c.outcomeText, ...code,
-            text: c.label, resources: netResources(state.camp, code), morale: effects.morale || 0 };
+    const choices = op.choices.map(c => {
+        const choice = { cost: {}, effects: {}, ...structuredClone(c) };
+        return { ...choice, text: c.label, resources: netResources(state.camp, choice), morale: choice.effects.morale || 0 };
     });
     const call = {
         ...op, id, choices, participants, status: 'pending', floor: spire ? exp.currentFloor : 0, speakerName: speaker.name,
@@ -83,19 +76,20 @@ function applyMemberEffects(state, effects, reason, impact) {
     const { byId } = state.survivors;
     const target = byId[effects.favorTarget];
     if (target?.dims && effects.favorDelta) {
-        const delta = effects.favorDelta;
+        const delta = Math.round(Number(effects.favorDelta));
         const before = Number(target.dims.好感) || 0;
         target.dims.好感 = clamp(before + delta, -100, 100);
         target.dims.信任 = clamp((Number(target.dims.信任) || 0) + Math.max(1, Math.round(delta * 0.5)), -100, 100);
         impact(`${target.name}好感`, target.dims.好感 - before);
     }
     if (effects.allMemberFavorDelta) {
+        const delta = Math.round(Number(effects.allMemberFavorDelta));
         for (const s of Object.values(byId)) {
             if (s.id !== 'lead' && s.status === 'member' && s.dims) {
-                s.dims.好感 = clamp((Number(s.dims.好感) || 0) + effects.allMemberFavorDelta, -100, 100);
+                s.dims.好感 = clamp((Number(s.dims.好感) || 0) + delta, -100, 100);
             }
         }
-        impact('全员好感', effects.allMemberFavorDelta);
+        impact('全员好感', delta);
     }
     const injury = effects.injury;
     const member = injury && byId[injury.target];
@@ -169,7 +163,15 @@ function resolve(state, config, call, option, automatic) {
 }
 
 function autoResolve(state, config, call) {
-    return resolve(state, config, call, call.choices[call.autoIndex], true);
+    const preferred = call.choices[call.autoIndex];
+    const affordable = option => canAffordRadioChoice(state.camp, option);
+    if (affordable(preferred)) return resolve(state, config, call, preferred, true);
+    const alternative = call.choices.find(c => !Object.keys(c.cost).length && affordable(c))
+        || call.choices.find(affordable);
+    // 全部付不起时只记原选项文案，不执行检定、代价或效果。
+    return resolve(state, config, call, alternative || {
+        outcomeText: preferred.outcomeText, resources: {}, effects: {},
+    }, true);
 }
 
 // 返营（包括提前撤离或实时归队）会终止本次通信，不能把未接来电带进下一趟。
@@ -203,7 +205,7 @@ export function applyRadioRespondOp(state, config, op) {
         if (!option || op.customReply) return { ok: false, reason: 'radio-invalid-choice' };
     } else if (op.customReply?.trim()) {
         if (op.settlement !== undefined) {
-            const [code] = validateEventSettlements([op.settlement], { participants: call.participants,
+            const [code] = validateEventSettlements([op.settlement], { source: 'encoder', participants: call.participants,
                 profile: call.continuation ? 'callback' : 'camp', resources: Object.keys(state.camp.resources) }) || [];
             if (!code) return { ok: false, reason: 'radio-invalid-settlement' };
             option = { id: 'custom', ...code, outcomeText: op.outcomeText, resources: netResources(state.camp, code) };

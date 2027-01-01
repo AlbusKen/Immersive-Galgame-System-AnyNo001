@@ -3441,7 +3441,7 @@ export function bootstrapIGS(options = {}) {
             if (call.context === 'camp') opts.dbAssist.hybridRecall = false;
             const body = api.submitZeroLayerConcurrent(`${call.storyLead || call.summary}\n${call.message}\n我的回话：${op.customReply}`, opts);
             const result = await Promise.race([body, new Promise(resolve => {
-                timeout = setTimer(() => { controller.abort(); resolve(null); }, options.radioTimeoutMs ?? 6000);
+                timeout = setTimer(() => { controller.abort(); resolve(null); }, options.radioTimeoutMs ?? 60000);
             })]);
             if (!result || result.ok === false) return failure;
             const data = JSON.parse(String(result.body).trim().replace(/^```(?:json)?\s*|\s*```$/gi, ''));

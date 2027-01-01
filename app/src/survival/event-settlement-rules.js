@@ -166,7 +166,7 @@ function collectBase(raw, input, code, context) {
         if (key === 'favorDelta') {
             const target = input.favorTarget === undefined && participants.length === 1 ? participants[0] : input.favorTarget;
             if (!participants.includes(target)) continue;
-            if (!director) effects.favorTarget = target;
+            effects.favorTarget = target;
         }
         effects[key] = delta;
     }

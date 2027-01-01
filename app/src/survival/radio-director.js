@@ -31,10 +31,6 @@ export async function requestSquadEvent(secondaryLlm, { state, exp, recall, shou
         const event = sanitizeDirectorEvent(raw, state, { generatedDay: day, squad, resources });
         if (!event) continue;
         const op = buildEventSpawnOp(event, day);
-        // 据点选项默认以 npcId 为好感对象，多人小队则保留通过校验的明确目标。
-        if (squad.length > 1) op.choices.forEach(({ effects }, i) => {
-            if (effects.favorDelta) effects.favorTarget = raw.choices[i].effects.favorTarget;
-        });
         return { ok: true, op: { ...op, op: 'radio-spawn', context: 'camp', expId: exp.expId,
             speakerId: leader.id, message: raw.message.trim() } };
     }
