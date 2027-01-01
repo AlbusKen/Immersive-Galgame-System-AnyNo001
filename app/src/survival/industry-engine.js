@@ -993,7 +993,7 @@ export const V2_BUILDING_CATALOG = Object.freeze([
             },
         },
     },
-]);
+].map(def => def.requiredTechId ? { ...def, requiredBlueprintId: `bp_building_${def.id}` } : def));
 
 export const V2_BUILDINGS_BY_ID = Object.freeze(
     Object.fromEntries(V2_BUILDING_CATALOG.map((b) => [b.id, b])),
@@ -1341,6 +1341,7 @@ export const RECIPES = Object.freeze([
 ].map(recipe => Object.freeze({
     destination: 'resources', minLevel: 1,
     era: recipe.requiredTechId ? BACKBONE_TECH_MAP[recipe.requiredTechId].era : 1,
+    ...(recipe.requiredTechId ? { requiredBlueprintId: `bp_${recipe.id}` } : {}),
     ...recipe,
 })));
 

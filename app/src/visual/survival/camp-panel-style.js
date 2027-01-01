@@ -5648,6 +5648,51 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
   padding-top: 16px;
 }
 
+#${CAMP_PANEL_ROOT_ID} .igs-story-blueprint {
+  color: #eceae4;
+  background: #292a2b;
+  border: 1px solid rgba(236,234,228,.35);
+  border-radius: 8px;
+  margin: 10px 0;
+  padding: 10px 12px;
+  line-height: 1.5;
+  font-size: 14px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-story-blueprint summary {
+  cursor: pointer;
+  padding: 6px 0;
+  font-weight: 700;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-story-blueprint-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(142px, 100%), 1fr));
+  gap: 8px;
+  margin-top: 6px;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-story-blueprint-list button {
+  display: grid;
+  align-content: start;
+  text-align: left;
+  gap: 3px;
+  padding: 10px;
+  border-radius: 6px;
+  background: #202122;
+  color: #eceae4;
+  border: 1px solid rgba(236,234,228,.42);
+  font: inherit;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-story-blueprint-list button:is(:hover,:focus-visible) {
+  background: #38393a;
+  border-color: #eceae4;
+}
+#${CAMP_PANEL_ROOT_ID} .igs-story-blueprint :focus-visible { outline: 1px solid #eceae4; }
+#${CAMP_PANEL_ROOT_ID} .igs-story-blueprint-list :is(small,span) { font-size: 12px; opacity: .85; }
+@media (max-width: 480px) {
+  #${CAMP_PANEL_ROOT_ID} .igs-story-blueprint-list { grid-template-columns: 1fr; }
+}
+
 /* ====== 特殊事件弹窗：剧情导语与行动底栏 ====== */
 #${CAMP_PANEL_ROOT_ID} .igs-camp-event-body {
   gap: 12px;

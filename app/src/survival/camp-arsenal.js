@@ -7,6 +7,7 @@
 import { resolveCampResourceId } from './survivor-engine.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
 import { treatmentTarget } from './injury-care.js';
+import { compileCustomBlueprint } from './blueprint-compiler.js';
 import { getBuildingSpecialtyBonus, resolveSurvivorSpecialties } from './specialty-bonuses.js';
 import { RECIPES, collectUnlockedBlueprintIds, checkRecipe, createRecipeContext, getBuildingDefV2, getRecipe, isRecipeUnlocked } from './industry-engine.js';
 import { hash32 } from '../combat/random.js';
@@ -718,57 +719,27 @@ function lookupCustomBlueprint(customRegistry, id, groupKey = 'buildings') {
     return null;
 }
 
-function collectCustomTacticalCardsFromRegistry(customRegistry) {
-    if (!customRegistry || typeof customRegistry !== 'object') return [];
+function collectCustomTacticalCardsFromRegistry(registry) {
+    if (!registry) return [];
     const cards = [];
-    const removedSet = new Set(Array.isArray(customRegistry.removedIds) ? customRegistry.removedIds : []);
-
-    // 1. blueprint-compiler.js 格式：customRegistry.byId[id] with kind === 'custom_tactical_card'
-    if (customRegistry.byId && typeof customRegistry.byId === 'object') {
-        const order = Array.isArray(customRegistry.order) ? customRegistry.order : Object.keys(customRegistry.byId);
-        for (const id of order) {
-            if (removedSet.has(id)) continue;
-            const bp = customRegistry.byId[id];
-            if (!bp || bp.kind !== 'custom_tactical_card') continue;
-            if (bp.lockedByResearch === true) continue;
-            const injectAtom = (Array.isArray(bp.atoms) ? bp.atoms : []).find((a) => (a?.id || a?.type) === 'battle_card_inject');
-            cards.push({
-                cardId: bp.id,
-                name: injectAtom?.cardName || bp.name || '自制战术王牌',
-                cost: Number.isFinite(Number(bp.energyCost)) ? Number(bp.energyCost) : 1,
-                type: bp.cardType || 'skill',
-                copies: Math.max(1, Math.min(3, Math.floor(Number(injectAtom?.copies ?? bp.copies) || 1))),
-                source: 'custom_tactical_card',
-                blueprintId: bp.id,
-                effects: Array.isArray(bp.effects) ? JSON.parse(JSON.stringify(bp.effects)) : [],
-                description: injectAtom?.effectText || bp.description || `${bp.name}（AI 自定义王牌卡）`,
-            });
-        }
+    const removed = new Set(registry.removedIds);
+    const ids = new Set([...(registry.order || Object.keys(registry.byId || {})), ...Object.keys(registry.cards || {})]);
+    for (const id of ids) {
+        const bp = registry.byId?.[id] || registry.cards?.[id];
+        if (!bp || bp.kind !== 'custom_tactical_card' || removed.has(id) || bp.lockedByResearch) continue;
+        // 直接向战斗桥传原子草案时也只认编译器核定的数值，不执行 effectText。
+        const spec = bp.cardSpec ?? (bp.atoms?.length ? compileCustomBlueprint(bp).blueprint?.cardSpec : null);
+        if (!spec) continue;
+        const effects = [];
+        if (spec.damage > 0) effects.push({ op: 'damage', amount: spec.damage, target: 'enemy' });
+        if (spec.shield > 0) effects.push({ op: 'block', amount: spec.shield, target: 'self' });
+        if (!effects.length) continue;
+        cards.push({
+            cardId: id, name: spec.name, type: spec.damage > 0 ? 'attack' : 'skill',
+            cost: spec.energyCost, copies: spec.copies, rarity: spec.rarity, effects,
+            source: 'custom_tactical_card', blueprintId: id, description: spec.effectText || bp.description,
+        });
     }
-
-    // 2. 兼容分组字典格式：customRegistry.cards（对象或数组）
-    const directCards = customRegistry.cards;
-    if (directCards) {
-        const list = Array.isArray(directCards) ? directCards : Object.values(directCards);
-        for (const c of list) {
-            if (!c || typeof c !== 'object' || c.lockedByResearch) continue;
-            const cid = c.cardId || c.id;
-            if (removedSet.has(cid) || customRegistry.byId?.[cid]?.lockedByResearch) continue;
-            if (cid && cards.some((x) => x.cardId === cid)) continue;
-            cards.push({
-                cardId: cid || `custom_card_${cards.length + 1}`,
-                name: c.name || c.cardName || '自制战术王牌',
-                cost: Number.isFinite(Number(c.cost)) ? Number(c.cost) : 1,
-                type: c.type || 'skill',
-                copies: Math.max(1, Math.min(3, Math.floor(Number(c.copies) || 1))),
-                source: 'custom_tactical_card',
-                blueprintId: c.blueprintId || cid || null,
-                effects: Array.isArray(c.effects) ? JSON.parse(JSON.stringify(c.effects)) : [],
-                description: c.description || c.effectText || 'AI 自定义王牌卡',
-            });
-        }
-    }
-
     return cards;
 }
 

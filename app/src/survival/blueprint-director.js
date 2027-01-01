@@ -41,7 +41,6 @@ function inferKindFromText(text, explicitKind = '') {
     if (/配方|酿造|酿酒|蒸馏|烹制|合成|提炼|制糖|制盐|加工法/.test(s) && !/建|盖|搭|改造成|房|厅|棚|塔|室|屋|站/.test(s)) {
         return 'custom_recipe';
     }
-    if (/科技|理论|工艺|技术路线|逆向工程|科研项目|研究方向/.test(s)) return 'custom_tech';
     return 'custom_building';
 }
 
@@ -139,7 +138,7 @@ export function buildBlueprintDirectorPrompts({
         '你是末日废土避难所的「总工程师蓝图编译器」，负责把玩家的自然语言创意编译为严格合法的机制原子 JSON 草案。',
         '必须只输出单个 JSON 对象，严禁输出任何解释性文字、Markdown 围栏或多余字段。',
         '重要平衡规则：造价与工期由底层引擎点数天平自动核定，禁止在 JSON 中填写 cost/buildCost；凡高收益设施必须附带贴合现实的功耗、维护或噪音制约。',
-        `合法 kind：custom_building | custom_mod | custom_recipe | custom_tech | custom_tactical_card（本次推荐：${resolvedKind}）。`,
+        `合法 kind：custom_building | custom_mod | custom_recipe | custom_tactical_card（本次推荐：${resolvedKind}）。`,
         `合法原子 ID 白名单（30个）：${atomIds}`,
         `合法 visualSpec.shell（15种）：${VALID_VISUAL_SHELLS.join(', ')}`,
         `合法 visualSpec.props（28种，最多选4个）：${VALID_VISUAL_PROPS.join(', ')}`,
@@ -332,21 +331,6 @@ export function buildDeterministicFallbackDraft(
             tint: '#8a7368',
             glowColor: '#e06c53',
         };
-    } else if (resolvedKind === 'custom_tech') {
-        name = extractCompactTitle(text, '废土衍生工艺');
-        description = '由营地工程组基于残骸逆向与实战经验总结出的衍生科技节点，全面优化日常运作效率。';
-        atoms = [
-            { id: 'craft_speed_bonus', amount: 16 },
-            { id: 'upkeep_reduce', amount: 12 },
-            { id: 'intel_clue_rate', amount: 10 },
-        ];
-        visualSpec = {
-            shell: 'radio_mast',
-            props: ['radar_dish', 'antenna_array'],
-            tint: '#7f98ab',
-            glowColor: '#69c4ff',
-        };
-        extra = { parentTechId: 'core_engineering' };
     } else {
         // 通用自然语言兜底
         atoms = [

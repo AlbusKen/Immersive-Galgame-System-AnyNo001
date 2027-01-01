@@ -521,8 +521,9 @@ const BASE_OP_SPECS = Object.freeze({
         },
     },
     'event-resolve': {
-        allowed: ['v', 'op', 'eventId', 'choiceId', 'presetChoice', 'outcomeTextOverride', 'remember'],
+        allowed: ['v', 'op', 'eventId', 'choiceId', 'presetChoice', 'outcomeTextOverride', 'remember', 'presetEffectsSpec'],
         validate(raw) {
+            if (!isOptionalString(raw.presetEffectsSpec, 120)) return 'presetEffectsSpec';
             if (raw.remember !== undefined && raw.remember !== true) return 'remember';
             if (!isNonEmptyString(raw.eventId, 96)) return 'eventId';
             if (!isNonEmptyString(raw.choiceId, 64)) return 'choiceId';
@@ -935,15 +936,14 @@ const BASE_OP_SPECS = Object.freeze({
         },
     },
     'relic-reverse': {
-        allowed: ['v', 'op', 'relicId', 'relicName', 'mode', 'targetTechId', 'boostPoints', 'customTechBlueprint', 'parentBackboneId', 'day'],
+        allowed: ['v', 'op', 'relicId', 'relicName', 'mode', 'targetTechId', 'boostPoints', 'day'],
         validate(raw) {
             if (raw.relicId !== undefined && !isNonEmptyString(raw.relicId, 64)) return 'relicId';
             if (raw.relicName !== undefined && !isNonEmptyString(raw.relicName, 64)) return 'relicName';
-            if (raw.mode !== undefined && !['research_boost', 'derived_tech'].includes(raw.mode)) return 'mode';
+            if (raw.mode !== undefined && raw.mode !== 'research_boost') return 'mode';
             if (raw.targetTechId !== undefined && !isNonEmptyString(raw.targetTechId, 64)) return 'targetTechId';
             if (raw.boostPoints !== undefined && !isPosInt(raw.boostPoints, 1, 500)) return 'boostPoints';
-            if (raw.customTechBlueprint !== undefined && !isPlainObject(raw.customTechBlueprint)) return 'customTechBlueprint';
-            if (raw.parentBackboneId !== undefined && !isNonEmptyString(raw.parentBackboneId, 64)) return 'parentBackboneId';
+
             if (raw.day !== undefined && !isPosInt(raw.day, 1, 9999)) return 'day';
             return null;
         },
@@ -1197,6 +1197,13 @@ const OP_SPECS = Object.freeze({
         validate(raw) {
             if (!isNonEmptyString(raw.caseId, 64)) return 'caseId';
             return CASE_RESOLUTIONS.includes(raw.resolution) ? null : 'resolution';
+        },
+    },
+    'event-blueprint-pick': {
+        allowed: ['v', 'op', 'eventId', 'candidateId'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.eventId, 96)) return 'eventId';
+            return isNonEmptyString(raw.candidateId, 96) ? null : 'candidateId';
         },
     },
 });

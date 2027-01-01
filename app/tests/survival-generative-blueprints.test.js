@@ -259,7 +259,7 @@ test('5. 纪元强度帽（Era 1=25 / Era 2=45 / Era 3=70 / Era 4=100）与 lock
     assert.equal(era3Lock.blueprint.lockedByResearch, false, '同一蓝图在 Era 3（上限 70）下直接解锁');
 });
 
-test('6. 五类自定义对象全覆盖编译（建筑 / 插件 / 配方 / 衍生科技 / 战术卡）', () => {
+test('6. 四类自定义对象全覆盖编译，非法类型不能降级为建筑', () => {
     const drafts = [
         {
             kind: 'custom_building',
@@ -286,15 +286,7 @@ test('6. 五类自定义对象全覆盖编译（建筑 / 插件 / 配方 / 衍�
                 { id: 'recipe_convert', inputResource: 'food_raw', inputAmount: 3, outputResource: 'fuel', outputAmount: 2 },
             ],
         },
-        {
-            kind: 'custom_tech',
-            name: '废土模块焊装理论',
-            parentTechId: 'core_engineering',
-            atoms: [
-                { id: 'craft_speed_bonus', amount: 18 },
-                { id: 'skill_xp_rate', amount: 15 },
-            ],
-        },
+
         {
             kind: 'custom_tactical_card',
             name: '自制铝热燃烧瓶',
@@ -322,14 +314,22 @@ test('6. 五类自定义对象全覆盖编译（建筑 / 插件 / 配方 / 衍�
             assert.equal(bp.recipeSpec.inputs.food_raw, 3);
             assert.equal(bp.recipeSpec.outputs.fuel, 2);
         }
-        if (bp.kind === 'custom_tech') assert.ok(bp.techSpec.researchPoints >= 30);
+
         if (bp.kind === 'custom_tactical_card') {
             assert.equal(bp.cardSpec.name, '铝热燃烧瓶');
             assert.equal(bp.cardSpec.copies, 2);
         }
     }
 
-    assert.equal(seenKinds.size, VALID_BLUEPRINT_KINDS.length, '5 类蓝图对象应全部覆盖');
+    assert.deepEqual(VALID_BLUEPRINT_KINDS, ['custom_building', 'custom_mod', 'custom_recipe', 'custom_tactical_card']);
+    assert.equal(seenKinds.size, 4);
+    assert.deepEqual(seenKinds, new Set(VALID_BLUEPRINT_KINDS));
+    for (const kind of ['custom_tech', 'tech', 'invalid', '']) {
+        const result = compileCustomBlueprint({ kind, name: '废土模块焊装理论', atoms: [{ id: 'craft_speed_bonus', amount: 18 }] });
+        assert.equal(result.ok, false);
+        assert.equal(result.error, 'invalid_kind');
+        assert.equal(result.blueprint, null);
+    }
 });
 
 test('7. Registry 状态机：纪元名额上限（3/8/15/99）、注册/移除与 Turn Journal 确定性重放', () => {
