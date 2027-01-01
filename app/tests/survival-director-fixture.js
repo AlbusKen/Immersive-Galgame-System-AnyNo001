@@ -2,6 +2,8 @@
 import { buildEventSpawnOp, sanitizeDirectorEvent, selectDirectorType } from '../src/survival/camp-event-director.js';
 import { applyEventSpawnOp } from '../src/survival/camp-events.js';
 
+export const emptyWorldInfo = async () => ({ ok: true, text: '' });
+
 export function directorReply(overrides = {}) {
     return {
         kind: 'anomaly', badgeLabel: '旧桥', title: '过桥的商旅', summary: '商旅踩过摇晃的木桥，背包里传来清脆的金属响声。',

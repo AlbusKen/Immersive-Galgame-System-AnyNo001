@@ -1,4 +1,4 @@
-import { directorReply, questReply } from './survival-director-fixture.js';
+import { directorReply, emptyWorldInfo, questReply } from './survival-director-fixture.js';
 import { createShujukuSecondaryLlm } from '../src/host/shujuku-secondary-llm.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -218,6 +218,7 @@ test('3. 每推进一时段掷一次，50%边界、同段去重、分支隔离�
     const rolls = [0.5, 0.4999, 0.2, 0.8];
     const ops = [];
     const director = createCampEventDirector({ secondaryLlm: mockLlm, storage, getScopeKey: () => scope,
+        resolveWorldInfo: emptyWorldInfo,
         random: () => rolls.shift(), publish: op => { ops.push(op); return { ok: true }; } });
     const advance = totalSlots => director.advance({ preview: { ...state, clock: { ...state.clock, totalSlots } } });
     assert.equal(EVENT_SLOT_CHANCE, 0.5);
@@ -331,6 +332,7 @@ test('时段命中后按位置分流，三类各自单飞，已投放未处理�
     const requests = [];
     let squadRecall;
     const director = createCampEventDirector({
+        resolveWorldInfo: emptyWorldInfo,
         random: () => 0,
         secondaryLlm: { request(req) {
             requests.push(req);
@@ -380,7 +382,7 @@ test('据点来电只追加一句；系统、名单、召回对象与普通据�
     const state = makeBaseState();
     state.quests = { completed: [{ resolvedDay: 5 }] };
     const calls = [];
-    const director = createCampEventDirector({ secondaryLlm: { request(req) {
+    const director = createCampEventDirector({ resolveWorldInfo: emptyWorldInfo, secondaryLlm: { request(req) {
         calls.push(structuredClone(req));
         return JSON.stringify(directorReply({ speakerId: 'm1', message: '门前有人。' }));
     } } });
@@ -404,6 +406,7 @@ test('接口错误、非单题、少选项、超长文案均尝试三次后放�
         let calls = 0;
         const saved = [];
         const director = createCampEventDirector({ random: () => 0, publish: op => saved.push(op),
+            resolveWorldInfo: emptyWorldInfo,
             secondaryLlm: { request() {
                 calls++;
                 if (!invalid) throw Error('网络中断');
@@ -431,7 +434,8 @@ test('早期招募优先于到期旧事，其次任务链、普通；招募名�
     const visitor = { name: '余霜', gender: '女', description: '短发信使', isMole: true };
     raw.choices[0].effects.persuasionRecruit = { visitor, passed: true, dc: 1 };
     const requests = [];
-    const director = createCampEventDirector({ secondaryLlm: { request(req) { requests.push(req); return JSON.stringify(raw); } } });
+    const director = createCampEventDirector({ resolveWorldInfo: emptyWorldInfo,
+        secondaryLlm: { request(req) { requests.push(req); return JSON.stringify(raw); } } });
     const recruit = await director.requestEvent({ state });
     assert.equal(recruit.op.earlyRecruit, true);
     assert.match(requests[0].messages[0].content, /persuasionRecruit/);
@@ -482,7 +486,8 @@ test('尖塔沿用第三层预取，无时段推进也只出一次题；实际�
         recallZeroLayerChronicles(input) { queries.push(input); return { ok: true, value: { text: '', rows: [] } }; },
         callAI(messages) { sent.push(messages); return JSON.stringify(directorReply()); },
     } });
-    const director = createCampEventDirector({ secondaryLlm, random: () => 0, publish(op) { saved.push(op); return { ok: true }; } });
+    const director = createCampEventDirector({ secondaryLlm, random: () => 0, resolveWorldInfo: emptyWorldInfo,
+        publish(op) { saved.push(op); return { ok: true }; } });
     await director.advance({ preview: state, config: getConfig() });
     await director.advance({ preview: state, config: getConfig() });
     assert.equal(sent.length, 1, director.getStatus().lastError);
@@ -507,6 +512,7 @@ test('第 3 天尖塔来电不消耗早期招募，主角返营再命中时才�
     state.expeditions.byId.run = { expId: 'run', status: 'active', spire: true, squad: ['lead'], currentFloor: 2 };
     const prompts = [];
     const director = createCampEventDirector({
+        resolveWorldInfo: emptyWorldInfo,
         random: () => 0,
         secondaryLlm: { request({ messages }) {
             prompts.push(messages[0].content);
@@ -542,6 +548,7 @@ test('任务链只在据点出题，合法名单与校验一致；三次失败�
     state.camp.intrigue = { detainedIds: ['d'], hiddenRoles: {} };
     const calls = [], saved = [];
     const director = createCampEventDirector({ random: () => 0,
+        resolveWorldInfo: emptyWorldInfo,
         secondaryLlm: { request({ messages }) {
             const raw = questReply();
             Object.assign(raw.steps[0], { kind: 'npc_ask', npcId: ['m2', 'w', 'd'][calls.length] });
@@ -577,6 +584,7 @@ test('任务链：单题失败后重试发布 quest-start，schema 只管形状�
     const saved = [];
     let calls = 0;
     const director = createCampEventDirector({ random: () => 0,
+        resolveWorldInfo: emptyWorldInfo,
         secondaryLlm: { request: () => JSON.stringify(++calls === 1 ? directorReply() : raw) },
         publish(op) { saved.push(op); return { ok: true }; },
     });

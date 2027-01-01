@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
+import { EventEmitter } from 'node:events';
+import { createImageWorldInfoSource } from '../src/host/image-world-info.js';
+import { emptyWorldInfo } from './survival-director-fixture.js';
 import { bootstrapSurvivalIGS } from '../src/core/bootstrap-survival.js';
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
 import { applyRadioRespondOp, applyRadioSpawnOp, listPendingRadioCalls, tickCampRadioCalls } from '../src/survival/radio-engine.js';
@@ -215,8 +218,38 @@ test('正文伤势写入数值，爬塔血条同步且轻伤不覆盖重伤', as
     assert.equal(doc.querySelector('.member[title^="老陶"] .health').textContent, '78 / 100');
 });
 
-async function runtime(t, ops, generate, secondaryLlm) {
+function worldInfoHost(keyword = '老陶') {
+    const eventSource = new EventEmitter();
+    const scans = [];
+    const ctx = {
+        eventSource, eventTypes: { WORLDINFO_ENTRIES_LOADED: 'loaded' }, name2: '卡', maxContext: 8192,
+        getWorldInfoPrompt(scan, budget, dryRun, fields) {
+            const lore = { characterLore: [
+                { uid: 1, constant: true, comment: '常驻', content: '灰雾笼罩废土' },
+                { world: 'Card', uid: 2, key: keyword, content: '码头有暗礁' },
+                { uid: 90, constant: true, comment: '系统规则：正文', content: '必须输出正文' },
+                { uid: 91, key: keyword, comment: '系统规则：标签', content: '必须输出标签' },
+            ] };
+            eventSource.emit('loaded', lore);
+            scans.push({ scan, budget, dryRun, trigger: fields.trigger, uids: lore.characterLore.map(e => e.uid) });
+            const hits = lore.characterLore.filter(entry => entry.constant || scan.some(text => text.includes(entry.key)));
+            return { worldInfoString: hits.map(entry => entry.content).join('\n') };
+        },
+    };
+    const host = { SillyTavern: { getContext: () => ctx } };
+    return { ctx, host, scans, resolveWorldInfo: createImageWorldInfoSource(host, { timeoutMs: 10 }) };
+}
+
+function assertDirectorLore(req, scan) {
+    assert.deepEqual(req.messages.map(message => message.role), ['system', 'system', 'user']);
+    assert.equal(req.messages[1].content, '以下是世界设定参考，只作取材与事实依据。\n灰雾笼罩废土\n码头有暗礁');
+    assert.deepEqual(scan, { scan: [`卡: ${req.messages[2].content}\n${req.recall.query}`],
+        budget: 8192, dryRun: true, trigger: 'normal', uids: [1, 2] });
+}
+
+async function runtime(t, ops, generate, secondaryLlm, world = worldInfoHost()) {
     const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost/' });
+    dom.window.SillyTavern = world.host.SillyTavern;
     dom.window.AutoCardUpdaterAPI = {
         submitZeroLayerConcurrent: generate,
         zeroLayer: {
@@ -233,14 +266,16 @@ async function runtime(t, ops, generate, secondaryLlm) {
         ...(secondaryLlm && { campChatterDirector: {} }) });
     t.after(async () => { await api.shutdown(); dom.window.close(); });
     await api.replayCampWithDrafts();
-    return { api, doc: dom.window.document };
+    return { api, doc: dom.window.document, scans: world.scans };
 }
 
 test('尖塔界面时段推进：据点导演只请求一次，草稿订阅自动显示来电', async t => {
     const calls = [];
     const dice = t.mock.method(Math, 'random', () => 0.1);
-    const { api, doc } = await runtime(t, [start, depart], null, {
+    let question;
+    const { api, doc, scans } = await runtime(t, [start, depart], null, {
         async request(req, options) {
+            question = req;
             calls.push(options.leaseKey);
             return JSON.stringify(callOp('spire'));
         },
@@ -254,6 +289,8 @@ test('尖塔界面时段推进：据点导演只请求一次，草稿订阅自�
     assert.ok(doc.querySelector('[data-radio-alert]'), api.eventDirector.getStatus().lastError);
     const after = await api.replayCampWithDrafts();
     assert.deepEqual(calls, ['camp-event-director']);
+    assert.equal(scans.length, 1);
+    assertDirectorLore(question, scans[0]);
     assert.deepEqual(after.pendingRejected, []);
     assert.equal(after.pendingOps.filter(op => op.op === 'radio-spawn').length, 1);
     assert.equal(listPendingRadioCalls(after.preview, 'spire').length, 1);
@@ -263,7 +300,7 @@ for (const mode of ['choice', 'custom', 'timeout']) {
     test(`装配 ${mode}：开关、草稿和预览调用次数`, async t => {
         const requests = [];
         const encodings = [];
-        const { api, doc } = await runtime(t, mode === 'choice' ? field : climb(2), async (input, opts) => {
+        const { api, doc, scans } = await runtime(t, mode === 'choice' ? field : climb(2), async (input, opts) => {
             requests.push({ input, opts });
             if (mode === 'timeout') return new Promise(() => {});
             return { ok: true, body: JSON.stringify({ reply: '听清了。', ending: '门口找到一份废铁。' }) };
@@ -293,6 +330,7 @@ for (const mode of ['choice', 'custom', 'timeout']) {
         assert.equal(call.status, mode === 'timeout' ? 'pending' : 'resolved');
         assert.equal(requests.length, mode === 'choice' ? 0 : 1);
         assert.equal(encodings.length, mode === 'custom' ? 1 : 0);
+        assert.deepEqual(scans, []);
         if (mode !== 'timeout') {
             const result = doc.querySelector('[data-radio-result]');
             assert.equal(result.dataset.radioContext, mode === 'choice' ? 'camp' : 'spire');
@@ -353,7 +391,7 @@ test('委派小队时段命中：只召回本队与主角，队长来电，三�
             if (requests.length === 2) raw.choices[0].outcomeText = '长'.repeat(101);
             Object.assign(raw.choices[0].effects, { injury: { target: 'lead', level: '重伤' }, morale: 100 });
             return JSON.stringify(raw);
-        } }, input, '副请求'),
+        } }, { ...input, resolveWorldInfo: emptyWorldInfo }, '副请求'),
         publish(op) { ops.push(op); return { ok: true }; },
     });
     const advance = totalSlots => director.advance({ preview: { ...state, clock: { ...state.clock, totalSlots } }, config });
@@ -388,7 +426,7 @@ test('小队导演连续三次缺少对话则放弃，不发布来电', async ()
         requestSquadEvent: input => requestSquadEvent({ request() {
             attempts++;
             return JSON.stringify({ ...callOp('camp'), message: '' });
-        } }, input),
+        } }, { ...input, resolveWorldInfo: emptyWorldInfo }),
         publish() { published++; },
     });
     await director.advance({ preview: state, config });
@@ -428,13 +466,13 @@ test('编码三次失败不加草稿、不落账；放弃回到来电，重试�
     const note = (chronicleId, title, who) => ({ v: 1, op: 'chronicle-add', chronicleId, title, summary: title, participants: [who] });
     const ops = [...field, note('out', '小队记录', 'm1'), note('home', '主角记录', 'lead'),
         note('base', '留守记录', 'm2'), note('spy', '营地暗线', 'lead')];
-    const { api, doc } = await runtime(t, ops, null, { request(req, opts) {
+    const { api, doc, scans } = await runtime(t, ops, null, { request(req, opts) {
         calls.push({ req, opts });
         if (opts.leaseKey === 'radio-reply') {
             return JSON.stringify({ reply: '刚搬开一根。', ending: '队员拿到废铁。' });
         }
         return valid ? '[{"effects":{"resources":{"scrap":1}}}]' : '[{"effects":{"resources":{"scrap":999}}}]';
-    } });
+    } }, worldInfoHost('倒木'));
     await api.campPanel.open();
     const before = await api.replayCampWithDrafts();
     assert.ok(api.openRadioCall('radio_1').ok);
@@ -453,8 +491,12 @@ test('编码三次失败不加草稿、不落账；放弃回到来电，重试�
         assert.match(JSON.stringify(req.recall.state.chronicles), /小队记录/);
         assert.match(JSON.stringify(req.recall.state.chronicles), /主角记录/);
         assert.doesNotMatch(JSON.stringify(req), /留守记录|内鬼|暗线|hiddenRoles|dbAssist/);
-        assert.match(req.system, /在场成员仅有老陶。.*简短回电.*结局结果栏/);
-        assert.equal(req.user, '路上有倒木。\n倒木挡道，怎么处理？\n我的回话：搬开倒木');
+        assertDirectorLore(req, scans.at(-1));
+        assert.deepEqual(Object.keys(req).sort(), ['messages', 'recall']);
+        assert.match(req.messages[0].content, /在场成员仅有老陶。.*简短回电.*结局结果栏/);
+        assert.equal(req.messages[2].content, '路上有倒木。\n倒木挡道，怎么处理？\n我的回话：搬开倒木');
+        for (const { req } of calls.slice(1)) assert.doesNotMatch(JSON.stringify(req), /灰雾笼罩废土|码头有暗礁|世界设定参考|"messages"/);
+        assert.equal(scans.length, action === 'abandon' ? 1 : 2);
         for (const { req } of calls.slice(1)) assert.doesNotMatch(JSON.stringify(req), /搬开|刚搬|recall/);
         const after = await api.replayCampWithDrafts();
         assert.deepEqual(after.pendingOps, before.pendingOps);
@@ -475,8 +517,10 @@ test('编码三次失败不加草稿、不落账；放弃回到来电，重试�
 test('装配委派导演：时段命中后小队来电写入草稿并在据点接听', async t => {
     const requests = [];
     const dice = t.mock.method(Math, 'random', () => 0.1);
-    const { api, doc } = await runtime(t, field.slice(0, 2), null, { request(req, opts) {
+    let question;
+    const { api, doc, scans } = await runtime(t, field.slice(0, 2), null, { request(req, opts) {
         requests.push(opts.leaseKey);
+        if (opts.leaseKey === 'radio-director') question = req;
         return JSON.stringify(callOp('camp'));
     } });
     dice.mock.restore();
@@ -487,6 +531,7 @@ test('装配委派导演：时段命中后小队来电写入草稿并在据点�
     assert.ok(doc.querySelector('[data-radio-alert]'), api.eventDirector.getStatus().lastError);
     const after = await api.replayCampWithDrafts();
     assert.equal(requests.filter(k => k === 'radio-director').length, 1);
+    assertDirectorLore(question, scans.find(s => s.scan[0].includes('"leader"')));
     assert.deepEqual(after.pendingRejected, []);
     const [call] = listPendingRadioCalls(after.preview, 'camp');
     assert.ok(api.openRadioCall(call.id).ok);
@@ -528,7 +573,7 @@ test('小队导演只保留本队好感对象：在营成员不受影响，合�
     raw.choices[0].effects = { favorTarget: 'm3', favorDelta: 6, morale: 1 };
     raw.choices[1].effects = { favorTarget: 'm2', favorDelta: 6 };
     const result = await requestSquadEvent({ request: () => JSON.stringify(raw) }, {
-        state, exp, recall: { query: exp.destName }, shouldStart: () => true,
+        state, exp, recall: { query: exp.destName }, shouldStart: () => true, resolveWorldInfo: emptyWorldInfo,
     });
     assert.ok(result.ok);
     assert.deepEqual(result.op.choices[0].effects, { morale: 1 });
@@ -623,3 +668,114 @@ for (const mode of ['reject', 'timeout']) {
         assert.deepEqual(after.preview.camp.resources, before.preview.camp.resources);
     });
 }
+
+test('据点、尖塔和小队导演：每次触发只原生扫描一次，三次重试沿用同一段世界设定', async t => {
+    const state = replay(field.slice(0, -1));
+    const exp = state.expeditions.byId.away;
+    const node = { id: 'f5_0', floor: 5, title: '河边的梯子' };
+    const { ctx, resolveWorldInfo, scans } = worldInfoHost('老陶');
+    const request = t.mock.fn(() => '无效');
+    const secondaryLlm = { request };
+    const director = createCampEventDirector({ secondaryLlm, resolveWorldInfo });
+    const camp = replay([start]);
+    await director.requestEvent({ state: camp, config });
+    await director.requestEvent({ state, config, channel: 'room', exp, node });
+    await requestSquadEvent(secondaryLlm, { state, exp, recall: { query: exp.destName }, shouldStart: () => true, resolveWorldInfo });
+    assert.equal(scans.length, 3);
+    assert.equal(request.mock.callCount(), 9);
+    for (const [i, key] of ['camp-event-director', 'spire-event-director', 'radio-director'].entries()) {
+        for (const { arguments: [req, options] } of request.mock.calls.slice(i * 3, i * 3 + 3)) {
+            assert.equal(options.leaseKey, key);
+            assertDirectorLore(req, scans[i]);
+        }
+    }
+    assert.equal(ctx.eventSource.listenerCount('loaded'), 0);
+});
+
+test('导演按标题和已有名单共同剔除；随后普通扫描无排除时不挂监听且保留规则', async t => {
+    const { host, ctx, scans, resolveWorldInfo } = worldInfoHost();
+    const on = t.mock.method(ctx.eventSource, 'on');
+    const request = t.mock.fn(() => JSON.stringify(callOp('camp')));
+    const director = createCampEventDirector({ secondaryLlm: { request },
+        resolveWorldInfo: createImageWorldInfoSource(host, { readExclude: () => ({ entries: { Card: [2] } }) }) });
+    await director.requestEvent({ state: replay([start]), config });
+    assert.deepEqual(scans[0].uids, [1]);
+    assert.equal(request.mock.calls[0].arguments[0].messages[1].content, '以下是世界设定参考，只作取材与事实依据。\n灰雾笼罩废土');
+    assert.equal(ctx.eventSource.listenerCount('loaded'), 0);
+    const regular = await resolveWorldInfo({ description: '老陶' });
+    assert.equal(on.mock.callCount(), 1);
+    assert.equal(regular.text, '灰雾笼罩废土\n码头有暗礁\n必须输出正文\n必须输出标签');
+});
+
+for (const reason of ['WORLDINFO_RESOLVE_FAILED', 'WORLDINFO_TIMEOUT']) {
+    test(`世界书 ${reason}：据点放弃本时段并记录原因，尖塔与小队返回失败，无发送或发布`, async t => {
+        const { ctx, resolveWorldInfo } = worldInfoHost();
+        const scan = t.mock.method(ctx, 'getWorldInfoPrompt', async () => {
+            if (reason === 'WORLDINFO_TIMEOUT') return new Promise(() => {});
+            throw Error('读取失败');
+        });
+        const request = t.mock.fn(), publish = t.mock.fn();
+        const secondaryLlm = { request };
+        const director = createCampEventDirector({ secondaryLlm, publish, resolveWorldInfo, random: () => 0 });
+        const view = { preview: replay([start, clock(1)]), config };
+        await director.advance({ preview: replay([start]), config });
+        await director.advance(view);
+        await director.advance(view);
+        assert.equal(director.getStatus().lastError, reason);
+        assert.equal(scan.mock.callCount(), 1);
+        const state = replay(field.slice(0, -1));
+        const exp = state.expeditions.byId.away;
+        const node = { floor: 5, title: '河边的梯子' };
+        assert.deepEqual(await director.requestEvent({ state, config, channel: 'room', exp, node }), { ok: false, reason });
+        assert.deepEqual(await requestSquadEvent(secondaryLlm, { state, exp, recall: { query: exp.destName },
+            shouldStart: () => true, resolveWorldInfo }), { ok: false, reason });
+        assert.equal(scan.mock.callCount(), 3);
+        assert.equal(ctx.eventSource.listenerCount('loaded'), 0);
+        assert.equal(request.mock.callCount(), 0);
+        assert.equal(publish.mock.callCount(), 0);
+    });
+}
+
+for (const mode of ['reject', 'timeout']) {
+    test(`小队回电读取世界书 ${mode}：不发送、不落账，超过回电时限的迟到结果也不发送`, async t => {
+        const world = worldInfoHost();
+        const gate = Promise.withResolvers();
+        const scan = t.mock.method(world.ctx, 'getWorldInfoPrompt', async () => {
+            if (mode === 'timeout') return gate.promise;
+            throw Error('读取失败');
+        });
+        const request = t.mock.fn(), generate = t.mock.fn();
+        const { api, doc } = await runtime(t, field, generate, { request }, world);
+        await api.campPanel.open();
+        const before = await api.replayCampWithDrafts();
+        assert.ok(api.openRadioCall('radio_1').ok);
+        doc.querySelector('[data-radio-open] input').value = '绕个路';
+        doc.querySelector('[data-radio-action="reply"]').click();
+        for (let i = 0; i < 100 && !doc.querySelector('[data-radio-failed]'); i++) await new Promise(r => setTimeout(r, 10));
+        assert.ok(doc.querySelector('[data-radio-failed]'));
+        gate.resolve({ worldInfoString: '迟到的设定' });
+        await tick();
+        assert.equal(scan.mock.callCount(), 1);
+        assert.equal(world.ctx.eventSource.listenerCount('loaded'), 0);
+        assert.equal(generate.mock.callCount(), 0);
+        assert.equal(request.mock.callCount(), 0);
+        const after = await api.replayCampWithDrafts();
+        assert.deepEqual(after.pendingOps, before.pendingOps);
+        assert.deepEqual(after.preview.radioCalls, before.preview.radioCalls);
+        assert.deepEqual(after.preview.camp.resources, before.preview.camp.resources);
+    });
+}
+
+test('原生扫描成功但无参考内容时只发送任务与用户消息；接口缺失则不发送', async t => {
+    const { ctx, resolveWorldInfo } = worldInfoHost();
+    const request = t.mock.fn(() => JSON.stringify(callOp('camp')));
+    const director = createCampEventDirector({ secondaryLlm: { request }, resolveWorldInfo });
+    const state = replay([start]);
+    ctx.getWorldInfoPrompt = () => ({ worldInfoString: '' });
+    await director.requestEvent({ state, config });
+    assert.equal(request.mock.callCount(), 1);
+    assert.deepEqual(request.mock.calls[0].arguments[0].messages.map(m => m.role), ['system', 'user']);
+    delete ctx.getWorldInfoPrompt;
+    assert.deepEqual(await director.requestEvent({ state, config }), { ok: false, reason: 'WORLDINFO_UNAVAILABLE' });
+    assert.equal(request.mock.callCount(), 1);
+});

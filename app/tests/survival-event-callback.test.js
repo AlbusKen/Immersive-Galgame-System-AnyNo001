@@ -1,4 +1,4 @@
-import { directorReply } from './survival-director-fixture.js';
+import { directorReply, emptyWorldInfo } from './survival-director-fixture.js';
 import { createShujukuSecondaryLlm } from '../src/host/shujuku-secondary-llm.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -539,6 +539,7 @@ test('导演复用召回原文，不接纳模型改向；预取不兑现、不�
     assert.equal(s.clock.day, 5);
     const notes = [];
     const director = createCampEventDirector({ getScopeKey: () => 'a', storage: { getItem: () => null, setItem: (_, value) => notes.push(value) },
+        resolveWorldInfo: emptyWorldInfo,
         secondaryLlm: createShujukuSecondaryLlm({ AutoCardUpdaterAPI: {
             zeroLayer: { getSnapshot: () => ({ ok: true, value: { status: 'published' } }) },
             recallZeroLayerChronicles({ query }) {
@@ -587,7 +588,8 @@ test('不提前消费回访；同一编号回退改选后丢弃旧正文', async
     assert.equal(planEventCallback(s), null);
     assert.equal(s.eventCallbacks[0].count, 0);
     s.clock.day = 5;
-    const director = createCampEventDirector({ secondaryLlm: { request: () => JSON.stringify(story) } });
+    const director = createCampEventDirector({ resolveWorldInfo: emptyWorldInfo,
+        secondaryLlm: { request: () => JSON.stringify(story) } });
     const result = await director.requestEvent({ state: s, config });
     assert.ok(result.ok);
     assert.equal(result.event.title, story.title);
