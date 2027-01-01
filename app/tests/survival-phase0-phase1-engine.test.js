@@ -1,3 +1,4 @@
+import { spawnFixture } from './survival-director-fixture.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -25,7 +26,6 @@ import { settleDay } from '../src/survival/day-settle.js';
 import {
     applyEventSpawnOp,
     createInitialEventsState,
-    rollDailySpecialEvent,
 } from '../src/survival/camp-events.js';
 import {
     attachFixedSpriteDescription,
@@ -135,7 +135,7 @@ test('P0-3: day-settle morale breakdown replaces legacy 法令影响 with 作息
     assert.ok(!JSON.stringify(res.report).includes('法令影响'), 'no 法令影响 copy should remain in day report');
 });
 
-test('P0-4: camp-events deduplicates consecutive-day NPC visits and enforces onceOnly + 6-day cooldown across static and AI spawn', () => {
+test('P0-4: camp-events deduplicates consecutive-day NPC visits and enforces onceOnly + 6-day cooldown on director spawn', () => {
     const cfg = getConfig();
     const state = {
         clock: createInitialClock(1, 0),
@@ -185,11 +185,14 @@ test('P0-4: camp-events deduplicates consecutive-day NPC visits and enforces onc
     assert.equal(d2Dup.ok, false);
     assert.equal(d2Dup.reason, 'event-cooldown');
 
-    // Day 2: 静态随机池也共享冷却，绝不会抽到刚在 Day 1 来访过的老陶
+    // 同日另一位成员仍可由导演安排来访。
     state.events.byId.ev_visit_d1.status = 'resolved';
-    const d2Static = rollDailySpecialEvent(state, cfg, { sessionId: 'p0-4-static', day: 2, force: true });
-    assert.ok(d2Static);
-    assert.notEqual(d2Static.npcId, 'm1', 'static pool must not repeat same NPC visit within 6-day cooldown');
+    state.clock.day = 2;
+    state.survivors.byId.m2 = { id: 'm2', name: '夏雨', status: 'member' };
+    const other = spawnFixture(state, { kind: 'npc_visit', npcName: '夏雨' });
+    assert.ok(other);
+    assert.notEqual(other.npcId, 'm1');
+    assert.equal(other.npcId, 'm2');
 
     // Day 7 (1 + 6): 冷却期满，允许再次触发
     const d7Ok = applyEventSpawnOp(state, {

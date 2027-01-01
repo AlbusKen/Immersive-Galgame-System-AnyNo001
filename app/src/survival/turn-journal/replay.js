@@ -95,7 +95,7 @@ import {
     getUnlockedRegionRings,
     settleDueDelegatedExpeditions,
 } from '../expedition-planner.js';
-import { applyRadioSpawnOp, applyRadioRespondOp, finishExpeditionRadio, tickCampRadioCalls, tickSpireRadioCalls } from '../radio-engine.js';
+import { applyRadioRespondOp, finishExpeditionRadio, tickCampRadioCalls, tickSpireRadioCalls } from '../radio-engine.js';
 import { COMBAT_GAIN_CATEGORIES, extractGainDirectives, parseStartFields } from '../../scene/combat-directives.js';
 import { canonicalizeIgsDirectives } from '../../scene/directive-tags.js';
 import { extractSceneDirectives } from '../../scene/scene-directives.js';
@@ -122,7 +122,6 @@ import {
     applyEventSpawnOp,
     applyEventTriggerOp,
     createInitialEventsState,
-    rollDailySpecialEvent,
     settleExpiredSpecialEvents,
     settleLeadAwayAutonomousEvents,
 } from '../camp-events.js';
@@ -1110,9 +1109,6 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             }
             hydrateStarterSurvivors(state, config, op);
             recomputeCampDerived(state.camp, config, { survivors: state.survivors, getAbilityScore });
-            if (getCampUnlockStatus(state).unlocked) {
-                rollDailySpecialEvent(state, config, { sessionId, day: state.clock.day });
-            }
         }
     }
 
@@ -1368,9 +1364,6 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             const res = applyCampEstablish(state, config, op);
             if (!res.ok) return res;
             state.camp.ops.push({ ...op, turnId, ordinal });
-            if (res.newlyEstablished) {
-                rollDailySpecialEvent(state, config, { sessionId, day: state.clock.day });
-            }
             return { ok: true };
         }
         if (op.op === 'build-start') {
@@ -1454,10 +1447,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
                 if (roles) roles[member.id] = member.isMole ? 'spy' : 'visitor';
                 registerCampRecruits(state, [member]);
                 if (roles && !member.isMole) delete roles[member.id];
-                const pendingEst = tryCompletePendingCampEstablishment(state, config);
-                if (pendingEst.completed) {
-                    rollDailySpecialEvent(state, config, { sessionId, day: state.clock.day });
-                }
+                tryCompletePendingCampEstablishment(state, config);
                 recomputeCampDerived(state.camp, config, campCtx);
             }
             return res;
@@ -1510,7 +1500,6 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             state.camp.ops.push({ ...op, turnId, ordinal });
             return { ok: true };
         }
-        if (op.op === 'radio-spawn') return applyRadioSpawnOp(state, op);
         if (op.op === 'radio-respond') {
             const res = applyRadioRespondOp(state, config, op);
             if (!res.ok) return res;
@@ -1556,7 +1545,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
         if (op.op === 'chronicle-add') {
             return applyChronicleAddOp(state, op, ctx);
         }
-        if (op.op === 'event-spawn') {
+        if (op.op === 'event-spawn' || op.op === 'radio-spawn') {
             return applyEventSpawnOp(state, op, ctx);
         }
         if (op.op === 'event-trigger') {
@@ -1811,9 +1800,6 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
                     }
                 }
                 state.dayReports.push(settled.report);
-                if (getCampUnlockStatus(state).unlocked) {
-                    rollDailySpecialEvent(state, config, { sessionId, day: nextDay });
-                }
             }
             if (!spire) tickCampRadioCalls(state, config, step.advanced);
             settleReturningSquads(state, config, getAbilityScore);
@@ -2100,7 +2086,6 @@ function replayJournalFacts(lineageOrTurns, config, handlers) {
         }
 
         if (fullConfig && !onBodyTag) {
-            let unlockedThisTurn = false;
             if (turnCompanionTags.length) {
                 const compOutcome = applyBodyCompanionTags(state, config, turnCompanionTags, ctx);
                 registerCampRecruits(state, compOutcome.joined);
@@ -2127,21 +2112,16 @@ function replayJournalFacts(lineageOrTurns, config, handlers) {
                         source: 'companion-join',
                     });
                 }
-                const pendingEst = tryCompletePendingCampEstablishment(state, config);
-                if (pendingEst.completed) unlockedThisTurn = true;
+                tryCompletePendingCampEstablishment(state, config);
             }
             if (turnEstablishTags.length) {
                 const lastEst = turnEstablishTags[turnEstablishTags.length - 1];
                 const [campName, terrainNote, initialSummary] = lastEst.parts || [];
-                const estRes = applyCampEstablish(state, config, {
+                applyCampEstablish(state, config, {
                     campName: campName || state.camp?.name || '灰烬避难所',
                     terrainNote: terrainNote || '',
                     initialSummary: initialSummary || '',
                 });
-                if (estRes?.newlyEstablished) unlockedThisTurn = true;
-            }
-            if (unlockedThisTurn) {
-                rollDailySpecialEvent(state, config, { sessionId, day: state.clock.day });
             }
             const spire = activeSpire(state);
             if (state.protagonist && /\[igs-fx:item\|/i.test(entry.body)) {
@@ -2340,9 +2320,6 @@ function replayJournalFacts(lineageOrTurns, config, handlers) {
                         }
                     }
                     state.dayReports.push(settled.report);
-                    if (getCampUnlockStatus(state).unlocked) {
-                        rollDailySpecialEvent(state, config, { sessionId, day: nextDay });
-                    }
                 }
                 if (!activeLedList.length) tickCampRadioCalls(state, config, timeOutcome.advanced);
                 settleReturningSquads(state, config, getAbilityScore);

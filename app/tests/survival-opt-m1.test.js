@@ -1,3 +1,5 @@
+import { directorReply, recruitFixture } from './survival-director-fixture.js';
+import { createCampEventDirector } from '../src/survival/camp-event-director.js';
 // M1 核心生存闭环与前 15 天数值重构：定向单元测试 + 16 天确定性模拟回归
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -16,7 +18,6 @@ import { CAMP_EDICTS } from '../src/survival/edict-raid-engine.js';
 import { buildCombatTacticalPackage } from '../src/survival/tactical-check-engine.js';
 import {
     createInitialEventsState,
-    rollDailySpecialEvent,
     applyEventResolveOp,
     applyEventSpawnOp,
     shouldEventAutoPopup,
@@ -293,14 +294,14 @@ test('M1-3: buildCombatTacticalPackage eases ambush disadvantage on day<=6 non-h
     }
 });
 
-test('M1-4: early day 2-4 recruit event uses persuasion check (pass joins, fail retains wild visitor), and autoPopup grading', () => {
+test('M1-4: early day 2-4 recruit event uses persuasion check (pass joins, fail retains wild visitor), and autoPopup grading', async () => {
     const config = getSampleConfig();
 
     // 1A) 第 2 天正式成员 <= 2：刷出求助事件；达标掷点 + 高魅力/口粮筹码 -> 交涉通过正式招募
     const state = makeTestCampState(config);
     state.clock.day = 2;
     state.survivors.byId.lead.abilities.cha = 14;
-    const evDay2 = rollDailySpecialEvent(state, config, { sessionId: 'm1-early-rec', day: 2 });
+    const evDay2 = recruitFixture(state);
     assert.ok(evDay2, 'day 2 with <=2 members should spawn early recruit event');
     assert.equal(evDay2.code, 'early_direct_recruit');
     assert.equal(evDay2.kind, 'urgent');
@@ -325,7 +326,7 @@ test('M1-4: early day 2-4 recruit event uses persuasion check (pass joins, fail 
     const failState = makeTestCampState(config);
     failState.clock.day = 2;
     failState.survivors.byId.lead.abilities.cha = 8;
-    const evFail = rollDailySpecialEvent(failState, config, { sessionId: 'm1-early-rec-fail', day: 2 });
+    const evFail = recruitFixture(failState);
     assert.ok(evFail && evFail.code === 'early_direct_recruit');
     const failRes = applyEventResolveOp(failState, config, {
         v: 1,
@@ -367,20 +368,30 @@ test('M1-4: early day 2-4 recruit event uses persuasion check (pass joins, fail 
     assert.equal(spawnedChat.ok, true);
     assert.equal(spawnedChat.event.autoPopup, false);
 
-    // 3) 常规事件概率约 0.50（200 次独立种子抽样应明显低于原 0.68 且贴近 0.50）
+    // 用等距样本固定覆盖 [0,1)，每次只推进一个时段。
     let spawnedCount = 0;
     const trials = 200;
     for (let i = 0; i < trials; i += 1) {
         const s = makeTestCampState(config);
         s.clock.day = 6;
-        s.survivors.byId.s2 = { id: 's2', name: '陈陆', status: 'member', injury: 0, stamina: 100, energy: 100, dims: { 好感: 20, 信任: 20 } };
-        s.camp.memberCount = 3;
-        const ev = rollDailySpecialEvent(s, config, { sessionId: `rate-check-${i}`, day: 6 });
-        if (ev) {
-            spawnedCount += 1;
-            assert.equal(ev.autoPopup, ev.kind === 'urgent' || ev.kind === 'crisis');
-        }
+        s.clock.totalSlots = 20;
+        const director = createCampEventDirector({ random: () => i / trials,
+            secondaryLlm: { request: () => JSON.stringify(directorReply()) },
+            publish(op) {
+                const result = applyEventSpawnOp(s, op);
+                if (result.ok) {
+                    spawnedCount++;
+                    const ev = result.event;
+                    assert.equal(ev.autoPopup, ev.kind === 'urgent' || ev.kind === 'crisis');
+                }
+                return result;
+            },
+        });
+        director.advance({ preview: s });
+        s.clock.totalSlots++;
+        await director.advance({ preview: s });
     }
+    assert.equal(spawnedCount, 100);
     const observedRate = spawnedCount / trials;
     assert.ok(observedRate >= 0.38 && observedRate <= 0.62, `expected daily special event rate near 0.50, got ${observedRate}`);
 });
@@ -434,8 +445,8 @@ test('M1-5: 16-day deterministic simulation with real doomsday survival_config.j
     for (let day = 1; day <= 16; day += 1) {
         currentState.clock.day = day;
 
-        // 每日刷新特殊事件：第 2–4 天触发低门槛直接入营，立即接纳为正式成员
-        const ev = rollDailySpecialEvent(currentState, config, { sessionId: 'sim-16d-m1', day });
+        // 命中时段判定后，只在招募窗口内投放招募题目
+        const ev = recruitFixture(currentState);
         if (ev && ev.code === 'early_direct_recruit') {
             const choiceId = (Number(currentState.camp.resources.food) || 0) >= 1 ? 'welcome_recruit' : 'welcome_shelter';
             const r = applyEventResolveOp(currentState, config, {

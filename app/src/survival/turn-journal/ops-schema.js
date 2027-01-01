@@ -542,10 +542,14 @@ const BASE_OP_SPECS = Object.freeze({
     'event-spawn': {
         allowed: [
             'v', 'op', 'eventId', 'day', 'expiresDay', 'kind', 'badgeLabel', 'title', 'summary', 'storyLead', 'memoryHook', 'continuation',
+            'continuationType', 'visitorName', 'earlyRecruit',
             'anchorType', 'anchorId', 'npcId', 'npcName', 'xPct', 'yPct', 'aiGenerated', 'choices', 'onIgnore',
         ],
         validate(raw) {
             if (raw.continuation !== undefined && raw.continuation !== true) return 'continuation';
+            if (raw.continuationType !== undefined && (!raw.continuation || !isNonEmptyString(raw.continuationType, 16))) return 'continuationType';
+            if (raw.visitorName !== undefined && (!raw.continuation || !isNonEmptyString(raw.visitorName, 32))) return 'visitorName';
+            if (raw.earlyRecruit !== undefined && raw.earlyRecruit !== true) return 'earlyRecruit';
             if (!isNonEmptyString(raw.eventId, 96)) return 'eventId';
             if (!Number.isInteger(raw.day) || raw.day < 1 || raw.day > 9999) return 'day';
             if (raw.expiresDay !== undefined && (!Number.isInteger(raw.expiresDay) || raw.expiresDay < raw.day || raw.expiresDay > 9999)) return 'expiresDay';

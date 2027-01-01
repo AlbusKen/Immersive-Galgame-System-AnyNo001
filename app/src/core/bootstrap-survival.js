@@ -1364,6 +1364,18 @@ export function bootstrapIGS(options = {}) {
         getPresetName: readSecondaryPresetName,
         storage: safeLocalStorage,
         getScopeKey: resolveSyncScopeKey,
+        requestSquadEvent: options.requestSquadEvent,
+        async publish(op, scope) {
+            if (state.destroyed || resolveSyncScopeKey() !== `${scope.sessionId}|${scope.branchId || 'main'}`) {
+                return { ok: false, reason: 'request-stale' };
+            }
+            const saved = await draftsStore.enqueueOp(scope, op, { source: 'event-director' });
+            if (saved.ok && !state.destroyed) {
+                if (op.op === 'event-spawn') await campPanel.refresh();
+                else if (op.op === 'radio-spawn') syncRadio(await publicApi.replayCampWithDrafts());
+            }
+            return saved;
+        },
     });
     const campChatterDirector = options.campChatterDirector || createCampChatterDirector({
         secondaryLlm,
@@ -4931,6 +4943,7 @@ export function bootstrapIGS(options = {}) {
         const view = await replayCamp(opts).catch(error => ({ ok: false, reason: error?.message || 'replay-failed' }));
         if (epoch !== welcomeChatEpoch || state.destroyed) return { ok: false, reason: 'scope-changed' };
         if (!opts.config && !opts.cardOverride && view.reason !== 'request-stale') {
+            if (view.ok && !view.pendingReadError) void campEventDirector.advance?.(view);
             entryView = {
                 ok: view.ok, scope: view.scope, campUnlocked: view.campUnlocked, reason: view.reason,
                 pendingReadError: view.pendingReadError,

@@ -1,3 +1,4 @@
+import { recruitFixture } from './survival-director-fixture.js';
 // R2 核心引擎稳态重构：定向单元测试 + 含 2 波威胁与自动调休循环的 16 天确定性模拟回归
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -23,7 +24,6 @@ import { resolveThreatArrivalOp } from '../src/survival/tactical-check-engine.js
 import { createSurvivalCombatSession, normalizeEnemyDisplayName } from '../src/survival/survival-combat-session.js';
 import {
     createInitialEventsState,
-    rollDailySpecialEvent,
     applyEventResolveOp,
 } from '../src/survival/camp-events.js';
 import { createInitialMegaprojectState } from '../src/survival/megaproject-engine.js';
@@ -447,7 +447,7 @@ test('R2-5: 16-day realistic simulation with 2 threat waves, v2 wear/maintenance
     for (let day = 1; day <= 16; day += 1) {
         currentState.clock.day = day;
 
-        const ev = rollDailySpecialEvent(currentState, config, { sessionId: 'sim-16d-r2', day });
+        const ev = recruitFixture(currentState);
         if (ev && ev.code === 'early_direct_recruit') {
             const choiceId = (Number(currentState.camp.resources.food) || 0) >= 1 ? 'welcome_recruit' : 'welcome_shelter';
             const r = applyEventResolveOp(currentState, config, {
@@ -455,8 +455,10 @@ test('R2-5: 16-day realistic simulation with 2 threat waves, v2 wear/maintenance
                 op: 'event-resolve',
                 eventId: ev.id,
                 choiceId,
+                rollOverride: 14, // 固定交涉通过的模拟前提，不依赖旧模板派生的访客 ID。
             });
             assert.equal(r.ok, true);
+            assert.equal(r.persuasionCheck.ok, true);
         }
 
         if (!tentStarted && (Number(currentState.camp.resources.wood) || 0) >= 8) {

@@ -1,9 +1,11 @@
+import { directorReply } from './survival-director-fixture.js';
 import { createShujukuSecondaryLlm } from '../src/host/shujuku-secondary-llm.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
     buildDirectorPromptMessages,
+    selectDirectorType, EVENT_SLOT_CHANCE,
     buildEventSpawnOp,
     createCampEventDirector,
     evaluateDirectorEventPreconditions,
@@ -83,6 +85,7 @@ test('1. 容错 JSON 提取 + 数值硬钳位 + 零消耗保底 + 空气 NPC 防
           "cost": { "scrap": 99, "hack_res": 50 },
           "effects": { "resources": { "food": 999, "gold": 500 }, "morale": 88, "favorDelta": 99, "raidWeaken": 50, "craftItem": "nuke" }
         },
+        { "label":"探路", "outcomeText":"守卫沿着道路探查了一番。", "cost":{"wood":1} },
         {
           "id": "pay_half",
           "label": "试探换一点",
@@ -121,7 +124,7 @@ test('1. 容错 JSON 提取 + 数值硬钳位 + 零消耗保底 + 空气 NPC 防
     assert.equal(c1.effects.craftItem, undefined, '非法 craftItem 必须剔除');
 
     // 至少 1 个选项强制保底为零消耗，防死锁
-    const c2 = clean.choices[1];
+    const c2 = clean.choices.at(-1);
     assert.deepEqual(c2.cost, {}, '所有选项均收费时最后一个选项必须强制清零 cost 防死锁');
     assert.equal(c2.effects.craftItem, 'smoke_bomb', '合法 craftItem 应保留');
 });
@@ -141,6 +144,7 @@ test('2. 前置条件实时守卫：NPC 外出探险延后不丢，离队或过�
         choices: [
           { id: 'c1', label: '接电复测', desc: '消耗电力复核信号', outcomeText: '锁定了北坡新坐标。', cost: { power: 1 }, effects: { raidWeaken: 2, favorDelta: 6 } },
           { id: 'c2', label: '先记频段', desc: '无消耗静默记录', outcomeText: '阿九把波段刻在铁皮本上。', cost: {}, effects: { morale: 2, favorDelta: 3 } },
+          { label: '拆掉天线', outcomeText: '屋里恢复安静。', effects: { morale: -1 } },
         ],
     }, state, { generatedDay: 6, index: 0 });
 
@@ -171,7 +175,7 @@ test('2. 前置条件实时守卫：NPC 外出探险延后不丢，离队或过�
     assert.equal(goneCheck.drop, true);
 });
 
-test('3. 静默预生成节流、作用域持久化、切分支隔离与一键开关', async () => {
+test('3. 每推进一时段掷一次，50%边界、同段去重、分支隔离与开关', async () => {
     const storeMap = new Map();
     const storage = {
         getItem: (k) => (storeMap.has(k) ? storeMap.get(k) : null),
@@ -199,19 +203,7 @@ test('3. 静默预生成节流、作用域持久化、切分支隔离与一键�
                         choices: [
                             { id: 'c1', label: '接电回呼', desc: '耗电力+1', outcomeText: '对方回应了半句坐标。', cost: { power: 1 }, effects: { raidWeaken: 2, favorDelta: 5 } },
                             { id: 'c2', label: '静默记录', desc: '零消耗', outcomeText: '记下频段变化以备不时之需。', cost: {}, effects: { morale: 2 } },
-                        ],
-                    },
-                    {
-                        kind: 'urgent',
-                        badgeLabel: '西墙渗灰',
-                        title: `风沙压棚#${callCount}`,
-                        memoryHook: '近期风沙',
-                        storyLead: '老陶在工棚边大喊风沙把棚顶压弯了半寸，不立刻补撑恐怕要砸坏刚收好的干柴。',
-                        summary: '强风沙压弯工棚铁皮顶。',
-                        npcName: '老陶',
-                        choices: [
-                            { id: 'c1', label: '加固横梁', desc: '耗木材+2保住工棚', outcomeText: '两人合力顶起木梁，工棚纹丝不动。', cost: { wood: 2 }, effects: { morale: 3, favorDelta: 4 } },
-                            { id: 'c2', label: '紧急抢搬干柴', desc: '零消耗先挪物资', outcomeText: '虽然顶棚塌了角，但干柴和工具全保住了。', cost: {}, effects: { scrap: 1 } },
+                            { id: 'c3', label: '原地等候', outcomeText: '呼声渐渐远去。', effects: { morale: 1 } },
                         ],
                     },
                 ],
@@ -220,62 +212,36 @@ test('3. 静默预生成节流、作用域持久化、切分支隔离与一键�
     } });
 
     const state = makeBaseState(6);
-    const director = createCampEventDirector({
-        secondaryLlm: mockLlm,
-        storage,
-        getScopeKey: () => scope,
-        cooldownDays: 2,
-        minPoolSize: 2,
-    });
-
-    // 首次静默预生成 -> 入池 2 条
-    const r1 = await director.maybePrefetch({ state });
-    assert.equal(r1.ok, true);
-    assert.equal(r1.added.length, 2);
+    const rolls = [0.5, 0.4999, 0.2, 0.8];
+    const ops = [];
+    const director = createCampEventDirector({ secondaryLlm: mockLlm, storage, getScopeKey: () => scope,
+        random: () => rolls.shift(), publish: op => { ops.push(op); return { ok: true }; } });
+    const advance = totalSlots => director.advance({ preview: { ...state, clock: { ...state.clock, totalSlots } } });
+    assert.equal(EVENT_SLOT_CHANCE, 0.5);
+    await advance(20);
+    await advance(21);
+    assert.equal(callCount, 0);
+    await advance(22);
     assert.equal(callCount, 1);
-
-    // 池已满 2 条 -> 跳过不调 AI
-    const r2 = await director.maybePrefetch({ state });
-    assert.equal(r2.skipped, true);
-    assert.equal(r2.reason, 'pool-sufficient');
+    assert.equal(ops.length, 1);
+    assert.equal(ops[0].title, '短波复现#1');
+    assert.equal(ops[0].choices.length, 3);
+    await advance(22);
     assert.equal(callCount, 1);
-
-    // 消费 1 条后同日再试 -> 冷却跳过（省 token）
-    const picked1 = director.consumeReadyEvent(state);
-    assert.ok(picked1 && picked1.title === '短波复现#1');
-    const r3 = await director.maybePrefetch({ state });
-    assert.equal(r3.skipped, true);
-    assert.equal(r3.reason, 'cooldown');
-    assert.equal(callCount, 1);
-
-    // 模拟刷新页面：重新初始化应恢复剩余 1 条事件
-    const directorReloaded = createCampEventDirector({
-        secondaryLlm: mockLlm,
-        storage,
-        getScopeKey: () => scope,
-        cooldownDays: 2,
-        minPoolSize: 2,
-    });
-    assert.equal(directorReloaded.getStatus(state).readyCount, 1);
-
-    // 推进 2 天后（Day 8）自动允许再次静默补货
-    state.clock.day = 8;
-    const r4 = await directorReloaded.maybePrefetch({ state });
-    assert.equal(r4.ok, true);
+    await advance(24);
     assert.equal(callCount, 2);
-
-    // 切换分支作用域 -> 缓冲池严格隔离
-    scope = 'sess_1|branch_alt';
-    assert.equal(directorReloaded.getStatus(state).poolCount, 0);
-
-    // 关闭开关 -> 跳过一切调用
-    directorReloaded.setEnabled(false);
-    const r5 = await directorReloaded.maybePrefetch({ state });
-    assert.equal(r5.skipped, true);
-    assert.equal(r5.reason, 'disabled');
+    assert.deepEqual(rolls, []);
+    assert.equal(storeMap.size, 0);
+    scope = 'sess_1|alternate';
+    await advance(30);
+    assert.equal(callCount, 2);
+    director.setEnabled(false);
+    await advance(31);
+    assert.equal(callCount, 2);
+    assert.equal(createCampEventDirector({ storage }).isEnabled(), false);
 });
 
-test('4. event-spawn op 确定性重放、替换同日静态事件，并经 event-resolve 写回 outcomeText 纪要', () => {
+test('4. event-spawn 唯一落地，确定性重放并经 event-resolve 写回 outcomeText 纪要', () => {
     const cfg = getConfig();
     const baseState = makeBaseState(2);
     const aiEv = sanitizeDirectorEvent({
@@ -290,6 +256,7 @@ test('4. event-spawn op 确定性重放、替换同日静态事件，并经 even
         choices: [
             { id: 'c1', label: '接电测向', desc: '消耗电力+1锁定来源', outcomeText: '测向针稳稳指向北坡铁塔，顺手截获了铁锈帮的换班时间表！', cost: { power: 1 }, effects: { raidWeaken: 3, morale: 4, favorDelta: 6 } },
             { id: 'c2', label: '关机静观', desc: '零消耗稳妥防范', outcomeText: '两人默默记下频段后切断电源，避免暴露据点位置。（士气+1）', cost: {}, effects: { morale: 1 } },
+            { label: '派人打探', outcomeText: '巡逻队沿路搜寻信号。', effects: { morale: 1 } },
         ],
     }, baseState, { generatedDay: 2, index: 0 });
 
@@ -305,15 +272,15 @@ test('4. event-spawn op 确定性重放、替换同日静态事件，并经 even
             batchId: 'b-1',
             ops: [
                 { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'dir-replay-1', protagonist: { name: '陈默', occupation: '退役技师' } },
-                { v: 1, op: 'clock', advance: 4, reason: '跨入第2天' }, // 第2天会保底随出 1 个静态事件
-                spawnOp, // 应干净替换同日未触碰静态事件
+                { v: 1, op: 'clock', advance: 4, reason: '跨入第2天' },
+                spawnOp,
             ],
         }).block,
         body: '第二天清晨到来。',
     };
     const replayed = replayJournal([t1], cfg, { sessionId: 'sess-dir' });
     const activeDay2 = Object.values(replayed.events.byId).filter((e) => e.status === 'active');
-    assert.equal(activeDay2.length, 1, 'AI 动态事件应替代同日未触碰静态事件，不出现双气泡堆叠');
+    assert.equal(activeDay2.length, 1, '跨日不自动生成气泡，只有导演投放的事件');
     assert.equal(activeDay2[0].id, spawnOp.eventId);
     assert.equal(activeDay2[0].aiGenerated, true);
     assert.equal(activeDay2[0].memoryHook, '第3天收音机呼号');

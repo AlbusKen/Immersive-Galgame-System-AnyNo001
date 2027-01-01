@@ -18,7 +18,8 @@ import { isLedExpeditionStoryEntry, replayJournal } from '../src/survival/turn-j
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
 import { buildLedExpeditionCommandPrompt, formatExpeditionScopedBrief } from '../src/survival/expedition-planner.js';
 import { buildUnsummarizedLedgerBlock, MEMORY_RECALL_COUNT } from '../src/survival/camp-chronicles.js';
-import { rollDailySpecialEvent } from '../src/survival/camp-events.js';
+import { directorReply, spawnFixture } from './survival-director-fixture.js';
+import { buildEventSpawnOp, sanitizeDirectorEvent } from '../src/survival/camp-event-director.js';
 
 function getConfig() {
     const res = validateSurvivalConfig(buildSampleSurvivalConfig());
@@ -549,8 +550,8 @@ test('P4-2: zero-layer mode keeps recall and region/prologue out of setExtension
 test('P4-3: camp event opening & outcome prompts split playerText from system guide and depth-0 reminder', () => {
     const cfg = getConfig();
     const state = replayJournal([makeStartTurn()], cfg, { sessionId: 'sess-p4-ev' });
-    const ev = rollDailySpecialEvent(state, cfg, { sessionId: 'sess-p4-ev', day: 2, force: true });
-    assert.ok(ev, 'rolled daily event exists');
+    const ev = spawnFixture(state);
+    assert.ok(ev, 'director event exists');
 
     // 1. 开篇拆分
     const opening = buildImmersiveEventOpeningTurnPayload({ state, config: cfg, linkedEvent: ev });
@@ -985,13 +986,14 @@ test('P4-8: 正文事件结案保留实际结果，不生成重复的程序纪�
         ordinal: 2,
         input: formatTurnBlock({
             batchId: 'b-p4-ev-day2',
-            ops: [{ v: 1, op: 'clock', advance: 4, reason: '进入第2天' }],
+            ops: [{ v: 1, op: 'clock', advance: 4, reason: '进入第2天' },
+                buildEventSpawnOp(sanitizeDirectorEvent(directorReply(), replayJournal([t1], cfg)), 2)],
         }).block,
         body: '第二天清晨。',
     };
     const s2 = replayJournal([t1, t2], cfg, { sessionId: 'sess-p4-ev' });
     const activeEv = Object.values(s2.events?.byId || {}).find((e) => e && e.status === 'active');
-    assert.ok(activeEv, 'day 2 should roll an active camp special event');
+    assert.ok(activeEv, 'day 2 director event should be active');
 
     // P4 结局提交：playerText 仅为玩家行动，无 [营地沉浸事件·结局结算 前缀；正文含 [surv:event-resolve] 但漏写 [surv:chronicle]
     const t3 = {

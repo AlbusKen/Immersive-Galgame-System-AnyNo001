@@ -147,7 +147,10 @@ test('设施拆拣和谈心事件：同骰差两点时，情境标签使主角�
         const scrap = camp.resources.scrap;
         const use = applyBuildingUseOp(state, config, { lotId, actionId }, { sessionId: 'camp-14' });
         assert.ok(use.ok);
-        state.events.byId.ev_confide = { id: 'ev_confide', code: 'npc_confide', title: '谈心', status: 'active' };
+        state.events.byId.ev_confide = { id: 'ev_confide', code: 'npc_confide', title: '谈心', status: 'active', choices: [{
+            id: 'listen_warm', label: '察言观色顺藤追问', effects: { favorDelta: 5, morale: 3 },
+            check: { tags: ['social'], stat: 'wis', dc: 12, grantsThreatClue: true, failEffects: { favorDelta: 2, morale: 1 } },
+        }] };
         const morale = camp.morale;
         const event = applyEventResolveOp(state, config, {
             eventId: 'ev_confide', choiceId: 'listen_warm',

@@ -1,3 +1,4 @@
+import { directorReply } from './survival-director-fixture.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -161,9 +162,9 @@ test('Phase 5B: 事件导演通过数据库取得四类 2.0 纪要，按原文�
         recallZeroLayerChronicles: () => ({ ok: true, value: {
             text, rows: rows.map(row => ({ indexCode: row.id, participants: [] })),
         } }),
-        callAI(messages) { calls.push(messages); return '{}'; },
+        callAI(messages) { calls.push(messages); return JSON.stringify(directorReply()); },
     } });
-    await createCampEventDirector({ secondaryLlm }).maybePrefetch({ state, force: true });
+    await createCampEventDirector({ secondaryLlm }).requestEvent({ state });
     assert.equal(calls.length, 1);
     assert.ok(calls[0].at(-1).content.includes(text));
     for (const row of chronicles) {
@@ -199,6 +200,7 @@ test('Phase 5B: camp-event-director supports all v2 resources whitelist, keeps c
                     favorDelta: 30,
                 },
             },
+            { id: 'c3', label: '先停电', outcomeText: '营地暗了下来。', cost: { food: 1 }, effects: { morale: -1 } },
             {
                 id: 'c2',
                 label: '用化学稳压剂和军粮安抚',
@@ -222,13 +224,13 @@ test('Phase 5B: camp-event-director supports all v2 resources whitelist, keeps c
     assert.equal(cleaned.choices[0].effects.morale, 8, 'morale must be clamped');
     assert.equal(cleaned.choices[0].effects.favorDelta, 12, 'favorDelta must be clamped');
     // 强制保底至少 1 个零消耗选项（c2 原有 cost，被保底置空）
-    assert.deepEqual(cleaned.choices[1].cost, {}, 'must enforce at least one zero-cost fallback choice');
+    assert.deepEqual(cleaned.choices.at(-1).cost, {}, 'must enforce at least one zero-cost fallback choice');
 
     // 完整 2.0 状态应注入自定义设施/电网/气候/噪音/思潮/聚落/前哨/奇迹/大师
-    const msgsV2 = buildDirectorPromptMessages({ state, count: 2 });
+    const msgsV2 = buildDirectorPromptMessages({ state });
     const sysText = msgsV2[0].content;
     const userText = msgsV2[1].content;
-    assert.ok(sysText.includes('fuel / ration / alloy / component / chemical / core_cell / scrip'));
+    assert.ok(sysText.includes('fuel/ration/alloy/component/chemical/core_cell/scrip'));
     assert.ok(userText.includes('废土铁皮KTV'));
     assert.ok(userText.includes('电网过载跳闸风险'));
     assert.ok(userText.includes('强酸雨季'));
@@ -247,7 +249,7 @@ test('Phase 5B: camp-event-director supports all v2 resources whitelist, keeps c
         expeditions: { byId: {} },
         raids: { byId: {} },
     };
-    const msgsV1 = buildDirectorPromptMessages({ state: minimalV1, count: 2 });
+    const msgsV1 = buildDirectorPromptMessages({ state: minimalV1 });
     assert.equal(msgsV1[1].content.includes('自定义设施：'), false);
     assert.equal(msgsV1[1].content.includes('能源与环境：'), false);
     assert.equal(msgsV1[1].content.includes('战略格局：'), false);

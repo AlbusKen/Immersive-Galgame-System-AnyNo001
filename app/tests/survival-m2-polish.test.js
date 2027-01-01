@@ -1,3 +1,4 @@
+import { spawnFixture } from './survival-director-fixture.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -27,7 +28,7 @@ import {
     resolvePresetChoicePayload,
 } from '../src/survival/camp-event-runner.js';
 import { createImmersiveSegmentRunner } from '../src/survival/immersive-segment-runner.js';
-import { applyEventResolveOp, rollDailySpecialEvent } from '../src/survival/camp-events.js';
+import { applyEventResolveOp } from '../src/survival/camp-events.js';
 import { createCampPanel, resolveDestinationBgSpec } from '../src/visual/survival/camp-panel.js';
 import { createCampEventDirector } from '../src/survival/camp-event-director.js';
 import { previewCampSkillCheck } from '../src/survival/camp-skill-check.js';
@@ -1346,13 +1347,12 @@ test('compactPendingDraftOps collapses redundant ops and submitTurnQueued({ conc
     assert.equal(concurrentCalls[0].opts.markerId, 'ev_conc_1');
 });
 
-test('Ahead-of-time pool previewOnly staging, preferReady deployment, and deduplicated single map event bubble', async () => {
+test('导演单题、既有开篇 staging 恢复与单气泡去重', async () => {
     const cfg = buildSampleSurvivalConfig();
     const state = replayJournal([
         makeTurn(1, [{ v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'pregen-pool' }]),
     ], cfg, { sessionId: 's-pregen-pool' });
 
-    // 1. 导演池生成 2 条待派发事件：peekReadyEvents 不破坏池内容
     const dirMem = new Map();
     const dirStorage = {
         getItem: (k) => dirMem.get(k) ?? null,
@@ -1368,20 +1368,6 @@ test('Ahead-of-time pool previewOnly staging, preferReady deployment, and dedupl
                 text: JSON.stringify({
                     events: [
                         {
-                            kind: 'anomaly',
-                            badgeLabel: '渗水铁管',
-                            title: '南墙渗水的旧铁管',
-                            summary: '南墙根下的铁管开始渗出浑浊暗水，积成一片锈迹水洼。',
-                            storyLead: '南墙根下埋着的旧铁管裂了一道缝，浑浊暗水顺着砖缝往外冒细泡，地上很快积起一滩腥涩的锈水。',
-                            npcName: '',
-                            anchorHint: 'water',
-                            validDays: 5,
-                            choices: [
-                                { id: 'c1', label: '先堵漏', desc: '用碎布临时封堵裂缝', outcomeText: '水势暂时止住了，省下不少麻烦。', cost: {}, effects: { morale: 1 } },
-                                { id: 'c2', label: '彻底换管', desc: '消耗废铁彻底重接管段', outcomeText: '重新焊好的管口再不渗水，净水效率稳住了。', cost: { scrap: 1 }, effects: { resources: { water: 2 }, morale: 2 } },
-                            ],
-                        },
-                        {
                             kind: 'urgent',
                             badgeLabel: '帆布血印',
                             title: '门框外的血手印',
@@ -1393,6 +1379,7 @@ test('Ahead-of-time pool previewOnly staging, preferReady deployment, and dedupl
                             choices: [
                                 { id: 'c1', label: '循迹查探', desc: '顺着血迹查探外围动向', outcomeText: '你顺着泥沙印记摸清了对方的撤离方向。', cost: {}, effects: { morale: 2 } },
                                 { id: 'c2', label: '加固门栓', desc: '立刻加固外门并收紧哨位', outcomeText: '外门插销重新夯实，众人心里踏实了不少。', cost: {}, effects: { morale: 1 } },
+                                { id: 'c3', label: '召集同伴', outcomeText: '同伴聚到门口。', effects: { morale: 1 } },
                             ],
                         },
                     ],
@@ -1400,13 +1387,11 @@ test('Ahead-of-time pool previewOnly staging, preferReady deployment, and dedupl
             }),
         },
     });
-    const prefRes = await director.maybePrefetch({ state, config: cfg, force: true });
+    const prefRes = await director.requestEvent({ state, config: cfg });
     assert.equal(prefRes.ok, true);
-    const peeked = director.peekReadyEvents(state, 2);
-    assert.equal(peeked.length, 2, 'peekReadyEvents returns both upcoming pool events');
-    assert.equal(director.getStatus(state).poolCount, 2, 'peekReadyEvents must not consume pool');
-
-    // 2. 用 immersive-segment-runner 的 pregenerate: true 提前缓存第 2 条事件的完整 IGS 开篇：绝不锁定主角，刷新持久化后仍就绪
+    assert.equal(prefRes.op.choices.length, 3);
+    assert.equal(dirMem.size, 0);
+    // 复测旧的 IGS 开篇缓存恢复，不再依赖导演池。
     const runnerMem = new Map();
     const runnerStorage = {
         getItem: (k) => runnerMem.get(k) ?? null,
@@ -1425,7 +1410,7 @@ test('Ahead-of-time pool previewOnly staging, preferReady deployment, and dedupl
         commitSegment: async () => ({ ok: true, turnId: 'turn_7', ordinal: 7 }),
     });
     const runner = makePoolRunner();
-    const targetEv = peeked[1];
+    const targetEv = prefRes.event;
     const startRes = await runner.start('camp-event', targetEv.id, {
         pregenerate: true,
         title: targetEv.title,
@@ -1444,12 +1429,11 @@ test('Ahead-of-time pool previewOnly staging, preferReady deployment, and dedupl
     assert.equal(stagedState.segments[0]?.committed, false);
     assert.equal(stagedState.choices.length, 2);
 
-    // 3. consumeReadyEvent 传入 preferFn 时优先投放已完成预生成的事件（实现出现即秒进！）
-    const deployed = director.consumeReadyEvent(state, (ev) => reloadedRunner.getState(ev.id)?.phase === 'segment-ready');
-    assert.equal(deployed.id, targetEv.id, 'consumeReadyEvent prioritizes already-pregenerated pool event');
+    const deployed = prefRes.op;
+    assert.equal(deployed.eventId, targetEv.id);
 
-    // 4. 地图渲染去重：同一事件即使同时挂在 specialEvents 和 immersiveEvent，也只渲染 1 个气泡且显示「⚡ ...」
-    const activeEv = { ...deployed, status: 'active', xPct: 50, yPct: 44 };
+    const activeEv = { ...targetEv, status: 'active', xPct: 50, yPct: 44 };
+
     const mapHtml = renderRingMapHtml({
         camp: state.camp,
         config: cfg,
@@ -1546,10 +1530,10 @@ test('Preset choices resolve immediately with pre-authored outcomes + modal, and
         { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'preset-modal-test', protagonist: { name: '林野', occupation: '医生' } },
     ], '旧砖窖生起火塘。');
     const state = replayJournal([t1], cfg, { sessionId: 'sess-preset-modal' });
-    const ev = rollDailySpecialEvent(state, cfg, { sessionId: 'sess-preset-modal', day: 2, force: true });
-    assert.ok(ev && Array.isArray(ev.choices) && ev.choices.length >= 2, 'rolled static event has preset choices');
+    const ev = spawnFixture(state);
+    assert.ok(ev && Array.isArray(ev.choices) && ev.choices.length >= 2, 'director event has preset choices');
     for (const ch of ev.choices) {
-        assert.ok(String(ch.outcomeText || '').trim().length >= 16, `static template choice ${ch.id} must have rich pre-authored outcomeText`);
+        assert.ok(String(ch.outcomeText || '').trim().length >= 16, `director choice ${ch.id} must have rich pre-authored outcomeText`);
     }
 
     // 1. 开篇预生提示词携带既有预选项，parseEventChoicesTag 完整解析 4 段预制结果且不截断 >96 字说明
@@ -1625,7 +1609,7 @@ test('Preset choices resolve immediately with pre-authored outcomes + modal, and
     let capturedCustomAction = null;
     let openedStoryOrdinal = null;
     const stateForPanel = replayJournal([t1], cfg, { sessionId: 'sess-panel-modal' });
-    const activeEv = rollDailySpecialEvent(stateForPanel, cfg, { sessionId: 'sess-panel-modal', day: 2, force: true });
+    const activeEv = spawnFixture(stateForPanel);
     const panel = createCampPanel({
         global: dom.window,
         replayCampWithDrafts: async () => ({
