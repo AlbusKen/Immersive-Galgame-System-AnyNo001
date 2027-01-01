@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import { bootstrapSurvivalIGS } from '../src/core/bootstrap-survival.js';
 import { createCampEventDirector } from '../src/survival/camp-event-director.js';
-import { directorReply, emptyWorldInfo } from './survival-director-fixture.js';
+import { directorReply, emptyDirectorContext } from './survival-director-fixture.js';
 import { validateOp } from '../src/survival/turn-journal/ops-schema.js';
 import { applySpireOp } from '../src/survival/expedition-planner.js';
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
@@ -186,7 +186,7 @@ function runtime(t, ops, survivalConfig = config, spireStoryTimeoutMs) {
         survivalConfig, spireStoryTimeoutMs, autoAttachExplorationPill: false,
         // 剧情结案会推进时段。固定来电骰未命中，副请求仍走同一通道，便于检测多余请求。
         campEventDirector: createCampEventDirector({
-            resolveWorldInfo: emptyWorldInfo,
+            ...emptyDirectorContext,
             random: () => 0.9,
             secondaryLlm: { request: (...args) => api.secondaryLlm.request(...args) },
             publish: (op, scope) => api.draftsStore.enqueueOp(scope, op),
