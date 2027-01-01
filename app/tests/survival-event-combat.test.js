@@ -87,6 +87,7 @@ async function runtime(t, opening = `探子盯着大门。${choices}`, members =
     };
     const api = bootstrapSurvivalIGS({ global: win, indexedDB: null, startupDelayMs: 0, autoAttachMagicWand: false,
         survivalConfig: validateSurvivalConfig(buildSampleSurvivalConfig()).value, autoEnterSurvivalUi: false, autoAttachExplorationPill: false });
+    t.mock.method(api.secondaryLlm, 'request', async () => JSON.stringify([1, 2, 3].map(morale => ({ effects: { morale } }))));
     t.after(async () => { await api.shutdown(); win.close(); });
     await api.replayCampWithDrafts();
     await api.segmentRunner.start('camp-event', id, { title, badgeLabel: '探子勒索', playerText: '去闸口。' });
@@ -100,30 +101,33 @@ async function runtime(t, opening = `探子盯着大门。${choices}`, members =
     return { api, doc, reader, current, decision, record, requests, turns };
 }
 
-test('长自定义文本仅发给模型；留在阅读器等下一幕，失败原地重试，成功自动接续', async t => {
+const customChoices = '[surv:event-choices|闸口|勒索|settle::交涉::先问来意::对方退让|settle::撤离::退守::关门|settle::示警::喊话::警戒]';
+
+test('长自定义文本仅发给模型；回据点等下一幕，失败手动重试，成功点入', async t => {
     const { api, reader, current, record, requests, turns, decision } = await runtime(t);
-    const before = reader();
     const text = '我拿起喇叭，向两个探子说明情况。'.repeat(50);
     const flight = api.submitReaderInput(text);
     await until(() => requests.length === 2);
-    assert.equal(reader(), before);
+    assert.equal(reader(), null);
     assert.equal(requests[1].input, text);
     assert.equal(record().pendingAction.text, text);
     assert.equal(api.segmentRunner.getProtagonistLockInfo().pendingActionSummary, title);
     const busy = api.campPanel.getProtagonistBusyLock((await api.replayCampWithDrafts()).preview);
     assert.ok(busy.message.includes(`正在应对：${title}`));
-    assert.ok(reader().querySelector('#igs-send-status'));
-    assert.ok(reader().classList.contains('igs-awaiting-reply'));
-    assert.equal(decision('advance'), null);
+    assert.equal(api.campPanel.getState().open, true);
+    assert.equal(record().phase, 'generating');
+    assert.equal(decision('advance'), undefined);
     requests[1].resolve({ ok: false, message: '信号中断' });
     assert.equal((await flight).ok, false);
-    assert.equal(reader(), before);
-    assert.ok(!reader().classList.contains('igs-awaiting-reply'));
-    assert.match(reader().querySelector('[data-sh-event-dock="failed"]').textContent, /信号中断/);
-    reader().querySelector('[data-sh-action="retry-event-segment"]').click();
+    assert.equal(reader(), null);
+    assert.equal(record().phase, 'failed');
+    assert.match(record().lastError.message, /信号中断/);
+    const retry = api.retryImmersiveCampEvent(id);
     await until(() => requests.length === 3);
     assert.equal(requests[2].input, text);
-    requests[2].resolve({ ok: true, body: `探子放下铁桶。${choices}`, ...scope });
+    requests[2].resolve({ ok: true, body: `探子放下铁桶。${customChoices}`, ...scope });
+    assert.equal((await retry).ok, true);
+    assert.equal((await api.openImmersiveCampEvent('continue', id)).ok, true);
     await until(() => current() === 3);
     assert.equal(record().phase, 'viewing');
     assert.equal(turns.length, 3);
@@ -155,17 +159,18 @@ test('生成中由营地重进停在当前段，等到下一段 ready 自动进�
     const { api, reader, current, requests, record, doc } = await runtime(t);
     const flight = api.submitReaderInput('我拒绝。');
     await until(() => requests.length === 2);
-    reader().querySelector('[data-act="close"]').click();
-    await until(() => !current());
-    await api.openCampMain();
+    assert.equal(reader(), null);
+    assert.equal(api.campPanel.getState().open, true);
     doc.querySelector('[data-camp-action="open-story-archive"]').click();
     await until(() => doc.querySelector('[data-camp-action="open-reader"]'));
     doc.querySelector('[data-camp-action="open-reader"]').click();
     await until(() => reader()?.classList.contains('igs-awaiting-reply'));
     assert.equal(current(), 2);
-    const body = `第一幕，探子砸门。\n[igs-char:探子|愤怒|给我开门！]\n第二幕，天色渐暗。\n${choices}`;
+    const body = `第一幕，探子砸门。\n[igs-char:探子|愤怒|给我开门！]\n第二幕，天色渐暗。\n${customChoices}`;
     requests[1].resolve({ ok: true, body, ...scope });
     await flight;
+    assert.equal(record().phase, 'segment-ready');
+    assert.equal((await api.openImmersiveCampEvent('continue', id)).ok, true);
     assert.equal(current(), 3);
     assert.equal(record().phase, 'viewing');
     const { content } = api.getState().igsUi.activeReader.snapshot;

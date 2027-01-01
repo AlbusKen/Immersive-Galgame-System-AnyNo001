@@ -273,7 +273,7 @@ test('UX-Batch 4: establish stage auto-appears centered on last page without ter
     }
 });
 
-test('UX-Batch 5: unready events do NOT render map bubbles, top pills, or tab dots until pregeneration completes', async () => {
+test('UX-Batch 5: 事件直接可见，显示导演失败与主角正忙、可进入', async () => {
     const dom = new JSDOM('<!doctype html><html><body></body></html>');
     const ev = {
         id: 'ev_pregen_hide',
@@ -291,13 +291,13 @@ test('UX-Batch 5: unready events do NOT render map bubbles, top pills, or tab do
         choices: [],
     };
     const view = makeBaseView({ events: { ev_pregen_hide: ev } });
-    let phase = 'generating';
+    let phase = null;
     let listener = null;
     const fakeSegmentRunner = {
-        getState: (id) => (id === 'ev_pregen_hide'
-            ? { id: 'ev_pregen_hide', phase, engaged: false, segments: phase === 'segment-ready' ? [{ body: '开篇正文' }] : [] }
+        getState: (id) => (id === ev.id && phase
+            ? { id, title: ev.title, kind: 'camp-event', phase, engaged: true, segments: phase === 'segment-ready' ? [{ body: '事件正文' }] : [] }
             : null),
-        listActive: () => [],
+        listActive: () => phase ? [fakeSegmentRunner.getState(ev.id)] : [],
         getProtagonistLockInfo: () => null,
         subscribe: (fn) => { listener = fn; return () => { listener = null; }; },
     };
@@ -305,21 +305,25 @@ test('UX-Batch 5: unready events do NOT render map bubbles, top pills, or tab do
         global: dom.window,
         replayCampWithDrafts: async () => view,
         segmentRunner: fakeSegmentRunner,
-        onPregenerateImmersiveEvent: async () => ({ ok: true }),
-        eventPregenDelayMs: 60000,
+        eventDirector: { getStatus: () => ({ lastError: '导演无法出题' }) },
     });
     try {
         await panel.open({ primaryMode: true });
         const root = dom.window.document.getElementById(CAMP_PANEL_ROOT_ID);
-        assert.equal(root.querySelector('[data-camp-action="open-special-event"][data-event-id="ev_pregen_hide"]'), null, 'no bubble on map while preparing');
-        assert.equal(root.querySelector('[data-camp-pending-event-alert="1"]'), null, 'no top pending pill while preparing');
-        assert.equal(root.querySelector('.igs-tab-event-dot'), null, 'no tab red dot while preparing');
+        assert.ok(root.querySelector('[data-camp-action="open-special-event"]'));
+        assert.ok(root.querySelector('[data-camp-pending-event-alert]'));
+        assert.ok(root.querySelector('.igs-tab-event-dot'));
+        assert.match(root.querySelector('[data-camp-director]').textContent, /导演无法出题/);
+        phase = 'generating';
+        listener();
+        assert.equal(root.querySelector('.igs-iso-event-bubble').disabled, true);
+        assert.match(root.querySelector('[data-camp-event-status-bar]').textContent, /正忙/);
 
         phase = 'segment-ready';
         if (listener) listener();
-        const bubble = root.querySelector('[data-camp-action="open-special-event"][data-event-id="ev_pregen_hide"]');
-        assert.ok(bubble, 'bubble appears immediately once opening story is ready');
-        assert.ok(root.querySelector('[data-camp-pending-event-alert="1"]'), 'top pill appears once ready');
+        const bubble = root.querySelector('.igs-iso-event-bubble');
+        assert.equal(bubble.disabled, false);
+        assert.match(root.querySelector('[data-camp-event-status-bar]').textContent, /可进入/);
         assert.ok(root.querySelector('.igs-tab-event-dot'), 'tab red dot appears once ready');
     } finally {
         panel.destroy();

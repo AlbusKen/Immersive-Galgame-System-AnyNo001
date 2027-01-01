@@ -182,6 +182,13 @@ export function eventDisplayText(value) {
 export function resolvePresetChoicePayload({ event = null, action = null, linkedEvent = null, campResources = null, narrativeOnly = false } = {}) {
     const label = cleanText(action?.label || action?.text || '立即处置', 48) || '立即处置';
     const desc = cleanText(action?.desc || '', 160);
+    // 自定义行动后的新抉择只取该段编码；不得按标题或顺序借用地图原题的结算。
+    if (action?.settlement) {
+        const outcomeText = action.presetOutcome;
+        const choiceId = `segment_${event.segmentIndex}_${action.id}`;
+        const presetChoice = { id: choiceId, label, desc, outcomeText, ...action.settlement };
+        return { choiceId, label, desc, outcomeText, presetChoice, ...action.settlement };
+    }
     // 悬念已由程序裁定，收尾不再匹配旧预设、推断资源或重复过判定。
     if (narrativeOnly) {
         const outcomeText = cleanText(action?.presetOutcome || desc || label, 280);
@@ -324,7 +331,6 @@ export function extractOutcomeSettlementLines(bodyText) {
     return lines;
 }
 
-// 构造阶段 0（主AI后台静默预生成完整 IGS 事件开篇；支持绑定营地地图具体特殊事件 linkedEvent）
 export const EVENT_COMBAT_RULE = '如可交战，正文停在开战前，不写开战标签；在文末选择标签内与交涉、撤离等方案并列添加 combat::拔枪迎战::说明::遭遇名::敌人名*数量::普通（阶级可选普通、精英、首领），由玩家决定是否开战。';
 
 const EVENT_CHECK_RULE = [
@@ -335,7 +341,7 @@ const EVENT_CHECK_RULE = [
 
 export const CONCLUSION_NARRATIVE = '供结局弹窗使用的 60–120 字结局叙述';
 
-const BLUEPRINT_RULE = '若确实找回图纸，可在结案的 event-resolve 的结果栏后追加 |蓝图，或把 settle 的末栏数值变动替换为蓝图。可写蓝图:建筑、蓝图:配方、蓝图:战术卡或蓝图:科技。只提议一次，不指定目标、数值或数量，不宣告已获得。';
+const BLUEPRINT_RULE = '若确实找回图纸，可在结案的 event-resolve 的结果栏后追加 |蓝图。可写蓝图:建筑、蓝图:配方、蓝图:战术卡或蓝图:科技。只提议一次，不指定目标、数值或数量，不宣告已获得。';
 
 export function buildEventCheckOutcomePrompt(check, result) {
     return [
@@ -363,9 +369,17 @@ export function segmentPacingGuide(scene, index, action) {
         : action?.kind === 'custom' ? `已${index >= budget ? '超出' : '接近'}预期篇幅，没有新悬念时本段按营长行动写完结局并结案` : '';
     return [
         '预设选项全部为当场结案的处置：固定给出 3 个 settle::，每项完整合理、有代价或收获，预写结果不超过 100 字。现场有冲突时其中一项可替换为 combat::，总数仍为 3 个。选项标题和说明不得出现推荐、建议、最佳等字样。',
-        '只有自定义输入才能推进下一段。开篇段禁止输出结案标签，只把矛盾推到需要营长表态的节点并给出选项。续写时，若营长行动本身是收尾（撤走、交出、处决、谈妥、放行等），本段写完结局并输出当前目标的结案标签；否则继续发展，再给一组当场结案选项。',
+        `只有自定义输入才能推进下一段。${scene === 'spire' ? '开篇段禁止输出结案标签，只把矛盾推到需要营长表态的节点并给出选项。续写时，' : '包括首段在内，'}若营长行动本身是收尾（撤走、交出、处决、谈妥、放行等），本段写完结局并输出当前目标的结案标签；否则继续发展，再给一组当场结案选项。`,
         pace,
     ].filter(Boolean).join('\n');
+}
+
+function campOutcomeGuide(id, title = '事件标题', badge = '地点') {
+    return [
+        `正文里已经发生的所得或消耗照常在对应情节打标签，如 [surv:res|资源|+N/-N]、[surv:favor|姓名|${SURVIVAL_FAVOR_LEVELS}|原因]、[surv:morale|+N/-N|原因]、[surv:chronicle|标题|简明经过]。收尾时正文照常写出完整结局，文末附 [surv:event-resolve|${id || '事件标题'}|${CONCLUSION_NARRATIVE}]，不再输出选项。结果栏只叙述收尾产生的新后果，不重复正文已标记的所得。`,
+        '未收尾且没有检定时，写到下一个抉择点，文末给出以下三项。选项结果只写文案，不写数值、代码或标签，不得把尚未选择的结果提前记入正文。',
+        `[surv:event-choices|${title.slice(0, 18)}|${badge.slice(0, 8)}|settle::撤离::说明::预写结果|settle::当场收尾::说明::预写结果|settle::交涉::说明::预写结果]`,
+    ];
 }
 
 export function buildImmersiveEventOpeningPrompt({ state, config = null, linkedEvent = null } = {}) {
@@ -390,42 +404,33 @@ export function buildImmersiveEventOpeningPrompt({ state, config = null, linkedE
             return dur < 75;
         })
         .map((l) => `${l.label}(耐久${Number.isFinite(Number(l.durability)) ? Math.round(Number(l.durability)) : 100}%)`);
-    const linkedChoices = Array.isArray(linkedEvent?.choices) ? linkedEvent.choices : [];
-    const linkedChoicesLines = linkedChoices.length
-        ? [
-            '【本事件既有预选项（开篇请自然铺垫到这些抉择，文末 [surv:event-choices] 优先沿用这些预选项并补写生动预制结果文案）】',
-            ...linkedChoices.map((c, idx) => `- 预选项${idx + 1}：${c.label}${c.desc ? `（${eventDisplayText(c.desc)}）` : ''}`),
-        ].join('\n')
-        : '';
     const linkedBlock = linkedEvent
         ? [
-            `【指定展开的营地事件（务必围绕此事写开篇）】`,
+            '【当前营地事件】',
             `事件标题：${linkedEvent.title || linkedEvent.badgeLabel || '营地事件'}`,
             linkedEvent.npcName ? `主要牵涉同伴：${linkedEvent.npcName}` : '',
             linkedEvent.summary ? `事由概要：${linkedEvent.summary}` : '',
             linkedEvent.storyLead && linkedEvent.storyLead !== linkedEvent.summary ? `现场起势：${linkedEvent.storyLead}` : '',
             linkedEvent.continuationType ? buildCallbackOpeningContext(state, linkedEvent, config)
                 : linkedEvent.memoryHook ? `关联前文：${linkedEvent.memoryHook}` : '',
-            linkedChoicesLines,
         ].filter(Boolean).join('\n')
         : '';
 
     return [
-        `[营地沉浸事件·开篇预生成｜第${day}天·${slotName}｜据点「${camp.name || '避难所'}」]`,
+        `[营地沉浸事件·自定义行动首段｜第${day}天·${slotName}｜据点「${camp.name || '避难所'}」]`,
         `当前士气 ${camp.morale ?? 60}/100，在营人员：${npcList || '暂无其他同伴'}。`,
         damaged.length ? `受损设施：${damaged.join('、')}。` : '',
         linkedBlock,
         clueHook,
         advantageHint,
         '【演出硬性要求】',
-        segmentPacingGuide('camp-event', 1),
-        '1. 这是一场即将弹在据点地图上的完整沉浸式事件开篇：请生动细腻地描写环境和冲突，把矛盾冲突推到需要营长立刻决断的悬念高潮处停下——**本轮绝不要替营长做决定，也不要提前写出结局！**',
+        segmentPacingGuide('camp-event', 1, { kind: 'custom' }),
+        '1. 从营长刚刚输入的行动写起，承接现场和参与角色的反应，不复述梗概。',
         '2. 严禁虚构不在名单中的营地成员。',
         EVENT_COMBAT_RULE,
         EVENT_CHECK_RULE,
         BLUEPRINT_RULE,
-        '3. 未提议检定时，务必在正文最末尾另起一行输出严格格式化的选择标签（`settle::` 项必须附带不超过 100 字的预写结果与简短数值变动，使用 `::` 分隔）：',
-        `[surv:event-choices|${linkedEvent?.title ? String(linkedEvent.title).slice(0, 18) : '12字内事件标题'}|${linkedEvent?.badgeLabel ? String(linkedEvent.badgeLabel).slice(0, 8) : '6字内地图标'}|settle::处置标题::做法::预制结果::士气+1|settle::结案选项标题::简短说明与风险::预写结果::口粮-2,士气+2|settle::另一种处置::说明::预写结果::士气-1]`,
+        ...campOutcomeGuide(linkedEvent?.id, linkedEvent?.title, linkedEvent?.badgeLabel),
     ].filter(Boolean).join('\n');
 }
 
@@ -478,8 +483,7 @@ export function buildImmersiveEventSegmentPrompt({
         '【演出硬性要求】',
         EVENT_COMBAT_RULE,
         `1. 请承接当前营地事件现场，写出主角按此方案推进后的现场演变与人物反应（当前第 ${segIdx} 段）。`,
-        `2. 结案时正文照常写出完整结局，在文末输出合法数值结算标签（如 [surv:res|资源|+N/-N]、[surv:favor|姓名|${SURVIVAL_FAVOR_LEVELS}|原因]、[surv:morale|+N/-N|原因]、[surv:chronicle|标题|简明经过]），并附带 ${resolveTagSpec}，不再输出选项。否则需要营长继续决断时，在文末另起一行输出选择标签：`,
-        `[surv:event-choices|${String(evTitle).slice(0, 18)}|${String(evBadge).slice(0, 8)}|settle::撤离::说明::预写结果::士气-1|settle::当场收尾::说明::预写结果::士气+2|settle::交涉::说明::预写结果::口粮-1]`,
+        ...campOutcomeGuide(targetEventId, evTitle, evBadge),
         '3. 【极速精炼约束】请将内部思考压缩在 120 字以内，不要反复核对历史楼层，立刻输出 180~320 字紧凑正文与文末标签。',
     ];
 

@@ -1,7 +1,7 @@
 // OPT2 回归测试（T02/T13/T08/T16/T17/R25）：
 // 1. T02-IGS：原生输入变换注册/注销、自动打包 <surv-turn>、防重复打包、未发布不清草稿、发布命中后原子清草稿且保留并发新草稿；
 // 2. T13/P74：零层 pending 战斗奖励卡立即可见于卡组页并标注「待同步」，权威账本不被污染，发布后自动去重且消除待同步标记；
-// 3. T08-IGS：bootstrap 预生成失败止损（failed 态不自动重发 + 切回合/强制重置）；遇 persist-unknown 单飞只读 recoverZeroLayer({ abandonUnpublished: false })；
+// 3. T08-IGS：bootstrap 自定义行动失败止损（failed 态不自动重发 + 切回合/强制重置）；遇 persist-unknown 单飞只读 recoverZeroLayer({ abandonUnpublished: false })；
 // 4. T16：zero-layer-host-adapter 稳定返回最新逻辑楼层解决 no-message；onOpenReader 失败不误关营地；后台探险失败暴露重试与本地结算降级按钮；
 // 5. T17 & R25：紧急撤回二次确认；撤回/受挫/安全返营纪要区分文案；正常返营物资清单准确写入。
 
@@ -395,7 +395,7 @@ test('T13/P74: zero-layer pending combat loot card appears immediately in deck p
     panel.close();
 });
 
-test('T08-IGS: pregenerateImmersiveCampEvent stops silent retry on failed record; bootstrap triggers single-flight read-only recoverZeroLayer({ abandonUnpublished: false }) on persist-unknown', async () => {
+test('T08-IGS: startCampEventAction stops silent retry on failed record; bootstrap triggers single-flight read-only recoverZeroLayer({ abandonUnpublished: false }) on persist-unknown', async () => {
     const dom = new JSDOM('<!doctype html><html><body><div id="chat"></div></body></html>', { url: 'https://example.test/' });
     const win = dom.window;
     let concurrentCalls = 0;
@@ -432,20 +432,20 @@ test('T08-IGS: pregenerateImmersiveCampEvent stops silent retry on failed record
     });
 
     try {
-        // Part A: 常规失败后 segmentRunner 停在 failed 态，后续非强制预生成绝不静默重发后端请求
-        const fail1 = await igs.pregenerateImmersiveCampEvent({ linkedEvent: { id: 'ev_t08_fail', title: '水井异响' }, stageOnly: true });
+        // Part A: 常规失败后 segmentRunner 停在 failed 态，后续非强制自定义行动绝不静默重发后端请求
+        const fail1 = await igs.startCampEventAction({ linkedEvent: { id: 'ev_t08_fail', title: '水井异响' }, text: '去查看' });
         assert.equal(fail1.ok, false);
         assert.equal(concurrentCalls, 1);
-        const fail2 = await igs.pregenerateImmersiveCampEvent({ linkedEvent: { id: 'ev_t08_fail', title: '水井异响' }, stageOnly: true });
+        const fail2 = await igs.startCampEventAction({ linkedEvent: { id: 'ev_t08_fail', title: '水井异响' }, text: '去查看' });
         assert.equal(fail2.ok, false);
-        assert.equal(fail2.reason, 'event-pregen-failed');
-        assert.equal(concurrentCalls, 1, 'failed pregeneration must NOT auto-retry without explicit force/retry');
+        assert.equal(fail2.reason, 'record-already-active');
+        assert.equal(concurrentCalls, 1, 'failed generation must NOT auto-retry without explicit force/retry');
 
-        // Part B: 并发触发两个不同 linkedEvent 的预生成同时命中 persist-unknown -> 仅单飞一次只读恢复并暂停后续预生成
+        // Part B: 并发触发两个不同 linkedEvent 的自定义行动同时命中 persist-unknown -> 仅单飞一次只读恢复并暂停后续自定义行动
         failMode = 'persist-unknown';
         const [r1, r2] = await Promise.all([
-            igs.pregenerateImmersiveCampEvent({ linkedEvent: { id: 'ev_pu_1', title: '异响A' }, stageOnly: true }),
-            igs.pregenerateImmersiveCampEvent({ linkedEvent: { id: 'ev_pu_2', title: '异响B' }, stageOnly: true }),
+            igs.startCampEventAction({ linkedEvent: { id: 'ev_pu_1', title: '异响A' }, text: '去查看' }),
+            igs.startCampEventAction({ linkedEvent: { id: 'ev_pu_2', title: '异响B' }, text: '去查看' }),
         ]);
         assert.equal(r1.ok, false);
         assert.equal(r1.paused, true);
@@ -456,10 +456,10 @@ test('T08-IGS: pregenerateImmersiveCampEvent stops silent retry on failed record
 
         // 暂停后再次调用不会再发后台请求（杜绝 28s 无限重试）
         const beforeCalls = concurrentCalls;
-        const blocked = await igs.pregenerateImmersiveCampEvent({ linkedEvent: { id: 'ev_pu_1', title: '异响A' }, stageOnly: true });
+        const blocked = await igs.startCampEventAction({ linkedEvent: { id: 'ev_pu_1', title: '异响A' }, text: '去查看' });
         assert.equal(blocked.ok, false);
-        assert.equal(blocked.reason, 'pregen-retry-exhausted');
-        assert.equal(concurrentCalls, beforeCalls, 'paused pregeneration must not keep calling backend');
+        assert.equal(blocked.reason, 'record-already-active');
+        assert.equal(concurrentCalls, beforeCalls, 'paused generation must not keep calling backend');
     } finally {
         await igs.shutdown();
     }

@@ -28,7 +28,7 @@ function fixture(t, { failure, draftsStore, autoEnterSurvivalUi = true } = {}) {
     const logicalSource = { getCached: () => source.current, read: async () => source.current, subscribe: () => () => {} };
     const igs = bootstrapIGS({ global: win, logicalSource, draftsStore, autoEnterSurvivalUi,
         survivalConfig: validateSurvivalConfig(buildSampleSurvivalConfig()).value,
-        indexedDB: null, startupDelayMs: 60000, eventPregenDelayMs: 60000 });
+        indexedDB: null, startupDelayMs: 60000 });
     t.after(async () => { await igs.shutdown(); win.close(); });
     return { igs, doc: win.document, snapshot, source, eventSource,
         campOpen: () => docOpen(win.document, CAMP_PANEL_ROOT_ID) };

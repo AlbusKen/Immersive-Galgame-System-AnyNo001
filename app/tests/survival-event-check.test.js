@@ -272,7 +272,10 @@ test('自定义行动经真实 bootstrap 自动续写，先入日志再请求；
     await api.replayCampWithDrafts();
     await api.segmentRunner.start('camp-event', 'gate', { title: '探子', playerText: '去闸口。' });
     assert.equal((await api.openImmersiveCampEvent('opening', 'gate')).ok, true);
-    const flight = api.submitReaderInput('我试着说服他们。');
+    assert.equal((await api.submitReaderInput('我试着说服他们。')).ok, true);
+    assert.equal(api.campPanel.getState().open, true);
+    assert.equal(requests.length, 2);
+    const flight = api.openImmersiveCampEvent('continue', 'gate');
     const reader = () => win.document.querySelector('#igs-overlay');
     for (let i = 0; i < 200 && (requests.length < 3 || api.getState().igsUi.activeReader?.snapshot?.messageId !== 3); i++) {
         await new Promise(resolve => setTimeout(resolve, 10));
