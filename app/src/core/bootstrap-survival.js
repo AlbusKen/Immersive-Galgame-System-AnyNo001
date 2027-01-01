@@ -108,7 +108,7 @@ import { SENTENCE_PAGING_MIGRATION_VERSION, resolveSentencePagingMigration } fro
 import { createIgsReaderHost } from '../visual/igs-ui/reader-host.js';
 import { normalizeFxPromptsSettings } from '../visual/igs-ui/fx-settings.js';
 import { beginMetaDigestSend, clearMetaDigest, finishMetaDigestSend, onMetaDigestChange, resolveMetaDigestRule } from '../visual/igs-ui/meta-digest.js';
-import { applyFxWorldview } from '../scene/fx-era.js';
+import { applyFxWorldview, resolveWorldviewPromptRule } from '../scene/fx-era.js';
 import { resolveWorldview } from '../scene/worldview.js';
 import { createEventBus } from './event-bus.js';
 import { createMagicWandEntry } from '../host/magic-wand-entry.js';
@@ -6179,7 +6179,11 @@ export function bootstrapIGS(options = {}) {
         const combatRuleSegment = combatRule
             ? { id: 'igs-combat-rule', position: combatPlace ? combatPlace.position : 'system', depth: combatPlace ? combatPlace.depth : 0, content: combatRule, keys: ['combat'] }
             : null;
-        const segments = [combatRuleSegment, ...combatPrompt.segments].filter(Boolean);
+        const eraRule = resolveWorldviewPromptRule(worldview, sceneAssets);
+        const segments = [
+            eraRule && { id: 'igs-survival-era-rule', position: 'system', content: eraRule },
+            combatRuleSegment, ...combatPrompt.segments,
+        ].filter(Boolean);
         if (metaDigestRule) segments.push({ id: 'igs-survival-meta-digest', position: 'depth', depth: 0, content: metaDigestRule });
         const depth0Content = placement === 'system' ? DEPTH0_REMINDER : '';
         return promptInjector.inject(`${SURVIVAL_FORMAT_DECLARATION}\n\n${SURVIVAL_STAGE_PROMPT_RULE}`, { placement, depth0Content, segments });

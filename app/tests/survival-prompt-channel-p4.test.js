@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
+import { APOCALYPSE_ERA_PROMPT_RULE } from '../src/scene/fx-era.js';
 
 import {
     bootstrapIGS,
@@ -290,28 +290,24 @@ test('M4a：仅改上一楼正文后主回合宿主段与全部 system 段逐字
         const second = await assemble('风雨中响起音乐，背包里有物品。[igs-char:林野|警惕|别动', adaptive);
         assert.deepEqual(second.host, first.host);
         assert.deepEqual(second.system, first.system);
+        const era = first.host['igs-survival-era-rule'];
+        assert.equal(era.position, 0, 'IN_PROMPT');
+        assert.equal(era.role, 0, 'system');
+        assert.equal(era.value, APOCALYPSE_ERA_PROMPT_RULE);
+        assert.equal(second.host['igs-survival-era-rule'].value, era.value);
+        const order = Object.keys(first.host);
+        assert.ok(order.indexOf('igs-survival-era-rule') > order.indexOf('igs-scene-assets-format-rule'));
         const stage = first.host['igs-scene-assets-format-rule'].value;
         assert.match(stage, /舞台标签各独占一行，只用三栏，不加服装栏/);
         assert.match(stage, /场景名必须从预置废土场景中选最贴合的一项；据点实名只写在正文里/);
         const program = [first.call.input, ...first.call.opts.turnPrompts.map(p => p.content),
             ...Object.values(first.host).map(p => p.value)].join('\n');
-        assert.doesNotMatch(program, /Markdown|<content>|随身系统规则|根据地任务/);
-        for (const token of ['随身口粮：', '饥饿度：', '选址与初始地形联动', '[surv:camp-establish|', '探索线索协议', '[surv:region-clue|']) {
+        assert.doesNotMatch(program, /Markdown|<content>|随身系统规则|根据地任务|序章孤身无营，口粮渐尽/);
+        for (const token of [
+            '[igs-scene:', '[igs-char:', '[igs-thought:', '第三人称', '[igs时代背景]',
+            '随身口粮：', '饥饿度：', '选址与初始地形联动', '[surv:camp-establish|', '探索线索协议', '[surv:region-clue|',
+        ]) {
             assert.equal(program.split(token).length - 1, 1, token);
-        }
-        // 世界书独立常驻：保留 surv 协议表，只对程序的条件指令计数。
-        const dir = 'E:/xiangmu/奶龙王一键制卡/output/末日求生卡/entries';
-        const lore = ['系统规则·叙事基调与事实约束', '系统规则·舞台与剧情标签'].map(comment => {
-            const files = readdirSync(dir).filter(name => name.endsWith(`-${comment}.yaml`));
-            assert.equal(files.length, 1);
-            const entry = readFileSync(`${dir}/${files[0]}`, 'utf8');
-            assert.equal(entry.split(/\r?\n/)[0], `comment: ${comment}`);
-            return entry.split('content: |-')[1];
-        });
-        const combined = [program, ...lore].join('\n');
-        assert.doesNotMatch(combined, /序章孤身无营，口粮渐尽/);
-        for (const token of ['[igs-scene:', '[igs-char:', '[igs-thought:', '第三人称', '禁用 Markdown']) {
-            assert.equal(combined.split(token).length - 1, 1, token);
         }
     }
 });
