@@ -1,22 +1,16 @@
-// AI 静默事件导演（Event Director）：
-// - 每隔数日（或缓冲池余量不足时），在后台通过副 API（secondaryLlm.request，独立 leaseKey）
-//   结合当前营地状态与混合记忆召回的高显著度纪要，静默预生成 2~3 个结构化动态事件存入作用域缓冲池；
-// - 玩家跨日后在 2.5D 地图点击事件气泡时 0ms 秒开、点选抉择 0ms 秒结，并支持升级进主线深演；
-// - 四道工程护栏：
-//   1. 前置条件校验（NPC 是否仍在营且未外出、未过期、不重题），绝不穿帮；
-//   2. 严格白名单 + 数值硬钳位 + 至少 1 个零消耗保底选项，绝不破坏平衡或死锁；
-//   3. 缓冲池按 sessionId|branchId 隔离存 localStorage（零物理楼层写入），派发落盘走 event-spawn op 保障回退确定性；
-//   4. 节流冷却 + 单在途防重入 + 可随时开关，解析失败静默降级回原生静态模板。
+// 调度仅发生在客户端；每次出题独立提交一条可重放操作。
 // - 严禁导入 visual / host / core。
 
 import { getWeatherForDay } from './grid-thermal-engine.js';
 import { activeSquadIds, formatPrivateIntrigue, isDetained } from './camp-intrigue-engine.js';
-import { buildCallbackEvent, planEventCallback } from './camp-events.js';
+import { planEventCallback } from './camp-events.js';
+import { listPendingRadioCalls } from './radio-engine.js';
+import { personalLedgerExperience } from './camp-chronicles.js';
+import { resolveDestinationById } from './expedition-planner.js';
+import { shouldTriggerSpirePrefetch } from './spire-map-engine.js';
 import { settlementRules, validateEventSettlements } from './event-settlement-rules.js';
 
-const DIRECTOR_STORAGE_PREFIX = 'igs_surv_event_director_v1:';
 const DIRECTOR_ENABLED_KEY = 'igs_surv_event_director_enabled_v1';
-const MAX_PERSISTED_BYTES = 48000;
 export const ALLOWED_DIRECTOR_RESOURCES = settlementRules().resources;
 const ALLOWED_KINDS = new Set(['urgent', 'anomaly', 'npc_visit']);
 
@@ -92,25 +86,29 @@ function sanitizeChoice(rawChoice, idx) {
     if (!label) return null;
     const id = cleanText(rawChoice.id || `c${idx + 1}`, 32).replace(/[^a-zA-Z0-9_-]/g, '') || `c${idx + 1}`;
     const desc = cleanText(rawChoice.desc, 72) || '立即按此方案处置';
-    const rawOutcome = cleanText(rawChoice.outcomeText || rawChoice.resultText || rawChoice.desc, 180);
+    if (typeof rawChoice.outcomeText !== 'string') return null;
+    const rawOutcome = cleanText(rawChoice.outcomeText, 101);
+    if (!rawOutcome || rawOutcome.length > 100) return null;
     // 剥离模型偶发附带的尾部数值括号（如“（药品+2、士气+4）”），保持纯叙事文案，数值由结算标签统一展示
     const outcomeText = rawOutcome.replace(/[（(][^）)]*[+\-＋－]\d+[^）)]*[）)]\s*$/g, '').trim() || rawOutcome;
     return { id, label, desc, outcomeText };
 }
 
 // 严格清洗并钳位单条 AI 预生成事件，绑定真实在营 NPC 与前置防穿帮条件
-export function sanitizeDirectorEvent(raw, state, { generatedDay = 1, index = 0 } = {}) {
+export function sanitizeDirectorEvent(raw, state, {
+    generatedDay = 1, index = 0, profile = 'camp', plan, squad, resources,
+} = {}) {
     if (!raw || typeof raw !== 'object') return null;
     const title = cleanText(raw.title, 44);
     const storyLead = cleanText(raw.storyLead || raw.story || raw.narrative || raw.summary, 320);
     const summary = cleanText(raw.summary || storyLead, 140);
-    if (!title || storyLead.length < 16) return null;
+    if (!title || !summary) return null;
 
     const rawKind = String(raw.kind || 'anomaly').trim().toLowerCase();
     let kind = ALLOWED_KINDS.has(rawKind) ? rawKind : 'anomaly';
 
     // 校验 NPC 必须严格存在于当前在营人员中，防编造空气人或穿帮
-    const presentNpcs = listPresentNpcs(state);
+    const presentNpcs = squad || listPresentNpcs(state);
     const wantedNpc = cleanText(raw.npcName || raw.npc || '', 32);
     const matchedNpc = wantedNpc
         ? presentNpcs.find((s) => s.name === wantedNpc || s.id === wantedNpc || (s.name && wantedNpc.includes(s.name)))
@@ -119,6 +117,8 @@ export function sanitizeDirectorEvent(raw, state, { generatedDay = 1, index = 0 
     if (kind === 'npc_visit' && !matchedNpc) {
         kind = 'anomaly';
     }
+    if (plan) kind = plan.type === '报复' ? 'urgent' : 'anomaly';
+    if (profile === 'recruit') kind = 'urgent';
 
     const npcId = matchedNpc ? matchedNpc.id : null;
     const npcName = matchedNpc ? (matchedNpc.name || matchedNpc.id) : '';
@@ -143,22 +143,24 @@ export function sanitizeDirectorEvent(raw, state, { generatedDay = 1, index = 0 
     }
 
     const rawChoices = Array.isArray(raw.choices) ? raw.choices : [];
+    if (rawChoices.length !== 3) return null;
     const choices = [];
     const proposals = [];
     const seenChoiceIds = new Set();
-    for (let i = 0; i < rawChoices.length && choices.length < 3; i += 1) {
+    for (let i = 0; i < rawChoices.length; i += 1) {
         const sanitized = sanitizeChoice(rawChoices[i], i);
-        if (!sanitized) continue;
+        if (!sanitized) return null;
         let cid = sanitized.id;
         if (seenChoiceIds.has(cid)) cid = `c${choices.length + 1}`;
         seenChoiceIds.add(cid);
         choices.push({ ...sanitized, id: cid });
         proposals.push(rawChoices[i]);
     }
-    if (choices.length < 2) return null;
 
     const codes = validateEventSettlements(proposals, {
-        source: 'director', participants: hasNpc ? [npcId] : [],
+        source: 'director', profile, plan, resources,
+        participants: squad ? squad.map(member => member.id) : hasNpc ? [npcId] : [],
+        existingNames: profile === 'recruit' ? Object.values(state.survivors.byId).map(member => member.name) : [],
     });
     if (!codes) return null;
 
@@ -188,6 +190,9 @@ export function sanitizeDirectorEvent(raw, state, { generatedDay = 1, index = 0 
         summary,
         storyLead,
         memoryHook,
+        ...(profile === 'recruit' && { earlyRecruit: true }),
+        ...(plan && { memoryHook: plan.id, continuationType: plan.type, visitorName: plan.visitorName,
+            originEventId: plan.eventId, originSummary: plan.summary }),
         anchorType,
         anchorId,
         npcId,
@@ -212,7 +217,7 @@ export function evaluateDirectorEventPreconditions(ev, state) {
     const pre = ev.preconditions || {};
     if (ev.continuationType) {
         if (ev.generatedDay > currentDay) return { ok: false, reason: 'not-due', drop: false };
-        const plan = planEventCallback(state, currentDay, { refine: true });
+        const plan = planEventCallback(state, currentDay);
         if (!plan || plan.id !== ev.memoryHook || plan.type !== ev.continuationType || ev.generatedDay !== currentDay
             || ev.visitorName !== plan.visitorName || ev.originEventId !== plan.eventId || ev.originSummary !== plan.summary) {
             return { ok: false, reason: 'expired', drop: true };
@@ -380,7 +385,6 @@ function callbackMaterial(plan) {
     ].filter(Boolean).join('\n'));
 }
 
-// 静态气泡和未命中预取的续篇也由主导演展开；仅在生成开篇时提供续篇素材，不进重放或每回合提示。
 export function buildCallbackOpeningContext(state, event) {
     if (!event?.continuationType) return '';
     const source = state?.eventCallbacks?.find(h => h.id === event.memoryHook);
@@ -389,14 +393,31 @@ export function buildCallbackOpeningContext(state, event) {
     return callbackMaterial(plan);
 }
 
-function currentPlan(state) {
-    return planEventCallback(state, state?.clock?.day || 1, { refine: true });
-}
+export const EVENT_SLOT_CHANCE = 0.5;
+const RADIO_INSTRUCTION = '主角外出，另写一段留守成员的来电对话。';
+const EVENT_FORMAT = '只输出一件事件的 JSON 对象：kind（npc_visit/anomaly/urgent）、title、badgeLabel、summary（梗概）、npcName、anchorHint、choices、onIgnoreNote。仅要求来电时加 speakerId 和 message（对话）。choices 恰好 3 项，各含 id、label、desc、outcomeText（结果文案1～100字，勿附数值括号）和结算代码。';
 
-// 搭既有预取批次提前准备，绝不为续篇多发请求。当日落地时还要按最新状态复核。
-function prefetchPlan(state) {
-    const day = state?.clock?.day || 1;
-    return currentPlan(state) || planEventCallback(state, day + 1) || planEventCallback(state, day + 2);
+// 顺序就是出题优先级。只有时段掷中才选题，不提前消费旧事或招募机会。
+const eventTypes = [
+    (state, radio) => {
+        const day = state.clock?.day || 1;
+        if (radio || day < 2 || day > 4 || state.events?.earlyRecruitTriggered
+            || state.events?.onceTriggeredIds?.includes('early_direct_recruit')) return null;
+        const members = Object.values(state.survivors?.byId || {}).filter(s => s.status === 'member');
+        return members.length <= 2 ? { profile: 'recruit' } : null;
+    },
+    state => {
+        const plan = planEventCallback(state);
+        return plan && { profile: 'callback', plan };
+    },
+    () => ({ profile: 'camp' }),
+];
+
+export function selectDirectorType(state, radio = false) {
+    for (const select of eventTypes) {
+        const type = select(state, radio);
+        if (type) return type;
+    }
 }
 
 // 续篇的事实由程序锁定，普通事件按当下营地局势召回，不从模板或隐情提取关键词。
@@ -413,13 +434,11 @@ function directorRecall(state, config, plan) {
         query: [camp.name || '避难所', ...facts, ...names].filter(Boolean).join(' ') };
 }
 
-// 构造后台静默预生成提示词（结合当前营地态 + 混合记忆召回高显著度纪要）
 export function buildDirectorPromptMessages({
     state,
     config = null,
     recentTitles = [],
-    count = 2,
-    plan = currentPlan(state),
+    type = selectDirectorType(state), radio = false,
 } = {}) {
     const day = Number(state?.clock?.day) || 1;
     const slotName = state?.clock?.slotName || '清晨';
@@ -456,18 +475,13 @@ export function buildDirectorPromptMessages({
     const raidLine = nextRaid ? `下波来袭：第${nextRaid.day}天「${nextRaid.title}」(威胁${nextRaid.effectiveStrength || nextRaid.strength || 18})` : '暂无近期来袭';
     const v2ContextLines = buildDirectorV2ContextLines(state, day);
 
-    const material = callbackMaterial(plan);
+    const material = callbackMaterial(type.plan);
+    const rules = settlementRules(type.profile);
     const systemPrompt = [
         '你是末日生存策略游戏《末日求生卡》的幕后「事件导演」。',
-        '任务：根据当前据点状况与过往纪要，一次性编写 2~3 个具体营地突发/奇遇/同伴互动事件。仅在明确指定时续写一件旧事，其余事件不得另起旧事续篇。',
-        '强硬规则：',
         '1. 参考纪要里的真实人物、伤势、承诺或物资短板，写出画面感与角色台词，拒绝空洞泛泛模板；若据点已建成玩家自创设施（如 KTV/酒坊/澡堂等）、面临电网过载/极端气候/高噪音，或已接入聚落商队、工种大师、前哨补给线与奇迹工程，应优先围绕这些真实元素自然取材（如设施烧保险丝、噪音引怪、商队密约或奇迹施工难题）。',
         '2. 严禁虚构不在「当前在营同伴」名单里的营地成员；若事件涉及具体在营同伴，npcName 必须与名单姓名完全一致，否则留空串。',
-        '3. 每个事件必须提供 2~3 个有明显策略取舍的选项（choices），且至少 1 个选项 cost 为空对象 {}（零资源消耗兜底）；可为其中 1 个涉及察言观色/套话/拆检/追查的选项附加 check 字段（如 {"stat":"wis","dc":12,"grantsThreatClue":true,"failOutcomeText":"失手后的简短叙事","failEffects":{"morale":-1}}，stat 限 str/dex/con/int/wis/cha），让部分线索与高回报需要过判定获得。',
-        '4. 资源 key 只能使用 wood / food / water / scrap / medicine / power / fuel / ration / alloy / component / chemical / core_cell / scrip；单项 cost 为 1~5，单项 effects.resources 为 -4~+6，morale 为 -5~+6，favorDelta 为 -8~+10，raidWeaken 为 0~4，craftItem 只能为空串或 frag_grenade / caltrops / stim_shot / smoke_bomb。storyLead 与 outcomeText 只写沉浸式画面与角色对白，严禁夹带“（药品+2）”“承接第X天”等系统注释或数值括号。',
-        '5. 请精简思考、直接输出严格合法的紧凑 JSON 对象，不要输出任何解释、XML 标签或 Markdown 以外的多余文字。',
-        '输出 JSON 模板：',
-        '{"events":[{"kind":"npc_visit|anomaly|urgent","badgeLabel":"6字内气泡标签","title":"事件标题","memoryHook":"承接的前文线索(20字内)","storyLead":"110~180字生动现场经过与角色对白","summary":"35~60字简明摘要","npcName":"在营同伴姓名或空串","anchorHint":"npc|core|perimeter|water|medical|workshop","validDays":5,"choices":[{"id":"c1","label":"选项短标题","desc":"简短说明与代价收益","outcomeText":"45~85字选择后的生动结果反馈","cost":{"scrap":2},"effects":{"resources":{"power":1},"morale":3,"favorDelta":6,"raidWeaken":0,"craftItem":""}}],"onIgnoreNote":"暂缓或忽略时的简短收尾"}]}',
+        EVENT_FORMAT, rules.text,
     ].join('\n');
 
     const userPrompt = [
@@ -478,9 +492,10 @@ export function buildDirectorPromptMessages({
         raidLine,
         `当前在营同伴（仅限从此名单选用 npcName）：\n${npcLines.length ? npcLines.join('\n') : '（当前无留守同伴，所有事件 npcName 必须为空串）'}`,
         formatPrivateIntrigue(state),
-        recentTitles.length ? `\n近期已用事件标题（严禁重复雷同）：${recentTitles.slice(-10).join('、')}` : '',
-        material ? `【仅第一场必须续写以下旧事，memoryHook 留空】\n${material}` : '',
-        `\n请生成 ${clampInt(count, 2, 3, 2)} 个风格与侧重各不相同的预备事件 JSON。`,
+        `角色名单：${presentNpcs.map(s => `${s.id}=${s.name}`).join('、')}；物品目录：${rules.craftItems.join('/')}`,
+        recentTitles.length ? `近期已用标题，不重复：${recentTitles.slice(-10).join('、')}` : '',
+        material ? `【只续写以下旧事】\n${material}` : '',
+        radio ? RADIO_INSTRUCTION : '',
     ].filter(Boolean).join('\n');
 
     return [
@@ -489,7 +504,6 @@ export function buildDirectorPromptMessages({
     ];
 }
 
-// 将一条缓冲事件转为可入队重放的确定性 event-spawn op
 export function buildEventSpawnOp(ev, targetDay) {
     if (!ev) return null;
     const day = Math.max(1, Number(targetDay) || Number(ev.generatedDay) || 1);
@@ -504,7 +518,9 @@ export function buildEventSpawnOp(ev, targetDay) {
         summary: ev.summary,
         storyLead: ev.storyLead || ev.summary,
         memoryHook: ev.memoryHook || '',
-        ...(ev.continuationType ? { continuation: true } : {}),
+        ...(ev.continuationType && { continuation: true, continuationType: ev.continuationType, expiresDay: day }),
+        ...(ev.visitorName && { visitorName: ev.visitorName }),
+        ...(ev.earlyRecruit && { earlyRecruit: true, expiresDay: day }),
         anchorType: ev.anchorType || 'map',
         anchorId: ev.anchorId || null,
         npcId: ev.npcId || null,
@@ -525,23 +541,56 @@ export function buildEventSpawnOp(ev, targetDay) {
     };
 }
 
-// 创建带作用域持久化 + 节流防重入的 AI 静默事件导演控制器
+// 尖塔和委派小队同样只带本队参与的经历；地貌和楼层仅供剧情房使用。
+function expeditionRecall(state, config, exp, node) {
+    const dest = resolveDestinationById(state, config, exp.destId);
+    const place = exp.destName || dest?.name || exp.destId;
+    const biome = node && (dest?.biome || exp.spireMap?.biome);
+    const squad = exp.squad.map(id => state.survivors.byId[id]).filter(Boolean);
+    const participants = squad.map(s => s.name).filter(Boolean);
+    const chronicles = (state.chronicles || []).filter(entry =>
+        squad.some(s => personalLedgerExperience(state, entry, s.id)?.text));
+    const recall = { state: { chronicles, ledgerCursor: state.ledgerCursor }, participants,
+        entities: [...participants, place, biome].filter(Boolean),
+        query: node ? `${place} 第${node.floor}层 ${node.title}` : place };
+    return { place, biome, squad, recall };
+}
+
+function spireRequest({ place, biome, squad, recall }, node) {
+    const rules = settlementRules('spire');
+    return {
+        recall,
+        messages: [
+            { role: 'system', content: `为远征小队写尖塔剧情房奇遇，只用当前小队。${EVENT_FORMAT}\n${rules.text}` },
+            { role: 'user', content: JSON.stringify({ place, biome, floor: node.floor, title: node.title, flavor: node.flavor,
+                squad: squad.map(({ id, name }) => ({ id, name })), resources: rules.resources, itemCatalog: rules.craftItems }) },
+        ],
+    };
+}
+
+function channelAvailable(state, channel, exp) {
+    if (state.gameOver?.gameOver || !state.camp || state.camp.established === false) return false;
+    if (exp && state.expeditions?.byId?.[exp.expId]?.status !== 'active') return false;
+    if (channel === 'room') return true;
+    const away = activeSquadIds(state).has('lead');
+    if (channel === 'event') return !away && !Object.values(state.events?.byId || {})
+        .some(e => e.status === 'active' || e.status === 'triggered');
+    return (channel === 'spire' ? away : !away) && !listPendingRadioCalls(state, channel).length;
+}
+
 export function createCampEventDirector({
     secondaryLlm = null,
     getPresetName = () => '',
     storage = null,
     getScopeKey = null,
-    cooldownDays = 2,
-    minPoolSize = 2,
-    batchSize = 2,
+    random = Math.random,
+    publish, requestSquadEvent,
     defaultEnabled = true,
 } = {}) {
-    let loadedScopeKey = null;
-    let pool = []; // 待派发的预生成事件数组
-    let usedTitles = []; // 已生成/已派发标题去重表
-    let lastGeneratedDay = -99;
-    let lastAttemptAt = 0;
-    let inFlight = false;
+    let lastSlot, lastRoom;
+    let lastScope;
+    let latest;
+    const flights = new Set();
     let lastError = '';
     const listeners = new Set();
 
@@ -574,49 +623,6 @@ export function createCampEventDirector({
         catch { return ''; }
     }
 
-    function persistScope(scopeKey) {
-        if (!storage || !scopeKey || typeof storage.setItem !== 'function') return;
-        try {
-            const payload = {
-                v: 1,
-                lastGeneratedDay,
-                usedTitles: usedTitles.slice(-24),
-                // 续篇只存在当前预览与正式日志，避免在回退后从本地缓冲读出另一条分支的故事。
-                pool: pool.filter(e => !e.continuationType).slice(0, 6),
-            };
-            let raw = JSON.stringify(payload);
-            if (raw.length > MAX_PERSISTED_BYTES) {
-                payload.pool = payload.pool.slice(0, 3);
-                raw = JSON.stringify(payload);
-            }
-            if (raw.length <= MAX_PERSISTED_BYTES) {
-                storage.setItem(`${DIRECTOR_STORAGE_PREFIX}${scopeKey}`, raw);
-            }
-        } catch { /* ignore */ }
-    }
-
-    function ensureScopeLoaded() {
-        const scopeKey = resolveScopeKey();
-        if (!scopeKey || scopeKey === loadedScopeKey) return scopeKey;
-        loadedScopeKey = scopeKey;
-        pool = [];
-        usedTitles = [];
-        lastGeneratedDay = -99;
-        lastError = '';
-        if (!storage || typeof storage.getItem !== 'function') return scopeKey;
-        try {
-            const raw = storage.getItem(`${DIRECTOR_STORAGE_PREFIX}${scopeKey}`);
-            if (!raw) return scopeKey;
-            const parsed = JSON.parse(raw);
-            if (parsed && typeof parsed === 'object') {
-                if (Array.isArray(parsed.pool)) pool = parsed.pool.filter((x) => x && typeof x === 'object' && x.id && x.title);
-                if (Array.isArray(parsed.usedTitles)) usedTitles = parsed.usedTitles.map((s) => String(s || '')).filter(Boolean).slice(-24);
-                if (Number.isFinite(Number(parsed.lastGeneratedDay))) lastGeneratedDay = Number(parsed.lastGeneratedDay);
-            }
-        } catch { /* ignore */ }
-        return scopeKey;
-    }
-
     function notify() {
         const status = getStatus();
         for (const fn of [...listeners]) {
@@ -624,215 +630,124 @@ export function createCampEventDirector({
         }
     }
 
-    function pruneInvalidPool(state) {
-        if (!state || !pool.length) return 0;
-        const kept = [];
-        let dropped = 0;
-        for (const ev of pool) {
-            const check = evaluateDirectorEventPreconditions(ev, state);
-            if (!check.ok && check.drop) {
-                dropped += 1;
+    function getStatus() {
+        return { enabled, inFlight: flights.size > 0, lastError };
+    }
+
+    async function requestEvent({ state, config, channel = 'event', exp, node, shouldStart = () => true }) {
+        const room = channel === 'room';
+        const radio = channel === 'spire';
+        const type = room ? { profile: 'spire' } : selectDirectorType(state, radio);
+        const trip = room ? expeditionRecall(state, config, exp, node) : null;
+        const scope = resolveScopeKey();
+        const current = () => enabled && scope === resolveScopeKey() && shouldStart();
+        const req = room ? spireRequest(trip, node) : {
+            messages: buildDirectorPromptMessages({ state, config, type, radio,
+                recentTitles: Object.values(state.events?.byId || {}).map(e => e.title) }),
+            recall: directorRecall(state, config, type.plan),
+        };
+        const day = state.clock?.day || 1;
+        const options = { presetName: String(getPresetName() || '').trim(), shouldStart: current,
+            leaseKey: room ? 'spire-event-director' : 'camp-event-director' };
+        if (!secondaryLlm?.request) return { ok: false, reason: 'secondary-llm-unavailable' };
+        let reason;
+        for (let attempt = 0; attempt < 3; attempt++) {
+            if (!current()) return { ok: false, reason: 'request-stale' };
+            let reply;
+            try {
+                reply = await secondaryLlm.request(req, options);
+            } catch (error) {
+                reason = error?.reason || error?.message || 'secondary-llm-call-failed';
+                if (reason === 'request-stale' || reason === 'secondary-llm-busy') break;
                 continue;
             }
-            kept.push(ev);
+            if (!current()) return { ok: false, reason: 'request-stale' };
+            reason = reply?.reason || '导演出题失败：需要一件事件和三项带结果文案的选项';
+            const parsed = extractDirectorJson(typeof reply === 'string' ? reply : reply?.text);
+            const events = parsed?.events ?? (Array.isArray(parsed) ? parsed : [parsed]);
+            if (!Array.isArray(events) || events.length !== 1) continue;
+            const [raw] = events;
+            const event = sanitizeDirectorEvent(raw, state, { ...type, generatedDay: day, squad: trip?.squad,
+                resources: room ? undefined : config?.resources?.map(r => r.id) });
+            if (!event) continue;
+            const op = buildEventSpawnOp(event, day);
+            if (radio) {
+                const members = listPresentNpcs(state).filter(s => s.status === 'member' && !s.dead);
+                const caller = members.find(s => s.id === (raw.speakerId || event.npcId)) || members[0];
+                const message = cleanText(raw.message, 400);
+                if (!caller || !message) { reason = '缺少留守来电人或对话'; continue; }
+                Object.assign(op, { op: 'radio-spawn', context: 'spire', expId: exp.expId, speakerId: caller.id, message });
+            } else if (room) {
+                Object.assign(op, { op: 'spire-story-spawn', expId: exp.expId, nodeId: node.id });
+            }
+            return { ok: true, event, op };
         }
-        if (dropped > 0) {
-            pool = kept;
-            persistScope(resolveScopeKey());
-        }
-        return dropped;
+        return { ok: false, reason };
     }
 
-    function getStatus(state = null) {
-        ensureScopeLoaded();
-        if (state) pruneInvalidPool(state);
-        const readyCount = state
-            ? pool.filter((ev) => evaluateDirectorEventPreconditions(ev, state).ok).length
-            : pool.length;
-        return {
-            enabled,
-            inFlight,
-            poolCount: pool.length,
-            readyCount,
-            lastGeneratedDay,
-            lastError,
-            titles: pool.map((e) => e.title),
-        };
-    }
-
-    function shouldPrefetch(state, { force = false } = {}) {
-        ensureScopeLoaded();
-        if (!enabled) return { ok: false, reason: 'disabled' };
-        if (!secondaryLlm || typeof secondaryLlm.request !== 'function') {
-            return { ok: false, reason: 'secondary-llm-unavailable' };
-        }
-        if (inFlight) return { ok: false, reason: 'in-flight' };
-        if (!state || !state.camp || state.camp.established === false) {
-            return { ok: false, reason: 'camp-not-established' };
-        }
-        pruneInvalidPool(state);
-        const currentDay = Number(state.clock?.day) || 1;
-        if (!force) {
-            if (pool.length >= minPoolSize) {
-                return { ok: false, reason: 'pool-sufficient' };
-            }
-            // 距上次预生成不足 cooldownDays 且池里还有可用事件时跳过，省 token
-            if (pool.length >= 1 && (currentDay - lastGeneratedDay) < cooldownDays) {
-                return { ok: false, reason: 'cooldown' };
-            }
-            // 防止连续报错时在几秒内高频重试（失败退避 30s）
-            if (lastAttemptAt > 0 && (Date.now() - lastAttemptAt) < 30000 && lastError) {
-                return { ok: false, reason: 'error-backoff' };
-            }
-        }
-        return { ok: true, reason: 'ready' };
-    }
-
-    async function maybePrefetch({ state, config = null, force = false } = {}) {
-        const scopeKey = ensureScopeLoaded();
-        const gate = shouldPrefetch(state, { force });
-        if (!gate.ok) return { ok: false, skipped: true, reason: gate.reason, status: getStatus(state) };
-
-        const currentDay = Number(state.clock?.day) || 1;
-        const plan = prefetchPlan(state);
-        const messages = buildDirectorPromptMessages({
-            plan,
-            state,
-            config,
-            recentTitles: [...usedTitles, ...pool.map((e) => e.title)],
-            count: batchSize,
-        });
-        const presetName = typeof getPresetName === 'function' ? String(getPresetName() || '').trim() : '';
-
-        inFlight = true;
-        lastAttemptAt = Date.now();
+    async function dispatch(view, channel, exp, node) {
+        const { preview: state, config, scope } = view;
+        if (flights.has(channel) || !channelAvailable(state, channel, exp)) return;
+        const request = channel === 'camp' ? requestSquadEvent : requestEvent;
+        if (!request) return;
+        const key = resolveScopeKey();
+        const current = () => enabled && resolveScopeKey() === key && latest
+            && latest.preview.clock.totalSlots >= state.clock.totalSlots && channelAvailable(latest.preview, channel, exp);
+        flights.add(channel);
         lastError = '';
         notify();
-
         try {
-            // 不覆盖用户数据库预设的 max_tokens，避免推理模型（reasoning_content）在过小上限下耗尽额度导致正文为空
-            const res = await secondaryLlm.request({ messages, recall: directorRecall(state, config, plan) }, {
-                presetName,
-                leaseKey: 'camp-event-director',
-            });
-            // 生成期间若用户已切换存档/分支，抛弃迟到结果防串档
-            if (scopeKey && resolveScopeKey() !== scopeKey) {
-                return { ok: false, reason: 'scope-changed' };
-            }
-            if (res && typeof res === 'object' && res.ok === false) {
-                lastError = String(res.message || res.reason || '副 API 返回失败');
-                return { ok: false, reason: res.reason || 'llm-failed', message: lastError };
-            }
-            const rawText = String(typeof res === 'string' ? res : (res?.text || res?.content || '')).trim();
-            const parsed = extractDirectorJson(rawText);
-            const rawEvents = Array.isArray(parsed?.events)
-                ? parsed.events
-                : (Array.isArray(parsed) ? parsed : []);
-
-            const existingTitles = new Set([...usedTitles, ...pool.map((e) => e.title)]);
-            const accepted = [];
-            for (let i = 0; i < rawEvents.length; i += 1) {
-                const cleanEv = sanitizeDirectorEvent(rawEvents[i], state, { generatedDay: currentDay, index: i });
-                if (!cleanEv) continue;
-                if (existingTitles.has(cleanEv.title)) continue;
-                if (i === 0 && plan) {
-                    const basis = buildCallbackEvent(plan);
-                    cleanEv.id = `ev_ai_echo_d${plan.dayDue}`;
-                    cleanEv.generatedDay = plan.dayDue;
-                    cleanEv.memoryHook = plan.id;
-                    // 同一分支回退后，哪怕编号重用也不能沿用旧选择的正文；这两个字段不落盘。
-                    cleanEv.originEventId = plan.eventId;
-                    cleanEv.originSummary = plan.summary;
-                    cleanEv.continuationType = plan.type;
-                    if (plan.visitorName) cleanEv.visitorName = plan.visitorName;
-                    cleanEv.kind = basis.kind;
-                    cleanEv.onIgnore = basis.onIgnore;
-                    cleanEv.summary = `${basis.summary} ${cleanEv.summary}`.slice(0, 200);
-                    cleanEv.preconditions.maxDay = plan.dayDue;
-                }
-                existingTitles.add(cleanEv.title);
-                accepted.push(cleanEv);
-            }
-            if (!accepted.length) {
-                lastError = '未能解析出有效事件 JSON（已自动沿用原生模板）';
-                return { ok: false, reason: 'parse-empty', message: lastError };
-            }
-
-            pool = (plan ? [...accepted, ...pool] : [...pool, ...accepted]).slice(0, 6);
-            lastGeneratedDay = currentDay;
-            lastError = '';
-            persistScope(scopeKey);
-            return { ok: true, added: accepted, status: getStatus(state) };
-        } catch (err) {
-            lastError = String(err?.message || err || '静默事件预生成异常');
-            return { ok: false, reason: 'director-threw', message: lastError };
+            const input = { state, config, exp, node, channel, shouldStart: current };
+            if (channel === 'camp') input.recall = expeditionRecall(state, config, exp).recall;
+            const result = await request(input);
+            if (!current()) return;
+            if (!result?.ok) { lastError = result?.reason || '导演出题失败'; return; }
+            if (channel === 'room') {
+                const run = latest.preview.expeditions.byId[exp.expId];
+                if (run.prefetch?.targetNodeId !== node.id || run.currentFloor > node.floor
+                    || (run.currentFloor === node.floor && !run.pendingStory)) return;
+            } else if (result.event && !evaluateDirectorEventPreconditions(result.event, latest.preview).ok) return;
+            const saved = await publish(result.op, latest.scope || scope);
+            if (!saved?.ok) lastError = saved?.reason || '导演题目保存失败';
+        } catch (error) {
+            if (current()) lastError = error?.message || '导演请求失败';
         } finally {
-            inFlight = false;
+            flights.delete(channel);
             notify();
         }
     }
 
-    // 非破坏性窥视当前条件满足的待派发缓冲事件（供后台提前用 previewOnly 预生成完整 IGS 剧情开篇！）
-    function peekReadyEvents(state, limit = 2) {
-        ensureScopeLoaded();
-        if (!enabled || !state || !pool.length) return [];
-        pruneInvalidPool(state);
-        const cap = Math.max(1, Math.min(4, Number(limit) || 2));
-        const out = [];
-        for (const ev of pool) {
-            if (!ev || !ev.id) continue;
-            const check = evaluateDirectorEventPreconditions(ev, state);
-            if (!check.ok) continue;
-            out.push(structuredClone(ev));
-            if (out.length >= cap) break;
+    // 从客户端已读出的预览观察时段差值。初次装载、同段刷新或回退不补掷历史。
+    function advance(view) {
+        const state = view.preview;
+        const slot = state.clock?.totalSlots;
+        const key = resolveScopeKey();
+        const previous = key === lastScope ? lastSlot : undefined;
+        if (key !== lastScope) lastError = '';
+        latest = { preview: state, scope: view.scope };
+        lastSlot = slot;
+        lastScope = key;
+        if (!enabled || !state.camp?.established || state.gameOver?.gameOver) return;
+        const tasks = [];
+        const active = Object.values(state.expeditions?.byId || {}).filter(exp => exp.status === 'active');
+        const spire = active.find(exp => exp.spire);
+        const target = spire?.prefetch;
+        if (target && !target.event && shouldTriggerSpirePrefetch(spire)?.targetNodeId === target.targetNodeId
+            && (spire.expId !== lastRoom?.expId || target.targetNodeId !== lastRoom?.nodeId || lastRoom.key !== key)) {
+            const node = spire.spireMap.floors[target.targetFloor - 1][0];
+            lastRoom = { expId: spire.expId, nodeId: node.id, key };
+            tasks.push(dispatch(view, 'room', spire, node));
         }
-        return out;
-    }
-
-    // 消费一条当前条件满足的预生成事件（优先挑已完成 IGS 开篇预生成的事件，实现出现即秒进！）
-    function consumeReadyEvent(state, preferFn = null) {
-        const scopeKey = ensureScopeLoaded();
-        if (!enabled || !state || !pool.length) return null;
-        pruneInvalidPool(state);
-        const plan = currentPlan(state);
-        if (plan) {
-            const idx = pool.findIndex(e => e.continuationType && evaluateDirectorEventPreconditions(e, state).ok);
-            if (idx >= 0) {
-                const [prepared] = pool.splice(idx, 1);
-                return prepared;
-            }
-            // 没有匹配的预写正文时保留同日静态故事；当日未刷气泡则使用同一套确定性素材。
-            if (plan.replace || inFlight) return null;
-            const fallback = buildCallbackEvent(plan);
-            return { ...fallback, id: `ev_ai_echo_d${plan.dayDue}`, aiGenerated: true, generatedDay: plan.dayDue, visitorName: plan.visitorName };
-        }
-        let pickedIdx = -1;
-        for (let i = 0; i < pool.length; i += 1) {
-            const ev = pool[i];
-            const check = evaluateDirectorEventPreconditions(ev, state);
-            if (!check.ok) continue;
-            if (pickedIdx < 0) pickedIdx = i;
-            if (typeof preferFn === 'function') {
-                try {
-                    if (preferFn(ev)) {
-                        pickedIdx = i;
-                        break;
-                    }
-                } catch { /* ignore */ }
-            } else {
-                break;
+        if (!target) lastRoom = null;
+        if (slot > previous) {
+            const delegated = !spire && active.find(exp => exp.mode === 'delegated' && exp.etaSlot > slot);
+            for (let t = previous; t < slot; t++) {
+                if (random() < EVENT_SLOT_CHANCE) tasks.push(dispatch(view, spire ? 'spire' : 'event', spire));
+                if (delegated && random() < EVENT_SLOT_CHANCE) tasks.push(dispatch(view, 'camp', delegated));
             }
         }
-        if (pickedIdx < 0) return null;
-        const ev = pool[pickedIdx];
-        pool.splice(pickedIdx, 1);
-        usedTitles.push(ev.title);
-        if (usedTitles.length > 24) usedTitles = usedTitles.slice(-24);
-        persistScope(scopeKey);
-        notify();
-        return ev;
+        if (tasks.length) return Promise.all(tasks);
     }
-
     function subscribe(listener) {
         if (typeof listener !== 'function') return () => {};
         listeners.add(listener);
@@ -840,11 +755,9 @@ export function createCampEventDirector({
     }
 
     function reset() {
-        pool = [];
-        usedTitles = [];
-        lastGeneratedDay = -99;
+        latest = lastSlot = lastRoom = null;
+        lastScope = undefined;
         lastError = '';
-        loadedScopeKey = null;
         notify();
     }
 
@@ -948,10 +861,8 @@ export function createCampEventDirector({
         isEnabled: () => enabled,
         setEnabled,
         getStatus,
-        shouldPrefetch,
-        maybePrefetch,
-        peekReadyEvents,
-        consumeReadyEvent,
+        advance,
+        requestEvent,
         generateDynamicThreatPlan,
         subscribe,
         reset,

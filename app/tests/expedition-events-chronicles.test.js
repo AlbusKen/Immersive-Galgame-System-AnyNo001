@@ -7,6 +7,7 @@ import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
 import { replayJournal } from '../src/survival/turn-journal/replay.js';
 import { buildUnsummarizedLedgerBlock } from '../src/survival/camp-chronicles.js';
 import { listActiveSpecialEvents } from '../src/survival/camp-events.js';
+import { directorReply } from './survival-director-fixture.js';
 import { deriveNpcBehaviorProfile, evaluateAutonomousEventHandling } from '../src/survival/camp-npc-autonomy.js';
 import {
     buildLedExpeditionCommandPrompt,
@@ -124,7 +125,8 @@ test('protagonist-led expedition: rally/depart on camp without jump -> 小队需
                     seed: 'exp-v2-seed',
                     protagonist: { name: '林野', occupation: '退役工兵' },
                 },
-                { v: 1, op: 'clock', advance: 4, reason: '进入第2天触发特殊事件' },
+                { v: 1, op: 'clock', advance: 4, reason: '进入第2天' },
+                { v: 1, op: 'event-spawn', eventId: 'bridge', day: 2, ...directorReply() },
             ],
         }).block}`,
         body: '第二天清晨，营地运转起来了。',
@@ -464,13 +466,14 @@ test('daily special map events: autonomous NPC handling when trait-matched membe
             ops: [
                 { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'ev-seed', protagonist: { name: '林野', occupation: '退役工兵' } },
                 { v: 1, op: 'clock', advance: 4, reason: '进入第2天' },
+                { v: 1, op: 'event-spawn', eventId: 'bridge', day: 2, expiresDay: 2, ...directorReply({ kind: 'urgent' }) },
             ],
         }).block,
         body: '第2天开始。',
     };
     const day2State = replayJournal([t1], cfg, { sessionId: 'sess-ev-1' });
     const activeDay2 = listActiveSpecialEvents(day2State);
-    assert.ok(activeDay2.length >= 1, 'Day 2 must spawn an active special map event');
+    assert.equal(activeDay2.length, 1, 'only the recorded director event is active on day 2');
     const ev = activeDay2[0];
 
     // 1. 场景 A：营地留守有特质匹配的同伴（老陶/苏禾），主角未处理直接跨日 -> 留守 NPC 按行为逻辑算法主动出手并写入带概要的自主处理纪要！
@@ -572,7 +575,8 @@ test('Point 1: expedition prompt & scoped brief accurately reflect 1-person vs m
             batchId: 'b-iso-1',
             ops: [
                 { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'iso-seed', protagonist: { name: '林野', occupation: '退役工兵' } },
-                { v: 1, op: 'clock', advance: 4, reason: '刷出营地第2天事件' },
+                { v: 1, op: 'clock', advance: 4, reason: '进入第2天' },
+                { v: 1, op: 'event-spawn', eventId: 'bridge', day: 2, ...directorReply() },
                 {
                     v: 1,
                     op: 'chronicle-add',
@@ -643,6 +647,7 @@ test('Point 2: NPC behavior logic algorithm matches traits to event types and se
                 { v: 1, op: 'build-start', lotId: 'lot-1a', buildingId: 'tent' },
                 { v: 1, op: 'assign', survivorId: 'm1', post: 'lot-1a' },
                 { v: 1, op: 'clock', advance: 4, reason: '完工窝棚并进入第2天' },
+                { v: 1, op: 'event-spawn', eventId: 'bridge', day: 2, ...directorReply({ kind: 'urgent' }) },
             ],
         }).block,
         body: '苏禾帮营地整理了草药，大家建立起深厚信任。\n[surv:favor|苏禾|大涨|救治伤员]\n[surv:favor|苏禾|大涨|共享草药]',

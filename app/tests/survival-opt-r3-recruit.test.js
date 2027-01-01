@@ -1,3 +1,4 @@
+import { recruitFixture } from './survival-director-fixture.js';
 // R3-CORE-RECRUIT：废土招募统一接入主角魅力/口才检定单测
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -13,7 +14,6 @@ import {
 } from '../src/survival/survivor-engine.js';
 import {
     createInitialEventsState,
-    rollDailySpecialEvent,
     applyEventResolveOp,
 } from '../src/survival/camp-events.js';
 
@@ -283,14 +283,14 @@ test('R3-Recruit-3: applyBodyCompanionTags allows 1st prologue companion only, a
     assert.equal(estState.camp.memberCount, 3);
 });
 
-test('R3-Recruit-4: EARLY_RECRUIT_TEMPLATE uses persuasion check on accept choices, joining with breakdown on pass and keeping wild visitor on fail', () => {
+test('R3-Recruit-4: director recruit uses persuasion check on accept choices, joining with breakdown on pass and keeping wild visitor on fail', () => {
     const config = getSampleConfig();
 
     // A) 检定通过场景：口粮诚意选项附带 offerBonus +2，通过后正式入队并在 notes/summary 写明骰点明细
     const passState = makeRecruitTestState(config);
     passState.clock.day = 2;
     passState.survivors.byId.lead.abilities.cha = 14; // +2
-    const evPass = rollDailySpecialEvent(passState, config, { sessionId: 'r3-ev-pass', day: 2 });
+    const evPass = recruitFixture(passState);
     assert.ok(evPass && evPass.code === 'early_direct_recruit');
 
     const resPass = applyEventResolveOp(passState, config, {
@@ -312,7 +312,7 @@ test('R3-Recruit-4: EARLY_RECRUIT_TEMPLATE uses persuasion check on accept choic
     const failState = makeRecruitTestState(config);
     failState.clock.day = 2;
     failState.survivors.byId.lead.abilities.cha = 8; // -1
-    const evFail = rollDailySpecialEvent(failState, config, { sessionId: 'r3-ev-fail', day: 2 });
+    const evFail = recruitFixture(failState);
     assert.ok(evFail && evFail.code === 'early_direct_recruit');
 
     const resFail = applyEventResolveOp(failState, config, {

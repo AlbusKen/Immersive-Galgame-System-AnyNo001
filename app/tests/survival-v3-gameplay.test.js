@@ -1,3 +1,5 @@
+import { directorReply } from './survival-director-fixture.js';
+import { buildEventSpawnOp, sanitizeDirectorEvent } from '../src/survival/camp-event-director.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -18,7 +20,7 @@ import { replayJournal, replayWithPendingDrafts } from '../src/survival/turn-jou
 import { RECIPES, checkRecipe, createRecipeContext, getRecipe } from '../src/survival/industry-engine.js';
 import { applyCampCraft, consumeCampCombatPrep } from '../src/survival/camp-arsenal.js';
 import { listActiveOrders, WASTELAND_CORNERSTONES } from '../src/survival/camp-orders.js';
-import { getEventChoices, rollDailySpecialEvent, SPECIAL_EVENT_TEMPLATE_COUNT } from '../src/survival/camp-events.js';
+import { getEventChoices } from '../src/survival/camp-events.js';
 import { spawnWastelandVisitor } from '../src/survival/expedition-planner.js';
 import { assignPersonalQuest, buildAllyBondPassive, buildSurvivorSkillCharacter } from '../src/survival/survivor-engine.js';
 import { buildRaidCombatEncounter, registerTimelineRaids } from '../src/survival/edict-raid-engine.js';
@@ -375,38 +377,29 @@ test('Phase 4: deterministic wasteland visitor spawning supports reliable 3-5 cr
     assert.ok(v1.dims.好感 >= 18);
 });
 
-test('Phase 5: 18+ event templates with zero-wait choices and zero-penalty npc_visit skip', () => {
-    assert.ok(SPECIAL_EVENT_TEMPLATE_COUNT >= 18, `expected >= 18 event templates, got ${SPECIAL_EVENT_TEMPLATE_COUNT}`);
+test('Phase 5: director only, three zero-wait choices and zero-penalty npc_visit skip', () => {
     const config = createSampleSurvivalConfig();
     const turns = [makeStartTurn('v3-p5')];
     const state = replayJournal(turns, config);
-    const ev = rollDailySpecialEvent(state, config, { sessionId: 'v3-p5', day: 2, force: true });
+    assert.deepEqual(state.events.byId, {});
+    const ev = sanitizeDirectorEvent(directorReply(), state, { generatedDay: 2 });
     assert.ok(ev);
     const choices = getEventChoices(ev);
-    assert.ok(choices.length >= 2, 'every event must have >= 2 zero-wait choices');
-
-    // Resolve via event-resolve op
-    const resolved = replayWithPendingDrafts(turns, [
-        { v: 1, op: 'clock', advance: 4 },
-    ], config);
-    const activeEv = Object.values(resolved.preview.events.byId).find((e) => e.status === 'active');
-    assert.ok(activeEv, 'Day 2 guarantees an active special event');
-    const freeChoice = getEventChoices(activeEv).find((c) => !c.cost) || getEventChoices(activeEv)[0];
-    const afterResolve = replayWithPendingDrafts(turns, [
-        { v: 1, op: 'clock', advance: 4 },
+    assert.equal(choices.length, 3);
+    const day2 = { v: 1, op: 'clock', advance: 4 };
+    assert.deepEqual(replayWithPendingDrafts(turns, [day2], config).preview.events.byId, {});
+    const spawn = buildEventSpawnOp(ev, 2);
+    const resolved = replayWithPendingDrafts(turns, [day2, spawn], config);
+    const activeEv = Object.values(resolved.preview.events.byId).find(e => e.status === 'active');
+    assert.equal(activeEv.id, ev.id);
+    const freeChoice = getEventChoices(activeEv).find(c => !Object.keys(c.cost).length);
+    const afterResolve = replayWithPendingDrafts(turns, [day2, spawn,
         { v: 1, op: 'event-resolve', eventId: activeEv.id, choiceId: freeChoice.id },
     ], config);
     assert.equal(afterResolve.pendingRejected.length, 0);
     assert.equal(afterResolve.preview.events.byId[activeEv.id].status, 'resolved');
-
-    // Verify npc_visit ignore has ZERO favor/morale penalty
-    let npcEv = null;
-    for (let d = 3; d < 40 && !npcEv; d += 1) {
-        const probe = replayJournal(turns, config);
-        const rolled = rollDailySpecialEvent(probe, config, { sessionId: `npc-probe-${d}`, day: d, force: true });
-        if (rolled?.kind === 'npc_visit') npcEv = rolled;
-    }
-    assert.ok(npcEv, 'should be able to roll an npc_visit event');
+    const npcEv = sanitizeDirectorEvent(directorReply({ kind: 'npc_visit', npcName: 'm1' }), state);
+    assert.equal(npcEv.kind, 'npc_visit');
     assert.equal(npcEv.onIgnore.favorDelta, 0);
     assert.equal(npcEv.onIgnore.morale, 0);
 });

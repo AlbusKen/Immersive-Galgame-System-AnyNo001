@@ -1,5 +1,4 @@
-// 营地每日概率特殊事件纯函数引擎（地图特殊气泡 + 零等待多选决策卡 / IGS 亲赴剧情 + 忽略变动后果）：
-// - Phase 5 升级：18 个废土事件模板，每个事件都内置 2~3 个零等待战术/道德抉择（event-resolve）+「进入剧情亲自处理」；
+// 营地事件只从导演操作落地；回放不抽题。
 // - 同伴日常闲聊气泡（npc_visit）忽略/跳过零惩罚，杜绝逼玩家反复等副模型；
 // - 严禁导入 visual / host / core。
 
@@ -16,26 +15,8 @@ import { createSeededRng } from './seeded-rng.js';
 import { SETTLEMENT_IDS, WASTELAND_SETTLEMENTS } from './faction-diplomacy-engine.js';
 import { eventCheckId, eventVisitorId } from './turn-journal/ops-schema.js';
 import { resolveStoryBlueprintOffer } from './story-blueprints.js';
-
-function hashFnv1a(str) {
-    let h = 2166136261 >>> 0;
-    const text = String(str ?? '');
-    for (let i = 0; i < text.length; i += 1) {
-        h ^= text.charCodeAt(i);
-        h = Math.imul(h, 16777619) >>> 0;
-    }
-    return h >>> 0;
-}
-
-function createPrng(seedText) {
-    let a = hashFnv1a(seedText) || 0x9e3779b9;
-    return function next() {
-        a = (a + 0x6d2b79f5) >>> 0;
-        let t = Math.imul(a ^ (a >>> 15), 1 | a);
-        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-    };
-}
+import { validateEventSettlements } from './event-settlement-rules.js';
+import { applyRadioSpawnOp } from './radio-engine.js';
 
 export const DEFAULT_EVENT_COOLDOWN_DAYS = 6;
 
@@ -116,658 +97,12 @@ export function recordEventTriggeredHistory(state, record = {}, targetDay = 1) {
     }
 }
 
-const URGENT_TEMPLATES = Object.freeze([
-    {
-        code: 'filter_leak',
-        badgeLabel: '滤芯渗漏',
-        title: '储水桶接口突发渗漏',
-        summary: '营地储水装置接头松动漏水，急需检查修补。',
-        anchorType: 'lot',
-        anchorId: 'lot-1b',
-        xPct: 50,
-        yPct: 64,
-        onIgnore: { resources: { water: -3 }, morale: -4, note: '渗漏未及时处理，损失 3 份净水，营地士气下降。' },
-        choices: [
-            {
-                id: 'weld_patch',
-                label: '耗废铁焊接加固',
-                desc: '废铁 -2 → 保住水源，净水 +2、士气 +2',
-                outcomeText: '你用废铁皮压住裂口、焊死接口，渗水当场止住，还顺手接回了桶底积存的清流，众人悬着的心落了地。',
-                cost: { scrap: 2 },
-                effects: { resources: { water: 2 }, morale: 2 },
-            },
-            {
-                id: 'quick_tie',
-                label: '布条紧急绑扎',
-                desc: '零消耗 → 勉强止漏，损失净水 -1',
-                outcomeText: '湿布缠紧接口勉强压住了水线，虽白白淌走了一小桶净水，好歹没让整座储水桶报废。',
-                effects: { resources: { water: -1 } },
-            },
-        ],
-    },
-    {
-        code: 'perimeter_noise',
-        badgeLabel: '围墙异响',
-        title: '营地外围传来可疑脚步声',
-        summary: '北侧废墟阴影里有不明动静，疑似踩点或野兽摸近。',
-        anchorType: 'lot',
-        anchorId: 'lot-1d',
-        xPct: 50,
-        yPct: 22,
-        onIgnore: { resources: { wood: -2, scrap: -2 }, morale: -5, note: '放任外围异响不管，夜里被摸走部分建材，众人不安。' },
-        choices: [
-            {
-                id: 'warning_flare',
-                label: '布设绊雷驱逐',
-                desc: '废铁 -1 → 士气 +3、下次袭击威胁 -3',
-                outcomeText: '铁丝绊响警铃在墙外骤然炸开，几道黑影狼狈窜入碎砖深处，营地防线威慑立竿见影。',
-                cost: { scrap: 1 },
-                effects: { morale: 3, raidWeaken: 3 },
-            },
-            {
-                id: 'silent_watch',
-                label: '静默暗哨追踪动向',
-                desc: '感知判定 → 摸清外围异动并挖出逼近线索，下次袭击威胁 -2',
-                outcomeText: '你屏息伏在墙影里盯清了外围黑影的往返路线，不仅摸准了来路，还提前敲定了一处反制伏击位。',
-                effects: { morale: 1, raidWeaken: 2 },
-                check: {
-                    tags: ['recon'],
-                    stat: 'wis',
-                    dc: 12,
-                    grantsThreatClue: true,
-                    clueText: '伏在墙影中听清了外围异动来路，顺藤摸瓜拼出一条逼近危机的关键线索。',
-                    failOutcomeText: '夜风灌耳、废墟影子晃成一片，蹲了半晌只见黑影缩回暗处，没能辨明来者底细。',
-                    failEffects: { morale: -1 },
-                },
-            },
-        ],
-    },
-    {
-        code: 'injured_knocker',
-        badgeLabel: '伤员求救',
-        title: '南门外有负伤流民叩门求救',
-        summary: '一名满身尘土的陌路人跌在南路口喊救命，身份不明。',
-        anchorType: 'coord',
-        anchorId: 'south-gate',
-        xPct: 45,
-        yPct: 79,
-        onIgnore: { morale: -4, note: '无人理会门外求救声，次日人已消失，营地气氛沉闷。' },
-        choices: [
-            {
-                id: 'rescue_in',
-                label: '耗药救治并留宿外围',
-                desc: '药品 -1 → 士气 +4，接纳 1 名在野访客（高好感可招募）',
-                outcomeText: '清创包扎后，伤员总算缓过一口气，感激地留在外围棚下休养，营地众人的心气也暖了起来。',
-                cost: { medicine: 1 },
-                effects: { morale: 4, spawnVisitor: { initialFavor: 18, sourceNote: '南门救治伤员' } },
-            },
-            {
-                id: 'give_food',
-                label: '递上口粮指明安全路',
-                desc: '口粮 -2 → 士气 +2、废铁 +2（对方以零件致谢）',
-                outcomeText: '你从门缝递出两份干粮并指了条避风路，对方留下包里的两块好零件致谢，拖着伤腿消失在路尽头。',
-                cost: { food: 2 },
-                effects: { resources: { scrap: 2 }, morale: 2 },
-            },
-            {
-                id: 'turn_away',
-                label: '紧闭栅门戒备驱离',
-                desc: '零消耗 → 规避隐患，士气 -2',
-                outcomeText: '栅门背后的枪栓声逼退了门外哀求，营地虽避开了潜在风险，但院里一整晚都格外沉闷。',
-                effects: { morale: -2 },
-            },
-        ],
-    },
-    {
-        code: 'hearth_spark',
-        badgeLabel: '柴堆冒烟',
-        title: '工棚旁的干柴堆窜起火星',
-        summary: '风向突变把火星卷向建材堆，需要立刻上前扑救。',
-        anchorType: 'lot',
-        anchorId: 'lot-1a',
-        xPct: 74,
-        yPct: 42,
-        onIgnore: { resources: { wood: -4 }, morale: -4, note: '火星引燃了边缘柴垛，白白烧毁 4 根木材。' },
-        choices: [
-            {
-                id: 'douse_water',
-                label: '提水彻底浇灭',
-                desc: '净水 -2 → 保住全部木材，士气 +2',
-                outcomeText: '两桶冷水当头泼下，浓烟嘶嘶散尽，整垛干柴毫发无损，大伙见火情秒控都松了口气。',
-                cost: { water: 2 },
-                effects: { morale: 2 },
-            },
-            {
-                id: 'pull_logs',
-                label: '抢搬外层干柴隔离',
-                desc: '零消耗 → 烧损木材 -2，士气 +1',
-                outcomeText: '你带人踩着火星抢扒出防火隔离带，虽烧毁了两根边缘木料，总算没让火势波及工棚。',
-                effects: { resources: { wood: -2 }, morale: 1 },
-            },
-        ],
-    },
-    {
-        code: 'raider_scout_extort',
-        badgeLabel: '探子勒索',
-        title: '铁锈帮斥候在闸口叫嚣索粮',
-        summary: '两名铁锈帮探子堵在铁丝网外敲打铁桶，声称交粮就能“少吃苦头”。',
-        anchorType: 'coord',
-        anchorId: 'north-gate',
-        xPct: 58,
-        yPct: 24,
-        onIgnore: { resources: { food: -2 }, morale: -5, note: '探子临走前破坏了外围铁网并带走警戒哨的干粮。' },
-        choices: [
-            {
-                id: 'drive_out',
-                label: '亮枪强硬驱离并缴械',
-                desc: '零消耗 → 废铁 +3、士气 +4（震慑铁锈帮）',
-                outcomeText: '枪口抵上铁丝网的刹那，两名斥候顿时泄了气，丢下敲打的铁桶与撬棍抱头鼠窜，营地士气大振。',
-                effects: { resources: { scrap: 3 }, morale: 4 },
-            },
-            {
-                id: 'bribe_intel',
-                label: '周旋套取外围风声',
-                desc: '口粮 -3 · 魅力判定 → 摸清进攻路线并套出逼近危机线索',
-                outcomeText: '你扔出几袋干粮稳住对方，几句软硬兼施便套出了铁锈帮近期的踩点路线与外围异动。',
-                cost: { food: 3 },
-                effects: { raidWeaken: 5, morale: 1 },
-                check: {
-                    tags: ['social'],
-                    stat: 'cha',
-                    dc: 12,
-                    grantsThreatClue: true,
-                    clueText: '几句软硬兼施的话把探子绕得漏了口风，说出了荒原近期异动的要害风声。',
-                    failOutcomeText: '探子拎着干粮嬉皮笑脸胡扯了几句空话便溜之大吉，什么实底都没套着。',
-                    failEffects: { morale: -2 },
-                },
-            },
-        ],
-    },
-    {
-        code: 'water_taint',
-        badgeLabel: '水源浑浊',
-        title: '蓄水池底部泛起灰渣异味',
-        summary: '酸雨尘灰顺着铁皮檐渗进蓄水桶，直接饮用恐引发腹泻。',
-        anchorType: 'lot',
-        anchorId: 'lot-1b',
-        xPct: 48,
-        yPct: 62,
-        onIgnore: { resources: { water: -4 }, morale: -4, note: '未及时过滤导致一桶存水报废。' },
-        choices: [
-            {
-                id: 'med_purify',
-                label: '投放净水消毒片',
-                desc: '药品 -1 → 净水 +5、士气 +3',
-                outcomeText: '药片化开后灰渣迅速沉底，整池蓄水重新变得清冽甘甜，大伙终于能放心大口喝水了。',
-                cost: { medicine: 1 },
-                effects: { resources: { water: 5 }, morale: 3 },
-            },
-            {
-                id: 'boil_wood',
-                label: '生火煮沸沉淀过滤',
-                desc: '木材 -3 → 净水 +3、士气 +1',
-                outcomeText: '大锅连轴烧开再过两层纱布，费了不少柴火，好歹抢救出几大桶可以安全饮用的净水。',
-                cost: { wood: 3 },
-                effects: { resources: { water: 3 }, morale: 1 },
-            },
-        ],
-    },
-    {
-        code: 'storm_shoring',
-        badgeLabel: '暴雨抢修',
-        title: '雷暴逼近·外围掩体需紧急加固',
-        summary: '狂风掀松了外围木桩，若趁风头抢修不仅能稳固防线，还能顺手焊出一批铁蒺藜。',
-        anchorType: 'lot',
-        anchorId: 'lot-1d',
-        xPct: 52,
-        yPct: 26,
-        onIgnore: { resources: { wood: -3 }, morale: -3, note: '暴雨冲垮了一段挡风木栅，损耗 3 根木材。' },
-        choices: [
-            {
-                id: 'weld_caltrops',
-                label: '钢筋抢修并焊制铁蒺藜',
-                desc: '木材 -3、废铁 -2 → 士气 +4，获「铁蒺藜阵×1」入战术包',
-                outcomeText: '暴雨落定前，外围斜撑全部打牢，余下的钢筋还被焊成了一整袋锋利的铁蒺藜收进战备包。',
-                cost: { wood: 3, scrap: 2 },
-                effects: { morale: 4, craftItem: 'caltrops' },
-            },
-            {
-                id: 'tarp_cover',
-                label: '拉帆布简易防雨',
-                desc: '木材 -1 → 平安度过暴雨',
-                outcomeText: '防雨帆布扯紧压上压石，呼啸的雷雨掠过棚顶，营地有惊无险地扛过了这一夜。',
-                cost: { wood: 1 },
-                effects: { morale: 1 },
-            },
-        ],
-    },
-    {
-        code: 'refugee_shelter',
-        badgeLabel: '风沙避难',
-        title: '沙尘暴前夕有流浪拾荒者求借宿',
-        summary: '黄沙遮天蔽日，一名熟悉周边废墟的独行旅人在路口高声请求进棚避风。',
-        anchorType: 'coord',
-        anchorId: 'east-gate',
-        xPct: 76,
-        yPct: 56,
-        onIgnore: { morale: -2, note: '独行旅人顶着风沙独自离开，营地众人心有不忍。' },
-        choices: [
-            {
-                id: 'host_traveler',
-                label: '腾出角落并提供水粮',
-                desc: '口粮 -2、净水 -2 → 士气 +4，结识 1 名可招募新访客',
-                outcomeText: '旅人捧着热粥在棚角避过沙暴，对据点的规矩与热忱赞不绝口，愿意暂时留在外围帮手。',
-                cost: { food: 2, water: 2 },
-                effects: { morale: 4, spawnVisitor: { initialFavor: 16, sourceNote: '风沙夜收留旅人' } },
-            },
-            {
-                id: 'trade_shelter',
-                label: '以避风换取废墟废料',
-                desc: '净水 -1 → 废铁 +4、木材 +3',
-                outcomeText: '一笔干脆利落的避风交易：对方喝完一壶净水，风停后照约留下了背篓里的废铁与好木料。',
-                cost: { water: 1 },
-                effects: { resources: { scrap: 4, wood: 3 }, morale: 1 },
-            },
-        ],
-    },
-]);
-
-const NPC_VISIT_TEMPLATES = Object.freeze([
-    {
-        code: 'npc_hangout',
-        badgeSuffix: '找你聊聊',
-        titleTpl: '{npc}端着热茶找你歇脚',
-        summaryTpl: '{npc}难得偷闲，在火塘边朝你招手想一起坐会儿闲聊。',
-        // Phase 5：日常气泡跳过零惩罚！
-        onIgnore: { favorDelta: 0, morale: 0, noteTpl: '{npc}见你正忙于营地调度，笑着摆摆手改日再聊。' },
-        choices: [
-            {
-                id: 'tea_break',
-                label: '坐下喝口热茶聊聊',
-                desc: '零消耗 → 对方好感 +4、营地士气 +2',
-                outcomeText: '火塘火星噼啪作响，你们捧着热茶聊起灾变前的旧日见闻，紧绷的神经舒缓了不少。',
-                effects: { favorDelta: 4, morale: 2 },
-            },
-            {
-                id: 'share_ration',
-                label: '顺手分份加餐干粮',
-                desc: '口粮 -1 → 对方好感 +7、营地士气 +3',
-                outcomeText: '你把烤热的一份干粮掰成两半递过去，对方眉眼舒展开来，话匣子一下打开，彼此更显亲近。',
-                cost: { food: 1 },
-                effects: { favorDelta: 7, morale: 3 },
-            },
-        ],
-    },
-    {
-        code: 'npc_find',
-        badgeSuffix: '有新发现',
-        titleTpl: '{npc}拉你去看刚翻出的旧物件',
-        summaryTpl: '{npc}在废墟砖缝里摸出样稀罕东西，兴冲冲想先拿给你瞧瞧。',
-        onIgnore: { favorDelta: 0, morale: 0, noteTpl: '{npc}把翻出的零件顺手放进了公用工具箱。' },
-        choices: [
-            {
-                id: 'salvage_parts',
-                label: '一起拆解整理入库',
-                desc: '零消耗 → 废铁 +3、对方好感 +4',
-                outcomeText: '两人蹲在工作台前齐手拆开旧机壳，挑出几枚锃亮的金属零件归入库房，默契又添一分。',
-                effects: { resources: { scrap: 3 }, favorDelta: 4 },
-            },
-            {
-                id: 'gift_keep',
-                label: '让对方留作纪念',
-                desc: '零消耗 → 对方好感 +6、营地士气 +2',
-                outcomeText: '对方小心地把旧物件擦净收进衣袋，笑着说在这片灰土里难得还能留住一点念想。',
-                effects: { favorDelta: 6, morale: 2 },
-            },
-        ],
-    },
-    {
-        code: 'npc_confide',
-        badgeSuffix: '想谈心事',
-        titleTpl: '{npc}神色犹豫，想私下跟你说几句话',
-        summaryTpl: '{npc}站在角落张望了半天，似乎有关于营地或过往的心事。',
-        onIgnore: { favorDelta: 0, morale: 0, noteTpl: '{npc}见你事务缠身，点点头先回岗位忙活了。' },
-        choices: [
-            {
-                id: 'listen_warm',
-                label: '察言观色顺藤追问',
-                desc: '感知判定 → 稳住情绪、好感 +5，并听出对方察觉到的营外异常线索',
-                outcomeText: '你没有急着打断，顺着话尾轻声宽慰，对方终于敞开心扉，还道出了近日巡逻时察觉的隐秘动静。',
-                effects: { favorDelta: 5, morale: 3 },
-                check: {
-                    tags: ['social'],
-                    stat: 'wis',
-                    dc: 12,
-                    grantsThreatClue: true,
-                    clueText: '顺着对方欲言又止的细节细细追问，果然听出了外围逼近危机的蛛丝马迹。',
-                    failOutcomeText: '对方只是长叹了口气，把心事又咽回肚里，只道最近风头不对，没说出具体眉目。',
-                    failEffects: { favorDelta: 2, morale: 1 },
-                },
-            },
-            {
-                id: 'toast_water',
-                label: '递杯净水许下承诺',
-                desc: '净水 -1 → 对方好感 +8、营地士气 +3',
-                outcomeText: '一杯清水落肚，你郑重许下守住据点的承诺，对方眼中阴霾尽散，对你的信任愈发笃定。',
-                cost: { water: 1 },
-                effects: { favorDelta: 8, morale: 3 },
-            },
-        ],
-    },
-]);
-
-const ANOMALY_TEMPLATES = Object.freeze([
-    {
-        code: 'radio_signal',
-        badgeLabel: '电台信号',
-        title: '破旧收音机突然传出断续人声',
-        summary: '电流杂音里夹着一串坐标与求救呼号，信号随时会断。',
-        anchorType: 'lot',
-        anchorId: 'lot-core',
-        xPct: 50,
-        yPct: 41,
-        onIgnore: { morale: -1, note: '没来得及调频记录，电台信号彻底沉寂。' },
-        choices: [
-            {
-                id: 'decode_raider',
-                label: '精细调频破译信号',
-                desc: '智力判定 → 破译杂音中的方位与警讯，挖出逼近线索',
-                outcomeText: '指尖微调旋钮稳住波段，一段夹杂方位代号的告警从滋啦电流里清晰浮现，给防务赢得了宝贵先手。',
-                effects: { raidWeaken: 4, morale: 2 },
-                check: {
-                    tags: ['recon'],
-                    stat: 'int',
-                    dc: 12,
-                    grantsThreatClue: true,
-                    clueText: '反复校准电容旋钮后，从电流爆音里截获了一段指向营地周边的清晰告警线索。',
-                    failOutcomeText: '旋钮刚转过半格，老旧电容便滋啦烧断一截，电台只剩尖锐白噪，没能译出内容。',
-                    failEffects: { morale: -1 },
-                },
-            },
-            {
-                id: 'broadcast_beacon',
-                label: '回发营地坐标引导游民',
-                desc: '净水 -1 → 吸引 1 名在野访客前来投靠（好感 15）',
-                outcomeText: '短波呼号传出不久，荒原尽头便走来一名寻声而至的流浪幸存者，在外围放下行囊请求落脚。',
-                cost: { water: 1 },
-                effects: { morale: 2, spawnVisitor: { initialFavor: 15, sourceNote: '电台呼号引导' } },
-            },
-            {
-                id: 'strip_radio',
-                label: '拆解备用电子元件',
-                desc: '零消耗 → 废铁 +4、电力 +1',
-                outcomeText: '你果断拧开旧收音机外壳，拆出完好的铜线圈与蓄电电容，为工坊添了一批紧缺零件。',
-                effects: { resources: { scrap: 4, power: 1 } },
-            },
-        ],
-    },
-    {
-        code: 'wandering_trader',
-        badgeLabel: '行商招手',
-        title: '独行拾荒行商在西口停下脚步',
-        summary: '一名背着铁皮箱的行商冲营地挥手，愿意以物易物或出售情报。',
-        anchorType: 'coord',
-        anchorId: 'west-gate',
-        xPct: 24,
-        yPct: 60,
-        onIgnore: { morale: -1, note: '无人出面交涉，行商摇摇头转身消失在风沙里。' },
-        choices: [
-            {
-                id: 'buy_meds',
-                label: '以废铁换购野战药品',
-                desc: '废铁 -4 → 药品 +2',
-                outcomeText: '行商掂了掂废铁成色，爽快拆开铁皮箱递来两盒封口完好的野战抗菌药，双方两讫。',
-                cost: { scrap: 4 },
-                effects: { resources: { medicine: 2 } },
-            },
-            {
-                id: 'buy_rations',
-                label: '以木材换购口粮净水',
-                desc: '木材 -4 → 口粮 +4、净水 +3',
-                outcomeText: '整捆干木换回满满一袋压缩口粮与三壶净水，据点储粮压力顿时轻了不少。',
-                cost: { wood: 4 },
-                effects: { resources: { food: 4, water: 3 } },
-            },
-            {
-                id: 'buy_intel',
-                label: '老练议价套取荒原情报',
-                desc: '口粮 -2 · 魅力判定 → 套出外围逼近线索，下次袭击威胁 -5',
-                outcomeText: '几句行话一搭，行商见你是内行，收下口粮后低声把沿途见到的险情与匪帮落脚点全盘托出。',
-                cost: { food: 2 },
-                effects: { raidWeaken: 5, morale: 2 },
-                check: {
-                    tags: ['social'],
-                    stat: 'cha',
-                    dc: 12,
-                    grantsThreatClue: true,
-                    clueText: '行商见你懂行，压低嗓门把沿途见到的异象与动向一五一十透给了你。',
-                    failOutcomeText: '行商收了口粮只含糊嘟囔了几句路况，转身背起箱子走了，没换到多少真情报。',
-                    failEffects: { raidWeaken: 1 },
-                },
-            },
-        ],
-    },
-    {
-        code: 'cellar_crack',
-        badgeLabel: '旧窖暗格',
-        title: '砖窖墙脚塌开一道暗格缝隙',
-        summary: '碎砖滑落后露出一截带锁铁盒，不知里面封着补给还是军火零件。',
-        anchorType: 'lot',
-        anchorId: 'lot-1c',
-        xPct: 26,
-        yPct: 42,
-        onIgnore: { morale: -1, note: '夜风灌塌了残墙，暗格再次被碎石掩埋。' },
-        choices: [
-            {
-                id: 'pry_supplies',
-                label: '巧手撬锁取出整箱补给',
-                desc: '敏捷判定 → 无损撬出废铁 +4、口粮 +3',
-                outcomeText: '细铁丝轻挑弹子，锈锁咔哒弹开，暗格里尘封的完好罐头与厚铁件被整箱请了出来。',
-                effects: { resources: { scrap: 4, food: 3 } },
-                check: {
-                    stat: 'dex',
-                    dc: 11,
-                    failOutcomeText: '撬棍一滑震落了半块碎砖，好几罐旧罐头被砸瘪漏气，只抢出一点废铁。',
-                    failEffects: { resources: { scrap: 2 } },
-                },
-            },
-            {
-                id: 'salvage_grenade',
-                label: '组装盒内黑火药雷管',
-                desc: '废铁 -1 → 获「废土破片雷×1」入战术包',
-                outcomeText: '盒内防潮纸包着干燥雷管，你顺手焊上铁壳，稳妥制出一枚废土破片雷收入战术包。',
-                cost: { scrap: 1 },
-                effects: { craftItem: 'frag_grenade', morale: 2 },
-            },
-        ],
-    },
-    {
-        code: 'black_market_intel',
-        badgeLabel: '黑市情报',
-        title: '拾荒线人送来一封密信',
-        summary: '旧国道茶摊的线人留下一份手绘地图，标出了铁锈帮先锋队的补给盲点。',
-        anchorType: 'coord',
-        anchorId: 'south-gate',
-        xPct: 38,
-        yPct: 74,
-        onIgnore: { morale: -1, note: '线人久等不至，收起信封自行离去。' },
-        choices: [
-            {
-                id: 'pay_map',
-                label: '付酬买下完整布防图',
-                desc: '口粮 -2、废铁 -2 → 下次袭击威胁 -6、士气 +3',
-                outcomeText: '展开手绘布防图，对方先锋的集结点与暗哨盲区一目了然，据点防务瞬间占据先手。',
-                cost: { food: 2, scrap: 2 },
-                effects: { raidWeaken: 6, morale: 3 },
-            },
-            {
-                id: 'trade_stim',
-                label: '换购一支军用肾上腺素针',
-                desc: '废铁 -3 → 获「肾上腺素针×1」入战术包',
-                outcomeText: '线人掀开大衣内袋取出一支封存完好的军用强心针交到你手上，危急时刻足以救命。',
-                cost: { scrap: 3 },
-                effects: { craftItem: 'stim_shot' },
-            },
-        ],
-    },
-    {
-        code: 'ammo_crate',
-        badgeLabel: '锈蚀军火箱',
-        title: '塌方沟渠冲出一口军绿铁箱',
-        summary: '箱角虽已锈烂，内部防潮垫里仍躺着完好的火工品与紧固件。',
-        anchorType: 'lot',
-        anchorId: 'lot-1a',
-        xPct: 70,
-        yPct: 48,
-        onIgnore: { morale: -1, note: '泥浆很快把铁箱重新淹没。' },
-        choices: [
-            {
-                id: 'pack_frag',
-                label: '改制废土破片雷入包',
-                desc: '零消耗 → 获「废土破片雷×1」入战术包、废铁 +2',
-                outcomeText: '铁箱里的火工引信仍旧干爽，你挑出最稳妥的一组改制成破片雷，连同厚箱皮一并收回。',
-                effects: { craftItem: 'frag_grenade', resources: { scrap: 2 } },
-            },
-            {
-                id: 'salvage_all',
-                label: '全套拆作营地建材',
-                desc: '零消耗 → 废铁 +5、木材 +3',
-                outcomeText: '整口军绿箱连同衬木被利落拆解入库，沉甸甸的优质钢板和干木料让工棚收获颇丰。',
-                effects: { resources: { scrap: 5, wood: 3 } },
-            },
-        ],
-    },
-    {
-        code: 'drifter_tech',
-        badgeLabel: '流浪技师',
-        title: '背着焊枪的流浪技师路过营火',
-        summary: '他打量着你的围墙与工棚，提议帮营地调校电路，或交换一批战术烟雾弹。',
-        anchorType: 'coord',
-        anchorId: 'west-gate',
-        xPct: 28,
-        yPct: 54,
-        onIgnore: { morale: -1, note: '技师喝完自带的冷水便背起焊枪继续赶路。' },
-        choices: [
-            {
-                id: 'invite_tech',
-                label: '资助零件邀其暂留营地',
-                desc: '废铁 -3 → 电力 +2，结识 1 名可招募新访客',
-                outcomeText: '技师接过零件三两下就理顺了接线盒，蓄电效率立涨，也欣然答应在营地外围暂住几日。',
-                cost: { scrap: 3 },
-                effects: { resources: { power: 2 }, morale: 2, spawnVisitor: { initialFavor: 16, sourceNote: '营火结识技师', roleHint: '技师|电工' } },
-            },
-            {
-                id: 'trade_smoke',
-                label: '以口粮换取烟雾遮蔽弹',
-                desc: '口粮 -2 → 获「烟雾遮蔽弹×1」入战术包',
-                outcomeText: '两份口粮换来一枚沉甸甸的烟雾遮蔽弹，技师还顺口教了你拉环延时的小窍门。',
-                cost: { food: 2 },
-                effects: { craftItem: 'smoke_bomb' },
-            },
-        ],
-    },
-    {
-        code: 'night_watch_bond',
-        badgeLabel: '火塘夜话',
-        title: '入夜火塘边众人围坐闲谈',
-        summary: '难得风平浪静，留守的伙伴们把最后几块干柴架上火塘，聊起灾变前的旧事。',
-        anchorType: 'lot',
-        anchorId: 'lot-core',
-        xPct: 50,
-        yPct: 45,
-        onIgnore: { morale: -1, note: '夜深后大家各自歇息，错过了难得的围炉夜话。' },
-        choices: [
-            {
-                id: 'warm_broth',
-                label: '煮一锅热汤犒劳全员',
-                desc: '口粮 -1、净水 -1 → 全员好感 +4、营地士气 +5',
-                outcomeText: '一锅热气腾腾的杂菜汤顺着火光分到每个人手里，夜风虽冷，火塘边却久违地响起了笑声。',
-                cost: { food: 1, water: 1 },
-                effects: { allMemberFavorDelta: 4, morale: 5 },
-            },
-            {
-                id: 'patrol_logs',
-                label: '顺路巡逻整理外围柴垛',
-                desc: '零消耗 → 木材 +2、营地士气 +2',
-                outcomeText: '大伙趁着火光把外围散落的旧木料归拢成垛，既添了存柴，也让巡夜防务更显踏实。',
-                effects: { resources: { wood: 2 }, morale: 2 },
-            },
-        ],
-    },
-]);
-
 export function shouldEventAutoPopup(kind) {
     return kind === 'urgent' || kind === 'crisis';
 }
 
-const EARLY_RECRUIT_TEMPLATE = Object.freeze({
-    code: 'early_direct_recruit',
-    onceOnly: true,
-    kind: 'urgent',
-    badgeLabel: '流民求助',
-    title: '铁门外有逃难幸存者叩门求助',
-    summary: '一名精疲力竭的流浪幸存者避开尸群逃到营地外围，恳求一顿口粮与落脚处，但神色间仍带着几分戒备。',
-    anchorType: 'coord',
-    anchorId: 'south-gate',
-    xPct: 46,
-    yPct: 78,
-    onIgnore: { morale: -2, note: '门外的逃难者等了许久只得另寻去处，营地错失了一名帮手。' },
-    choices: [
-        {
-            id: 'welcome_recruit',
-            label: '开门分粮并诚意游说入营',
-            desc: '口粮 -1 → 魅力/口才检定（口粮诚意 +2），通过正式入队，未过转在野访客留待再招，士气 +4',
-            outcomeText: '你拉开门闩递上热汤干粮，诚恳说明据点规矩与前景，对方卸下戒心郑重拍了拍胸口，整理行囊成为营地正式一员。',
-            cost: { food: 1 },
-            effects: {
-                morale: 4,
-                persuasionRecruit: {
-                    initialFavor: 24,
-                    offerBonus: 2,
-                    extraOffer: { food: 1 },
-                    sourceNote: '早期叩门救助游说',
-                },
-            },
-        },
-        {
-            id: 'welcome_shelter',
-            label: '敞开营门倾诚游说收留',
-            desc: '零消耗 → 魅力/口才检定，通过正式入队，未过转在野访客留待再招，士气 +2',
-            outcomeText: '哪怕仓里并不宽裕，你还是敞开营门诚恳相邀。对方被你的气度打动，红着眼眶道谢并立刻加入营地值守。',
-            cost: {},
-            effects: {
-                morale: 2,
-                persuasionRecruit: {
-                    initialFavor: 18,
-                    offerBonus: 0,
-                    sourceNote: '早期敞门游说收留',
-                },
-            },
-        },
-        {
-            id: 'turn_away',
-            label: '物资吃紧暂拒入营',
-            desc: '零消耗 → 维持当前编制，士气 -2',
-            outcomeText: '你隔着铁门委婉回绝，对方沉默片刻后转身没入废墟暮色之中。',
-            cost: {},
-            effects: { morale: -2 },
-        },
-    ],
-});
-
-const ALL_TEMPLATES_BY_CODE = Object.freeze(
-    Object.fromEntries(
-        [EARLY_RECRUIT_TEMPLATE, ...URGENT_TEMPLATES, ...NPC_VISIT_TEMPLATES, ...ANOMALY_TEMPLATES].map((t) => [t.code, t]),
-    ),
-);
-
-export const SPECIAL_EVENT_TEMPLATE_COUNT = Object.keys(ALL_TEMPLATES_BY_CODE).length;
-
 export function getEventChoices(ev) {
-    if (!ev) return [];
-    if (Array.isArray(ev.choices) && ev.choices.length) return ev.choices;
-    const tpl = ALL_TEMPLATES_BY_CODE[ev.code];
-    return Array.isArray(tpl?.choices) ? tpl.choices : [];
+    return Array.isArray(ev?.choices) ? ev.choices : [];
 }
 
 export function listActiveSpecialEvents(state) {
@@ -861,19 +196,11 @@ function rememberEnding(state, ev, { choice, visitor, failed, chronicleId, propo
     }
 }
 
-// 预取、投放和重放共用此处；只读预览，不消费次数。已经投放的静态占位允许同日原位润色。
-export function planEventCallback(state, day = state?.clock?.day || 1, { refine = false } = {}) {
+// 仅供客户端选题，重放只兑现已落盘的关联。
+export function planEventCallback(state, day = state?.clock?.day || 1) {
     const all = state?.eventCallbacks;
     if (!all?.length) return null;
-    if (state.lastCallbackDay === day) {
-        if (!refine) return null;
-        const existing = state.events?.byId?.[`ev_echo_d${day}`];
-        if (existing?.status !== 'active' || existing.aiGenerated) return null;
-        const source = all.find(h => h.id === existing.memoryHook);
-        return source ? { ...source, dayDue: day, type: existing.continuationType,
-            direction: existing.visitorName ? '' : source.direction,
-            visitorName: existing.visitorName, replace: true } : null;
-    }
+    if (state.lastCallbackDay === day) return null;
     const rng = createSeededRng(`${state.startConfig?.seed || 'default'}|${day}|callback`);
     if (rng.next() >= 0.30) return null;
     const eligible = all.filter(h => h.type !== '震慑' && h.count < 2 && day - h.day >= 3 && day - h.day <= MEMORY_DAYS);
@@ -893,232 +220,12 @@ export function planEventCallback(state, day = state?.clock?.day || 1, { refine 
     return picked ? { ...picked, dayDue: day } : null;
 }
 
-function redeemCallback(state, plan, event) {
-    const source = state.eventCallbacks.find(h => h.id === plan.id);
-    if (!plan.replace) source.count++;
+function redeemCallback(state, source, event) {
+    source.count++;
     state.lastCallbackDay = source.lastDay = event.day;
     event.memoryHook = source.id;
-    event.continuationType = plan.type;
-    if (plan.visitorName) event.visitorName = plan.visitorName;
-    // 访客的口供疑点并非与其原势力再次交手。
-    if (source.factionId && !plan.visitorName) event.factionId = source.factionId;
-}
-
-export function buildCallbackEvent(plan) {
-    const enemy = plan.type === '报复';
-    const kind = enemy ? 'urgent' : 'anomaly';
-    const [title, lead] = {
-        报复: ['铁网外的旧账', `${plan.factionName}的人堵住了取水的小路，扬言要讨回旧账。`],
-        报恩: ['门槛上的谢礼', '门外搁着一个包袱，来人说是特地来还人情的。'],
-        再遇: ['旧识的口信', '有人从路口带来了老相识的口信，约咱们去门外说话。'],
-        后果: ['夜里的异响', '旧事又有了动静。巡夜的人在墙根发现了新鲜的脚印。'],
-    }[plan.type];
-    const detail = plan.visitorName ? `${plan.visitorName}换岗时留下了一张涂改过的路条。` : lead;
-    const summary = `那回「${plan.title}」之后，${detail}`.slice(0, 180);
-    return {
-        memoryHook: plan.id, continuationType: plan.type,
-        id: `ev_echo_d${plan.dayDue}`, day: plan.dayDue, expiresDay: plan.dayDue,
-        kind, autoPopup: shouldEventAutoPopup(kind), code: 'echo', badgeLabel: title, title, summary,
-        anchorType: 'map', anchorId: null, xPct: 58, yPct: 24, status: 'active',
-        choices: [
-            { id: 'watch', label: '守住门口，先看动静', cost: {}, effects: {}, outcomeText: '大伙守在门内，直到外头重新安静下来。' },
-            { id: 'talk', label: '带上口粮出门交涉', cost: { food: 1 }, effects: { morale: 2 }, outcomeText: '一袋口粮换来几句实话，值守的人终于松了口气。' },
-        ],
-        onIgnore: { morale: enemy ? -2 : 0, note: '脚步声渐渐远去。' },
-    };
-}
-
-// 每日按确定性概率刷新 0~1 个特殊地图气泡事件（共享跨日冷却与 onceOnly 去重校验）
-export function rollDailySpecialEvent(state, config, { sessionId = 'default', day = 1, force = false } = {}) {
-    if (!state || !state.camp || state.camp.established === false) return null;
-    ensureEventsHistoryState(state);
-    const targetDay = Math.max(1, Number(day) || state.clock?.day || 1);
-    if (state.events.spawnedDays.includes(targetDay)) return null;
-    state.events.spawnedDays.push(targetDay);
-
-    // 若当天已有未处理的活跃特殊气泡，不堆叠过多干扰
-    const existingActive = listActiveSpecialEvents(state);
-    if (existingActive.length >= 2) return null;
-
-    const rand = createPrng(`special-event|${sessionId}|day-${targetDay}`);
-    // 前 2–4 天若正式成员 <=2 且尚未触发早期增员事件，优先刷出 1 次低门槛直接入营求助事件
-    const formalMemberCount = Object.values(state.survivors?.byId || {}).filter(
-        (s) => s && s.status === 'member',
-    ).length;
-    const earlyRecruitTriggered = Boolean(
-        state.events.earlyRecruitTriggered
-        || state.events.onceTriggeredIds.includes(EARLY_RECRUIT_TEMPLATE.code),
-    );
-    const earlyRecruitEligible = targetDay >= 2 && targetDay <= 4 && formalMemberCount <= 2 && !earlyRecruitTriggered;
-
-    // 常规每天 50% 概率触发特殊气泡；前 2–4 天人手不足时优先触发早期直招事件
-    const roll = rand();
-    const shouldSpawn = force || earlyRecruitEligible || roll < 0.50;
-    if (!shouldSpawn) return null;
-
-    if (earlyRecruitEligible) {
-        const tpl = EARLY_RECRUIT_TEMPLATE;
-        const eventId = `ev_d${targetDay}_urgent_${Math.floor(rand() * 9000 + 1000)}`;
-        const record = {
-            id: eventId,
-            day: targetDay,
-            expiresDay: targetDay,
-            kind: 'urgent',
-            autoPopup: shouldEventAutoPopup('urgent'),
-            code: tpl.code,
-            onceOnly: true,
-            badgeLabel: tpl.badgeLabel,
-            title: tpl.title,
-            summary: tpl.summary,
-            anchorType: tpl.anchorType,
-            anchorId: tpl.anchorId,
-            npcId: null,
-            npcName: '',
-            xPct: tpl.xPct,
-            yPct: tpl.yPct,
-            status: 'active',
-            choices: tpl.choices.map((c) => structuredClone(c)),
-            onIgnore: {
-                morale: tpl.onIgnore.morale ?? -2,
-                resources: null,
-                note: tpl.onIgnore.note,
-            },
-        };
-        state.events.earlyRecruitTriggered = true;
-        state.events.byId[eventId] = record;
-        recordEventTriggeredHistory(state, record, targetDay);
-        return record;
-    }
-
-    const plan = planEventCallback(state, targetDay);
-    if (plan) {
-        const record = buildCallbackEvent(plan);
-        state.events.byId[record.id] = record;
-        redeemCallback(state, plan, record);
-        recordEventTriggeredHistory(state, record, targetDay);
-        return record;
-    }
-
-    const hasNonUrgentToday = Object.values(state.events.byId || {}).some(
-        (ev) => ev && Number(ev.day) === targetDay && !shouldEventAutoPopup(ev.kind),
-    );
-
-    const outIds = activeSquadIds(state);
-    const presentNpcs = Object.values(state.survivors?.byId || {}).filter(
-        (s) => s && s.id !== 'lead' && (s.status === 'member' || s.status === 'wild') && !outIds.has(s.id) && !isDetained(state.camp, s.id),
-    );
-    const eligibleNpcPairs = hasNonUrgentToday ? [] : [];
-    if (!hasNonUrgentToday) {
-        for (const npc of presentNpcs) {
-            for (const tpl of NPC_VISIT_TEMPLATES) {
-                const cd = checkEventCooldown(state, { kind: 'npc_visit', code: tpl.code, npcId: npc.id, npcName: npc.name, onceOnly: tpl.onceOnly, cooldownDays: tpl.cooldownDays }, targetDay);
-                if (!cd.blocked) eligibleNpcPairs.push({ npc, tpl });
-            }
-        }
-    }
-    const eligibleUrgent = URGENT_TEMPLATES.filter((tpl) => !checkEventCooldown(state, { kind: 'urgent', code: tpl.code, onceOnly: tpl.onceOnly, cooldownDays: tpl.cooldownDays }, targetDay).blocked);
-    const eligibleAnomaly = hasNonUrgentToday
-        ? []
-        : ANOMALY_TEMPLATES.filter((tpl) => !checkEventCooldown(state, { kind: 'anomaly', code: tpl.code, onceOnly: tpl.onceOnly, cooldownDays: tpl.cooldownDays }, targetDay).blocked);
-
-    const kindRoll = rand();
-    let kind = 'urgent';
-    if (eligibleNpcPairs.length > 0 && kindRoll < 0.28) kind = 'npc_visit';
-    else if (kindRoll < 0.66 && eligibleUrgent.length > 0) kind = 'urgent';
-    else if (eligibleAnomaly.length > 0) kind = 'anomaly';
-    else if (eligibleUrgent.length > 0) kind = 'urgent';
-    else if (eligibleNpcPairs.length > 0) kind = 'npc_visit';
-    else return null;
-
-    const eventId = `ev_d${targetDay}_${kind}_${Math.floor(rand() * 9000 + 1000)}`;
-    let record;
-
-    if (kind === 'npc_visit' && eligibleNpcPairs.length > 0) {
-        const pickedPair = eligibleNpcPairs[Math.floor(rand() * eligibleNpcPairs.length) % eligibleNpcPairs.length];
-        const { npc, tpl } = pickedPair;
-        const npcName = npc.name || npc.id;
-        record = {
-            id: eventId,
-            day: targetDay,
-            expiresDay: targetDay,
-            kind: 'npc_visit',
-            autoPopup: shouldEventAutoPopup('npc_visit'),
-            code: tpl.code,
-            onceOnly: Boolean(tpl.onceOnly),
-            badgeLabel: `${npcName}${tpl.badgeSuffix}`,
-            title: tpl.titleTpl.replace(/\{npc\}/g, npcName),
-            summary: tpl.summaryTpl.replace(/\{npc\}/g, npcName),
-            anchorType: 'npc',
-            anchorId: npc.id,
-            npcId: npc.id,
-            npcName,
-            xPct: 50,
-            yPct: 45,
-            status: 'active',
-            choices: tpl.choices.map((c) => structuredClone(c)),
-            onIgnore: {
-                favorDelta: tpl.onIgnore.favorDelta ?? 0,
-                morale: tpl.onIgnore.morale ?? 0,
-                resources: null,
-                note: tpl.onIgnore.noteTpl.replace(/\{npc\}/g, npcName),
-            },
-        };
-    } else if (kind === 'anomaly' && eligibleAnomaly.length > 0) {
-        const tpl = eligibleAnomaly[Math.floor(rand() * eligibleAnomaly.length) % eligibleAnomaly.length];
-        record = {
-            id: eventId,
-            day: targetDay,
-            expiresDay: targetDay,
-            kind: 'anomaly',
-            autoPopup: shouldEventAutoPopup('anomaly'),
-            code: tpl.code,
-            onceOnly: Boolean(tpl.onceOnly),
-            badgeLabel: tpl.badgeLabel,
-            title: tpl.title,
-            summary: tpl.summary,
-            anchorType: tpl.anchorType,
-            anchorId: tpl.anchorId,
-            npcId: null,
-            npcName: '',
-            xPct: tpl.xPct,
-            yPct: tpl.yPct,
-            status: 'active',
-            choices: tpl.choices.map((c) => structuredClone(c)),
-            onIgnore: { ...tpl.onIgnore },
-        };
-    } else {
-        const pool = eligibleUrgent.length > 0 ? eligibleUrgent : URGENT_TEMPLATES;
-        const tpl = pool[Math.floor(rand() * pool.length) % pool.length];
-        record = {
-            id: eventId,
-            day: targetDay,
-            expiresDay: targetDay,
-            kind: 'urgent',
-            autoPopup: shouldEventAutoPopup('urgent'),
-            code: tpl.code,
-            onceOnly: Boolean(tpl.onceOnly),
-            badgeLabel: tpl.badgeLabel,
-            title: tpl.title,
-            summary: tpl.summary,
-            anchorType: tpl.anchorType,
-            anchorId: tpl.anchorId,
-            npcId: null,
-            npcName: '',
-            xPct: tpl.xPct,
-            yPct: tpl.yPct,
-            status: 'active',
-            choices: tpl.choices.map((c) => structuredClone(c)),
-            onIgnore: {
-                morale: tpl.onIgnore.morale ?? -4,
-                resources: tpl.onIgnore.resources ? { ...tpl.onIgnore.resources } : null,
-                note: tpl.onIgnore.note,
-            },
-        };
-    }
-
-    state.events.byId[eventId] = record;
-    recordEventTriggeredHistory(state, record, targetDay);
-    return record;
+    event.continuationType ||= source.type;
+    if (source.factionId && !event.visitorName) event.factionId = source.factionId;
 }
 
 function resolveEventResKey(camp, config, rawKey) {
@@ -1135,72 +242,18 @@ const CRAFT_ITEM_LABEL_MAP = Object.freeze({
     smoke_bomb: '烟雾遮蔽弹',
 });
 
-const PRESET_ALLOWED_RESOURCES = new Set(['wood', 'food', 'water', 'scrap', 'medicine', 'meds', 'power']);
-const PRESET_ALLOWED_CRAFT_ITEMS = new Set(['frag_grenade', 'caltrops', 'stim_shot', 'smoke_bomb']);
-
-function clampInt(val, min, max, fallback = 0) {
-    const n = Number(val);
-    if (!Number.isFinite(n)) return fallback;
-    return Math.max(min, Math.min(max, Math.round(n)));
-}
-
-function sanitizeInlinePresetChoice(rawChoice, fallbackId = 'preset_1') {
+function sanitizeInlinePresetChoice(rawChoice, fallbackId = 'preset_1', npcId) {
     if (!rawChoice || typeof rawChoice !== 'object') return null;
     const label = String(rawChoice.label || '').trim().slice(0, 64);
     if (!label) return null;
-    const cost = {};
-    for (const [k, v] of Object.entries(rawChoice.cost || {})) {
-        const key = String(k || '').trim().toLowerCase();
-        if (!PRESET_ALLOWED_RESOURCES.has(key)) continue;
-        const amt = clampInt(v, 0, 6, 0);
-        if (amt > 0) cost[key] = amt;
-    }
-    const rawEff = rawChoice.effects && typeof rawChoice.effects === 'object' ? rawChoice.effects : {};
-    const resources = {};
-    for (const [k, v] of Object.entries(rawEff.resources || {})) {
-        const key = String(k || '').trim().toLowerCase();
-        if (!PRESET_ALLOWED_RESOURCES.has(key)) continue;
-        const delta = clampInt(v, -5, 8, 0);
-        if (delta !== 0) resources[key] = delta;
-    }
-    const effects = {};
-    if (Object.keys(resources).length) effects.resources = resources;
-    const morale = clampInt(rawEff.morale, -6, 8, 0);
-    if (morale !== 0) effects.morale = morale;
-    const favorDelta = clampInt(rawEff.favorDelta, -10, 12, 0);
-    if (favorDelta !== 0) effects.favorDelta = favorDelta;
-    const allMemberFavorDelta = clampInt(rawEff.allMemberFavorDelta, -4, 6, 0);
-    if (allMemberFavorDelta !== 0) effects.allMemberFavorDelta = allMemberFavorDelta;
-    const raidWeaken = clampInt(rawEff.raidWeaken, 0, 6, 0);
-    if (raidWeaken > 0) effects.raidWeaken = raidWeaken;
-    const rawCraft = String(rawEff.craftItem || '').trim().toLowerCase();
-    if (PRESET_ALLOWED_CRAFT_ITEMS.has(rawCraft)) effects.craftItem = rawCraft;
-
-    let check = null;
-    if (rawChoice.check && typeof rawChoice.check === 'object') {
-        const stat = ['str', 'dex', 'con', 'int', 'wis', 'cha'].includes(String(rawChoice.check.stat || '').toLowerCase())
-            ? String(rawChoice.check.stat).toLowerCase()
-            : 'wis';
-        check = {
-            stat,
-            dc: clampInt(rawChoice.check.dc, 10, 15, 12),
-            grantsThreatClue: Boolean(rawChoice.check.grantsThreatClue),
-            ...(rawChoice.check.clueText ? { clueText: String(rawChoice.check.clueText).trim().slice(0, 120) } : {}),
-            failOutcomeText: String(rawChoice.check.failOutcomeText || '一时没能拿捏准火候，这次试探无功而返。').trim().slice(0, 180),
-            failEffects: rawChoice.check.failEffects && typeof rawChoice.check.failEffects === 'object'
-                ? { morale: clampInt(rawChoice.check.failEffects.morale, -4, 2, -1) }
-                : { morale: -1 },
-        };
-    }
-
+    const [code] = validateEventSettlements([rawChoice], { source: 'director', participants: npcId ? [npcId] : [] }) || [];
+    if (!code) return null;
     return {
         id: String(rawChoice.id || fallbackId).trim().slice(0, 64) || fallbackId,
         label,
         desc: String(rawChoice.desc || '').trim().slice(0, 200),
         outcomeText: String(rawChoice.outcomeText || '').trim().slice(0, 320),
-        cost,
-        effects,
-        ...(check ? { check } : {}),
+        ...code,
     };
 }
 
@@ -1221,7 +274,7 @@ export function applyEventResolveOp(state, config, op, ctx = {}) {
     const choices = getEventChoices(ev);
     let choice = choices.find((c) => c.id === op.choiceId) || null;
     if (!choice && op.presetChoice && typeof op.presetChoice === 'object') {
-        choice = sanitizeInlinePresetChoice(op.presetChoice, op.choiceId);
+        choice = sanitizeInlinePresetChoice(op.presetChoice, op.choiceId, ev.npcId);
     }
     if (!choice) {
         return { ok: false, reason: 'event-choice-not-found', message: `未找到事件选项：${op.choiceId}` };
@@ -1341,6 +394,7 @@ export function applyEventResolveOp(state, config, op, ctx = {}) {
     if (recruitCfg) {
         const spawned = spawnWastelandVisitor(state, config, {
             seed: `ev-rec|${ev.id}|${choice.id}`,
+            visitor: recruitCfg.visitor && { ...recruitCfg.visitor, id: eventVisitorId(ev.id, 1) },
             initialFavor: Number(recruitCfg.initialFavor) || 20,
             sourceNote: recruitCfg.sourceNote || ev.title,
         });
@@ -1534,38 +588,24 @@ export function applyEventResolveOp(state, config, op, ctx = {}) {
     };
 }
 
-// 注入 AI 静默导演预生成的动态事件（确定性落盘，可无缝替代当日尚未触碰的静态占位事件，并共享跨日冷却与 onceOnly 去重）
+// 地图事件与据点来电共享一次性招募和旧事兑现，但来电不再生成地图气泡。
 export function applyEventSpawnOp(state, op, ctx = {}) {
     if (!state || !state.camp) return { ok: false, reason: 'camp-unavailable', message: '营地尚未建立' };
     ensureEventsHistoryState(state);
     const targetDay = Math.max(1, Number(op.day) || state.clock?.day || 1);
-    if (state.events.byId[op.eventId]) {
-        return { ok: true, event: state.events.byId[op.eventId], alreadySpawned: true };
-    }
-
-    const plan = op.continuation === true ? planEventCallback(state, targetDay, { refine: true }) : null;
-    if (op.continuation === true && (targetDay !== state.clock?.day || !plan || plan.id !== op.memoryHook
-        || op.kind !== (plan.type === '报复' ? 'urgent' : 'anomaly') || op.aiGenerated === false)) {
+    const radio = op.op === 'radio-spawn';
+    const existing = radio ? state.radioCalls?.byId[op.eventId] : state.events.byId[op.eventId];
+    if (existing) return { ok: true, event: existing, alreadySpawned: true };
+    const source = op.continuation && state.eventCallbacks?.find(h => h.id === op.memoryHook);
+    if (op.continuation && (!source || state.lastCallbackDay === targetDay || targetDay !== state.clock?.day
+        || (op.continuationType && op.continuationType !== (op.visitorName ? '后果' : source.type)))) {
         return { ok: false, reason: 'event-stale', message: '局势已有变化。' };
     }
-
-    // 若当日刚刚随出过一条未触碰的静态模板事件，先回撤其同日占位记录，再执行跨日冷却去重校验
-    const replacedStaticIds = [];
-    for (const [existingId, existingEv] of Object.entries(state.events.byId)) {
-        if (existingEv && !existingEv.aiGenerated && existingEv.status === 'active' && Number(existingEv.day) === targetDay) {
-            if (existingEv.continuationType && !plan?.replace) return { ok: false, reason: 'event-stale', message: '已有要事待办。' };
-            replacedStaticIds.push({ id: existingId, ev: existingEv });
-        }
+    if (radio) {
+        const result = applyRadioSpawnOp(state, op);
+        if (result.ok && source) redeemCallback(state, source, result.call);
+        return result;
     }
-    const backupHistory = { ...state.events.triggeredHistory };
-    for (const item of replacedStaticIds) {
-        for (const k of buildEventDedupeKeys(item.ev)) {
-            if (state.events.triggeredHistory[k] === targetDay) {
-                delete state.events.triggeredHistory[k];
-            }
-        }
-    }
-
     if (op.bypassCooldown !== true) {
         const cdCheck = checkEventCooldown(state, {
             eventId: op.eventId,
@@ -1580,7 +620,6 @@ export function applyEventSpawnOp(state, op, ctx = {}) {
             cooldownDays: op.cooldownDays,
         }, targetDay);
         if (cdCheck.blocked) {
-            state.events.triggeredHistory = backupHistory;
             return {
                 ok: false,
                 reason: cdCheck.reason,
@@ -1589,10 +628,6 @@ export function applyEventSpawnOp(state, op, ctx = {}) {
                     : `事件「${op.title || op.eventId}」仍处于跨日冷却中（上次触发：第 ${cdCheck.lastDay} 天，冷却 ${cdCheck.cooldownDays} 天）。`,
             };
         }
-    }
-
-    for (const item of replacedStaticIds) {
-        delete state.events.byId[item.id];
     }
 
     if (!state.events.spawnedDays.includes(targetDay)) {
@@ -1609,7 +644,9 @@ export function applyEventSpawnOp(state, op, ctx = {}) {
         expiresDay: explicitExpiresDay ?? (targetDay + 1),
         kind: eventKind,
         autoPopup: typeof op.autoPopup === 'boolean' ? op.autoPopup : shouldEventAutoPopup(eventKind),
-        code: op.code || op.templateId || 'ai_director',
+        code: op.earlyRecruit ? 'early_direct_recruit' : op.code || op.templateId || 'ai_director',
+        ...(op.continuationType && { continuationType: op.continuationType }),
+        ...(op.visitorName && { visitorName: op.visitorName }),
         onceOnly: Boolean(op.onceOnly),
         ...(op.onceId || op.uniqueId ? { onceId: String(op.onceId || op.uniqueId) } : {}),
         aiGenerated: op.aiGenerated !== false,
@@ -1632,7 +669,8 @@ export function applyEventSpawnOp(state, op, ctx = {}) {
     };
 
     state.events.byId[op.eventId] = record;
-    if (plan) redeemCallback(state, plan, record);
+    if (op.earlyRecruit) state.events.earlyRecruitTriggered = true;
+    if (source) redeemCallback(state, source, record);
     recordEventTriggeredHistory(state, record, targetDay);
     state.events.ops.push({ v: 1, op: 'event-spawn', eventId: op.eventId, day: targetDay, turnId: ctx.turnId, ordinal: ctx.ordinal });
     return { ok: true, event: record };

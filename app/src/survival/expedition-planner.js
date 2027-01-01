@@ -678,7 +678,7 @@ export const WASTELAND_VISITOR_POOL = Object.freeze([
     },
 ]);
 
-export function spawnWastelandVisitor(state, config, { seed = 'visitor', initialFavor = 12, sourceNote = '外围探索', roleHint = '' } = {}) {
+export function spawnWastelandVisitor(state, config, { seed = 'visitor', initialFavor = 12, sourceNote = '外围探索', roleHint = '', visitor } = {}) {
     if (!state?.survivors?.byId) return null;
     const allLiving = Object.values(state.survivors.byId).filter(
         (s) => s && s.status !== 'dead' && s.status !== 'hostile',
@@ -686,7 +686,8 @@ export function spawnWastelandVisitor(state, config, { seed = 'visitor', initial
     if (allLiving.length >= 6) return null;
     const existingIds = new Set(Object.keys(state.survivors.byId));
     const existingNames = new Set(Object.values(state.survivors.byId).map((s) => s?.name).filter(Boolean));
-    const candidates = WASTELAND_VISITOR_POOL.filter((v) => !existingIds.has(v.id) && !existingNames.has(v.name));
+    const roster = visitor ? [{ ...visitor, roleTitle: '幸存者', appearance: visitor.description, bio: visitor.description }] : WASTELAND_VISITOR_POOL;
+    const candidates = roster.filter((v) => !existingIds.has(v.id) && !existingNames.has(v.name));
     if (!candidates.length) return null;
 
     let pool = candidates;
@@ -734,7 +735,7 @@ export function spawnWastelandVisitor(state, config, { seed = 'visitor', initial
     surv.roleTitle = picked.roleTitle;
     surv.bio = picked.bio;
     surv.appearance = picked.appearance;
-    surv.abilities = { ...picked.abilities };
+    if (picked.abilities) surv.abilities = { ...picked.abilities };
     surv.dims.好感 = Math.max(Number(surv.dims.好感) || 0, initialFavor + (hasCornerstone(state, 'cs_wasteland_repute') ? 12 : 0));
     surv.dims.信任 = Math.max(Number(surv.dims.信任) || 0, 8);
     attachFixedSpriteDescription(surv, kitId);
@@ -1478,6 +1479,16 @@ function chooseSpireRoom(state, config, exp, { nodeId, optionId }, advanceSlot) 
 export function applySpireOp(state, config, op, advanceSlot) {
     const exp = state.expeditions.byId[op.expId];
     if (!exp?.spire || exp.status !== 'active') return { ok: false, reason: 'spire-not-active' };
+    if (op.op === 'spire-story-spawn') {
+        const target = exp.prefetch;
+        if (target?.targetNodeId !== op.nodeId || exp.currentFloor > target.targetFloor
+            || (exp.currentFloor === target.targetFloor && exp.pendingStory?.nodeId !== op.nodeId)) {
+            return { ok: false, reason: 'spire-story-mismatch' };
+        }
+        // 剧情题目与预取目标同寿命；晚于入房的回包也只写该房间，不触发移动或结算。
+        target.event ??= structuredClone(op);
+        return { ok: true };
+    }
     if (op.op === 'spire-discard' && !exp.pendingAmbush && !exp.pendingEncounter) return discardSpire(exp, op);
     if (op.op === 'spire-move' && op.optionId) return chooseSpireRoom(state, config, exp, op, advanceSlot);
     if (exp.pendingRoom || exp.pendingEncounter || (exp.pendingStory && op.op !== 'spire-story-settle')

@@ -15,7 +15,17 @@ const scope = { sessionId: 'spire', branchId: 'main' };
 const start = { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'spire-test', protagonist: { name: '林野' } };
 const depart = { v: 1, op: 'expedition-depart', expId: 'run', leader: 'lead', squad: ['lead'], destId: 'ruined-gas', spire: true };
 const clock = advance => ({ v: 1, op: 'clock', advance, reason: '巡逻' });
-const field = [start, { v: 1, op: 'expedition-depart', expId: 'away', leader: 'm1', squad: ['m1'], destId: 'old-hospital' }, clock(1)];
+function callOp(context, id = 'radio_1') {
+    return { v: 1, op: 'radio-spawn', eventId: id, context, speakerId: 'm1', expId: context === 'spire' ? 'run' : 'away',
+        day: 1, kind: 'anomaly', badgeLabel: '短波', title: '清理路障', summary: '路上有倒木。', message: '倒木挡道，怎么处理？',
+        choices: [
+            { id: 'clear', label: '动手清理', outcomeText: '道路畅通。', cost: context === 'spire' ? { food: 1 } : {},
+                effects: { morale: 1, resources: context === 'spire' ? {} : { wood: 2 } } },
+            { id: 'wait', label: '等候', outcomeText: '原地等候。', effects: { morale: -1 } },
+            { id: 'leave', label: '绕道', outcomeText: '绕过倒木。', effects: { morale: 1 } },
+        ] };
+}
+const field = [start, { v: 1, op: 'expedition-depart', expId: 'away', leader: 'm1', squad: ['m1'], destId: 'old-hospital' }, clock(1), callOp('camp')];
 const respond = fields => ({ v: 1, op: 'radio-respond', callId: 'radio_1', ...fields });
 const tick = () => new Promise(resolve => setImmediate(resolve));
 function replay(ops) {
@@ -28,7 +38,7 @@ function turn(ops, body = '风声渐远。') {
     assert.ok(block.ok, block.reason);
     return { turnId: 't1', ordinal: 1, parentTurnId: null, input: `出门\n${block.block}`, body };
 }
-function climb(floors, op = null) {
+function climb(floors, op = null, calls = [2, 6]) {
     const ops = [start, depart];
     for (let i = 0; i < floors; i++) {
         const exp = replay(ops).expeditions.byId.run;
@@ -42,6 +52,7 @@ function climb(floors, op = null) {
             if (['scout', 'event'].includes(node.kind)) choose('continue');
         }
         if (encounter) ops.push({ v: 1, op: 'combat-report', reportId: `report_${encounter.combatId}`, combatId: encounter.combatId, outcome: 'victory' });
+        if (calls.includes(i + 1)) ops.push(callOp('spire', `radio_${calls.indexOf(i + 1) + 1}`));
         if (i === 1 && op) ops.push(op);
         if (i === 4 && floors > 5) ops.push({ v: 1, op: 'spire-story-settle', expId: 'run', nodeId: node.id, outcomeText: '继续向前。' });
     }
@@ -53,6 +64,23 @@ function panelFor(t) {
     t.after(() => { panel.destroy(); dom.window.close(); });
     return { doc: dom.window.document, panel, window: dom.window };
 }
+
+test('无落盘操作时不自产来电；第三层收到的导演题目与剧情房预取可确定性重放', () => {
+    assert.deepEqual(listPendingRadioCalls(replay(climb(6, null, []))), []);
+    assert.deepEqual(listPendingRadioCalls(replay(field.slice(0, -1))), []);
+    const ops = climb(3, null, [3]);
+    const { context, speakerId, message, ...story } = callOp('spire', 'story_5');
+    ops.push({ ...story, op: 'spire-story-spawn', nodeId: 'f5_0' });
+    const state = replay(ops);
+    const [call] = listPendingRadioCalls(state);
+    assert.equal(call.floor, 3);
+    assert.equal(call.message, message);
+    assert.deepEqual(call.choices.map(c => c.text), story.choices.map(c => c.label));
+    assert.equal(state.expeditions.byId.run.prefetch.event.title, story.title);
+    const live = replayJournal([turn(ops)], config, scope);
+    assert.deepEqual(live.radioCalls, state.radioCalls);
+    assert.deepEqual(live.expeditions.byId.run.prefetch, state.expeditions.byId.run.prefetch);
+});
 
 test('亲征：二层来电，挂断保留，只有实际前进三层才结案，第六层可以再次来电', t => {
     const { doc, panel } = panelFor(t);
@@ -123,6 +151,7 @@ test('外派行动需要判定，失败只结伤、成功只入库一次', () =>
         const [call] = listPendingRadioCalls(state);
         call.roll = roll;
         const first = call.choices[0];
+        first.risk = 50; // 旧来电选项仍按既有风险字段结算。
         const inventory = { ...state.camp.resources };
         assert.ok(applyRadioRespondOp(state, config, respond({ choiceId: first.id })).ok);
         if (roll === 1) {
@@ -173,7 +202,7 @@ test('正文伤势写入数值，爬塔血条同步且轻伤不覆盖重伤', as
     assert.equal(doc.querySelector('.member[title^="老陶"] .health').textContent, '78 / 100');
 });
 
-async function runtime(t, ops, generate) {
+async function runtime(t, ops, generate, secondaryLlm) {
     const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost/' });
     dom.window.AutoCardUpdaterAPI = {
         submitZeroLayerConcurrent: generate,
@@ -187,11 +216,35 @@ async function runtime(t, ops, generate) {
         },
     };
     const api = bootstrapSurvivalIGS({ global: dom.window, indexedDB: null, startupDelayMs: 0, autoAttachMagicWand: false,
-        survivalConfig: config, autoAttachExplorationPill: false, radioTimeoutMs: 15 });
+        survivalConfig: config, autoAttachExplorationPill: false, radioTimeoutMs: 15, secondaryLlm,
+        ...(secondaryLlm && { campChatterDirector: {} }) });
     t.after(async () => { await api.shutdown(); dom.window.close(); });
     await api.replayCampWithDrafts();
     return { api, doc: dom.window.document };
 }
+
+test('尖塔界面时段推进：据点导演只请求一次，草稿订阅自动显示来电', async t => {
+    const calls = [];
+    const dice = t.mock.method(Math, 'random', () => 0.1);
+    const { api, doc } = await runtime(t, [start, depart], null, {
+        async request(req, options) {
+            calls.push(options.leaseKey);
+            return JSON.stringify(callOp('spire'));
+        },
+    });
+    dice.mock.restore();
+    await api.spirePanel.open();
+    const view = await api.replayCampWithDrafts();
+    assert.deepEqual(calls, []);
+    assert.ok((await api.draftsStore.enqueueOp(view.scope, clock(1))).ok);
+    for (let i = 0; i < 100 && !doc.querySelector('[data-radio-alert]'); i++) await tick();
+    assert.ok(doc.querySelector('[data-radio-alert]'), api.eventDirector.getStatus().lastError);
+    const after = await api.replayCampWithDrafts();
+    assert.deepEqual(calls, ['camp-event-director']);
+    assert.deepEqual(after.pendingRejected, []);
+    assert.equal(after.pendingOps.filter(op => op.op === 'radio-spawn').length, 1);
+    assert.equal(listPendingRadioCalls(after.preview, 'spire').length, 1);
+});
 
 for (const mode of ['choice', 'custom', 'timeout']) {
     test(`装配 ${mode}：开关、草稿和预览调用次数`, async t => {

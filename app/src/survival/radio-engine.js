@@ -1,5 +1,4 @@
 import { applyResourceChange } from './camp-engine.js';
-import { createSeededRng } from './day-settle.js';
 import { applySurvivorWounds } from './survivor-engine.js';
 
 const choice = (id, text, outcome, resources = {}, morale = 0, risk = 0) =>
@@ -65,36 +64,37 @@ export function listPendingRadioCalls(state, context = null) {
         .filter(c => c?.status === 'pending' && (!context || c.context === context));
 }
 
-function createCall(state, exp, context, speaker, seedKey) {
-    const calls = state.radioCalls ??= { byId: {}, order: [], seq: 0 };
+// 来电题目由客户端落盘，重放只恢复面板及既有结算所需字段。
+export function applyRadioSpawnOp(state, op) {
+    const { eventId: id, context, expId, speakerId } = op;
+    const calls = state.radioCalls;
+    if (Object.hasOwn(calls.byId, id)) return { ok: true, call: calls.byId[id] };
+    const exp = state.expeditions.byId[expId];
+    const speaker = state.survivors.byId[speakerId];
     const spire = context === 'spire';
-    const floor = spire ? exp.currentFloor : 0;
-    const prior = calls.order.map(id => calls.byId[id]).filter(c => c.expId === exp.expId);
-    if (prior.some(c => c.floor === floor)) return;
-    const rng = createSeededRng(`${seedKey}|radio|${context}|${exp.expId}|${floor}`);
-    const events = spire ? CAMP_EVENTS : FIELD_EVENTS;
-    const candidates = events.filter(e => !prior.some(c => c.message.startsWith(e.voice)));
-    const event = candidates[rng.int(0, candidates.length - 1)];
-    const id = `radio_${++calls.seq}`;
+    if (exp?.status !== 'active' || (spire ? !exp.spire : exp.mode !== 'delegated') || !speaker
+        || listPendingRadioCalls(state, context).length) return { ok: false, reason: 'radio-stale' };
+    const choices = op.choices.map(c => {
+        const resources = { ...c.effects?.resources };
+        for (const [key, cost] of Object.entries(c.cost || {})) resources[key] = (resources[key] || 0) - cost;
+        if (resources.medicine && !Object.hasOwn(state.camp.resources, 'medicine') && Object.hasOwn(state.camp.resources, 'meds')) {
+            resources.meds = resources.medicine;
+            delete resources.medicine;
+        }
+        return { ...structuredClone(c), text: c.label, outcome: c.outcomeText, resources, morale: c.effects?.morale || 0 };
+    });
     const call = {
-        id, context, expId: exp.expId, floor, status: 'pending', speakerId: speaker.id, speakerName: speaker.name,
+        ...op, id, choices, status: 'pending', floor: spire ? exp.currentFloor : 0, speakerName: speaker.name,
         source: spire ? state.camp.name || '营地' : exp.destName || '荒野',
         ...(spire ? { channel: 'CH-04', freq: '142.85 MHz', signal: 3, remainingSteps: 3 }
             : { channel: 'CH-07', freq: '146.20 MHz', signal: 1, remainingSlots: 2 }),
-        message: event.voice + (spire ? '……我再拖一会儿，收不到回音就自己拿主意了。' : '……等不了太久，听不到你回话我就自己定了。'),
-        choices: event.choices.map(c => {
-            const resources = { ...c.resources };
-            if (resources.medicine && !Object.hasOwn(state.camp.resources, 'medicine') && Object.hasOwn(state.camp.resources, 'meds')) {
-                resources.meds = resources.medicine;
-                delete resources.medicine;
-            }
-            return { ...c, resources };
-        }),
-        roll: rng.int(1, 100), autoIndex: rng.int(0, spire ? 2 : 1),
+        autoIndex: choices.findIndex(c => !Object.values(c.resources).some(n => n < 0)),
     };
+    if (call.autoIndex < 0) call.autoIndex = choices.length - 1;
+    calls.seq++;
     calls.byId[id] = call;
     calls.order.push(id);
-    return call;
+    return { ok: true, call };
 }
 
 export function canAffordRadioChoice(camp, option) {
@@ -139,33 +139,17 @@ export function finishExpeditionRadio(state, config, exp) {
     }
 }
 
-export function tickSpireRadioCalls(state, config, exp, { seedKey = '' } = {}) {
+export function tickSpireRadioCalls(state, config) {
     for (const call of listPendingRadioCalls(state, 'spire')) {
         if (--call.remainingSteps <= 0) autoResolve(state, config, call);
     }
-    if (!state.camp.established || ![2, 6].includes(exp.currentFloor) || listPendingRadioCalls(state, 'spire').length) return;
-    const away = new Set(exp.squad);
-    for (const other of Object.values(state.expeditions?.byId || {})) {
-        if (other.status === 'active') for (const id of other.squad || []) away.add(id);
-    }
-    const members = Object.values(state.survivors.byId).filter(s => s.status === 'member' && !s.dead && !away.has(s.id));
-    const speaker = members.find(s => s.id !== 'lead') || members[0];
-    if (speaker) return createCall(state, exp, 'spire', speaker, seedKey);
 }
 
-export function tickCampRadioCalls(state, config, slots, { seedKey = '' } = {}) {
+export function tickCampRadioCalls(state, config, slots) {
     if (!(slots > 0) || Object.values(state.expeditions.byId).some(exp => exp.spire && exp.status === 'active')) return;
     for (const call of listPendingRadioCalls(state, 'camp')) {
         call.remainingSlots = Math.max(0, call.remainingSlots - slots);
         if (!call.remainingSlots) autoResolve(state, config, call);
-    }
-    if (listPendingRadioCalls(state, 'camp').length) return;
-    for (const exp of Object.values(state.expeditions.byId)) {
-        if (exp.status !== 'active' || exp.mode !== 'delegated' || exp.etaSlot <= state.clock?.totalSlots) continue;
-        const leader = state.survivors.byId[exp.leader];
-        if (leader?.status !== 'member' || leader.dead) continue;
-        const call = createCall(state, exp, 'camp', leader, seedKey);
-        if (call) return call;
     }
 }
 

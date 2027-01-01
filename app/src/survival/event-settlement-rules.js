@@ -1,3 +1,6 @@
+import { parseEventRecruitParts } from './turn-journal/ops-schema.js';
+import { SETTLEMENT_IDS } from './faction-diplomacy-engine.js';
+
 // 导演、结算编码和正文已发生的变动共用同一套字段；本模块不接触游戏状态。
 const RESOURCES = Object.freeze([
     'food', 'water', 'wood', 'scrap', 'medicine', 'power',
@@ -58,10 +61,35 @@ const spireRules = [
     `effects.rarity：卡牌或装备奖励档位，仅随 reward，限 ${RARITY}。例："rare"`,
 ];
 
+const revisitTypes = ['报复', '报恩', '再遇', '后果'];
+const callbackRules = [
+    `本次续写：原事件摘要、势力、回访类型（${revisitTypes.join('/')}）仅限所给旧事，未列势力时不指定势力。只写新梗概和选项，不得改写旧事或改向。`,
+];
+const recruitRules = [
+    '本次为早期招募：来访者请求入营，至少一项可游说。游说选项写 effects.persuasionRecruit.visitor，其他选项省略。',
+    `访客 name 为新姓名（至多32字），gender 为 masc/fem，description 为外貌描述（至多160字），可选 factionId 限 ${SETTLEMENT_IDS.join('/')}。`,
+    '例：{"persuasionRecruit":{"visitor":{"name":"陈舟","gender":"masc","description":"穿旧棉袄的修理工"}}}。入营由程序交涉检定决定，不指定骰点、身份或结果。',
+];
+
+function collectRecruit(raw, input, code, { existingNames }) {
+    const visitor = input.persuasionRecruit?.visitor;
+    if (!record(visitor) || existingNames.includes(visitor.name)) return;
+    const parts = [visitor.name, visitor.gender, visitor.description];
+    if (visitor.factionId !== undefined) parts.push(visitor.factionId);
+    if (parts.some(value => typeof value !== 'string')) return;
+    const parsed = parseEventRecruitParts(parts);
+    if (parsed) code.effects.persuasionRecruit = { visitor: parsed };
+}
+
 // 新类型在这里登记文本、字段提取和消耗字段；组合和整批校验无需按类型分叉。
 const sections = [
     { lines: commonRules, collect: collectBase },
     { profile: 'spire', lines: spireRules, collect: collectSpire, costs: ['stamina', 'hp'] },
+    { profile: 'callback', lines: callbackRules,
+        // 旧事只读，模型不能指定新的势力或方向。
+        accepts: (_, { plan }) => !plan || (revisitTypes.includes(plan.type) && typeof plan.summary === 'string') },
+    { profile: 'recruit', lines: recruitRules, collect: collectRecruit,
+        accepts: (codes, { director }) => !director || codes.some(c => c.effects.persuasionRecruit) },
 ];
 const enabledSections = profile => sections.filter(section => !section.profile || section.profile === profile);
 
@@ -171,22 +199,23 @@ function collectSpire(raw, input, { effects }, { itemCatalog }) {
 
 /** 输入顺序即选项顺序；任一项无法编码则整批失败，不返回部分结果。 */
 export function validateEventSettlements(codes, {
-    profile = 'camp', source, participants = [], resources = RESOURCES, itemCatalog = CRAFT_ITEMS,
+    profile = 'camp', source, participants = [], resources = RESOURCES, itemCatalog = CRAFT_ITEMS, plan, existingNames = [],
 } = {}) {
     if (!Array.isArray(codes) || !codes.length) return null;
     const enabled = enabledSections(profile);
-    const context = { source, director: source === 'director', participants, resources: resources.map(resourceKey), itemCatalog };
+    const context = { source, director: source === 'director', participants, resources: resources.map(resourceKey), itemCatalog, plan, existingNames };
     const results = [];
     for (const raw of codes) {
         if (!record(raw)) return null;
         const code = { cost: {}, effects: {} };
         const input = record(raw.effects) ? raw.effects : {};
-        for (const section of enabled) section.collect(raw, input, code, context);
+        for (const section of enabled) section.collect?.(raw, input, code, context);
         // 导演的纯叙事选项仍可选；编码整项无合法数据时不能用空对象伪装成功。
         const narrative = context.director && raw.label;
         if (!narrative && !Object.keys(code.cost).length && !Object.keys(code.effects).length && !code.check) return null;
         results.push(code);
     }
+    if (enabled.some(section => section.accepts?.(results, context) === false)) return null;
     // 单独的结局结果栏和正文所得不是可选分支，不能替它们免掉代价。
     if (results.length === 1) return results;
     const costs = enabled.flatMap(section => section.costs || []);

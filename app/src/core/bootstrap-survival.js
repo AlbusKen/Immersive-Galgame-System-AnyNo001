@@ -1364,6 +1364,14 @@ export function bootstrapIGS(options = {}) {
         getPresetName: readSecondaryPresetName,
         storage: safeLocalStorage,
         getScopeKey: resolveSyncScopeKey,
+        requestSquadEvent: options.requestSquadEvent,
+        async publish(op, scope) {
+            if (state.destroyed || resolveSyncScopeKey() !== `${scope.sessionId}|${scope.branchId || 'main'}`) {
+                return { ok: false, reason: 'request-stale' };
+            }
+            // 草稿订阅会刷新据点预览（面板关闭时也生效），不再为新题重复回放。
+            return draftsStore.enqueueOp(scope, op, { source: 'event-director' });
+        },
     });
     const campChatterDirector = options.campChatterDirector || createCampChatterDirector({
         secondaryLlm,
@@ -3591,7 +3599,7 @@ export function bootstrapIGS(options = {}) {
         draftsStore: expeditionDrafts,
         replayCampWithDrafts: (opts) => (publicApi && typeof publicApi.replayCampWithDrafts === 'function'
             ? publicApi.replayCampWithDrafts(opts).then(view => {
-                if (!spirePanel.isOpen?.()) syncRadio(view);
+                if (!spirePanel.isOpen?.() || view.preview?.radioCalls?.seq) syncRadio(view);
                 return { ...view, spirePlanning: true };
             })
             : Promise.resolve({ ok: false, reason: 'public-api-not-ready' })),
@@ -4931,6 +4939,7 @@ export function bootstrapIGS(options = {}) {
         const view = await replayCamp(opts).catch(error => ({ ok: false, reason: error?.message || 'replay-failed' }));
         if (epoch !== welcomeChatEpoch || state.destroyed) return { ok: false, reason: 'scope-changed' };
         if (!opts.config && !opts.cardOverride && view.reason !== 'request-stale') {
+            if (view.ok && !view.pendingReadError) void campEventDirector.advance?.(view);
             entryView = {
                 ok: view.ok, scope: view.scope, campUnlocked: view.campUnlocked, reason: view.reason,
                 pendingReadError: view.pendingReadError,

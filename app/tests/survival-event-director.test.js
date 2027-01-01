@@ -1,15 +1,18 @@
+import { directorReply } from './survival-director-fixture.js';
 import { createShujukuSecondaryLlm } from '../src/host/shujuku-secondary-llm.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
     buildDirectorPromptMessages,
+    selectDirectorType, EVENT_SLOT_CHANCE,
     buildEventSpawnOp,
     createCampEventDirector,
     evaluateDirectorEventPreconditions,
     extractDirectorJson,
     sanitizeDirectorEvent,
 } from '../src/survival/camp-event-director.js';
+import { applyEventSpawnOp } from '../src/survival/camp-events.js';
 import { getEventBehaviorSpec } from '../src/survival/camp-npc-autonomy.js';
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
@@ -83,6 +86,7 @@ test('1. 容错 JSON 提取 + 数值硬钳位 + 零消耗保底 + 空气 NPC 防
           "cost": { "scrap": 99, "hack_res": 50 },
           "effects": { "resources": { "food": 999, "gold": 500 }, "morale": 88, "favorDelta": 99, "raidWeaken": 50, "craftItem": "nuke" }
         },
+        { "label":"探路", "outcomeText":"守卫沿着道路探查了一番。", "cost":{"wood":1} },
         {
           "id": "pay_half",
           "label": "试探换一点",
@@ -121,7 +125,7 @@ test('1. 容错 JSON 提取 + 数值硬钳位 + 零消耗保底 + 空气 NPC 防
     assert.equal(c1.effects.craftItem, undefined, '非法 craftItem 必须剔除');
 
     // 至少 1 个选项强制保底为零消耗，防死锁
-    const c2 = clean.choices[1];
+    const c2 = clean.choices.at(-1);
     assert.deepEqual(c2.cost, {}, '所有选项均收费时最后一个选项必须强制清零 cost 防死锁');
     assert.equal(c2.effects.craftItem, 'smoke_bomb', '合法 craftItem 应保留');
 });
@@ -141,6 +145,7 @@ test('2. 前置条件实时守卫：NPC 外出探险延后不丢，离队或过�
         choices: [
           { id: 'c1', label: '接电复测', desc: '消耗电力复核信号', outcomeText: '锁定了北坡新坐标。', cost: { power: 1 }, effects: { raidWeaken: 2, favorDelta: 6 } },
           { id: 'c2', label: '先记频段', desc: '无消耗静默记录', outcomeText: '阿九把波段刻在铁皮本上。', cost: {}, effects: { morale: 2, favorDelta: 3 } },
+          { label: '拆掉天线', outcomeText: '屋里恢复安静。', effects: { morale: -1 } },
         ],
     }, state, { generatedDay: 6, index: 0 });
 
@@ -171,7 +176,7 @@ test('2. 前置条件实时守卫：NPC 外出探险延后不丢，离队或过�
     assert.equal(goneCheck.drop, true);
 });
 
-test('3. 静默预生成节流、作用域持久化、切分支隔离与一键开关', async () => {
+test('3. 每推进一时段掷一次，50%边界、同段去重、分支隔离与开关', async () => {
     const storeMap = new Map();
     const storage = {
         getItem: (k) => (storeMap.has(k) ? storeMap.get(k) : null),
@@ -199,19 +204,7 @@ test('3. 静默预生成节流、作用域持久化、切分支隔离与一键�
                         choices: [
                             { id: 'c1', label: '接电回呼', desc: '耗电力+1', outcomeText: '对方回应了半句坐标。', cost: { power: 1 }, effects: { raidWeaken: 2, favorDelta: 5 } },
                             { id: 'c2', label: '静默记录', desc: '零消耗', outcomeText: '记下频段变化以备不时之需。', cost: {}, effects: { morale: 2 } },
-                        ],
-                    },
-                    {
-                        kind: 'urgent',
-                        badgeLabel: '西墙渗灰',
-                        title: `风沙压棚#${callCount}`,
-                        memoryHook: '近期风沙',
-                        storyLead: '老陶在工棚边大喊风沙把棚顶压弯了半寸，不立刻补撑恐怕要砸坏刚收好的干柴。',
-                        summary: '强风沙压弯工棚铁皮顶。',
-                        npcName: '老陶',
-                        choices: [
-                            { id: 'c1', label: '加固横梁', desc: '耗木材+2保住工棚', outcomeText: '两人合力顶起木梁，工棚纹丝不动。', cost: { wood: 2 }, effects: { morale: 3, favorDelta: 4 } },
-                            { id: 'c2', label: '紧急抢搬干柴', desc: '零消耗先挪物资', outcomeText: '虽然顶棚塌了角，但干柴和工具全保住了。', cost: {}, effects: { scrap: 1 } },
+                            { id: 'c3', label: '原地等候', outcomeText: '呼声渐渐远去。', effects: { morale: 1 } },
                         ],
                     },
                 ],
@@ -220,62 +213,36 @@ test('3. 静默预生成节流、作用域持久化、切分支隔离与一键�
     } });
 
     const state = makeBaseState(6);
-    const director = createCampEventDirector({
-        secondaryLlm: mockLlm,
-        storage,
-        getScopeKey: () => scope,
-        cooldownDays: 2,
-        minPoolSize: 2,
-    });
-
-    // 首次静默预生成 -> 入池 2 条
-    const r1 = await director.maybePrefetch({ state });
-    assert.equal(r1.ok, true);
-    assert.equal(r1.added.length, 2);
+    const rolls = [0.5, 0.4999, 0.2, 0.8];
+    const ops = [];
+    const director = createCampEventDirector({ secondaryLlm: mockLlm, storage, getScopeKey: () => scope,
+        random: () => rolls.shift(), publish: op => { ops.push(op); return { ok: true }; } });
+    const advance = totalSlots => director.advance({ preview: { ...state, clock: { ...state.clock, totalSlots } } });
+    assert.equal(EVENT_SLOT_CHANCE, 0.5);
+    await advance(20);
+    await advance(21);
+    assert.equal(callCount, 0);
+    await advance(22);
     assert.equal(callCount, 1);
-
-    // 池已满 2 条 -> 跳过不调 AI
-    const r2 = await director.maybePrefetch({ state });
-    assert.equal(r2.skipped, true);
-    assert.equal(r2.reason, 'pool-sufficient');
+    assert.equal(ops.length, 1);
+    assert.equal(ops[0].title, '短波复现#1');
+    assert.equal(ops[0].choices.length, 3);
+    await advance(22);
     assert.equal(callCount, 1);
-
-    // 消费 1 条后同日再试 -> 冷却跳过（省 token）
-    const picked1 = director.consumeReadyEvent(state);
-    assert.ok(picked1 && picked1.title === '短波复现#1');
-    const r3 = await director.maybePrefetch({ state });
-    assert.equal(r3.skipped, true);
-    assert.equal(r3.reason, 'cooldown');
-    assert.equal(callCount, 1);
-
-    // 模拟刷新页面：重新初始化应恢复剩余 1 条事件
-    const directorReloaded = createCampEventDirector({
-        secondaryLlm: mockLlm,
-        storage,
-        getScopeKey: () => scope,
-        cooldownDays: 2,
-        minPoolSize: 2,
-    });
-    assert.equal(directorReloaded.getStatus(state).readyCount, 1);
-
-    // 推进 2 天后（Day 8）自动允许再次静默补货
-    state.clock.day = 8;
-    const r4 = await directorReloaded.maybePrefetch({ state });
-    assert.equal(r4.ok, true);
+    await advance(24);
     assert.equal(callCount, 2);
-
-    // 切换分支作用域 -> 缓冲池严格隔离
-    scope = 'sess_1|branch_alt';
-    assert.equal(directorReloaded.getStatus(state).poolCount, 0);
-
-    // 关闭开关 -> 跳过一切调用
-    directorReloaded.setEnabled(false);
-    const r5 = await directorReloaded.maybePrefetch({ state });
-    assert.equal(r5.skipped, true);
-    assert.equal(r5.reason, 'disabled');
+    assert.deepEqual(rolls, []);
+    assert.equal(storeMap.size, 0);
+    scope = 'sess_1|alternate';
+    await advance(30);
+    assert.equal(callCount, 2);
+    director.setEnabled(false);
+    await advance(31);
+    assert.equal(callCount, 2);
+    assert.equal(createCampEventDirector({ storage }).isEnabled(), false);
 });
 
-test('4. event-spawn op 确定性重放、替换同日静态事件，并经 event-resolve 写回 outcomeText 纪要', () => {
+test('4. event-spawn 唯一落地，确定性重放并经 event-resolve 写回 outcomeText 纪要', () => {
     const cfg = getConfig();
     const baseState = makeBaseState(2);
     const aiEv = sanitizeDirectorEvent({
@@ -290,6 +257,7 @@ test('4. event-spawn op 确定性重放、替换同日静态事件，并经 even
         choices: [
             { id: 'c1', label: '接电测向', desc: '消耗电力+1锁定来源', outcomeText: '测向针稳稳指向北坡铁塔，顺手截获了铁锈帮的换班时间表！', cost: { power: 1 }, effects: { raidWeaken: 3, morale: 4, favorDelta: 6 } },
             { id: 'c2', label: '关机静观', desc: '零消耗稳妥防范', outcomeText: '两人默默记下频段后切断电源，避免暴露据点位置。（士气+1）', cost: {}, effects: { morale: 1 } },
+            { label: '派人打探', outcomeText: '巡逻队沿路搜寻信号。', effects: { morale: 1 } },
         ],
     }, baseState, { generatedDay: 2, index: 0 });
 
@@ -305,15 +273,15 @@ test('4. event-spawn op 确定性重放、替换同日静态事件，并经 even
             batchId: 'b-1',
             ops: [
                 { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'dir-replay-1', protagonist: { name: '陈默', occupation: '退役技师' } },
-                { v: 1, op: 'clock', advance: 4, reason: '跨入第2天' }, // 第2天会保底随出 1 个静态事件
-                spawnOp, // 应干净替换同日未触碰静态事件
+                { v: 1, op: 'clock', advance: 4, reason: '跨入第2天' },
+                spawnOp,
             ],
         }).block,
         body: '第二天清晨到来。',
     };
     const replayed = replayJournal([t1], cfg, { sessionId: 'sess-dir' });
     const activeDay2 = Object.values(replayed.events.byId).filter((e) => e.status === 'active');
-    assert.equal(activeDay2.length, 1, 'AI 动态事件应替代同日未触碰静态事件，不出现双气泡堆叠');
+    assert.equal(activeDay2.length, 1, '跨日不自动生成气泡，只有导演投放的事件');
     assert.equal(activeDay2[0].id, spawnOp.eventId);
     assert.equal(activeDay2[0].aiGenerated, true);
     assert.equal(activeDay2[0].memoryHook, '第3天收音机呼号');
@@ -349,7 +317,201 @@ test('5. NPC 自主处置文案修复：ammo_crate 不再错套旧收音机铜�
     assert.ok(aiUrgentSpec.actionDesc.includes('急况'));
 
     // Prompt 构造纯函数冒烟
-    const msgs = buildDirectorPromptMessages({ state: makeBaseState(6), config: getConfig(), count: 2 });
+    const msgs = buildDirectorPromptMessages({ state: makeBaseState(6), config: getConfig() });
     assert.equal(msgs.length, 2);
     assert.ok(msgs[1].content.includes('老陶') && msgs[1].content.includes('阿九'));
+});
+
+test('时段命中后按位置分流，三类各自单飞，已投放未处理时不再出题', async () => {
+    const state = makeBaseState();
+    const ops = [];
+    const requests = [];
+    let squadRecall;
+    const director = createCampEventDirector({
+        random: () => 0,
+        secondaryLlm: { request(req) {
+            requests.push(req);
+            return JSON.stringify(directorReply({ message: '桥上有人招手！', speakerId: 'm1' }));
+        } },
+        requestSquadEvent: async ({ exp, recall }) => {
+            squadRecall = recall;
+            return { ok: true, op: { op: 'radio-spawn', context: 'camp', expId: exp.expId } };
+        },
+        publish(op) { ops.push(op); return { ok: true }; },
+    });
+    const advance = totalSlots => director.advance({ preview: { ...state, clock: { ...state.clock, totalSlots } } });
+    state.chronicles = [
+        { day: 2, title: '本队捡到背包', participants: ['阿九'] },
+        { day: 2, title: '留守者捡到背包', participants: ['老陶'] },
+        { day: 3, title: '内鬼身份', participants: ['阿九'] },
+    ];
+    state.expeditions.byId.team = { expId: 'team', status: 'active', mode: 'delegated', squad: ['m2'], etaSlot: 30,
+        destId: 'dock', destName: '码头' };
+    await advance(20);
+    await advance(23);
+    assert.deepEqual(ops.map(o => o.op).sort(), ['event-spawn', 'radio-spawn']);
+    assert.equal(ops.find(o => o.context === 'camp').expId, 'team');
+    assert.deepEqual(squadRecall.participants, ['阿九']);
+    assert.deepEqual(squadRecall.entities, ['阿九', '码头']);
+    assert.deepEqual(squadRecall.state.chronicles, [state.chronicles[0]]);
+    assert.doesNotMatch(JSON.stringify(squadRecall), /内鬼|暗线|留守者|老陶/);
+    state.events.byId.e = { status: 'active', title: '前一件事件' };
+    state.radioCalls = { order: ['c'], byId: { c: { context: 'camp', status: 'pending' } } };
+    await advance(24);
+    assert.equal(ops.length, 2);
+    state.expeditions.byId.run = { expId: 'run', status: 'active', spire: true, currentFloor: 4, squad: ['lead'] };
+    await advance(26);
+    assert.equal(ops.length, 3);
+    assert.equal(ops[2].context, 'spire');
+    assert.equal(ops[2].speakerId, 'm1');
+    assert.equal(ops[2].message, '桥上有人招手！');
+    assert.ok(validateOps([ops[2]]).ok);
+    state.radioCalls.byId.s = { context: 'spire', status: 'pending' };
+    state.radioCalls.order.push('s');
+    await advance(27);
+    assert.equal(ops.length, 3);
+    assert.equal(requests.length, 2);
+});
+
+test('据点来电只追加一句；系统、名单、召回对象与普通据点题逐项相等', async () => {
+    const state = makeBaseState();
+    const calls = [];
+    const director = createCampEventDirector({ secondaryLlm: { request(req) {
+        calls.push(structuredClone(req));
+        return JSON.stringify(directorReply({ speakerId: 'm1', message: '门前有人。' }));
+    } } });
+    const camp = await director.requestEvent({ state });
+    const radio = await director.requestEvent({ state, channel: 'spire', exp: { expId: 'run' } });
+    assert.equal(calls.length, 2);
+    assert.equal(camp.op.op, 'event-spawn');
+    assert.equal(radio.op.op, 'radio-spawn');
+    assert.deepEqual(camp.op.choices, radio.op.choices);
+    calls[0].messages.at(-1).content += '\n主角外出，另写一段留守成员的来电对话。';
+    assert.deepEqual(calls[1], calls[0]);
+});
+
+test('接口错误、非单题、少选项、超长文案均尝试三次后放弃，不产生操作', async () => {
+    const valid = directorReply();
+    const long = directorReply();
+    long.choices[0].outcomeText = '字'.repeat(101);
+    for (const invalid of [null, { events: [valid, valid] }, directorReply({ choices: valid.choices.slice(1) }),
+        directorReply({ choices: [...valid.choices, valid.choices[0]] }), long]) {
+        const state = makeBaseState();
+        let calls = 0;
+        const saved = [];
+        const director = createCampEventDirector({ random: () => 0, publish: op => saved.push(op),
+            secondaryLlm: { request() {
+                calls++;
+                if (!invalid) throw Error('网络中断');
+                return JSON.stringify(invalid);
+            } },
+        });
+        director.advance({ preview: { ...state, clock: { totalSlots: 0 } } });
+        await director.advance({ preview: { ...state, clock: { totalSlots: 1 } } });
+        assert.equal(calls, 3);
+        assert.deepEqual(saved, []);
+        assert.match(director.getStatus().lastError, invalid ? /三项/ : /网络中断/);
+        assert.equal(director.getStatus().inFlight, false);
+    }
+    long.choices[0].outcomeText = '字'.repeat(100);
+    assert.equal(sanitizeDirectorEvent(long, makeBaseState()).choices[0].outcomeText.length, 100);
+});
+
+test('早期招募优先于到期旧事，其次普通；招募名单沿用事件访客语法并拒绝擅定结果', async () => {
+    const state = makeBaseState(4);
+    delete state.survivors.byId.m2;
+    state.eventCallbacks = [{ id: 'old', title: '门口', summary: '留下铜哨', type: '报复', participants: [], day: 1, count: 0 }];
+    state.startConfig = { seed: 'gate' };
+    assert.equal(selectDirectorType(state).profile, 'recruit');
+    const raw = directorReply();
+    const visitor = { name: '余霜', gender: '女', description: '短发信使', isMole: true };
+    raw.choices[0].effects.persuasionRecruit = { visitor, passed: true, dc: 1 };
+    const requests = [];
+    const director = createCampEventDirector({ secondaryLlm: { request(req) { requests.push(req); return JSON.stringify(raw); } } });
+    const recruit = await director.requestEvent({ state });
+    assert.equal(recruit.op.earlyRecruit, true);
+    assert.match(requests[0].messages[0].content, /persuasionRecruit/);
+    assert.deepEqual(recruit.op.choices[0].effects.persuasionRecruit, {
+        visitor: { name: '余霜', gender: 'fem', description: '短发信使', factionId: undefined },
+    });
+    visitor.name = '主角';
+    assert.equal(sanitizeDirectorEvent(raw, state, selectDirectorType(state)), null);
+    state.events.earlyRecruitTriggered = true;
+    assert.equal(selectDirectorType(state).profile, 'callback');
+    const callback = await director.requestEvent({ state });
+    assert.equal(callback.op.memoryHook, 'old');
+    assert.equal(callback.op.continuationType, '报复');
+    assert.match(requests[1].messages[0].content, /报复\/报恩\/再遇\/后果/);
+    assert.equal(callback.op.choices[0].effects.persuasionRecruit, undefined);
+    state.lastCallbackDay = 4;
+    assert.equal(selectDirectorType(state).profile, 'camp');
+});
+
+test('尖塔沿用第三层预取，无时段推进也只出一次题；实际宿主召回与未总结记录只含队员经历', async () => {
+    const state = makeBaseState();
+    state.clock.totalSlots = 20;
+    state.camp.intrigue = { hiddenRoles: { m1: 'spy' } };
+    state.chronicles = [
+        { day: 3, title: '队员发现', overview: '出发前的航线', participants: ['m2'] },
+        { day: 3, title: '留守秘闻', overview: '老陶值守', participants: ['m1'] },
+        { day: 4, title: '营地暗线', overview: '内鬼身份', participants: ['lead'] },
+    ];
+    const node = { id: 'f5_0', floor: 5, title: '河边的梯子' };
+    state.expeditions.byId.run = { expId: 'run', spire: true, status: 'active', currentFloor: 3,
+        destId: 'dock', destName: '码头', squad: ['lead', 'm2'], spireMap: { biome: 'marsh', floors: [[], [], [], [], [node]] },
+        prefetch: { targetFloor: 5, targetNodeId: node.id } };
+    const queries = [], sent = [], saved = [];
+    const secondaryLlm = createShujukuSecondaryLlm({ AutoCardUpdaterAPI: {
+        zeroLayer: { getSnapshot: () => ({ ok: true, value: { status: 'published' } }) },
+        recallZeroLayerChronicles(input) { queries.push(input); return { ok: true, value: { text: '', rows: [] } }; },
+        callAI(messages) { sent.push(messages); return JSON.stringify(directorReply()); },
+    } });
+    const director = createCampEventDirector({ secondaryLlm, publish(op) { saved.push(op); return { ok: true }; } });
+    await director.advance({ preview: state, config: getConfig() });
+    await director.advance({ preview: state, config: getConfig() });
+    assert.equal(sent.length, 1, director.getStatus().lastError);
+    assert.equal(queries.length, 1);
+    assert.deepEqual(queries[0].participants, ['陈默', '阿九']);
+    assert.deepEqual(queries[0].entities, ['陈默', '阿九', '码头', 'marsh']);
+    assert.equal(queries[0].query, '码头 第5层 河边的梯子');
+    const text = sent[0].map(m => m.content).join('\n');
+    assert.match(text, /出发前的航线/);
+    assert.match(text, /effects.stamina/);
+    assert.doesNotMatch(text, /老陶|留守秘闻|内鬼|暗线|hiddenRoles|旧砖窖避难所/);
+    assert.equal(saved[0].op, 'spire-story-spawn');
+    assert.equal(saved[0].nodeId, node.id);
+    assert.ok(validateOps(saved).ok);
+});
+
+test('第 3 天尖塔来电不消耗早期招募，主角返营再命中时才投放招募', async () => {
+    const state = makeBaseState(3);
+    delete state.survivors.byId.m2;
+    state.events.earlyRecruitTriggered = false;
+    state.radioCalls = { byId: {}, order: [], seq: 0 };
+    state.expeditions.byId.run = { expId: 'run', status: 'active', spire: true, squad: ['lead'], currentFloor: 2 };
+    const prompts = [];
+    const director = createCampEventDirector({
+        random: () => 0,
+        secondaryLlm: { request({ messages }) {
+            prompts.push(messages[0].content);
+            const raw = directorReply({ speakerId: 'm1', message: '桥上有人招手。' });
+            raw.choices[0].effects.persuasionRecruit = { visitor: { name: '余霜', gender: 'fem', description: '短发信使' } };
+            return JSON.stringify(raw);
+        } },
+        publish: op => applyEventSpawnOp(state, op),
+    });
+    const advance = totalSlots => director.advance({ preview: { ...state, clock: { ...state.clock, totalSlots } } });
+    await advance(8);
+    await advance(9);
+    const call = state.radioCalls.byId[state.radioCalls.order[0]];
+    assert.equal(call.context, 'spire');
+    assert.doesNotMatch(prompts[0], /persuasionRecruit/);
+    assert.equal(call.choices[0].effects.persuasionRecruit, undefined);
+    assert.equal(state.events.earlyRecruitTriggered, false);
+    state.expeditions.byId.run.status = 'returned';
+    await advance(10);
+    assert.equal(prompts.length, 2);
+    assert.match(prompts[1], /persuasionRecruit/);
+    assert.equal(Object.values(state.events.byId)[0].code, 'early_direct_recruit');
+    assert.equal(state.events.earlyRecruitTriggered, true);
 });

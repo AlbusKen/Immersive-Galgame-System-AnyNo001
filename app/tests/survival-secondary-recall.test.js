@@ -1,3 +1,4 @@
+import { directorReply } from './survival-director-fixture.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createShujukuSecondaryLlm } from '../src/host/shujuku-secondary-llm.js';
@@ -64,7 +65,12 @@ async function summarize(state, secondaryLlm, api) {
 
 const slot = { templateRandom: true, card: { id: 'card', archetype: 'guardian', cost: 1, rarity: 'common' } };
 const tasks = {
-    事件: (state, llm) => createCampEventDirector({ secondaryLlm: llm }).maybePrefetch({ state, force: true }),
+    事件: (state, llm, n, api) => {
+        const send = api.callAI;
+        api.callAI = (...args) => { send(...args); return JSON.stringify(directorReply()); };
+        state.events = { earlyRecruitTriggered: true };
+        return createCampEventDirector({ secondaryLlm: llm }).requestEvent({ state });
+    },
     威胁: (state, llm) => createCampEventDirector({ secondaryLlm: llm }).generateDynamicThreatPlan({ state }),
     私聊: (state, llm, n) => createCampNpcInteraction({ secondaryLlm: llm }).send({ state, survivorId: 'a', playerText: `巡夜${n}` }),
     蓝图: (state, llm, n) => requestBlueprintDraft({ state, proposalText: `修建风车${n}`, proposerName: '林原',

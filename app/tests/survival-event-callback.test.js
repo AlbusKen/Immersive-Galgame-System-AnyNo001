@@ -1,3 +1,4 @@
+import { directorReply } from './survival-director-fixture.js';
 import { createShujukuSecondaryLlm } from '../src/host/shujuku-secondary-llm.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -8,9 +9,9 @@ import { replayJournal, replayWithPendingDrafts } from '../src/survival/turn-jou
 import { compactPendingDraftOps, projectSurvivalPromptInput } from '../src/survival/turn-composer.js';
 import {
     applyEventResolveOp, applyEventSpawnOp, createInitialEventsState, planEventCallback,
-    rollDailySpecialEvent, settleExpiredSpecialEvents,
+    settleExpiredSpecialEvents,
 } from '../src/survival/camp-events.js';
-import { buildDirectorPromptMessages, buildEventSpawnOp, createCampEventDirector } from '../src/survival/camp-event-director.js';
+import { buildDirectorPromptMessages, buildEventSpawnOp, createCampEventDirector, evaluateDirectorEventPreconditions } from '../src/survival/camp-event-director.js';
 import { buildImmersiveEventOpeningPrompt } from '../src/survival/camp-event-runner.js';
 import { applyThreatPlanOp, ensureActiveThreat, factionPressure, generateFallbackThreatPlan } from '../src/survival/threat-intel-engine.js';
 import { evaluateAwayCampRaidWarning } from '../src/survival/edict-raid-engine.js';
@@ -499,10 +500,10 @@ test('满三天、一天一场、每条最多两场、二十天后淡出，震�
     for (const day of [5, 6]) {
         s.clock.day = day;
         assert.equal(planEventCallback(s).id, h.id);
-        const e = rollDailySpecialEvent(s, config, { day, force: true });
+        const e = applyEventSpawnOp(s, { ...spawn, eventId: 'return_' + day, title: '短波' + day, day, continuation: true, memoryHook: h.id }).event;
         assert.equal(e.memoryHook, h.id);
         assert.equal(planEventCallback(s), null);
-        assert.equal(rollDailySpecialEvent(s, config, { day, force: true }), null);
+        assert.equal(applyEventSpawnOp(s, { ...spawn, day, eventId: 'again_' + day, continuation: true, memoryHook: h.id }).ok, false);
         e.status = 'resolved';
     }
     assert.equal(h.count, 2);
@@ -520,9 +521,9 @@ test('五千个有候选的投放日约三成续篇，报复优先', () => {
         const h = { ...source, day: day - 3 };
         const s = { camp: { established: true }, clock: { day }, startConfig: start,
             eventCallbacks: [h, { ...h, id: 'other', type: '再遇', direction: '' }] };
-        const e = rollDailySpecialEvent(s, config, { day, force: true });
-        if (e.memoryHook) total++;
-        if (e.memoryHook === h.id) revenge++;
+        const plan = planEventCallback(s, day);
+        if (plan) total++;
+        if (plan?.id === h.id) revenge++;
     }
     assert.ok(total >= 1350 && total <= 1650, String(total));
     assert.ok(revenge / total > 0.8 && revenge < total);
@@ -530,7 +531,7 @@ test('五千个有候选的投放日约三成续篇，报复优先', () => {
 
 const future = [...fresh, turn(3, Array(4).fill({ v: 1, op: 'clock', advance: 4 }))];
 const story = { title: '铜哨又响了', summary: '路上响起旧哨声。', kind: 'npc_visit', memoryHook: '改写', direction: '震慑', type: '报恩',
-    storyLead: '路上传来两声哨响，老陶攥紧手里的枪，望向铁锈帮来人。', choices: [{ label: '守门' }, { label: '示警' }] };
+    storyLead: '路上传来两声哨响，老陶攥紧手里的枪，望向铁锈帮来人。', choices: directorReply().choices };
 
 test('导演复用召回原文，不接纳模型改向；预取不兑现、不落本地，成功派发才记次', async () => {
     const s = replayJournal(future, config);
@@ -554,11 +555,11 @@ test('导演复用召回原文，不接纳模型改向；预取不兑现、不�
             },
         } }),
     });
-    const result = await director.maybePrefetch({ state: s, config });
+    const result = await director.requestEvent({ state: s, config });
     assert.ok(result.ok, result.message);
     assert.equal(h.count, 0);
     assert.doesNotMatch(notes.join(''), /echo:|铜哨/);
-    const ready = director.consumeReadyEvent(s);
+    const ready = result.event;
     const opening = buildImmersiveEventOpeningPrompt({ state: s, linkedEvent: ready });
     assert.doesNotMatch(opening, silent);
     assert.match(opening, /老陶埋下那枚铜哨/);
@@ -580,18 +581,19 @@ test('导演复用召回原文，不接纳模型改向；预取不兑现、不�
     assert.deepEqual(replayJournal([...future, turn(4, ops)], config), live);
 });
 
-test('提前写作不提前投放；同一编号回退改选后丢弃旧正文', async () => {
+test('不提前消费回访；同一编号回退改选后丢弃旧正文', async () => {
     const s = replayJournal(fresh, config);
     s.clock.day = 3;
-    const director = createCampEventDirector({ secondaryLlm: { request: () => JSON.stringify({ events: [story] }) } });
-    const result = await director.maybePrefetch({ state: s, config });
-    assert.ok(result.ok);
-    assert.equal(director.consumeReadyEvent(s), null);
+    assert.equal(planEventCallback(s), null);
     assert.equal(s.eventCallbacks[0].count, 0);
     s.clock.day = 5;
-    assert.equal(director.peekReadyEvents(s)[0].title, story.title);
+    const director = createCampEventDirector({ secondaryLlm: { request: () => JSON.stringify(story) } });
+    const result = await director.requestEvent({ state: s, config });
+    assert.ok(result.ok);
+    assert.equal(result.event.title, story.title);
+    assert.equal(evaluateDirectorEventPreconditions(result.event, s).ok, true);
     s.eventCallbacks[0].summary = '另一段经历';
-    assert.deepEqual(director.peekReadyEvents(s), []);
+    assert.equal(evaluateDirectorEventPreconditions(result.event, s).ok, false);
 });
 
 test('收录最多六十四条；独立种子恰满三天可兑现，二十天当天仍可选', () => {
@@ -608,16 +610,18 @@ test('收录最多六十四条；独立种子恰满三天可兑现，二十天�
     assert.equal(new Set(s.eventCallbacks.map(h => h.id)).size, 64);
 });
 
-test('同日替换未触碰的静态续篇不重计；旧池不能覆盖静态续篇', () => {
+test('无程序占位，回访落盘幂等且同日不能再投另一场回访', () => {
     const s = replayJournal(future, config);
     s.events = createInitialEventsState();
-    const placeholder = rollDailySpecialEvent(s, config, { day: 5, force: true });
-    assert.equal(s.lastCallbackDay, 5);
-    const other = { ...spawn, eventId: 'new', day: 5, title: '门边的铜哨' };
-    assert.equal(applyEventSpawnOp(s, other).ok, false);
-    const op = { ...other, continuation: true, memoryHook: placeholder.memoryHook };
+    const source = planEventCallback(s);
+    assert.deepEqual(s.events.byId, {});
+    assert.equal(source.count, 0);
+    const op = { ...spawn, eventId: 'new', day: 5, title: '门边的铜哨', continuation: true, memoryHook: source.id };
     assert.equal(applyEventSpawnOp(s, op).ok, true);
-    assert.equal(s.events.byId[placeholder.id], undefined);
+    assert.equal(s.lastCallbackDay, 5);
+    assert.equal(applyEventSpawnOp(s, op).alreadySpawned, true);
+    assert.equal(applyEventSpawnOp(s, { ...op, eventId: 'again' }).ok, false);
+    assert.deepEqual(Object.keys(s.events.byId), ['new']);
     assert.equal(s.eventCallbacks[0].count, 1);
 });
 
