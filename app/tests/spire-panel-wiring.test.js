@@ -765,41 +765,6 @@ test('翻牌超重不锁选择，装备和杂物入行囊，丢弃后仅返营�
     assert.deepEqual(final.gear, hero.gear);
 });
 
-test('M4b：尖塔第五层收束仅结算剧情房间，远征保持 active 并返回地图', async t => {
-    const ctx = runtime(t, beforeThirdFloor());
-    await walkToStory(ctx);
-    await until(() => ctx.reader.length);
-    const { api, requests, turns, outcomes, getOverlay } = ctx;
-    const host = ctx.doc.defaultView.AutoCardUpdaterAPI;
-    const submit = host.submitZeroLayerConcurrent;
-    host.submitZeroLayerConcurrent = async (...args) => ({ ...await submit(...args),
-        body: `屋门合上了。[surv:exp-return|${storyId}|小队离开木屋]` });
-    const request = t.mock.method(api.secondaryLlm, 'request', async () => '');
-    assert.match(renderEventStageDockHtml(getOverlay()), /返回探险/);
-    assert.equal((await getOverlay().onConclude()).ok, true);
-    assert.equal(requests.length, 2);
-    assert.equal(turns.length, 3);
-    const prompt = requests[1].opts.turnPrompts.find(p => p.id === 'igs-survival-spire').content;
-    assert.ok(prompt.includes(`[surv:exp-return|${storyId}|`));
-    assert.doesNotMatch(prompt, /必须完成返营|event-choices/);
-    assert.match(prompt, /快进.*120–220 字.*数值结算标签.*不给选项、不发起检定/);
-    assert.equal(getOverlay(), null);
-    assert.equal(request.mock.callCount(), 0);
-    assert.deepEqual(ctx.reader, [2]);
-    const view = await api.replayCampWithDrafts();
-    const exp = view.preview.expeditions.byId.run;
-    assert.equal(exp.pendingStory, null);
-    assert.equal(exp.status, 'active');
-    assert.equal(view.pendingOps.filter(op => op.op === 'spire-story-settle').length, 1);
-    assert.equal(view.pendingOps.some(op => op.op === 'expedition-return'), false);
-    assert.equal(api.spirePanel.isOpen(), true);
-    assert.equal(outcomes.length, 1);
-    assert.equal(outcomes[0].outcomeText, '屋门合上了。');
-    assert.equal(outcomes[0].storyOutcomeOrdinal, 3);
-    await outcomes[0].onOpenStory();
-    assert.deepEqual(ctx.reader, [2, 3]);
-});
-
 test('尖塔剧情房从开篇起仅后台引导节奏，超出四段仍可继续行动', async t => {
     const ctx = runtime(t, beforeThirdFloor());
     await walkToStory(ctx);
@@ -815,13 +780,17 @@ test('尖塔剧情房从开篇起仅后台引导节奏，超出四段仍可继�
         const guide = prompt.content;
         assert.ok(guide.includes(fixed));
         assert.doesNotMatch(guide, /advance::/);
-        assert.match(guide, /\[surv:event-choices\|[^\n]+\|settle::.*\|settle::/);
+        assert.match(guide, /固定给出 3 个 settle::.*预写结果不超过 100 字.*其中一项可替换为 combat::/);
+        const example = guide.match(/\[surv:event-choices\|[^\]]+\]/)[0];
+        assert.equal(example.match(/\|settle::/g).length, 3);
+        assert.doesNotMatch(guide, /50~100/);
+        if (k > 1) assert.match(guide, /正文照常写出完整结局.*供结局弹窗使用的 60–120 字结局叙述/);
         if (k === 1) assert.doesNotMatch(guide, /\[surv:(event-resolve|exp-return)\|/);
         assert.doesNotMatch(input + ctx.turns.at(-1).body + renderEventStageDockHtml(ctx.getOverlay()) + ctx.getOverlay().title, /本事件预计|预期篇幅|推荐|建议|最佳/);
     }
 });
 
-test('自动结案：尖塔自然结案，末页停留后回地图并呈现预生成的房间结果', async t => {
+test('自动结案：尖塔自然结案，末页停留后回地图并呈现结果栏的房间结局', async t => {
     const ctx = runtime(t, beforeThirdFloor());
     const { doc, api, getOverlay, outcomes } = ctx;
     await walkToStory(ctx);
@@ -830,9 +799,10 @@ test('自动结案：尖塔自然结案，末页停留后回地图并呈现预�
     const submit = host.submitZeroLayerConcurrent;
     host.submitZeroLayerConcurrent = async (...args) => ({ ...await submit(...args),
         body: `木门在风中合拢。[surv:exp-return|${storyId}|离开木屋]` });
-    const request = t.mock.method(api.secondaryLlm, 'request', async () => JSON.stringify({ narrative: '门后的脚步渐渐远了。', impacts: ['消除了疑虑', '队伍重整'] }));
-    await api.submitReaderInput('查看脚印');
-    assert.equal(request.mock.callCount(), 1);
+    const request = t.mock.method(api.secondaryLlm, 'request', async () => '');
+    assert.doesNotMatch(renderEventStageDockHtml(getOverlay()), /收束|conclude-event|返回探险/);
+    await api.submitReaderInput('离开木屋');
+    assert.equal(request.mock.callCount(), 0);
     const { createSurvivalIgsHud } = await import('../src/visual/survival/survival-igs-hud.js');
     const hud = createSurvivalIgsHud({ global: doc.defaultView });
     t.after(() => hud.destroy());
@@ -843,10 +813,16 @@ test('自动结案：尖塔自然结案，末页停留后回地图并呈现预�
     await new Promise(resolve => setTimeout(resolve, 3100));
     await until(() => outcomes.length);
     assert.equal(outcomes.length, 1);
-    assert.equal(outcomes[0].outcomeText, '门后的脚步渐渐远了。');
-    assert.deepEqual(outcomes[0].detailLines, ['消除了疑虑', '队伍重整']);
+    assert.equal(outcomes[0].outcomeText, '离开木屋');
+    assert.equal(request.mock.callCount(), 0);
+    assert.equal(ctx.requests.length, 2);
+    assert.equal(ctx.turns.length, 3);
+    assert.ok(ctx.requests[1].opts.turnPrompts.find(p => p.id === 'igs-survival-spire').content.includes(`[surv:exp-return|${storyId}|`));
+    assert.equal(getOverlay(), null);
     assert.equal(api.spirePanel.isOpen(), true);
     const view = await api.replayCampWithDrafts();
     assert.equal(view.preview.expeditions.byId.run.status, 'active');
+    assert.equal(view.preview.expeditions.byId.run.pendingStory, null);
+    assert.equal(view.pendingOps.some(op => op.op === 'expedition-return'), false);
     assert.equal(view.pendingOps.filter(op => op.op === 'spire-story-settle').length, 1);
 });

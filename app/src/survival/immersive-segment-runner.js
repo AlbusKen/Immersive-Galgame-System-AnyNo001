@@ -5,7 +5,7 @@
 //        -> resolved
 // 异常分支：
 //   - 任意生成失败或重载发现后台中断 -> failed（保留 lastError 与 retrySnapshot；绝不自动重发，仅显式 retry() 才重发）
-//   - 快进缺标签时保留正文摘要供提交后自动结案；旧远征仍进入 force-resolve-pending
+//   - 旧档 force-resolve-pending 仍可恢复并手动处理，不再产生新的待强制结案记录。
 // 持久化：
 //   - 使用全新键名 igs.survival.segmentRunner.v1:<sessionId>|<branchId>（旧营地运行器仅做数据迁移）
 //   - 存储 JSON 损坏时返回结构化可诊断错误，不静默伪装为空状态，也不隐式覆盖损坏数据。
@@ -14,7 +14,7 @@ import { parseBodySurvivalTags, parseEventChoicesTag, prepareCompanionsForCommit
 import { recruitCampGate, visitorRecruitOp } from './survivor-engine.js';
 import { eventCheckId } from './turn-journal/ops-schema.js';
 import { runEventCheck } from './camp-skill-check.js';
-import { buildEventCheckOutcomePrompt, fastForwardSummary, generateOutcomeCopy } from './camp-event-runner.js';
+import { buildEventCheckOutcomePrompt } from './camp-event-runner.js';
 import { extractCombatStart } from '../scene/combat-directives.js';
 
 export const SEGMENT_RUNNER_STORAGE_PREFIX = 'igs.survival.segmentRunner.v1:';
@@ -234,20 +234,9 @@ export function parseSegmentOutcome(bodyText, { kind = null, id = '', title = ''
     };
 }
 
-export function eventReturnLabel(record) {
-    if (record.meta?.spire) return '返回探险';
-    return record.kind === 'camp-event' ? '返回营地' : '';
-}
-
-export function canForceResolve(rec) {
-    return rec.phase === SEGMENT_PHASES.FORCE_RESOLVE_PENDING || rec.phase === SEGMENT_PHASES.FAILED
-        || (rec.phase === SEGMENT_PHASES.VIEWING && rec.forceResolveRequired && !!rec.segments.at(-1)?.fastForwardSummary);
-}
-
 export function createImmersiveSegmentRunner({
     submitSegment = null,
     commitSegment = null,
-    requestOutcomeCopy = null,
     getEventCheckContext = null,
     saveEventCheck = null,
     storage = null,
@@ -836,30 +825,16 @@ export function createImmersiveSegmentRunner({
 
             const { body: rawBody, meets } = takeEventRecruits(typeof res?.body === 'string' ? res.body : '', checkOp, preview);
             const eventId = rec.meta?.linkedEventId || rec.id;
-            const concluding = requestSpec.action?.kind === 'conclude';
             // 有人待邀时延后收尾，即使模型误附结案也不能在玩家选择前自动结案。
-            let story = checkOp ? eventStoryBody(rawBody, eventId, meets.length > 0) : rawBody;
-            // 错误目标不能进入正文重放（探险返营可能回退命中当前小队），也不接入下一轮选择或检定。
-            const expectedTag = rec.kind === 'expedition' ? 'exp-return' : 'event-resolve';
-            if (concluding) {
-                for (const tag of parseBodySurvivalTags(story)) {
-                    if (tag.kind === 'event-choices' || tag.kind === 'event-check'
-                        || (['event-resolve', 'exp-return'].includes(tag.kind) && (tag.kind !== expectedTag || tag.parts[0] !== eventId))) {
-                        story = story.replace(tag.raw, '');
-                    }
-                }
-            }
+            const story = checkOp ? eventStoryBody(rawBody, eventId, meets.length > 0) : rawBody;
             const outcome = parseSegmentOutcome(story, {
                 kind: rec.kind, id: eventId, title: rec.title,
-                allowCheck: !concluding && !checkOp && !requestSpec.action?.reportId,
+                allowCheck: !checkOp && !requestSpec.action?.reportId,
             });
             const body = outcome.check ? eventStoryBody(story) : story;
-            const fastForward = concluding && Boolean(eventReturnLabel(rec));
-            const summary = fastForward ? fastForwardSummary(body) : '';
-            const hasBody = fastForward ? summary : body.trim();
-            if (!res || res.ok === false || !hasBody) {
-                const code = String(res?.code || res?.reason || (hasBody ? 'segment-generation-failed' : 'segment-body-empty'));
-                const message = normalizeText(res?.message || (hasBody ? '段落生成失败' : '模型返回正文为空'), 240);
+            if (!res || res.ok === false || !body.trim()) {
+                const code = String(res?.code || res?.reason || (body.trim() ? 'segment-generation-failed' : 'segment-body-empty'));
+                const message = normalizeText(res?.message || (body.trim() ? '段落生成失败' : '模型返回正文为空'), 240);
                 rec.phase = SEGMENT_PHASES.FAILED;
                 rec.lastError = {
                     code,
@@ -881,8 +856,6 @@ export function createImmersiveSegmentRunner({
 
             const segment = {
                 segmentIndex: rec.segmentIndex,
-                ...(concluding ? { action: requestSpec.action } : {}),
-                ...(summary ? { fastForwardSummary: summary } : {}),
                 ...(requestSpec.action?.reportId ? { reportId: requestSpec.action.reportId } : {}),
                 ...(outcome.check ? { eventCheck: outcome.check } : {}),
                 ...(checkOp ? { checkId: checkOp.chronicleId } : {}),
@@ -922,23 +895,6 @@ export function createImmersiveSegmentRunner({
                 rec.choices = [];
                 rec.forceResolveRequired = false;
                 rec.forceResolveDiagnostic = null;
-            } else if (concluding) {
-                const diag = {
-                    code: 'conclusion-without-resolution',
-                    kind: rec.kind,
-                    id: rec.id,
-                    segmentIndex: rec.segmentIndex,
-                    expectedTag,
-                    message: fastForward ? '快进缺少当前目标的结案标签，按正文摘要结案。' : `收束正文缺少当前目标的 [surv:${expectedTag}|${eventId}|...] 结案标签，请强制结案或放弃。`,
-                    detectedAt: nowMs(),
-                };
-                rec.phase = fastForward ? SEGMENT_PHASES.SEGMENT_READY : SEGMENT_PHASES.FORCE_RESOLVE_PENDING;
-                rec.isConclusionSegment = fastForward;
-                rec.pendingResolution = null;
-                rec.choices = [];
-                rec.forceResolveRequired = true;
-                rec.forceResolveDiagnostic = diag;
-                rec.diagnostics.push(diag);
             } else {
                 rec.phase = SEGMENT_PHASES.SEGMENT_READY;
                 rec.isConclusionSegment = false;
@@ -1132,34 +1088,6 @@ export function createImmersiveSegmentRunner({
         });
     }
 
-    // 结算文案随待结案记录持久化，Promise 只在当前运行器内复用，不参与落账。
-    const outcomeFlights = new WeakMap();
-    function prepareOutcomeCopy(id) {
-        const { scopeKey } = ensureLoaded();
-        const rec = records[id];
-        const pending = rec?.pendingResolution;
-        const seg = rec?.segments.at(-1);
-        if (!pending?.rawTag || !rec.isConclusionSegment || !seg?.committed || seg.action?.kind === 'conclude'
-            || !eventReturnLabel(rec) || !requestOutcomeCopy) return null;
-        if (pending.copy) return Promise.resolve(pending.copy);
-        if (outcomeFlights.has(pending)) return outcomeFlights.get(pending);
-        if (rec.diagnostics.some(d => d.segmentIndex === seg.segmentIndex && d.code === 'resolution-target-mismatch')) return null;
-        const current = () => scopeKey === resolveScope().scopeKey && records[id]?.pendingResolution === pending;
-        const flight = generateOutcomeCopy(rec, prompt => requestOutcomeCopy(prompt, current))
-            .catch(() => {
-                if (current()) rec.diagnostics.push({ code: 'outcome-copy-failed', segmentIndex: seg.segmentIndex, at: nowMs() });
-                return { narrative: pending.summary, impacts: [] };
-            }).then(copy => {
-                if (current()) {
-                    pending.copy = copy;
-                    persistCurrent(scopeKey);
-                }
-                return copy;
-            });
-        outcomeFlights.set(pending, flight);
-        return flight;
-    }
-
     async function openSegment(id, opts = {}) {
         const scope = ensureLoaded();
         const rec = records[String(id || '').trim()];
@@ -1267,7 +1195,6 @@ export function createImmersiveSegmentRunner({
                 kind: rec.kind,
                 id: rec.id,
                 segmentIndex: seg.segmentIndex,
-                action: seg.action,
                 reportId: seg.reportId,
                 checkId: seg.checkId,
                 input: opts.input != null ? String(opts.input) : seg.input,
@@ -1336,7 +1263,6 @@ export function createImmersiveSegmentRunner({
         rec.updatedAt = nowMs();
         persistMapToScope(scope.scopeKey, originRecords, true);
         if (resolveScope().scopeKey === scope.scopeKey) {
-            if (rec.isConclusionSegment) void prepareOutcomeCopy(rec.id);
             notify(rec.phase, rec, scope.scopeKey);
         }
 
@@ -1645,17 +1571,6 @@ export function createImmersiveSegmentRunner({
         });
     }
 
-    async function requestConclusion(id) {
-        const scope = ensureLoaded();
-        const blocked = guardCorruptStorage();
-        if (blocked) return blocked;
-        const rec = records[id];
-        if (!rec) return { ok: false, reason: 'record-not-found' };
-        const label = eventReturnLabel(rec) || '收束';
-        const action = { kind: 'conclude', text: label, label };
-        return advanceWithAction(scope, rec, { stage: action.kind, action });
-    }
-
     async function submitCustomAction(id, text, opts = {}) {
         const scope = ensureLoaded();
         const blocked = guardCorruptStorage();
@@ -1751,7 +1666,7 @@ export function createImmersiveSegmentRunner({
         if (!rec) {
             return { ok: false, reason: 'record-not-found', message: `未找到运行记录：${entityId}` };
         }
-        if (!canForceResolve(rec)) {
+        if (rec.phase !== SEGMENT_PHASES.FORCE_RESOLVE_PENDING && rec.phase !== SEGMENT_PHASES.FAILED) {
             return {
                 ok: false,
                 reason: 'invalid-phase-for-force-resolve',
@@ -1990,8 +1905,6 @@ export function createImmersiveSegmentRunner({
         openSegment,
         chooseOption,
         submitCustomAction,
-        requestConclusion,
-        prepareOutcomeCopy,
         confirmResolution,
         forceResolve,
         retry,

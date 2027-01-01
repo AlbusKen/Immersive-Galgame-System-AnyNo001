@@ -237,9 +237,6 @@ const HUD_CSS = `
   gap: 3px;
   transition: background 0.18s ease, border-color 0.18s ease, transform 0.14s ease, box-shadow 0.18s ease, color 0.16s ease;
 }
-#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-galgame-bar[data-sh-action="conclude-event"] {
-  grid-column: 1 / -1; background: #303030; color: #eee8dc;
-}
 #${IGS_EVENT_DOCK_SLOT_ID} :where([data-sh-galgame="1"]) .igs-sh-galgame-bar:hover:not(:disabled) {
   background: rgba(44, 52, 64, 0.66);
   border-color: rgba(236, 240, 246, 0.32);
@@ -840,14 +837,10 @@ export function renderEventStageDockHtml(eventStageOverlay, { campResources = nu
 
     if (mode === 'opening' || mode === 'segment') {
         const choicesHtml = renderChoicesHtml(eventStageOverlay.choices, { galgame: true });
-        const concludeHtml = typeof eventStageOverlay.onConclude === 'function'
-            ? `<button type="button" class="igs-sh-galgame-bar igs-sh-choice-btn" data-sh-action="conclude-event"><div class="igs-sh-choice-label">${escapeHtml(eventStageOverlay.returnLabel || '收束')}</div></button>`
-            : '';
         return `
             <div class="igs-sh-event-dock" data-sh-event-dock="${escapeHtml(mode)}" data-sh-galgame="1">
               <div class="igs-sh-galgame-choices">
                 ${choicesHtml}
-                ${concludeHtml}
               </div>
             </div>
         `;
@@ -1918,7 +1911,6 @@ export function createSurvivalIgsHud({
             return;
         }
         if (action === 'confirm-event-outcome') return finishEvent(eventStageOverlay?.onConfirmOutcome);
-        if (action === 'conclude-event') return finishEvent(eventStageOverlay?.onConclude);
         if (action === 'retry-event-segment') return finishEvent(eventStageOverlay?.onRetry);
         if (action === 'force-resolve-event') {
             const fn = eventStageOverlay?.onForceResolve;
@@ -2115,27 +2107,21 @@ export function createSurvivalIgsHud({
         if (eventStageOverlay?.reading) eventStageOverlay = eventStageOverlay.reading;
     }
 
-    // 点击和计时结束共用 waiting；离开末页后即便请求晚到也不再提交。
+    // 点击和计时结束共用 waiting；过场中回翻或关闭阅读器不提交。
     async function finishEvent(fn, automatic = false) {
         const prev = eventStageOverlay;
         if (typeof fn !== 'function') return;
         cancelConclusion();
         const waiting = { mode: 'waiting', targetOrdinal: prev.targetOrdinal, eventId: prev.eventId };
-        if (prev.prepareOutcome) {
+        if (automatic) {
             waiting.reading = prev;
-            waiting.label = '结算整理中';
+            waiting.label = prev.returnLabel + '……';
         }
         eventStageOverlay = waiting;
         render();
         try {
-            if (prev.prepareOutcome) {
-                await prev.prepareOutcome();
-                if (eventStageOverlay !== waiting || destroyed) return;
-                if (automatic) {
-                    waiting.label = prev.returnLabel + '……';
-                    render();
-                    await new Promise(resolve => setTimeout(resolve, 1000));
-                }
+            if (automatic) {
+                await new Promise(resolve => setTimeout(resolve, 1000));
                 const ov = getActiveOverlay();
                 if (eventStageOverlay !== waiting || destroyed || !ov || isEmbeddedOverlay(ov)) return;
                 delete waiting.reading;
@@ -2171,7 +2157,7 @@ export function createSurvivalIgsHud({
         // 若事件选项浮层或战斗提示处于激活态，即使 isLastPage 数值未变（如从内嵌切到全屏单页）也必须重绘
         if (eventStageOverlay || changed) render();
         const ending = eventStageOverlay?.reading || eventStageOverlay;
-        if (!ending?.prepareOutcome) return;
+        if (ending?.mode !== 'conclusion' || !ending.returnLabel) return;
         if (!nextVal || meta?.mode === 'embedded' || (meta && meta.messageId == null)
             || !ending.targetOrdinal || currentReaderMessageId !== ending.targetOrdinal) {
             cancelConclusion();
