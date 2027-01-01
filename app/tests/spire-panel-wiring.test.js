@@ -355,7 +355,7 @@ const storyId = 'spire_run_f5_0';
 const storyEffects = { stamina: 7, hp: 5, points: 15, reward: 'weapon', rarity: 'rare', bagItems: ['smoke_bomb'] };
 function storyModels(ctx) {
     const event = directorReply();
-    event.choices[0].cost = {};
+    event.choices[0].cost = { scrap: 1 };
     event.choices[0].effects = storyEffects;
     const calls = ctx.calls = [];
     ctx.api.secondaryLlm.request = async (req, opts) => {
@@ -411,6 +411,7 @@ test('第05层预取 scope-changed 只按当前存档重投已生成的正文，
     await ctx.api.openSpireMap();
     assert.deepEqual(ctx.reader, [1, 2, 2]);
     assert.deepEqual(calls.map(c => c.expectedBranchId), ['old', 'main']);
+    assert.deepEqual(calls.map(c => Object.hasOwn(c, 'skipTableBackfill')), [false, false]);
     assert.equal(calls[1].expectedSessionId, 'spire');
     assert.equal(ctx.requests.length, 1);
     assert.equal(ctx.turns.length, 2);
@@ -904,6 +905,8 @@ test('剧情房关闭能重入；预设在地图零请求结算体力、生命�
     const lead = before.survivors.byId.lead;
     assert.equal(doc.querySelector('.story-sheet p').textContent, event.summary);
     assert.deepEqual([...doc.querySelectorAll('.story-choice span')].map(el => el.textContent), event.choices.map(c => c.label));
+    assert.match(doc.querySelector('.story-choice').textContent, /体力 −7 · 生命 −5% · 废铁 −1/);
+    assert.doesNotMatch(doc.querySelector('.story-choice').textContent, /积分|烟雾遮蔽弹|武器/);
     const requestCount = ctx.calls.length;
     click(doc, 'story-close');
     assert.equal(doc.querySelector('.story-sheet'), null);
@@ -987,7 +990,7 @@ test('尖塔正文与导演只带小队经历，编码只带文案；连续自�
     assert.match(prompts, /小队航线/);
     assert.doesNotMatch(prompts, /留守秘闻|暗线|内鬼|hiddenRoles/);
     assert.equal(opts.dbAssist.hybridRecall, false);
-    assert.equal(opts.skipTableBackfill, true);
+    assert.equal(Object.hasOwn(opts, 'skipTableBackfill'), false);
     codeGate.resolve();
     await until(() => getOverlay()?.mode === 'segment');
     assert.deepEqual(reader, [1, 2]);

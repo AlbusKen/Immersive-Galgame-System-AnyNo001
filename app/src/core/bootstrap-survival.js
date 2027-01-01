@@ -1457,11 +1457,8 @@ export function bootstrapIGS(options = {}) {
                 turnPrompts: mergedTurnPrompts,
                 signal,
             }, { includeConcurrent: false });
-            // 剧情房承接按参与人召回的导演题目，禁止零层再混入全营纪要和表格。
-            if (spire) {
-                submitOptions.dbAssist.hybridRecall = false;
-                submitOptions.skipTableBackfill = true;
-            }
+            // 剧情房承接按参与人召回的导演题目，关闭零层的全营混合召回。
+            if (spire) submitOptions.dbAssist.hybridRecall = false;
             const previewRes = await api.submitZeroLayerConcurrent(modelInput, submitOptions);
             if (!previewRes || previewRes.ok === false || !String(previewRes.body || '').trim()) {
                 return {

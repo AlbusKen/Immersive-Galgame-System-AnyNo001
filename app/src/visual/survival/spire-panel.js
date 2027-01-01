@@ -381,7 +381,8 @@ export function createSpirePanel({
         const event = storyResult || question;
         const actions = storyResult ? button('story-next', '继续', 'class="story-next"') : event.choices.map((choice, index) => {
             const { stamina, hp } = choice.effects;
-            const detail = [choice.desc, stamina && `体力 −${stamina}`, hp && `生命 −${hp}%`].filter(Boolean).join(' · ');
+            const costs = Object.entries(choice.cost).map(([id, n]) => `${resourceName(id)} −${n}`);
+            const detail = [choice.desc, stamina && `体力 −${stamina}`, hp && `生命 −${hp}%`, ...costs].filter(Boolean).join(' · ');
             return button('story-choice', `<small>${pad(index + 1)}</small><span>${esc(choice.label)}</span>${detail ? `<small>${esc(detail)}</small>` : ''}`,
                 `class="story-choice" data-index="${index}"`);
         }).join('') + `<div class="story-input"><input aria-label="自定义行动" placeholder="我打算……" value="${esc(storyText)}">
