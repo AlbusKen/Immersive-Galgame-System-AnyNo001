@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import { bootstrapSurvivalIGS } from '../src/core/bootstrap-survival.js';
+import { createCampEventDirector } from '../src/survival/camp-event-director.js';
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
 import { replayWithPendingDrafts } from '../src/survival/turn-journal/replay.js';
 import { computeExpeditionCarryState } from '../src/survival/spire-map-engine.js';
@@ -180,6 +181,12 @@ function runtime(t, ops, survivalConfig = config, spireStoryTimeoutMs) {
     };
     const api = bootstrapSurvivalIGS({ global: dom.window, indexedDB: null, startupDelayMs: 0, autoAttachMagicWand: false,
         survivalConfig, spireStoryTimeoutMs, autoAttachExplorationPill: false,
+        // 剧情结案会推进时段。固定来电骰未命中，副请求仍走同一通道，便于检测多余请求。
+        campEventDirector: createCampEventDirector({
+            random: () => 0.9,
+            secondaryLlm: { request: (...args) => api.secondaryLlm.request(...args) },
+            publish: (op, scope) => api.draftsStore.enqueueOp(scope, op),
+        }),
         survivalIgsHud: { setEventStageOverlay(value) { overlay = value; }, showOutcomeModal(value) { outcomes.push(value); }, async refresh() {} },
         survivalCombatHost: {
             open(e) { encounters.push(e); return { ok: true }; },
