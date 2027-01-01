@@ -1337,7 +1337,7 @@ export function createImmersiveSegmentRunner({
         if (!action.checkId && rec.segments.at(-1)?.eventCheck) {
             return { ok: false, reason: 'event-outcome-pending' };
         }
-        if (rec.phase === SEGMENT_PHASES.SEGMENT_READY && action.kind !== 'conclude') {
+        if (rec.phase === SEGMENT_PHASES.SEGMENT_READY) {
             // 玩家经由旧楼层/目录直接点开并触发停靠栏推进时，若段落仍停在 segment-ready，先无感补齐 openSegment 转入 viewing，避免报 invalid-phase-for-action
             try {
                 await openSegment(rec.id);

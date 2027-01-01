@@ -996,6 +996,25 @@ for (const kind of ['expedition', 'camp-event']) test(`FX10: ${kind} opening sna
     assert.equal(submits, 1);
 });
 
+test('M4b：从目录接入 segment-ready 时，收束先提交当前段再生成一次', async () => {
+    const requests = [];
+    const runner = createImmersiveSegmentRunner({
+        storage: createMemStorage(),
+        submitSegment: async ({ action }) => {
+            requests.push(action?.kind || 'opening');
+            return { ok: true, body: action ? '门已关好。[surv:event-resolve|gate|安全]' : '大门敞开。' };
+        },
+        commitSegment: async () => ({ ok: true, turnId: 't1', ordinal: 1 }),
+    });
+    const ready = await runner.start('camp-event', 'gate');
+    assert.equal(ready.phase, SEGMENT_PHASES.SEGMENT_READY);
+    const result = await runner.requestConclusion('gate');
+    assert.equal(result.ok, true);
+    assert.equal(result.record.segments[0].committed, true);
+    assert.equal(result.isConclusionSegment, true);
+    assert.deepEqual(requests, ['opening', 'conclude']);
+});
+
 test('M4b：收束双击互斥；失败不重发，显式重试保留行动；提交失败不能确认', async () => {
     const actions = [];
     const runner = createImmersiveSegmentRunner({
