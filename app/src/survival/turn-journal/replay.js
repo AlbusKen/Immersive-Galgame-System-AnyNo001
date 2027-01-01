@@ -112,6 +112,7 @@ import {
     applyChronicleAddOp,
     createInitialChroniclesState,
 } from '../camp-chronicles.js';
+import { resolveLedgerCursor } from '../camp-ledger-compression.js';
 import {
     applyBodyEventResolveTags,
     applyEventIgnoreOp,
@@ -1865,6 +1866,7 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
             quests: createInitialQuestsState(),
             homestead: createInitialHomesteadState(),
             chronicles: createInitialChroniclesState(),
+            ledgerFloors: [],
             customRegistry: createInitialCustomRegistryState(),
             tech: createInitialTechState(),
             strategic: createInitialOutpostVehicleState(),
@@ -1895,6 +1897,10 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
 
     for (let entryIdx = startEntryIndex; entryIdx < lineage.entries.length; entryIdx += 1) {
         const entry = lineage.entries[entryIdx];
+        const closeLedgerFloor = () => state.ledgerFloors.push({
+            turnId: entry.turnId, batchId: entry.blockError ? null : entry.batchId,
+            through: state._chronicleWriteSeq || 0,
+        });
         const ctx = {
             turnId: entry.turnId,
             parentTurnId: entry.parentTurnId,
@@ -1983,7 +1989,10 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
         }
 
         // 2. 再处理本回合 body 中的模型标签
-        if (state.gameOver?.gameOver) continue;
+        if (state.gameOver?.gameOver) {
+            closeLedgerFloor();
+            continue;
+        }
         const tags = parseBodySurvivalTags(entry.body);
         const turnTimeTags = [];
         const turnResTags = [];
@@ -2288,6 +2297,7 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
             recomputeCampDerived(state.camp, config, { survivors: state.survivors, orders: state.orders, getAbilityScore, customRegistry: state.customRegistry });
         }
 
+        closeLedgerFloor();
         // 每跨过 10 天写入一次确定性快照缓存，保障 100 天超长局重放零卡顿
         if (checkpointCache && typeof checkpointCache.set === 'function' && !onOp && !onBodyTag) {
             const curDay = Number(state.clock?.day) || 1;
@@ -2316,6 +2326,8 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
         state._replayedFromCheckpointDay = resumedCheckpointDay;
     }
 
+    // 进度只影响重放结束后的视图，绝不写回确定性检查点。
+    state.ledgerCursor = resolveLedgerCursor(state, handlers.ledger?.confirmed);
     return state;
 }
 

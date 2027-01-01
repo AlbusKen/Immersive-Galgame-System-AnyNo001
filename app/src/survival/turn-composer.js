@@ -16,6 +16,7 @@ import { validateOps } from './turn-journal/ops-schema.js';
 import { extractJournalLineage, hasBatchInTurns } from './turn-journal/lineage.js';
 import { draftScopeKey } from './turn-journal/drafts-store.js';
 import { SURVIVAL_FORMAT_INPUT_PROMPT } from './format-input-prompt.js';
+import { isLedgerCovered } from './camp-ledger-compression.js';
 
 export { BRIEF_MAX_CHARS };
 
@@ -290,11 +291,17 @@ export function composeTurnInput({ playerText = '', ops = [], brief = '', batchI
 
 // 发模前用户输入投影：供零层 registerZeroLayerPromptInputTransform 调用，
 // 剥离给程序重放用的 ops 机器指令数组，仅向 LLM 保留玩家正文与中文 brief 摘要（不篡改持久化原文）。
-export function projectSurvivalPromptInput(rawInput = '') {
+export function projectSurvivalPromptInput(rawInput = '', ctx, view) {
     const text = String(rawInput ?? '');
     if (!text || !/<surv-turn\b/i.test(text)) return text;
     const cleanPlayer = stripSurvTurnTags(text);
     const parsed = parseTurnBlock(text);
+    if (parsed.ok && parsed.hasBlock && ctx?.phase === 'history' && view
+        && ctx.sessionId === view.sessionId && ctx.branchId === view.branchId
+        && isLedgerCovered(view.cursor, { turnId: ctx.turnId, batchId: parsed.batchId })) {
+        // 宿主忽略空投影；纯程序楼层必须返回非空文本，避免原始 ops 回流。
+        return cleanPlayer || '（已同步）';
+    }
     const brief = parsed?.ok && typeof parsed.brief === 'string' ? parsed.brief.trim() : '';
     if (cleanPlayer && brief) {
         return `${cleanPlayer}\n\n【营地程序摘要】\n${brief}`;

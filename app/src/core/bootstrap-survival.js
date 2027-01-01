@@ -987,10 +987,11 @@ export function bootstrapIGS(options = {}) {
         return clearedBatches;
     }
 
+    let ledgerView = null;
     function zeroLayerPromptInputTransform(ctx = {}) {
         const rawText = String(ctx?.raw ?? '');
         if (state.destroyed) return rawText;
-        return projectSurvivalPromptInput(rawText);
+        return projectSurvivalPromptInput(rawText, ctx, ledgerView);
     }
 
     function detachZeroLayerInputTransform() {
@@ -1085,6 +1086,17 @@ export function bootstrapIGS(options = {}) {
         return logicalSource.getCachedTable?.(snapshot) ?? null;
     }
 
+    function readLedger(snap) {
+        return getSillyTavernContext(globalObject)?.chatMetadata?.igsSurvivalLedger?.[snap?.sessionId];
+    }
+
+    function holdLedgerView(snap, live) {
+        if (!snap || !live?.ledgerCursor) return;
+        ledgerView = {
+            sessionId: snap.sessionId, branchId: snap.branchId, cursor: live.ledgerCursor,
+        };
+    }
+
     function recordMemoryRecallSnapshot(snapshot) {
         lastMemoryRecallSnapshot = snapshot;
         try {
@@ -1112,6 +1124,7 @@ export function bootstrapIGS(options = {}) {
                 replayConfig(effectiveConfig),
                 {
                     sessionId: effectiveSnap?.sessionId || 'session',
+                    ledger: readLedger(effectiveSnap),
                     getAbilityScore: readSurvivalAbilityScore,
                 },
             );
@@ -1120,6 +1133,7 @@ export function bootstrapIGS(options = {}) {
             liveState = readCachedSurvivalPreview();
         }
 
+        holdLedgerView(effectiveSnap, liveState);
         return buildSurvivalTurnContext(liveState, effectiveConfig);
     }
 
@@ -4129,6 +4143,7 @@ export function bootstrapIGS(options = {}) {
             try {
                 return replayJournal(cached.turns, replayConfig(loaded.config), {
                     sessionId: cached.sessionId || 'session',
+                    ledger: readLedger(cached),
                     getAbilityScore: readSurvivalAbilityScore,
                 });
             } catch { /* ignore */ }
@@ -4944,6 +4959,7 @@ export function bootstrapIGS(options = {}) {
             ok: true,
             state: replayJournal(snap.turns, replayConfig(effectiveConfig), {
                 sessionId: snap.sessionId || 'session',
+                ledger: readLedger(snap),
                 getAbilityScore: readSurvivalAbilityScore,
                 ...(handlers && typeof handlers === 'object' ? handlers : {}),
             }),
@@ -5018,9 +5034,11 @@ export function bootstrapIGS(options = {}) {
         const pendingOps = pendingItems.map((item) => item.op);
         const replayed = replayWithPendingDrafts(snap.turns, pendingOps, replayConfig(resolvedConfig), {
             sessionId: snap.sessionId || 'session',
+            ledger: readLedger(snap),
             getAbilityScore: readSurvivalAbilityScore,
             ...(handlers && typeof handlers === 'object' ? handlers : {}),
         });
+        holdLedgerView(snap, replayed.authoritative);
         cachedHudPreview = replayed.preview;
         cachedHudScope = { sessionId: snap.sessionId, branchId: snap.branchId, headTurnId: snap.headTurnId };
         return {
@@ -5266,6 +5284,7 @@ export function bootstrapIGS(options = {}) {
     const offLogicalSource = logicalSource.subscribe((ev) => {
         if (!state.destroyed) {
             ensureZeroLayerInputTransformRegistered();
+            if (ev?.kind === 'scope-invalidated') ledgerView = null;
             events.emit('igs:logical-source-updated', ev);
             const snap = ev?.snapshot?.ok === true ? ev.snapshot : (ev?.ok === true ? ev : null);
             if (snap && snap.status === 'recovery-required') {
@@ -6286,6 +6305,7 @@ export function bootstrapIGS(options = {}) {
             if (state.destroyed) return;
             clearChatChangedTimer();
             welcomeChatEpoch += 1;
+            ledgerView = null;
             logicalSource.invalidate?.();
             pendingProtagonist = null;
             lastPrologueRetry = null;

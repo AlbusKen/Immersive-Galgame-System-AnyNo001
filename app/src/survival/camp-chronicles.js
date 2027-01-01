@@ -6,6 +6,7 @@
 // - 严禁导入 visual / host / core。
 
 import { isSurvivalGhostRecord } from '../data/shujuku/record-model.js';
+import { isLedgerCovered } from './camp-ledger-compression.js';
 import {
     inferChronicleSalience,
     parseDayFromText,
@@ -26,6 +27,7 @@ export function buildUnsummarizedLedgerBlock(state, { participantId } = {}) {
     if (!Array.isArray(state?.chronicles) || !state.chronicles.length) return '';
     const name = state.survivors?.byId?.[participantId]?.name;
     const entries = state.chronicles.filter(entry => {
+        if (isLedgerCovered(state.ledgerCursor, entry)) return false;
         if (participantId == null) return true;
         const people = entry.participants;
         return Array.isArray(people) && (people.includes(participantId) || (name && people.includes(name)));
@@ -120,9 +122,18 @@ export function appendChronicleEntry(state, entry) {
     const summary = rawSummary || [overview, details, impact ? `变动：${impact}` : ''].filter(Boolean).join(' ');
 
     const nextWriteSeq = (Number(state._chronicleWriteSeq) || 0) + 1;
-    const id = cleanText(entry?.id || entry?.chronicleId, 96)
+    let id = cleanText(entry?.id || entry?.chronicleId, 96)
         || `chr_${entry?.day || state.clock?.day || 1}_${nextWriteSeq}`;
-    const existing = state.chronicles.find((c) => c.id === id);
+    let existing = state.chronicles.findLast(c => c.id === id || c.originId === id);
+    // 同层结算可补充详情，跨层变更不能覆盖已发布的前缀（包括已确认的条目）。
+    let originId;
+    if (existing && existing.writeSeq <= state.ledgerFloors?.at(-1)?.through) {
+        if (existing.title === title && existing.summary === summary && existing.overview === overview
+            && existing.details === details && existing.impact === impact) return existing;
+        originId = id;
+        id = `${originId}:${nextWriteSeq}`;
+        existing = null;
+    }
     if (existing) {
         if (title) existing.title = title;
         if (overview) existing.overview = overview;
@@ -147,6 +158,7 @@ export function appendChronicleEntry(state, entry) {
 
     const record = {
         id,
+        ...(originId && { originId }),
         kind: cleanText(entry?.kind || 'note', 32) || 'note', // 'expedition' | 'interaction' | 'event' | 'raid' | 'note'
         day: Number(entry?.day) || state.clock?.day || 1,
         slotName: resolvedSlotName,
