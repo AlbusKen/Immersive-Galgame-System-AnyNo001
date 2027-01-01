@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { buildSurvivalZeroLayerContextSegment } from '../src/core/bootstrap-survival.js';
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
 import {
     STARTER_OCCUPATION_IDS,
@@ -384,7 +385,8 @@ test('R3-CORE-4: 序章随身口粮逐回合扣减→断粮饥饿攀升扣体/�
     assert.equal(s1.prologue.rations, 4);
     assert.equal(s1.prologue.hunger, 0);
     assert.equal(getPrologueHungerStatus(s1).active, true);
-    assert.ok(formatCampBrief(s1, config).includes('随身口粮：4/4份'));
+    assert.ok(buildSurvivalZeroLayerContextSegment(s1, config).content.includes('随身口粮：4/4 份'));
+    assert.doesNotMatch(formatCampBrief(s1, config), /随身口粮|饥饿度|\[surv:/);
 
     // Turn 5（4 个普通回合后）：口粮归 0，饥饿 48
     const s5 = replayJournal(turns.slice(0, 5), config);
@@ -402,9 +404,11 @@ test('R3-CORE-4: 序章随身口粮逐回合扣减→断粮饥饿攀升扣体/�
     assert.equal(s6.survivors.byId.lead.stamina, staminaBeforeStarve - 10);
     assert.equal(s6.camp.morale, moraleBeforeStarve - 6);
     assert.ok(s6.prologue.urgentWarning.includes('随身口粮已耗尽'));
-    const brief6 = formatCampBrief(s6, config);
-    assert.ok(brief6.includes('随身口粮：0/4份'));
-    assert.ok(brief6.includes('饥饿度：76%'));
+    const context6 = buildSurvivalZeroLayerContextSegment(s6, config).content;
+    assert.ok(context6.includes('随身口粮：0/4 份'));
+    assert.ok(context6.includes('饥饿度：76%'));
+    assert.ok(context6.includes(s6.prologue.urgentWarning));
+    assert.doesNotMatch(formatCampBrief(s6, config), /随身口粮|饥饿度|紧迫警示|\[surv:/);
 
     // Turn 7：结伴 + camp-establish 正式建营 -> 清零序章饥饿紧迫态
     const turnsWithCamp = [

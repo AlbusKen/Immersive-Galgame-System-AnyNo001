@@ -1704,24 +1704,15 @@ export function formatCampBrief(state, config, maxLen = 600) {
 
     const unlock = getCampUnlockStatus(state);
     if (state?.camp && !unlock.unlocked) {
-        const hungerStatus = getPrologueHungerStatus(state);
-        parts.push(`【序章·独自求生与建营前置】当前时间：第 ${day} 天${slotName}`);
+        parts.push(`【序章】当前时间：第 ${day} 天${slotName}`);
         if (leadTag) parts.push(leadTag);
-        parts.push(
-            `随身口粮：${hungerStatus.rations}/${hungerStatus.maxRations}份，饥饿度：${hungerStatus.hunger}%（${hungerStatus.label}）${hungerStatus.urgentWarning ? `；紧迫警示：${hungerStatus.urgentWarning}` : ''}`,
-        );
         if (!unlock.hasCompanion) {
-            parts.push('当前队伍：仅主角 1 人独行（尚无同伴、未建立据点），严禁凭空假设已有同伴或已有现成营地');
+            parts.push('当前队伍：仅主角 1 人独行（尚无同伴、未建立据点）');
         } else {
             const compNames = unlock.companions.map((c) => c.name).join('、');
-            parts.push(`当前队伍：主角 + 同伴「${compNames}」（共 ${unlock.companionCount + 1} 人，同伴条件已达成）`);
+            parts.push(`当前队伍：主角 + 同伴「${compNames}」（共 ${unlock.companionCount + 1} 人）`);
         }
-        if (!unlock.hasBase) {
-            parts.push('根据地任务：尚未选定可立足建立避难所的根据地，须尽快寻找同伴并扎营');
-        } else {
-            parts.push(`根据地任务：已选定候选根据地「${state.camp.name}」（找到同伴后即可正式启用建营）`);
-        }
-        parts.push('随身系统规则：只有同时找到至少 1 名同伴并完成寻找根据地，才会解锁据点建设。当新同伴正式结伴入队时在正文末尾输出 [surv:companion|姓名|职业身份|外貌简述]（仅初次偶遇未入队用 [surv:meet|姓名|职业身份|外貌简述]）；当选定根据地决定扎营时输出 [surv:camp-establish|据点名|地貌特征|初期补给]');
+        parts.push(unlock.hasBase ? `已选定候选根据地「${state.camp.name}」` : '尚未选定根据地');
         const text = parts.join('；');
         return text.length > maxLen ? text.slice(0, maxLen) : text;
     }

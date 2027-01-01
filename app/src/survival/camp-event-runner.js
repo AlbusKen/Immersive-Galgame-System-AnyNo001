@@ -1,6 +1,7 @@
 // 营地沉浸事件提示词构造、预选项确定性结算与结局摘要/回执提取工具（纯逻辑，严禁导入 visual / host / core）。
 // 多段状态机与持久化已统一迁至 immersive-segment-runner.js。
 
+import { SURVIVAL_FAVOR_LEVELS } from './format-input-prompt.js';
 import { parseBodySurvivalTags } from './turn-journal/replay.js';
 import { stripCotBlocks } from './logical-message-view.js';
 import { getThreatHudView } from './threat-intel-engine.js';
@@ -400,7 +401,7 @@ export function buildImmersiveEventOpeningPrompt({ state, config = null, linkedE
         clueHook,
         advantageHint,
         '【演出硬性要求】',
-        '1. 这是一场即将弹在据点地图上的完整沉浸式事件开篇：请直接用标准 IGS 舞台标签创作（[igs-scene:场景|时间|天气]、[igs-char:角色全名|表情|对白]、[igs-thought:主角|表情|心里话] 与生动细腻的环境/冲突描写），把矛盾冲突推到需要营长立刻决断的悬念高潮处停下——**本轮绝不要替营长做决定，也不要提前写出结局！**',
+        '1. 这是一场即将弹在据点地图上的完整沉浸式事件开篇：请生动细腻地描写环境和冲突，把矛盾冲突推到需要营长立刻决断的悬念高潮处停下——**本轮绝不要替营长做决定，也不要提前写出结局！**',
         '2. 严禁虚构不在名单中的营地成员。',
         EVENT_COMBAT_RULE,
         EVENT_CHECK_RULE,
@@ -467,14 +468,14 @@ export function buildImmersiveEventSegmentPrompt({
     ] : finalSeg
         ? [
             '【演出硬性要求】',
-            `1. 本段已到达营地事件最大段数上限（第 ${segIdx}/${maxSeg} 段），请承接现场用标准 IGS 舞台标签（[igs-scene:]、[igs-char:]、[igs-thought:]）写出尘埃落定的完整结局——**本段必须正式结案，严禁继续留白或输出 [surv:event-choices]！**`,
-            `2. 根据处置好坏，在文末输出合法数值结算标签（如 [surv:res|资源|+N/-N]、[surv:favor|姓名|微涨/上升/微降|原因]、[surv:morale|+N/-N|原因]、[surv:chronicle|标题|简明经过]），并**必须**附带 ${resolveTagSpec} 完成结案。`,
+            `1. 本段已到达营地事件最大段数上限（第 ${segIdx}/${maxSeg} 段），请承接现场写出尘埃落定的完整结局——**本段必须正式结案，严禁继续留白或输出 [surv:event-choices]！**`,
+            `2. 根据处置好坏，在文末输出合法数值结算标签（如 [surv:res|资源|+N/-N]、[surv:favor|姓名|${SURVIVAL_FAVOR_LEVELS}|原因]、[surv:morale|+N/-N|原因]、[surv:chronicle|标题|简明经过]），并**必须**附带 ${resolveTagSpec} 完成结案。`,
             '3. 【极速精炼约束】请将内部思考压缩在 120 字以内，不要反复核对历史楼层，立刻输出 180~320 字紧凑结局正文与结算标签。',
         ]
         : [
             '【演出硬性要求】',
             EVENT_COMBAT_RULE,
-            `1. 请承接当前营地事件现场，直接用标准 IGS 舞台标签（[igs-scene:]、[igs-char:]、[igs-thought:]）写出主角按此方案推进后的现场演变与人物反应（当前第 ${segIdx}/${maxSeg} 段）。`,
+            `1. 请承接当前营地事件现场，写出主角按此方案推进后的现场演变与人物反应（当前第 ${segIdx}/${maxSeg} 段）。`,
             `2. 若事态自然尘埃落定，请在文末输出合法数值结算标签并附带 ${resolveTagSpec} 完成结案（结案时不要输出 [surv:event-choices]）；若局势仍有后续转折需要营长继续决断，请在文末另起一行输出选择标签（同时包含 \`advance::\` 推进项与至少 1 个 \`settle::\` 结案项）：`,
             `[surv:event-choices|${String(evTitle).slice(0, 18)}|${String(evBadge).slice(0, 8)}|advance::继续追查::说明::推进动作句|settle::当场收尾::说明::50~100字预制结果::士气+2]`,
             '3. 【极速精炼约束】请将内部思考压缩在 120 字以内，不要反复核对历史楼层，立刻输出 180~320 字紧凑正文与文末标签。',

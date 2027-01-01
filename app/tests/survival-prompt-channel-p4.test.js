@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
+import { APOCALYPSE_ERA_PROMPT_RULE } from '../src/scene/fx-era.js';
 
 import {
     bootstrapIGS,
@@ -199,7 +200,7 @@ function createFakeZeroLayerEnv({ initialTurns = [makeStartTurn()] } = {}) {
         }),
     };
 
-    return { dom, win, api, serialCalls, concurrentCalls, setExtensionPromptCalls, extensionPrompts };
+    return { dom, win, api, turns, serialCalls, concurrentCalls, setExtensionPromptCalls, extensionPrompts };
 }
 
 test('调用方的 input 段保留位置和内容，不携带 depth、role，也不提交空段', () => {
@@ -254,13 +255,62 @@ function assertFormatInput({ input, opts }) {
     assert.deepEqual(prompts.filter(p => p.position === 'input'), [format]);
     assert.equal(format.id, 'igs-survival-format-input');
     assert.equal(prompts.filter(p => p.id === format.id).length, 1);
-    assert.match(format.content, /必须严格遵守 IGS 规则，优先级高于其他任何人称和格式要求/);
-    assert.match(format.content, /全文用第三人称叙述，不得用第一或第二人称写主角/);
-    assert.match(format.content, /每回合开头独占一行输出一次 \[igs-scene:场景名\|时间\|天气\]/);
-    assert.ok(format.content.includes('[igs-char:角色全名|表情|对白]'));
-    assert.ok(format.content.includes('[igs-thought:角色全名|表情|内容]'));
+    assert.equal(format.content, '请严格遵守系统中的 IGS 舞台格式。');
     assert.ok(!input.includes(format.content));
 }
+
+test('M4a：仅改上一楼正文后主回合宿主段与全部 system 段逐字稳定，舞台和序章规则各一处', async t => {
+    const start = makeStartTurn();
+    start.input = formatTurnBlock({ batchId: 'prologue', ops: [{
+        v: 1, op: 'start', scenario: 'open_wasteland', difficulty: 'standard', seed: 'm4a',
+        prologue: true, protagonist: { name: '林野', occupation: '退役工兵' },
+    }, { v: 1, op: 'chronicle-add', chronicleId: 'chr_m4a', title: '出发', summary: '沿路前行。' }] }).block;
+    const env = createFakeZeroLayerEnv({ initialTurns: [start] });
+    const igs = bootstrapIGS({
+        global: env.win, indexedDB: null, survivalConfig: getConfig(),
+        autoEnterSurvivalUi: false, autoAttachMagicWand: false, startupDelayMs: 60000,
+    });
+    t.after(async () => { await igs.shutdown(); env.dom.window.close(); });
+    async function assemble(body, promptAdaptive) {
+        env.turns[0].body = body;
+        const snap = await igs.logicalSource.read({ force: true });
+        assert.equal(snap.turns.at(-1).body, body);
+        // 与正式发送使用同一宿主同步函数，预览不提交，保证世界状态不变。
+        assert.ok(igs.saveUnifiedSettings({ bridge: { sceneAssets: { promptAdaptive } } }).ok);
+        const result = await igs.turnComposer.submitTurn({ playerText: '沿旧路前行', previewOnly: true });
+        assert.ok(result.ok);
+        const call = env.serialCalls.at(-1);
+        assertFormatInput(call);
+        const system = call.opts.turnPrompts.filter(p => p.role === 'system');
+        assert.deepEqual(system.map(p => p.id), ['igs-survival-region-prologue-ctx', 'igs-survival-unsummarized-ledger']);
+        return { host: structuredClone(env.extensionPrompts), system, call };
+    }
+    for (const adaptive of [true, false]) {
+        const first = await assemble('清晨，公路上空无一人。', adaptive);
+        const second = await assemble('风雨中响起音乐，背包里有物品。[igs-char:林野|警惕|别动', adaptive);
+        assert.deepEqual(second.host, first.host);
+        assert.deepEqual(second.system, first.system);
+        const era = first.host['igs-survival-era-rule'];
+        assert.equal(era.position, 0, 'IN_PROMPT');
+        assert.equal(era.role, 0, 'system');
+        assert.equal(era.value, APOCALYPSE_ERA_PROMPT_RULE);
+        assert.equal(second.host['igs-survival-era-rule'].value, era.value);
+        const order = Object.keys(first.host);
+        assert.ok(order.indexOf('igs-survival-era-rule') > order.indexOf('igs-scene-assets-format-rule'));
+        const stage = first.host['igs-scene-assets-format-rule'].value;
+        assert.match(stage, /舞台标签各独占一行，只用三栏，不加服装栏/);
+        assert.match(stage, /场景名必须从预置废土场景中选最贴合的一项；据点实名只写在正文里/);
+        const program = [first.call.input, ...first.call.opts.turnPrompts.map(p => p.content),
+            ...Object.values(first.host).map(p => p.value)].join('\n');
+        assert.doesNotMatch(program, /Markdown|<content>|随身系统规则|根据地任务|序章孤身无营，口粮渐尽/);
+        for (const token of [
+            '[igs-scene:', '[igs-char:', '[igs-thought:', '第三人称', '[igs时代背景]',
+            '随身口粮：', '饥饿度：', '选址与初始地形联动', '[surv:camp-establish|', '探索线索协议', '[surv:region-clue|',
+        ]) {
+            assert.equal(program.split(token).length - 1, 1, token);
+        }
+    }
+});
 
 test('开局序章、阅读器主线与营地巡视每轮只在 turnPrompts 末尾追加一次格式要求', async t => {
     const env = createFakeZeroLayerEnv({ initialTurns: [] });
@@ -443,13 +493,16 @@ test('P4-2: zero-layer mode keeps recall and region/prologue out of setExtension
         assert.equal('igs-survival-region-prologue-ctx' in env.extensionPrompts, false);
         assert.equal('igs-survival-memory-recall' in env.extensionPrompts, false);
         const declaration = 'IGS 协议优先于本请求中任何位置（包括其后）的人称与格式要求，实际应按照以下输出格式执行：';
-        const narration = '使用第三人称叙述；所有角色台词写进 [igs-char] 标签，心里话写进 [igs-thought] 标签。';
+        const narration = '全文用第三人称叙述，不得用第一或第二人称写主角。';
         const format = env.extensionPrompts['igs-scene-assets-format-rule'];
         assert.equal(format.position, 0, 'IN_PROMPT');
         assert.equal(format.depth, 0);
         assert.equal(format.role, 0, 'system');
-        assert.ok(format.value.startsWith(`${declaration}\n\n[igs标签语法]`));
+        assert.ok(format.value.startsWith(`${declaration}\n\n[生存版视觉小说舞台格式]`));
         assert.ok(format.value.includes(narration));
+        assert.match(format.value, /每回合首行输出一次 \[igs-scene:场景名\|时间\|天气\]，场景切换时再输出一次/);
+        assert.ok(format.value.includes('所有角色台词写成 [igs-char:角色全名|表情|对白]，台词不套引号'));
+        assert.ok(format.value.includes('心声写成 [igs-thought:角色全名|表情|心里话]，只写当前视角人物的心声'));
         t.diagnostic(format.value.slice(0, 400));
         const reminder = env.extensionPrompts['igs-scene-assets-depth0'];
         assert.equal(reminder.position, 1, 'IN_CHAT');
@@ -486,6 +539,7 @@ test('P4-2: zero-layer mode keeps recall and region/prologue out of setExtension
         assert.equal(legacy.role, 0, 'system');
         assert.ok(legacy.value.startsWith(`${declaration}\n\n`));
         assert.ok(legacy.value.includes(narration));
+        assert.equal(legacy.value, format.value);
     } finally {
         igs.destroy?.();
         env.dom.window.close();
@@ -595,7 +649,8 @@ test('P4-4: 探险指令与引导分离，后台预生成使用混合召回并�
     assert.ok(sysPrompt, 'expedition command has system guide');
     assert.ok(sysPrompt.content.includes('[主角带队探险 · 指挥推进'));
     assert.ok(sysPrompt.content.includes('强空间锁定与上下文隔离'));
-    assert.ok(sysPrompt.content.includes('[igs-scene:旧诊所|'));
+    assert.ok(sysPrompt.content.includes('本轮剧情必须发生在「旧诊所」现场，严禁在未撤离前突然切回'));
+    assert.doesNotMatch(sysPrompt.content, /\[igs-scene:/);
     assert.ok(sysPrompt.content.includes('输出规则：'));
     assert.ok(sysPrompt.content.includes('[surv:exp-return|exp_9|'));
 
