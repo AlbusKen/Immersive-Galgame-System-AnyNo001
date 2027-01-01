@@ -69,6 +69,7 @@ const tasks = {
         const send = api.callAI;
         api.callAI = (...args) => { send(...args); return JSON.stringify(directorReply()); };
         state.events = { earlyRecruitTriggered: true };
+        state.quests = { completed: [{ resolvedDay: state.clock.day - 1 }] }; // 任务链间隔内，验证普通事件的单次召回。
         return createCampEventDirector({ secondaryLlm: llm }).requestEvent({ state });
     },
     威胁: (state, llm) => createCampEventDirector({ secondaryLlm: llm }).generateDynamicThreatPlan({ state }),
