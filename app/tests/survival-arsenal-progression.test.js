@@ -321,3 +321,27 @@ test('tech, blueprints and relics appear on acquisition; production also waits f
     assert.equal(root.querySelectorAll('[data-zeitgeist-id]').length, 1);
     assert.ok(root.querySelector('[data-zeitgeist-id="iron_curtain"]'));
 });
+
+test('科技抽屉按合并目录展示解锁内容、真实配方和数值收益，建造价反映折扣', async t => {
+    const state = start();
+    state.tech.unlockedIds.push('eng_manual_salvage', 'eng_dc_microgrid', 'eng_biogas_wind', 'soc_camp_charter');
+    const { root, panel } = await mount(t, state);
+    const text = id => root.querySelector(`[data-tech-benefits="${id}"]`).textContent;
+    assert.match(text('eng_manual_salvage'), /仓储枢纽/);
+    assert.match(text('eng_manual_salvage'), /精拆废料制件/);
+    assert.match(text('eng_manual_salvage'), /日产量 \+15%/);
+    assert.match(text('eng_biogas_wind'), /柴油发电机 Lv\.2、蓄电池组 Lv\.2/);
+    assert.match(text('eng_precision_machining'), /高倍瞄具/);
+    const storage = root.querySelector('[data-camp-action="build-start"][data-building-id="storage_hub"]');
+    const costs = storage.closest('.igs-camp-build-card').querySelectorAll('.igs-camp-kv-pill');
+    assert.match(costs[0].textContent, /13$/);
+    assert.match(costs[1].textContent, /9$/);
+
+    state.customRegistry.buildings.storage_hub = {
+        id: 'storage_hub', name: '改造货栈', requiredTechId: 'eng_dc_microgrid',
+        levels: [{ level: 1, effects: {}, cost: { wood: 1 }, buildDays: 1 }],
+    };
+    await panel.refresh();
+    assert.doesNotMatch(text('eng_manual_salvage'), /仓储枢纽|改造货栈/);
+    assert.match(text('eng_dc_microgrid'), /改造货栈/);
+});

@@ -619,7 +619,7 @@ export const V2_BUILDING_CATALOG = Object.freeze([
         description: '重型内燃发电枢纽，消耗燃料输出澎湃实时千瓦电力（噪音显著）。',
         levels: [
             { level: 1, cost: { scrap: 16, wood: 8, component: 2 }, buildDays: 2, workerSlots: 1, powerGenKw: 18, fuelUpkeep: 2, effects: {} },
-            { level: 2, cost: { alloy: 8, component: 4 }, buildDays: 2, workerSlots: 1, powerGenKw: 30, fuelUpkeep: 3, effects: {} },
+            { level: 2, requires: { techId: 'eng_biogas_wind' }, cost: { alloy: 8, component: 4 }, buildDays: 2, workerSlots: 1, powerGenKw: 30, fuelUpkeep: 3, effects: {} },
         ],
         branches: {
             A: {
@@ -666,7 +666,7 @@ export const V2_BUILDING_CATALOG = Object.freeze([
         description: '存储电网富余电力，在峰值负荷、燃料中断或沙暴期稳住不断电。',
         levels: [
             { level: 1, cost: { scrap: 10, component: 3 }, buildDays: 1, workerSlots: 0, batteryCapKw: 30, effects: {} },
-            { level: 2, cost: { alloy: 5, component: 5, chemical: 2 }, buildDays: 2, workerSlots: 0, batteryCapKw: 65, effects: {} },
+            { level: 2, requires: { techId: 'eng_biogas_wind' }, cost: { alloy: 5, component: 5, chemical: 2 }, buildDays: 2, workerSlots: 0, batteryCapKw: 65, effects: {} },
         ],
         branches: {
             A: {
@@ -828,7 +828,7 @@ export const V2_BUILDING_CATALOG = Object.freeze([
         description: '旋转预警雷达与无线电测向台，大幅提早识破来袭威胁。',
         levels: [
             { level: 1, cost: { alloy: 6, component: 5, scrap: 10 }, buildDays: 2, workerSlots: 1, powerDrawKw: 6, effects: { defense: 14 } },
-            { level: 2, cost: { alloy: 8, component: 7 }, buildDays: 2, workerSlots: 1, powerDrawKw: 8, effects: { defense: 26, morale: 3 } },
+            { level: 2, requires: { techId: 'soc_relay_network' }, cost: { alloy: 8, component: 7 }, buildDays: 2, workerSlots: 1, powerDrawKw: 8, effects: { defense: 26, morale: 3 } },
         ],
         branches: {
             A: {
@@ -868,7 +868,7 @@ export const V2_BUILDING_CATALOG = Object.freeze([
         description: '零人工值守的电动自动机枪炮台，通电即提供高额防线火力。',
         levels: [
             { level: 1, cost: { alloy: 8, component: 5 }, buildDays: 2, workerSlots: 0, powerDrawKw: 5, effects: { defense: 28 } },
-            { level: 2, cost: { alloy: 10, component: 7, chemical: 2 }, buildDays: 2, workerSlots: 0, powerDrawKw: 7, effects: { defense: 48 } },
+            { level: 2, requires: { techId: 'mil_integrated_firenet' }, cost: { alloy: 10, component: 7, chemical: 2 }, buildDays: 2, workerSlots: 0, powerDrawKw: 7, effects: { defense: 48 } },
         ],
         branches: {
             A: {

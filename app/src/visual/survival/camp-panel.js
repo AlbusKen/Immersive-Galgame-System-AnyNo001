@@ -12,6 +12,7 @@ import {
     applyBuildStart,
     applyBuildUpgrade,
     applyBuildUpgradeBranch,
+    getBuildStartCost,
     getBuildingDefsMap,
     getCampUnlockStatus,
     getResourceDefsMap,
@@ -43,6 +44,8 @@ import {
     computeForgeQualityOdds,
     FORGED_GEAR_QUALITIES,
     listForgedGear,
+    ARMORY_FORGE_RECIPES,
+    CAMP_CRAFT_RECIPES,
     collectUnlockedBlueprintIds,
     getArmoryForgeRecipe,
     listUnlockedArmoryRecipes,
@@ -140,6 +143,7 @@ import {
 } from '../../survival/blueprint-director.js';
 import {
     listVisibleBackboneTechs,
+    summarizeTechEffects,
     canStartTech,
     computeCurrentEra,
     getZeitgeistModifiers,
@@ -6413,7 +6417,7 @@ export function createCampPanel({
             if (amt <= 0) return [];
             const fitLots = openLots.filter((lot) => (bDef.ring == null || bDef.ring === lot.ring) && isBuildingAllowedInBiome(lotBiome(lot), bDef).ok);
             if (!fitLots.length) return [];
-            const missing = Object.entries(lv1.cost || {})
+            const missing = Object.entries(getBuildStartCost(lv1.cost, preview) || {})
                 .filter(([r, a]) => have(r) + 1e-9 < Number(a))
                 .map(([r, a]) => ({ resId: r, need: Number(a), have: have(r) }));
             if (missing.length) return [{ bDef, amt, lot: fitLots[0], missing }];
@@ -7012,7 +7016,7 @@ export function createCampPanel({
                           ${probe.ok ? '' : 'disabled'}
                         >建造</button>
                       </div>
-                      <div class="igs-camp-kv-row">${renderCostPills(lv1.cost, camp.resources, resDefs)}</div>
+                      <div class="igs-camp-kv-row">${renderCostPills(getBuildStartCost(lv1.cost, preview), camp.resources, resDefs)}</div>
                       <div class="igs-camp-kv-row">
                         ${effects.map((t) => `<span class="igs-camp-tag">${escapeHtml(t)}</span>`).join('')}
                         ${biomeBonusTags.map((t) => `<span class="igs-camp-tag" data-tone="good">${escapeHtml(t)}</span>`).join('')}
@@ -10309,6 +10313,44 @@ export function createCampPanel({
         `;
     }
 
+    function indexTechUnlocks(config, registry) {
+        const byTech = new Map();
+        const add = (techId, type, name) => {
+            if (!techId) return;
+            if (!byTech.has(techId)) byTech.set(techId, { buildings: [], recipes: [] });
+            byTech.get(techId)[type].push(name);
+        };
+        for (const def of getBuildingDefsMap(config, registry).values()) {
+            add(def.requiredTechId, 'buildings', def.name);
+            for (const level of def.levels || []) {
+                if (level?.requires?.techId) add(level.requires.techId, 'buildings', `${def.name} Lv.${level.level}`);
+            }
+            for (const [key, branch] of Object.entries(def.branches || {})) {
+                if (branch?.requires?.techId) add(branch.requires.techId, 'buildings', `${def.name} Lv.3${key}`);
+            }
+        }
+        for (const recipe of PRODUCTION_RECIPES) {
+            if (getProductionRecipe(recipe.id, registry) === recipe) add(recipe.requiredTechId, 'recipes', recipe.name);
+        }
+        for (const recipes of [CAMP_CRAFT_RECIPES, ARMORY_FORGE_RECIPES, Object.values(registry?.recipes || {})]) {
+            for (const recipe of recipes) add(recipe.requiredTechId, 'recipes', recipe.name);
+        }
+        return byTech;
+    }
+
+    function describeTechBenefits(id, unlocks, resDefs) {
+        const { researchSpeedBonus, buildCostDiscount, yieldBonus } = summarizeTechEffects([id]);
+        const lines = [];
+        if (unlocks?.buildings.length) lines.push(`建筑：${unlocks.buildings.join('、')}`);
+        if (unlocks?.recipes.length) lines.push(`配方：${unlocks.recipes.join('、')}`);
+        if (researchSpeedBonus) lines.push(`研究速度 +${Math.round(researchSpeedBonus * 100)}%`);
+        if (buildCostDiscount) lines.push(`新建材料成本 −${Math.round(buildCostDiscount * 100)}%（逐项向上取整）`);
+        for (const [resId, bonus] of Object.entries(yieldBonus)) {
+            lines.push(`${resolveCampResourceLabel(resId, resDefs)}日产量 +${Math.round(bonus * 100)}%`);
+        }
+        return lines.map(line => `<div>${escapeHtml(line)}</div>`).join('');
+    }
+
     function renderTechDrawerHtml(view) {
         const preview = view?.preview;
         if (!preview) return '<div class="igs-camp-section"><div class="igs-camp-muted-note">科技树未就绪</div></div>';
@@ -10348,6 +10390,9 @@ export function createCampPanel({
             })()
             : '';
 
+        const eraNames = ['', '残火', '工业', '联防', '奇迹'];
+        const unlocks = indexTechUnlocks(view.config, preview.customRegistry);
+        const resDefs = getResourceDefsMap(view.config);
         const nodeCardsHtml = trackNodes.map((node) => {
             const done = unlockedSet.has(node.id);
             const researching = activeTechId === node.id;
@@ -10356,10 +10401,14 @@ export function createCampPanel({
               <div class="igs-tech-node-card" data-tech-id="${escapeHtml(node.id)}" data-state="${done ? 'done' : (researching ? 'active' : 'ready')}">
                 <div class="igs-tech-node-main">
                   <div class="igs-camp-craft-head">
-                    <strong>T${node.tier} · ${escapeHtml(node.name)}</strong>
-                    <span class="igs-camp-tag" data-tone="${done ? 'good' : (researching ? 'accent' : '')}">${done ? '已掌握' : (researching ? '研发中' : `纪元 ${node.era} · ${node.cost} 点`)}</span>
+                    <strong>${eraNames[node.era]} · ${escapeHtml(node.name)}</strong>
+                    <span class="igs-camp-tag" data-tone="${done ? 'good' : (researching ? 'accent' : '')}">${done ? '已掌握' : (researching ? '研发中' : `${node.cost} 点`)}</span>
                   </div>
                   <div class="igs-camp-craft-tag">${escapeHtml(node.description || '')}</div>
+                  <div class="igs-camp-order-desc" data-tech-benefits="${escapeHtml(node.id)}">
+                    <strong>本节点解锁</strong>
+                    ${describeTechBenefits(node.id, unlocks.get(node.id), resDefs)}
+                  </div>
 
                 </div>
                 <button
@@ -10435,7 +10484,7 @@ export function createCampPanel({
             <div class="igs-camp-section">
               <div class="igs-camp-section-head">
                 <span class="igs-camp-section-title">科技研发</span>
-                <span class="igs-camp-tag" data-tone="accent">已掌握 ${unlockedSet.size} 项 · 纪元 ${curEra}</span>
+                <span class="igs-camp-tag" data-tone="accent">已掌握 ${unlockedSet.size} 项 · ${eraNames[curEra]}纪元</span>
               </div>
               ${activeBarHtml}
               <div class="igs-bp-kind-row" style="margin-top:6px;">

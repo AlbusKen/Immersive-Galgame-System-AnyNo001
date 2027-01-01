@@ -5,6 +5,7 @@ import { applyResourceChange, getBuildingDefsMap, getResourceDefsMap, clamp, rou
 import { isUnderTreatment } from './injury-care.js';
 import { formatDaySettleBrief, settleDay } from './day-settle.js';
 import { readMorale } from './morale.js';
+import { summarizeTechEffects } from './tech-zeitgeist-engine.js';
 import { activeSquadIds, checkAwayDisobedience, clearMemberIntrigue, createCampIntrigue, isDetained, isProtagonistAway, readCampOrder, revealsPrivateRole } from './camp-intrigue-engine.js';
 import {
     getEdictDef,
@@ -529,6 +530,18 @@ export function transitionProjectWorkersOnComplete(camp, lotId, config, context 
     return { assignedIds, releasedIds };
 }
 
+// 新建按每项材料向上取整，避免小额材料折成零，取消时按实付整数返还。
+export function getBuildStartCost(cost, state) {
+    const { buildCostDiscount } = summarizeTechEffects((state?.tech || state)?.unlockedIds);
+    if (!buildCostDiscount) return cost;
+    const discounted = {};
+    for (const [id, amount] of Object.entries(cost || {})) {
+        // 卡内允许小数成本，取整不能反向涨价。
+        discounted[id] = Math.min(amount, Math.ceil(amount * (1 - buildCostDiscount)));
+    }
+    return discounted;
+}
+
 export function applyBuildStart(camp, config, op, context = {}) {
     recomputeCampDerived(camp, config, context);
     const lot = camp.lots?.[op.lotId];
@@ -560,7 +573,8 @@ export function applyBuildStart(camp, config, op, context = {}) {
     const reqCheck = checkBuildingRequirements(camp, bDef, lvDef, context);
     if (!reqCheck.ok) return reqCheck;
 
-    const afford = hasEnoughResources(camp.resources, lvDef.cost);
+    const cost = getBuildStartCost(lvDef.cost, context.state);
+    const afford = hasEnoughResources(camp.resources, cost);
     if (!afford.ok) {
         return {
             ok: false,
@@ -570,7 +584,7 @@ export function applyBuildStart(camp, config, op, context = {}) {
         };
     }
 
-    deductResources(camp, lvDef.cost);
+    deductResources(camp, cost);
     let autoAssignedWorkerId = null;
     let autoAssignedWorkerName = '';
     const effectiveCtx = context?.survivors ? context : (context?.state?.survivors ? { ...context, survivors: context.state.survivors } : context);
@@ -585,7 +599,7 @@ export function applyBuildStart(camp, config, op, context = {}) {
             targetLevel: 1,
             buildDays: lvDef.buildDays,
             progress: 0,
-            paidCost: { ...lvDef.cost },
+            paidCost: { ...cost },
             requiredWorkers: 1,
             workers: [],
             buildPower: 0,
