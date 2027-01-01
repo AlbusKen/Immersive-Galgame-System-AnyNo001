@@ -8,153 +8,14 @@ import { resolveCampResourceId } from './survivor-engine.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
 import { treatmentTarget } from './injury-care.js';
 import { getBuildingSpecialtyBonus, resolveSurvivorSpecialties } from './specialty-bonuses.js';
-import { getBuildingDefV2 } from './industry-engine.js';
+import { RECIPES, collectUnlockedBlueprintIds, checkRecipe, createRecipeContext, getBuildingDefV2, getRecipe, isRecipeUnlocked } from './industry-engine.js';
 import { hash32 } from '../combat/random.js';
 
-function tacticalRecipe({ id, name, description, effects, ...spec }) {
-    const itemId = `craft_${id}`;
-    return {
-        id, name, description, kind: 'item', itemId, ...spec,
-        combatItem: { itemId, name, description, effects },
-    };
-}
-
-export const CAMP_CRAFT_RECIPES = Object.freeze([
-    {
-        id: 'hot_meal',
-        name: '战前热餐',
-        kind: 'buff',
-        shortTag: '全员 HP+14 · 首回合+1费',
-        description: '火塘现煮热汤配干粮：下一场战斗全员最大生命 +14、主角首回合能量 +1（战后消耗）。',
-        cost: { food: 3, water: 2 },
-        maxStack: 1,
-        battleBuff: {
-            id: 'hot_meal',
-            name: '热餐饱腹',
-            maxHpBonus: 14,
-            startEnergy: 1,
-        },
-    },
-    tacticalRecipe({
-        id: 'cloth_bandage', name: '布条绷带', supplyKey: 'bandage',
-        shortTag: '回复12生命', description: '用浸药布条包扎伤口，恢复 12 点生命。',
-        cost: { wood: 2, medicine: 1 }, maxStack: 5,
-        effects: [{ op: 'heal', amount: 12, target: 'self' }],
-    }),
-    tacticalRecipe({
-        id: 'trail_ration', name: '行军干粮', supplyKey: 'ration',
-        shortTag: '回复6生命 · 格挡+4', description: '补充体力，恢复 6 点生命并获得 4 点格挡。',
-        cost: { food: 2, wood: 1 }, maxStack: 5,
-        effects: [{ op: 'heal', amount: 6, target: 'self' }, { op: 'block', amount: 4, target: 'self' }],
-    }),
-    {
-        id: 'frag_grenade',
-        requiredTechId: 'mil_blackpowder_incendiary',
-        requiredBlueprintId: 'bp_frag_grenade',
-        supplyKey: 'grenade',
-        name: '废土破片雷',
-        kind: 'item',
-        itemId: 'craft_frag_grenade',
-        shortTag: '全体14伤 · 易伤×2',
-        description: '铁管填充钉片与黑火药的土制手雷，投入战场造成全体 14 点伤害并施加 2 层易伤。',
-        cost: { scrap: 4, wood: 2 },
-        maxStack: 3,
-        combatItem: {
-            itemId: 'craft_frag_grenade',
-            name: '废土破片雷',
-            effects: [
-                { op: 'damage', amount: 14, target: 'all-enemies' },
-                { op: 'status', status: 'vulnerable', stacks: 2, target: 'all-enemies' },
-            ],
-            description: '对全体敌人造成 14 点伤害并施加 2 层易伤。',
-        },
-    },
-    {
-        id: 'caltrops',
-        supplyKey: 'caltrops',
-        name: '铁蒺藜阵',
-        kind: 'item',
-        itemId: 'craft_caltrops',
-        shortTag: '格挡+12 · 荆棘×3',
-        description: '弯折钢筋焊制的阻截钉阵，获得 12 点格挡与 3 层荆棘反伤。',
-        cost: { scrap: 3, wood: 2 },
-        maxStack: 3,
-        combatItem: {
-            itemId: 'craft_caltrops',
-            name: '铁蒺藜阵',
-            effects: [
-                { op: 'block', amount: 12, target: 'self' },
-                { op: 'status', status: 'thorns', stacks: 3, target: 'self' },
-            ],
-            description: '主角获得 12 点格挡与 3 层荆棘反伤。',
-        },
-    },
-    {
-        id: 'stim_shot',
-        requiredTechId: 'eco_bio_fermentation',
-        requiredBlueprintId: 'bp_stim_shot',
-        supplyKey: 'stim',
-        name: '肾上腺素针',
-        kind: 'item',
-        itemId: 'craft_stim_shot',
-        shortTag: '抽2牌 · +2费 · 力量+2',
-        description: '浓缩战地急救兴奋剂，立刻抽 2 张牌、回复 2 点能量并获得 2 层力量。',
-        cost: { medicine: 2 },
-        maxStack: 3,
-        combatItem: {
-            itemId: 'craft_stim_shot',
-            name: '肾上腺素针',
-            effects: [
-                { op: 'energy', amount: 2 },
-                { op: 'draw', amount: 2 },
-                { op: 'status', status: 'strength', stacks: 2, target: 'self' },
-            ],
-            description: '立刻获得 2 点能量、抽 2 张牌并赋予 2 层力量。',
-        },
-    },
-    {
-        id: 'smoke_bomb',
-        supplyKey: 'smoke_bomb',
-        name: '烟雾遮蔽弹',
-        kind: 'item',
-        itemId: 'craft_smoke_bomb',
-        shortTag: '格挡+10 · 全体虚弱×2',
-        description: '简易硝烟罐，拉环后立刻获得 10 点格挡并令全体敌人虚弱 2 回合。',
-        cost: { scrap: 2, wood: 3 },
-        maxStack: 3,
-        combatItem: {
-            itemId: 'craft_smoke_bomb',
-            name: '烟雾遮蔽弹',
-            effects: [
-                { op: 'block', amount: 10, target: 'self' },
-                { op: 'status', status: 'weak', stacks: 2, target: 'all-enemies' },
-            ],
-            description: '获得 10 点格挡并令全体敌人陷入 2 层虚弱。',
-        },
-    },
-    tacticalRecipe({
-        id: 'ammo_pack', name: '复装弹药', supplyKey: 'ammo', supplyGrant: 3,
-        requiredTechId: 'mil_blackpowder_incendiary', requiredBlueprintId: 'bp_ammo_pack',
-        shortTag: '探险弹药×3', description: '每包提供 3 发探险弹药，整包用于战斗时造成 11 点伤害。',
-        cost: { scrap: 3, chemical: 1 }, maxStack: 6,
-        effects: [{ op: 'damage', amount: 11, target: 'enemy' }],
-    }),
-    tacticalRecipe({
-        id: 'flashbang', name: '震撼闪光弹', supplyKey: 'flashbang',
-        requiredTechId: 'mil_blackpowder_incendiary', requiredBlueprintId: 'bp_flashbang',
-        shortTag: '全体6伤 · 虚弱×2', description: '对全体敌人造成 6 点伤害并施加 2 层虚弱。',
-        cost: { scrap: 3, chemical: 1 }, maxStack: 3,
-        effects: [
-            { op: 'damage', amount: 6, target: 'all-enemies' },
-            { op: 'status', status: 'weak', stacks: 2, target: 'all-enemies' },
-        ],
-    }),
-]);
-
-export const SUPPORTED_CRAFT_IDS = Object.freeze(CAMP_CRAFT_RECIPES.map((r) => r.id));
+export const SUPPORTED_CRAFT_IDS = Object.freeze(RECIPES
+    .filter(r => r.destination === 'tacticalBag' || r.destination === 'battleBuff').map(r => r.id));
 
 // 战斗效果和别名直接从配方生成；探险补给键单独结算，避免把散装 ammo 当作整包。
-const tacticalRecipes = CAMP_CRAFT_RECIPES.filter((recipe) => recipe.kind === 'item');
+const tacticalRecipes = RECIPES.filter(recipe => recipe.destination === 'tacticalBag');
 export const TACTICAL_ITEM_ALIASES = Object.freeze({
     ...Object.fromEntries(tacticalRecipes.flatMap(({ id, itemId }) => [[id, itemId], [itemId, itemId]])),
     surv_it_grenade: 'craft_frag_grenade',
@@ -234,10 +95,6 @@ export function mergeUnifiedTacticalBag(campTacticalBag = null, ledgerItems = []
     return [...byId.values()].filter((it) => it.count > 0 && Array.isArray(it.effects) && it.effects.length > 0);
 }
 
-export function getCraftRecipe(recipeId) {
-    return CAMP_CRAFT_RECIPES.find((r) => r.id === recipeId) || null;
-}
-
 export function resolveRecipeCost(recipe, camp, config) {
     const resolved = {};
     for (const [key, amt] of Object.entries(recipe?.cost || {})) {
@@ -249,89 +106,25 @@ export function resolveRecipeCost(recipe, camp, config) {
     return resolved;
 }
 
-export function collectUnlockedBlueprintIds(state) {
-    const ids = new Set();
-    const tech = state?.tech || state;
-    for (const list of [state?.tech?.unlockedBlueprints, state?.camp?.unlockedBlueprints, state?.unlockedBlueprints]) {
-        if (!Array.isArray(list)) continue;
-        for (const entry of list) {
-            const id = typeof entry === 'string' ? entry : entry?.blueprintId || entry?.id;
-            if (typeof id === 'string' && id && !entry?.lockedByResearch && !entry?.pendingParent) ids.add(id);
-        }
-    }
-    // 普通残骸不等于图纸；仅接受有明确图纸标记的掉落。
-    for (const list of [tech?.relicInventory, state?.protagonist?.bagItems]) {
-        if (!Array.isArray(list)) continue;
-        for (const item of list) {
-            if (item?.lockedByResearch || item?.pendingParent) continue;
-            const id = typeof item === 'string' ? item : item?.id;
-            if (item?.blueprintId) ids.add(item.blueprintId);
-            else if (typeof id === 'string' && id.startsWith('bp_')) ids.add(id);
-            else if (typeof item?.itemId === 'string' && item.itemId.startsWith('bp_')) ids.add(item.itemId);
-        }
-    }
-    const registry = state?.customRegistry;
-    for (const [id, bp] of Object.entries(registry?.byId || {})) {
-        if (bp && !bp.lockedByResearch && !bp.pendingParent && !registry.removedIds?.includes(id)) ids.add(id);
-    }
-    return ids;
-}
-
-export function isRecipeUnlocked(recipe, state) {
-    if (!recipe) return false;
-    const { requiredTechId, requiredBlueprintId } = recipe;
-    if (!requiredTechId && !requiredBlueprintId) return true;
-    const unlocked = (state?.tech || state)?.unlockedIds;
-    if (requiredTechId && Array.isArray(unlocked) && unlocked.includes(requiredTechId)) return true;
-    return Boolean(requiredBlueprintId && collectUnlockedBlueprintIds(state).has(requiredBlueprintId));
-}
-
-export function listUnlockedCraftRecipes(state) {
-    return CAMP_CRAFT_RECIPES.filter((recipe) => isRecipeUnlocked(recipe, state));
-}
-
-export function listUnlockedArmoryRecipes(state) {
-    return ARMORY_FORGE_RECIPES.filter((recipe) => isRecipeUnlocked(recipe, state));
-}
-
-export function canCraftRecipe(camp, config, recipeId, state = null) {
-    const recipe = getCraftRecipe(recipeId);
-    if (!recipe || !camp) return { ok: false, reason: 'craft-recipe-unknown' };
-    if (state != null && !isRecipeUnlocked(recipe, state)) return { ok: false, reason: 'recipe-locked' };
-    if (recipe.kind === 'buff' && camp.battleBuff?.id === recipe.id) {
-        return { ok: false, reason: 'craft-buff-already-active', message: '已备好战前热餐（下场战斗生效）' };
-    }
-    if (recipe.kind === 'item') {
-        const bag = camp.tacticalBag || {};
-        const cur = Number(bag[recipe.id]) || 0;
-        if (cur >= (recipe.maxStack || 3)) {
-            return { ok: false, reason: 'craft-bag-full', message: `${recipe.name} 已达随身携带上限（${recipe.maxStack}）` };
-        }
-    }
-    const cost = resolveRecipeCost(recipe, camp, config);
-    const res = camp.resources || {};
-    for (const [resId, need] of Object.entries(cost)) {
-        if ((Number(res[resId]) || 0) + 1e-9 < need) {
-            return { ok: false, reason: 'insufficient-resources', missing: resId, need };
-        }
-    }
-    return { ok: true, recipe, cost };
+export function listUnlockedArmoryRecipes(state, blueprintIds = collectUnlockedBlueprintIds(state)) {
+    return ARMORY_FORGE_RECIPES.filter(recipe => isRecipeUnlocked(recipe, state, blueprintIds));
 }
 
 export function applyCampCraft(state, config, op, ctx = {}) {
     const camp = state?.camp;
     const recipeId = String(op?.recipeId || '').trim();
-    const check = canCraftRecipe(camp, config, recipeId, state);
-    if (!check.ok) return check;
-    const { recipe, cost } = check;
+    const recipe = getRecipe(recipeId, state?.customRegistry);
+    const check = checkRecipe(recipe, createRecipeContext(state, config), 'camp-craft');
+    if (!check.ok) return { ok: false, reason: check.reason };
+    const { cost } = check;
     for (const [resId, need] of Object.entries(cost)) {
         camp.resources[resId] = Math.max(0, Math.round(((Number(camp.resources[resId]) || 0) - need) * 100) / 100);
     }
-    if (recipe.kind === 'buff') {
+    if (recipe.destination === 'battleBuff') {
         camp.battleBuff = { ...recipe.battleBuff, preparedDay: state.clock?.day || 1 };
     } else {
         if (!camp.tacticalBag || typeof camp.tacticalBag !== 'object') camp.tacticalBag = {};
-        camp.tacticalBag[recipe.id] = (Number(camp.tacticalBag[recipe.id]) || 0) + 1;
+        camp.tacticalBag[recipe.id] = (Number(camp.tacticalBag[recipe.id]) || 0) + recipe.outputs[recipe.id];
     }
     const day = state.clock?.day || 1;
     appendChronicleEntry(state, {
@@ -341,7 +134,7 @@ export function applyCampCraft(state, config, op, ctx = {}) {
         title: `第${day}天·战备制作「${recipe.name}」`,
         overview: `在据点备好了「${recipe.name}」（${recipe.shortTag}）。`,
         details: recipe.description,
-        impact: recipe.kind === 'buff' ? `下场战斗生效：${recipe.shortTag}` : `${recipe.name} +1（已入随身战术包）`,
+        impact: recipe.destination === 'battleBuff' ? `下场战斗生效：${recipe.shortTag}` : `${recipe.name} +1（已入随身战术包）`,
         participants: [],
         location: camp.name || '据点',
         outcome: 'crafted',
@@ -354,8 +147,7 @@ export function applyCampCraft(state, config, op, ctx = {}) {
 export function buildTacticalCombatItems(tacticalBag = null) {
     if (!tacticalBag || typeof tacticalBag !== 'object') return [];
     const out = [];
-    for (const recipe of CAMP_CRAFT_RECIPES) {
-        if (recipe.kind !== 'item' || !recipe.combatItem) continue;
+    for (const recipe of tacticalRecipes) {
         const count = Math.min(recipe.maxStack || 3, Math.max(0, Math.floor(Number(tacticalBag[recipe.id]) || 0)));
         if (count <= 0) continue;
         out.push({
@@ -598,9 +390,11 @@ export const ARMORY_FORGE_RECIPES = Object.freeze([
 
 export const SUPPORTED_FORGE_IDS = Object.freeze(ARMORY_FORGE_RECIPES.map((r) => r.id));
 
+const forgeById = new Map(ARMORY_FORGE_RECIPES.map(recipe => [recipe.id, recipe]));
+
 export function getArmoryForgeRecipe(gearId) {
     const key = String(gearId || '').trim();
-    return ARMORY_FORGE_RECIPES.find((r) => r.id === key) || null;
+    return forgeById.get(key) || null;
 }
 
 export const FORGED_GEAR_QUALITIES = Object.freeze({
@@ -720,10 +514,10 @@ export function listForgedGear(camp) {
     return Array.isArray(camp?.forgedGear) ? camp.forgedGear.map(normalizeForgedGear).filter(Boolean) : [];
 }
 
-export function canForgeArmoryGear(camp, config, gearId, { allowDuplicate = false, state = null } = {}) {
+export function canForgeArmoryGear(camp, config, gearId, { allowDuplicate = false, state = null, blueprintIds } = {}) {
     const recipe = getArmoryForgeRecipe(gearId);
     if (!recipe || !camp) return { ok: false, reason: 'armory-forge-unknown' };
-    if (state != null && !isRecipeUnlocked(recipe, state)) return { ok: false, reason: 'recipe-locked' };
+    if (!isRecipeUnlocked(recipe, state, blueprintIds)) return { ok: false, reason: 'recipe-locked' };
     if (!allowDuplicate && listForgedGear(camp).some(g => g.gearId === recipe.id && g.durability === g.maxDurability && !g.broken)) {
         return { ok: false, reason: 'armory-gear-already-forged', message: `「${recipe.name}」已打造` };
     }

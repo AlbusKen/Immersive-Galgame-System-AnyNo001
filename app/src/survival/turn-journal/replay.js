@@ -871,6 +871,9 @@ function buildCustomRecipeDefFromBlueprint(bp) {
         inputs,
         outputs,
         primaryOutput,
+        destination: 'resources',
+        minLevel: 1,
+        era: bp.requiredEra || 1,
         buildings: Array.from(new Set([station, 'workshop'])),
         requiresPower: (Number(bp.powerDrawKw) || 0) > 0,
     };

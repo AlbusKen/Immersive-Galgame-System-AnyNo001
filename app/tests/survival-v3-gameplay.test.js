@@ -15,7 +15,8 @@ function createSampleSurvivalConfig() {
 }
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
 import { replayJournal, replayWithPendingDrafts } from '../src/survival/turn-journal/replay.js';
-import { applyCampCraft, CAMP_CRAFT_RECIPES, canCraftRecipe, consumeCampCombatPrep } from '../src/survival/camp-arsenal.js';
+import { RECIPES, checkRecipe, createRecipeContext, getRecipe } from '../src/survival/industry-engine.js';
+import { applyCampCraft, consumeCampCombatPrep } from '../src/survival/camp-arsenal.js';
 import { listActiveOrders, WASTELAND_CORNERSTONES } from '../src/survival/camp-orders.js';
 import { getEventChoices, rollDailySpecialEvent, SPECIAL_EVENT_TEMPLATE_COUNT } from '../src/survival/camp-events.js';
 import { spawnWastelandVisitor } from '../src/survival/expedition-planner.js';
@@ -243,7 +244,7 @@ test('Phase 2: camp-craft prepares hot_meal buff & tacticalBag items, injects in
     assert.equal(res.preview.camp.tacticalBag?.smoke_bomb, 1);
 
     // Duplicate hot_meal while active is rejected
-    const dupCheck = canCraftRecipe(res.preview.camp, config, 'hot_meal');
+    const dupCheck = checkRecipe(getRecipe('hot_meal'), createRecipeContext(res.preview, config), 'camp-craft');
     assert.equal(dupCheck.ok, false);
 
     // Inject into combat setup & verify battle engine accepts and activates buff + items
@@ -285,7 +286,7 @@ test('Phase 2: camp-craft prepares hot_meal buff & tacticalBag items, injects in
     assert.equal(afterCombat.preview.camp.battleBuff, null);
     assert.equal(afterCombat.preview.camp.tacticalBag?.caltrops, undefined);
     assert.equal(afterCombat.preview.camp.tacticalBag?.smoke_bomb, 1);
-    assert.equal(CAMP_CRAFT_RECIPES.length, 9);
+    assert.equal(RECIPES.filter(r => r.destination !== 'resources').length, 9);
 });
 
 test('Phase 3: short-term orders unlock deterministic 3-choice cornerstones with real economy & combat effects', () => {

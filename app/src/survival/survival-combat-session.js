@@ -32,7 +32,8 @@ import { hash32 } from '../combat/random.js';
 import { STATUSES } from '../combat/schema.js';
 import { checkSpireLoad } from './spire-map-engine.js';
 import { spireBagItem, buildSurvivalCombatLedgerEntries, buildSurvivalFlipContext, computeSurvivalVictorySpoils } from './survival-combat-rewards.js';
-import { CAMP_CRAFT_RECIPES, mergeUnifiedTacticalBag, UNIFIED_TACTICAL_ITEM_DEFS } from './camp-arsenal.js';
+import { RECIPES } from './industry-engine.js';
+import { mergeUnifiedTacticalBag, UNIFIED_TACTICAL_ITEM_DEFS } from './camp-arsenal.js';
 import { buildAllyBondPassive, buildSurvivorSkillCharacter, deriveDefaultAbilities } from './survivor-engine.js';
 import { buildAllySpecialtyCombatPassive } from './specialty-bonuses.js';
 
@@ -243,7 +244,7 @@ const SUPPLY_ITEMS = {
     caltrops: { name: '铁蒺藜阵', effects: UNIFIED_TACTICAL_ITEM_DEFS.craft_caltrops.effects },
 };
 const SUPPLY_TYPES = {
-    ...Object.fromEntries(CAMP_CRAFT_RECIPES.filter(r => r.supplyKey).map(r => [r.itemId, r.supplyKey])),
+    ...Object.fromEntries(RECIPES.filter(r => r.destination === 'tacticalBag' && r.supplyKey).map(r => [r.itemId, r.supplyKey])),
     surv_it_medshot: 'meds',
 };
 

@@ -6,14 +6,12 @@ import { fileURLToPath } from 'node:url';
 
 import {
     CRAFT_DOMAINS,
-    MASTER_RECIPES,
     NEEDS_DIMENSIONS,
     SURVIVOR_TRAITS,
     CAMP_COUNCIL_ISSUES,
     ensureSurvivorMastery,
     awardCraftXp,
     getCraftEfficiencyBonus,
-    listUnlockedMasterRecipes,
     evaluateCampNeedsLadder,
     setSurvivorRelationship,
     addSurvivorTrauma,
@@ -39,7 +37,6 @@ import {
 } from '../src/survival/megaproject-engine.js';
 
 import {
-    CAMP_CRAFT_RECIPES,
     SUPPORTED_CRAFT_IDS,
     ARMORY_FORGE_RECIPES,
     SUPPORTED_FORGE_IDS,
@@ -48,7 +45,7 @@ import {
     buildCombatBridgePayload,
 } from '../src/survival/camp-arsenal.js';
 
-import { ensureV2ResourcesOnCamp } from '../src/survival/industry-engine.js';
+import { RECIPES, ensureV2ResourcesOnCamp, isRecipeUnlocked } from '../src/survival/industry-engine.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SURVIVAL_DIR = path.resolve(__dirname, '../src/survival');
@@ -66,9 +63,10 @@ test('Phase 4 引擎模块严格保持纯函数隔离（无 visual/host/core 导
 // ---------------------------------------------------------------------------
 // 2. 六大工种熟练度（Lv.0–5）、Lv.4 专家与 Lv.5 大师隐藏配方
 // ---------------------------------------------------------------------------
-test('六大工种熟练度升级、Lv.4 专家效率 +25%/无损拆解与 Lv.5 大师隐藏配方解锁', () => {
+test('六大工种熟练度升级、Lv.4 专家效率 +25%/无损拆解与 Lv.5 大师称号不再解锁工坊配方', () => {
     assert.equal(CRAFT_DOMAINS.length, 6);
-    assert.equal(MASTER_RECIPES.length, 6);
+    const advanced = RECIPES.filter(r => r.id.startsWith('master_'));
+    assert.equal(advanced.length, 6);
 
     const mechanic = { id: 'surv_mech', name: '陈工', status: 'active' };
     const doctor = { id: 'surv_doc', name: '苏医', status: 'active' };
@@ -84,7 +82,7 @@ test('六大工种熟练度升级、Lv.4 专家效率 +25%/无损拆解与 Lv.5 
     assert.equal(resExpert.levelAfter, 4);
     assert.equal(resExpert.isExpert, true);
     assert.equal(resExpert.isMaster, false);
-    assert.equal(resExpert.unlockedMasterRecipes.length, 0);
+    assert.equal(Object.hasOwn(resExpert, 'unlockedMasterRecipes'), false);
 
     const expertBonus = getCraftEfficiencyBonus(mechanic, 'mechanics');
     assert.equal(expertBonus.efficiencyBonus, 0.25);
@@ -97,18 +95,18 @@ test('六大工种熟练度升级、Lv.4 专家效率 +25%/无损拆解与 Lv.5 
     assert.equal(resMaster.ok, true);
     assert.equal(resMaster.levelAfter, 5);
     assert.equal(resMaster.isMaster, true);
-    assert.equal(resMaster.unlockedMasterRecipes.length, 1);
-    assert.equal(resMaster.unlockedMasterRecipes[0].id, 'master_handcrafted_component');
+    assert.equal(Object.hasOwn(resMaster, 'unlockedMasterRecipes'), false);
+    assert.equal(resMaster.title, '大师');
 
     // 医疗大师与阵亡成员测试
     awardCraftXp(doctor, 'medicine', 460);
     awardCraftXp(fallen, 'construction', 500);
 
-    const unlocked = listUnlockedMasterRecipes([mechanic, doctor, fallen]);
-    const ids = unlocked.map((r) => r.id);
-    assert.ok(ids.includes('master_handcrafted_component'), '机械 Lv.5 解锁废铁手搓精密零件');
-    assert.ok(ids.includes('master_zero_chem_medkit'), '医疗 Lv.5 解锁无化工急救包');
-    assert.ok(!ids.includes('master_low_cost_fortify'), '阵亡成员不得解锁大师配方');
+    const state = { survivors: [mechanic, doctor, fallen], tech: { unlockedIds: [] } };
+    assert.deepEqual(advanced.filter(r => isRecipeUnlocked(r, state)), []);
+    state.tech.unlockedIds.push('mil_armor_welding', 'eco_bio_fermentation');
+    assert.deepEqual(advanced.filter(r => isRecipeUnlocked(r, state)).map(r => r.id),
+        ['master_handcrafted_component', 'master_zero_chem_medkit', 'master_precision_munitions']);
 });
 
 // ---------------------------------------------------------------------------
@@ -281,21 +279,24 @@ test('营火议会：成员 ≥4 激活 3 派系、10+ 高张力议题确定性�
 // ---------------------------------------------------------------------------
 // 6. 兵工厂军械锻造、炮台齐射与战经闭环 buildCombatBridgePayload
 // ---------------------------------------------------------------------------
-test('camp-arsenal 兼容原有 5 配方，并打通兵工厂锻造、自动炮台齐射、载具与 AI 王牌卡战斗载荷', () => {
-    assert.equal(CAMP_CRAFT_RECIPES.length, 5);
+test('统一表含 9 条战备制作，并打通兵工厂锻造、自动炮台齐射、载具与 AI 王牌卡战斗载荷', () => {
+    assert.equal(RECIPES.filter(r => r.destination !== 'resources').length, 9);
     assert.deepEqual(
         [...SUPPORTED_CRAFT_IDS],
-        ['hot_meal', 'frag_grenade', 'caltrops', 'stim_shot', 'smoke_bomb'],
+        ['hot_meal', 'cloth_bandage', 'trail_ration', 'frag_grenade', 'caltrops', 'stim_shot', 'smoke_bomb', 'ammo_pack', 'flashbang'],
     );
-    assert.equal(ARMORY_FORGE_RECIPES.length, 6);
-    assert.equal(SUPPORTED_FORGE_IDS.length, 6);
+    assert.equal(ARMORY_FORGE_RECIPES.length, 10);
+    assert.equal(SUPPORTED_FORGE_IDS.length, 10);
 
     const state = {
         clock: { day: 25, slotName: '白天' },
+        tech: { unlockedIds: ['mil_blackpowder_incendiary', 'mil_melee_forging', 'mil_armor_welding'] },
         camp: {
             name: '铁幕据点',
             resources: { food: 20, water: 20, wood: 20, scrap: 30, alloy: 20, component: 15, chemical: 10, fuel: 10, medicine: 8 },
             lots: {
+                fire: { id: 'fire', building: { buildingId: 'hearth', level: 1 } },
+                bench: { id: 'bench', building: { buildingId: 'workshop', level: 1 } },
                 lot_turret: { id: 'lot_turret', building: { buildingId: 'auto_turret', level: 3, branch: 'A' }, durability: 100, powerEnabled: true, mods: ['searchlight'] },
                 lot_wall: { id: 'lot_wall', building: { buildingId: 'wall', level: 3, branch: 'A' }, durability: 100, powerEnabled: true, mods: ['hv_fence'] },
                 lot_custom_cannon: { id: 'lot_custom_cannon', building: { buildingId: 'cb_rail_mortar', level: 1 }, durability: 100, powerEnabled: true },
@@ -305,15 +306,17 @@ test('camp-arsenal 兼容原有 5 配方，并打通兵工厂锻造、自动炮�
         chronicles: [],
     };
 
-    // 原有战备制作 100% 兼容
+    // 满足设施和科技后制作战备
     assert.equal(applyCampCraft(state, null, { recipeId: 'hot_meal' }).ok, true);
     assert.equal(applyCampCraft(state, null, { recipeId: 'frag_grenade' }).ok, true);
 
     // 兵工厂锻造 2 件永久军械
     const f1 = applyArmoryForgeOp(state, null, { gearId: 'serrated_machete' });
-    const f2 = applyArmoryForgeOp(state, null, { gearId: 'reinforced_plate' });
+    // 此处断言基础防御与护盾，固定锻造种子以隔离品质加成。
+    const f2 = applyArmoryForgeOp(state, null, { gearId: 'reinforced_plate', rollSeed: 1 });
     assert.equal(f1.ok, true);
     assert.equal(f2.ok, true);
+    assert.equal(f2.gear.quality, 'common');
     // 禁止重复锻造同件
     assert.equal(applyArmoryForgeOp(state, null, { gearId: 'serrated_machete' }).ok, false);
 

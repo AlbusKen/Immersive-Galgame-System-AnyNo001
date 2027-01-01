@@ -4,8 +4,10 @@
 // - 3 层 12 种资源目录（100% 兼容 v1 food/water/wood/scrap/medicine ID）；
 // - 22 种原生建筑扩展目录 + 核心建筑 Lv.1 → Lv.2 → Lv.3A / Lv.3B 战略分支；
 // - 24 种原生设施改装插件（每座设施 1–2 个插件槽，可随时拆装转移）；
-// - 14 条工业加工配方 + RimWorld 式自动化生产工单队列（keep_stock / make_count / continuous）；
+// - 营地生产、战备制作、工坊高级配方 + RimWorld 式自动化生产工单队列（keep_stock / make_count / continuous）；
 // - 设施耐久损耗（0..100，<40% 效率减半，<15% 故障停机）与自动维护保养。
+
+import { BACKBONE_TECH_MAP } from './tech-zeitgeist-engine.js';
 
 function clamp(v, lo, hi) {
     return Math.min(hi, Math.max(lo, v));
@@ -999,21 +1001,19 @@ export const V2_BUILDINGS_BY_ID = Object.freeze(
 
 const cachedConfigBuildingMap = new WeakMap();
 
-function hasIndustryAccess(def, state, customRegistry, levelTechId) {
+function hasIndustryAccess(def, state, customRegistry, levelTechId, blueprintIds) {
     if (!state || !def || def.lockedByResearch) return false;
     const entry = customRegistry?.byId?.[def.id] ?? state.customRegistry?.byId?.[def.id];
     if (entry?.lockedByResearch) return false;
     const unlocked = (state.tech || state).unlockedIds;
     const hasTech = (id) => !id || (Array.isArray(unlocked) && unlocked.includes(id));
-    return hasTech(def.requiredTechId) && hasTech(levelTechId);
+    if (!hasTech(levelTechId)) return false;
+    return hasTech(def.requiredTechId) || Boolean(def.requiredBlueprintId
+        && (blueprintIds ?? collectUnlockedBlueprintIds(state)).has(def.requiredBlueprintId));
 }
 
 export function isBuildingUnlocked(def, state, level = def?.levels?.[0], customRegistry) {
     return hasIndustryAccess(def, state, customRegistry, level?.requires?.techId);
-}
-
-export function isProductionRecipeUnlocked(recipe, state, customRegistry) {
-    return hasIndustryAccess(recipe, state, customRegistry);
 }
 
 // 同级只接收卡内数值和文案；门槛、分支、解锁效果及等级编号由目录定义。
@@ -1201,9 +1201,17 @@ export function computeLotModBonuses(lot, customRegistry = null) {
 }
 
 // ---------------------------------------------------------------------------
-// 4. 自动化生产工单队列（Production Bills）与 14 条核心加工配方
+// 4. 营地配方：按产出去向决定即时制作或日结工单，科技节点决定展示纪元。
 // ---------------------------------------------------------------------------
-export const PRODUCTION_RECIPES = Object.freeze([
+function tacticalRecipe({ id, name, description, combatDescription, effects, ...spec }) {
+    const itemId = `craft_${id}`;
+    return {
+        id, name, description, destination: 'tacticalBag', outputs: { [id]: 1 }, itemId, ...spec,
+        combatItem: { itemId, name, description: combatDescription || description, effects },
+    };
+}
+
+export const RECIPES = Object.freeze([
     { id: 'cook_ration', name: '烹制加工军粮', inputs: { food: 3, water: 1 }, outputs: { ration: 3 }, primaryOutput: 'ration', buildings: ['hearth', 'core-fire', 'garden', 'farm', 'workshop'], requiresPower: false },
     { id: 'smelt_alloy', requiredTechId: 'eng_dc_microgrid', name: '熔炼精炼钢材', inputs: { scrap: 4, fuel: 1 }, outputs: { alloy: 2 }, primaryOutput: 'alloy', buildings: ['smelter', 'workshop'], requiresPower: true },
     { id: 'charcoal_fuel', name: '炭化制取燃料', inputs: { wood: 4 }, outputs: { fuel: 2 }, primaryOutput: 'fuel', buildings: ['hearth', 'core-fire', 'smelter', 'biogas_digester', 'workshop'], requiresPower: false },
@@ -1215,19 +1223,161 @@ export const PRODUCTION_RECIPES = Object.freeze([
     { id: 'distill_water', name: '煮沸蒸馏净水', inputs: { wood: 2 }, outputs: { water: 4 }, primaryOutput: 'water', buildings: ['hearth', 'core-fire', 'well', 'water_tower'], requiresPower: false },
     { id: 'fortify_ammo_scrip', requiredTechId: 'mil_blackpowder_incendiary', name: '军械外销换券', inputs: { alloy: 1, chemical: 1 }, outputs: { scrip: 4 }, primaryOutput: 'scrip', buildings: ['trade_post', 'workshop'], requiresPower: false },
     { id: 'trade_goods_scrip', requiredTechId: 'soc_trade_cipher', name: '打包货品换券', inputs: { ration: 2, wood: 3 }, outputs: { scrip: 3 }, primaryOutput: 'scrip', buildings: ['trade_post'], requiresPower: false },
-    { id: 'assemble_core_cell', requiredTechId: 'eng_automated_lines', name: '封装旧世能源核', inputs: { alloy: 4, component: 4, chemical: 3, fuel: 4 }, outputs: { core_cell: 1 }, primaryOutput: 'core_cell', buildings: ['machine_shop', 'design_studio', 'workshop'], requiresPower: true },
+    { id: 'assemble_core_cell', minLevel: 2, requiredTechId: 'eng_automated_lines', name: '封装旧世能源核', inputs: { alloy: 4, component: 4, chemical: 3, fuel: 4 }, outputs: { core_cell: 1 }, primaryOutput: 'core_cell', buildings: ['machine_shop', 'design_studio', 'workshop'], requiresPower: true },
     { id: 'recycle_wood_scrap', requiredTechId: 'eng_manual_salvage', name: '废料综合回炉', inputs: { wood: 3, scrap: 3 }, outputs: { alloy: 1, fuel: 1 }, primaryOutput: 'alloy', buildings: ['smelter', 'workshop', 'salvage_shed'], requiresPower: false },
     { id: 'field_fertilizer', requiredTechId: 'eco_acid_greenhouse', name: '化肥催产口粮', inputs: { chemical: 1, water: 1 }, outputs: { food: 4 }, primaryOutput: 'food', buildings: ['garden', 'farm', 'chem_lab'], requiresPower: false },
-]);
+    // 工坊高级配方：两个专精分支均继承 Lv.2 的工艺。
+    { id: 'master_handcrafted_component', name: '废铁手搓精密零件', buildings: ['workshop'], minLevel: 2, requiredTechId: 'mil_armor_welding', inputs: { scrap: 6 }, outputs: { component: 1 } },
+    { id: 'master_zero_chem_medkit', name: '无化工野战急救包', buildings: ['workshop'], minLevel: 2, requiredTechId: 'eco_bio_fermentation', inputs: { water: 2, food: 2 }, outputs: { medicine: 1 } },
+    { id: 'master_low_cost_fortify', name: '榫卯省料加固维护', buildings: ['workshop'], minLevel: 2, requiredTechId: 'soc_camp_charter', inputs: { wood: 2, scrap: 1 }, outputs: { repairPoints: 45 } },
+    { id: 'master_high_yield_ration', name: '高产浓缩军粮', buildings: ['workshop'], minLevel: 2, requiredTechId: 'eco_hydroponic_tower', inputs: { food: 2, water: 1 }, outputs: { ration: 3 } },
+    { id: 'master_intel_brokerage', name: '暗线情报换券', buildings: ['workshop'], minLevel: 2, requiredTechId: 'soc_relay_network', inputs: { wood: 1 }, outputs: { scrip: 2 } },
+    { id: 'master_precision_munitions', name: '精工复装战术弹药', buildings: ['workshop'], minLevel: 2, requiredTechId: 'mil_armor_welding', inputs: { scrap: 3, fuel: 1 }, outputs: { ammo: 1, alloy: 1 } },
+    {
+        id: 'hot_meal', buildings: ['hearth', 'core-fire'],
+        name: '战前热餐',
+        destination: 'battleBuff', outputs: { hot_meal: 1 },
+        shortTag: '全员 HP+14 · 首回合+1费',
+        description: '火塘现煮热汤配干粮：下一场战斗全员最大生命 +14、主角首回合能量 +1（战后消耗）。',
+        inputs: { food: 3, water: 2 },
+        maxStack: 1,
+        battleBuff: {
+            id: 'hot_meal',
+            name: '热餐饱腹',
+            maxHpBonus: 14,
+            startEnergy: 1,
+        },
+    },
+    tacticalRecipe({
+        id: 'cloth_bandage', buildings: ['hearth', 'core-fire', 'medical', 'clinic'], name: '布条绷带', supplyKey: 'bandage',
+        shortTag: '回复12生命', description: '用浸药布条包扎伤口，恢复 12 点生命。',
+        inputs: { wood: 2, medicine: 1 }, maxStack: 5,
+        effects: [{ op: 'heal', amount: 12, target: 'self' }],
+    }),
+    tacticalRecipe({
+        id: 'trail_ration', buildings: ['hearth', 'core-fire'], name: '行军干粮', supplyKey: 'ration',
+        shortTag: '回复6生命 · 格挡+4', description: '补充体力，恢复 6 点生命并获得 4 点格挡。',
+        inputs: { food: 2, wood: 1 }, maxStack: 5,
+        effects: [{ op: 'heal', amount: 6, target: 'self' }, { op: 'block', amount: 4, target: 'self' }],
+    }),
+    tacticalRecipe({
+        id: 'frag_grenade', buildings: ['workshop'],
+        requiredTechId: 'mil_blackpowder_incendiary',
+        requiredBlueprintId: 'bp_frag_grenade',
+        supplyKey: 'grenade',
+        name: '废土破片雷',
+        shortTag: '全体14伤 · 易伤×2',
+        description: '铁管填充钉片与黑火药的土制手雷，投入战场造成全体 14 点伤害并施加 2 层易伤。',
+        inputs: { scrap: 4, wood: 2 },
+        maxStack: 3,
+        combatDescription: '对全体敌人造成 14 点伤害并施加 2 层易伤。',
+        effects: [
+            { op: 'damage', amount: 14, target: 'all-enemies' },
+            { op: 'status', status: 'vulnerable', stacks: 2, target: 'all-enemies' },
+        ],
+    }),
+    tacticalRecipe({
+        id: 'caltrops', buildings: ['hearth', 'core-fire', 'workshop'],
+        supplyKey: 'caltrops',
+        name: '铁蒺藜阵',
+        shortTag: '格挡+12 · 荆棘×3',
+        description: '弯折钢筋焊制的阻截钉阵，获得 12 点格挡与 3 层荆棘反伤。',
+        inputs: { scrap: 3, wood: 2 },
+        maxStack: 3,
+        combatDescription: '主角获得 12 点格挡与 3 层荆棘反伤。',
+        effects: [
+            { op: 'block', amount: 12, target: 'self' },
+            { op: 'status', status: 'thorns', stacks: 3, target: 'self' },
+        ],
+    }),
+    tacticalRecipe({
+        id: 'stim_shot', buildings: ['medical', 'clinic', 'chem_lab'],
+        requiredTechId: 'eco_bio_fermentation',
+        requiredBlueprintId: 'bp_stim_shot',
+        supplyKey: 'stim',
+        name: '肾上腺素针',
+        shortTag: '抽2牌 · +2费 · 力量+2',
+        description: '浓缩战地急救兴奋剂，立刻抽 2 张牌、回复 2 点能量并获得 2 层力量。',
+        inputs: { medicine: 2 },
+        maxStack: 3,
+        combatDescription: '立刻获得 2 点能量、抽 2 张牌并赋予 2 层力量。',
+        effects: [
+            { op: 'energy', amount: 2 },
+            { op: 'draw', amount: 2 },
+            { op: 'status', status: 'strength', stacks: 2, target: 'self' },
+        ],
+    }),
+    tacticalRecipe({
+        id: 'smoke_bomb', buildings: ['hearth', 'core-fire', 'workshop'],
+        supplyKey: 'smoke_bomb',
+        name: '烟雾遮蔽弹',
+        shortTag: '格挡+10 · 全体虚弱×2',
+        description: '简易硝烟罐，拉环后立刻获得 10 点格挡并令全体敌人虚弱 2 回合。',
+        inputs: { scrap: 2, wood: 3 },
+        maxStack: 3,
+        combatDescription: '获得 10 点格挡并令全体敌人陷入 2 层虚弱。',
+        effects: [
+            { op: 'block', amount: 10, target: 'self' },
+            { op: 'status', status: 'weak', stacks: 2, target: 'all-enemies' },
+        ],
+    }),
+    tacticalRecipe({
+        id: 'ammo_pack', buildings: ['hearth', 'core-fire', 'workshop'], name: '复装弹药', supplyKey: 'ammo', supplyGrant: 3,
+        requiredTechId: 'mil_blackpowder_incendiary', requiredBlueprintId: 'bp_ammo_pack',
+        shortTag: '探险弹药×3', description: '每包提供 3 发探险弹药，整包用于战斗时造成 11 点伤害。',
+        inputs: { scrap: 3, chemical: 1 }, maxStack: 6,
+        effects: [{ op: 'damage', amount: 11, target: 'enemy' }],
+    }),
+    tacticalRecipe({
+        id: 'flashbang', buildings: ['workshop'], name: '震撼闪光弹', supplyKey: 'flashbang',
+        requiredTechId: 'mil_blackpowder_incendiary', requiredBlueprintId: 'bp_flashbang',
+        shortTag: '全体6伤 · 虚弱×2', description: '对全体敌人造成 6 点伤害并施加 2 层虚弱。',
+        inputs: { scrap: 3, chemical: 1 }, maxStack: 3,
+        effects: [
+            { op: 'damage', amount: 6, target: 'all-enemies' },
+            { op: 'status', status: 'weak', stacks: 2, target: 'all-enemies' },
+        ],
+    }),
+].map(recipe => Object.freeze({
+    destination: 'resources', minLevel: 1,
+    era: recipe.requiredTechId ? BACKBONE_TECH_MAP[recipe.requiredTechId].era : 1,
+    ...recipe,
+})));
 
-export const PRODUCTION_RECIPES_BY_ID = Object.freeze(
-    Object.fromEntries(PRODUCTION_RECIPES.map((r) => [r.id, r])),
-);
+const recipesById = new Map(RECIPES.map(recipe => [recipe.id, recipe]));
 
-export function getProductionRecipe(recipeId, customRegistry = null) {
+export function getRecipe(recipeId, registry) {
     const id = String(recipeId || '').trim();
-    if (!id) return null;
-    return customRegistry?.recipes?.[id] || PRODUCTION_RECIPES_BY_ID[id] || null;
+    return registry?.recipes && Object.hasOwn(registry.recipes, id)
+        ? registry.recipes[id] : recipesById.get(id) || null;
+}
+
+export function collectUnlockedBlueprintIds(state) {
+    const ids = new Set();
+    const tech = state?.tech || state;
+    for (const list of [state?.tech?.unlockedBlueprints, state?.camp?.unlockedBlueprints, state?.unlockedBlueprints]) {
+        if (!Array.isArray(list)) continue;
+        for (const entry of list) {
+            const id = typeof entry === 'string' ? entry : entry?.blueprintId || entry?.id;
+            if (typeof id === 'string' && id && !entry?.lockedByResearch && !entry?.pendingParent) ids.add(id);
+        }
+    }
+    // 普通残骸不等于图纸；仅接受有明确图纸标记的掉落。
+    for (const list of [tech?.relicInventory, state?.protagonist?.bagItems]) {
+        if (!Array.isArray(list)) continue;
+        for (const item of list) {
+            if (item?.lockedByResearch || item?.pendingParent) continue;
+            const id = typeof item === 'string' ? item : item?.id;
+            if (item?.blueprintId) ids.add(item.blueprintId);
+            else if (typeof id === 'string' && id.startsWith('bp_')) ids.add(id);
+            else if (typeof item?.itemId === 'string' && item.itemId.startsWith('bp_')) ids.add(item.itemId);
+        }
+    }
+    const registry = state?.customRegistry;
+    for (const [id, bp] of Object.entries(registry?.byId || {})) {
+        if (bp && !bp.lockedByResearch && !bp.pendingParent && !registry.removedIds?.includes(id)) ids.add(id);
+    }
+    return ids;
 }
 
 export function getDurabilityStatus(durability) {
@@ -1238,29 +1388,95 @@ export function getDurabilityStatus(durability) {
     return { durability: d, status: 'good', mult: 1.0, label: '运行良好' };
 }
 
-function hasResourcesForInputs(resources, inputs) {
-    for (const [resId, need] of Object.entries(inputs || {})) {
-        const amt = Number(need) || 0;
-        if (amt <= 0) continue;
-        if ((Number(resources?.[resId]) || 0) + 1e-9 < amt) return false;
-    }
-    return true;
+export function isRecipeUnlocked(recipe, state, blueprintIds, registry) {
+    return hasIndustryAccess(recipe, state, registry, null, blueprintIds);
 }
 
-function findOperationalLotForRecipe(camp, recipe, preferredLotId, config, customRegistry) {
-    const lots = camp?.lots || {};
-    const allowed = Array.isArray(recipe.buildings) ? recipe.buildings : [];
-    for (const lot of preferredLotId ? [lots[preferredLotId]] : Object.values(lots)) {
-        if (!lot?.building) continue;
-        const id = lot.building.buildingId;
-        if (allowed.length && !allowed.includes(id)) continue;
-        if (lot.efficiencyMult <= 0) continue;
-        if (!lot.workers?.length && isManufacturingBuilding(id, getBuildingDefV2(id, config, customRegistry))) continue;
-        if (getDurabilityStatus(lot.durability).status === 'halted') continue;
-        if (recipe.requiresPower && lot.powerEnabled === false) continue;
-        return lot;
+// 每次渲染或结算共享地块索引；只在确需图纸时读取一次背包和注册表。
+export function createRecipeContext(state, config, registry = state?.customRegistry, power = state?.camp?.grid?.ratio) {
+    const camp = state?.camp;
+    const stations = new Map();
+    for (const lot of Object.values(camp?.lots || {})) {
+        const id = lot?.building?.buildingId;
+        if (!id) continue;
+        if (!stations.has(id)) stations.set(id, []);
+        stations.get(id).push(lot);
     }
-    return null;
+    let blueprints;
+    return {
+        state, config, registry, power, stations,
+        get blueprintIds() { return blueprints ??= collectUnlockedBlueprintIds(state); },
+    };
+}
+
+function missingInputs(resources, inputs) {
+    const missing = [];
+    for (const [id, need] of Object.entries(inputs)) {
+        const have = Number(resources?.[id]) || 0;
+        if (have + 1e-9 < need) missing.push({ id, have, need });
+    }
+    return missing;
+}
+
+// 可挂单只要求工艺与指定设施达标；实际生产另需岗位、电力和本批原料。
+export function checkRecipe(recipe, context, op, lotId) {
+    const { state, registry, stations, config, power } = context;
+    const camp = state?.camp;
+    if (!recipe?.id || !recipe.name || !Array.isArray(recipe.buildings) || !recipe.buildings.length
+        || !recipe.inputs || !recipe.outputs || !(recipe.minLevel >= 1)) {
+        return { ok: false, reason: 'unknown-recipe' };
+    }
+    const production = recipe.destination === 'resources';
+    if (production ? op !== 'bill-set' : op !== 'camp-craft'
+        || !['tacticalBag', 'battleBuff'].includes(recipe.destination)) {
+        return { ok: false, reason: 'recipe-destination' };
+    }
+    const unlocked = isRecipeUnlocked(recipe, state, recipe.requiredBlueprintId ? context.blueprintIds : null, registry);
+    const resources = camp?.resources;
+    let cost = recipe.inputs;
+    if (!production && cost.medicine && resources?.medicine == null && resources?.meds != null) {
+        const { medicine, ...others } = cost;
+        cost = { ...others, meds: medicine };
+    }
+    const missing = missingInputs(resources, cost);
+    let facility = false;
+    let hostLot;
+    let idleReason = 'no-operational-facility';
+    for (const id of recipe.buildings) {
+        const lots = stations.get(id);
+        if (!lots) continue;
+        const def = getBuildingDefV2(id, config, registry);
+        for (const lot of lots) {
+            if (lotId && lot.id !== lotId) continue;
+            const { level, branch } = lot.building;
+            if (!(level >= recipe.minLevel)) continue;
+            const levelDef = def?.levels?.[level - 1];
+            if (!isBuildingUnlocked(def, state, levelDef, registry)) continue;
+            if (branch && !isBuildingUnlocked(def, state, def.branches?.[branch], registry)) continue;
+            facility = true;
+            if (getDurabilityStatus(lot.durability).status === 'halted') continue;
+            if (production && (!lot.workers?.length && isManufacturingBuilding(id, def) || lot.efficiencyMult <= 0)) {
+                idleReason = 'no-operator';
+                continue;
+            }
+            if (recipe.requiresPower && (lot.powerEnabled === false || power <= 0.05)) {
+                idleReason = 'no-power';
+                continue;
+            }
+            hostLot = lot;
+            break;
+        }
+        if (hostLot) break;
+    }
+    const canSchedule = production && unlocked && facility;
+    let reason;
+    if (!unlocked) reason = 'recipe-locked';
+    else if (!facility) reason = 'requires-building';
+    else if (!hostLot) reason = idleReason;
+    else if (recipe.destination === 'battleBuff' && camp.battleBuff?.id === recipe.id) reason = 'craft-buff-already-active';
+    else if (recipe.destination === 'tacticalBag' && camp.tacticalBag?.[recipe.id] >= recipe.maxStack) reason = 'craft-bag-full';
+    else if (missing.length) reason = production ? 'insufficient-inputs' : 'insufficient-resources';
+    return { ok: !reason, reason, unlocked, facility, canSchedule, hostLot, cost, missing };
 }
 
 export function processProductionBills(camp, bills = null, {
@@ -1286,6 +1502,7 @@ export function processProductionBills(camp, bills = null, {
 
     const safePower = clamp(Number.isFinite(Number(powerScale)) ? Number(powerScale) : 1, 0, 1.5);
     const safeEff = clamp(Number.isFinite(Number(workerEfficiency)) ? Number(workerEfficiency) : 1, 0.25, 2.5);
+    const context = createRecipeContext(state, config, customRegistry ?? state?.customRegistry, safePower);
     const ordered = list
         .filter((b) => b && typeof b === 'object')
         .slice()
@@ -1296,25 +1513,13 @@ export function processProductionBills(camp, bills = null, {
             skipped.push({ id: bill.id, recipeId: bill.recipeId, reason: 'disabled' });
             continue;
         }
-        const recipe = getProductionRecipe(bill.recipeId, customRegistry);
-        if (!recipe) {
-            skipped.push({ id: bill.id, recipeId: bill.recipeId, reason: 'unknown-recipe' });
+        const recipe = getRecipe(bill.recipeId, context.registry);
+        const check = checkRecipe(recipe, context, 'bill-set', bill.lotId);
+        if (!check.ok && check.reason !== 'insufficient-inputs') {
+            skipped.push({ id: bill.id, recipeId: bill.recipeId, reason: check.reason });
             continue;
         }
-        if (!isProductionRecipeUnlocked(recipe, state, customRegistry)) {
-            skipped.push({ id: bill.id, recipeId: bill.recipeId, reason: 'recipe-locked' });
-            continue;
-        }
-        const hostLot = findOperationalLotForRecipe(camp, recipe, bill.lotId, config, customRegistry);
-        if (!hostLot) {
-            skipped.push({ id: bill.id, recipeId: bill.recipeId, reason: 'no-operational-facility' });
-            continue;
-        }
-        if (recipe.requiresPower && safePower <= 0.05) {
-            skipped.push({ id: bill.id, recipeId: bill.recipeId, reason: 'no-power' });
-            continue;
-        }
-
+        const { hostLot } = check;
         const durStat = getDurabilityStatus(hostLot.durability);
         const modBonus = computeLotModBonuses(hostLot, customRegistry);
         const lotEff = hostLot.efficiencyMult ?? 1;
@@ -1342,7 +1547,7 @@ export function processProductionBills(camp, bills = null, {
                 }
             }
 
-            if (!hasResourcesForInputs(camp.resources, recipe.inputs)) {
+            if (i === 0 ? check.missing.length : missingInputs(camp.resources, recipe.inputs).length) {
                 if (batchesDone === 0) skipped.push({ id: bill.id, recipeId: bill.recipeId, reason: 'insufficient-inputs' });
                 break;
             }
@@ -1463,12 +1668,20 @@ export function settleFacilityWearAndMaintenance(camp, config = null, {
             wornLots.push({ lotId: lot.id, buildingId: bId, wear: netWear, durability: nextDur });
         }
 
-        // 自动维护保养：耐久低于 75 时优先消耗废铁/精密零件修复；基础非重工设施无废铁且耐久 <65 时以木料备选保养防崩盘
+        // 自动维护保养：耐久低于 75 时优先使用维修点，再考虑废铁/精密零件；基础非重工设施无废铁且耐久 <65 时以木料备选保养防崩盘
         if (applyChanges && autoMaintain && nextDur < 75 && camp.resources) {
             const haveScrap = Number(camp.resources.scrap) || 0;
             const haveComp = Number(camp.resources.component) || 0;
             const haveWood = Number(camp.resources.wood) || 0;
-            if (isHeavy && haveComp >= 1 && haveScrap >= 1) {
+            const points = Number(camp.resources.repairPoints) || 0;
+            if (points > 0) {
+                const gained = Math.min(100 - nextDur, points);
+                nextDur += gained;
+                lot.durability = nextDur;
+                camp.resources.repairPoints = round2(points - gained);
+                consumed.repairPoints = (consumed.repairPoints || 0) + gained;
+                repairedLots.push({ lotId: lot.id, buildingId: bId, gained, durability: nextDur, cost: { repairPoints: gained } });
+            } else if (isHeavy && haveComp >= 1 && haveScrap >= 1) {
                 camp.resources.component = round2(haveComp - 1);
                 camp.resources.scrap = round2(haveScrap - 1);
                 consumed.component = (consumed.component || 0) + 1;

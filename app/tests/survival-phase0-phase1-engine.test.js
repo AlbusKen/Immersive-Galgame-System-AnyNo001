@@ -43,7 +43,7 @@ import {
     getFacilityModDef,
     getDurabilityStatus,
     INDUSTRY_RESOURCES_V2,
-    PRODUCTION_RECIPES,
+    RECIPES,
     processProductionBills,
     settleFacilityWearAndMaintenance,
     V2_BUILDING_CATALOG,
@@ -289,7 +289,7 @@ test('Phase 1A catalogs: 3-tier 12 resources, 22 native buildings with Lv.3A/3B 
     }
 
     assert.equal(FACILITY_MODS_CATALOG.length, 24);
-    assert.ok(PRODUCTION_RECIPES.length >= 12);
+    assert.equal(RECIPES.filter(r => r.destination === 'resources' && !r.id.startsWith('master_')).length, 14);
 });
 
 test('Phase 1A: Lv.3A/3B branch upgrade, facility mod install/remove transfer, automated production bills, and wear/maintenance', () => {
@@ -307,7 +307,7 @@ test('Phase 1A: Lv.3A/3B branch upgrade, facility mod install/remove transfer, a
 
     // 1. Lv.2 → Lv.3B 分支专精升级（低噪循环熔炉）
     const state = { camp, tech: { unlockedIds: ['eng_dc_microgrid', 'eng_precision_machining'] } };
-    const ctx = { state };
+    const ctx = { state, config: cfg };
     const brRes = applyBuildUpgradeBranch(camp, cfg, { lotId: 'lot-1a', branch: 'B', instant: true }, ctx);
     assert.equal(brRes.ok, true);
     assert.equal(camp.lots['lot-1a'].building.level, 3);
@@ -347,7 +347,7 @@ test('Phase 1A: Lv.3A/3B branch upgrade, facility mod install/remove transfer, a
     assert.deepEqual(camp.resources, beforeIdle);
     camp.assignments = { lead: 'lot-1a', s1: 'lot-1c' };
     recomputeCampDerived(camp, cfg);
-    const billRes = processProductionBills(camp, camp.productionBills, { state, powerScale: 1, workerEfficiency: 1, maxBatchesPerBill: 3 });
+    const billRes = processProductionBills(camp, camp.productionBills, { ...ctx, powerScale: 1, workerEfficiency: 1, maxBatchesPerBill: 3 });
     assert.equal(billRes.executed.length, 3);
     assert.ok((billRes.totalOutputs.alloy || 0) >= 4);
     assert.ok((billRes.totalOutputs.ration || 0) >= 6);

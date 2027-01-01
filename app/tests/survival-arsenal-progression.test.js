@@ -2,14 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import {
-    ARMORY_FORGE_RECIPES, CAMP_CRAFT_RECIPES, applyArmoryForgeOp, applyCampCraft,
-    buildCombatBridgePayload, canCraftRecipe, canForgeArmoryGear, collectUnlockedBlueprintIds,
-    consumeCampCombatPrep, isRecipeUnlocked, listUnlockedArmoryRecipes, listUnlockedCraftRecipes,
+    ARMORY_FORGE_RECIPES, applyArmoryForgeOp, applyCampCraft,
+    buildCombatBridgePayload, canForgeArmoryGear,
+    consumeCampCombatPrep, listUnlockedArmoryRecipes,
     mergeUnifiedTacticalBag, normalizeTacticalItemId,
 } from '../src/survival/camp-arsenal.js';
 import { applyBuildStart, applyProductionBillSet } from '../src/survival/camp-engine.js';
 import {
-    PRODUCTION_RECIPES, V2_BUILDING_CATALOG, isBuildingUnlocked, isProductionRecipeUnlocked,
+    RECIPES, V2_BUILDING_CATALOG, isBuildingUnlocked, isRecipeUnlocked, getRecipe,
+    checkRecipe, collectUnlockedBlueprintIds, createRecipeContext,
 } from '../src/survival/industry-engine.js';
 import {
     BACKBONE_TECH_MAP, applyTechStartOp, applyZeitgeistPickOp, createInitialTechState,
@@ -35,6 +36,7 @@ const turns = [{
 const start = () => replayJournal(turns, config, scope);
 const ids = (list) => list.map((entry) => entry.id);
 const basicGear = ['wooden_club', 'spiked_mace', 'makeshift_vest'];
+const craft = RECIPES.filter(r => r.destination !== 'resources');
 const basicCraft = ['hot_meal', 'cloth_bandage', 'trail_ration', 'caltrops', 'smoke_bomb'];
 
 async function mount(t, preview) {
@@ -54,7 +56,7 @@ async function mount(t, preview) {
 test('starter kits can be made from opening resources; forged stats and cards reach combat', () => {
     const state = start();
     assert.deepEqual(ids(listUnlockedArmoryRecipes(state)), basicGear);
-    assert.deepEqual(ids(listUnlockedCraftRecipes(state)), basicCraft);
+    assert.deepEqual(ids(craft.filter(recipe => checkRecipe(recipe, createRecipeContext(state, config), 'camp-craft').ok)), basicCraft);
     for (const gearId of basicGear) assert.equal(applyArmoryForgeOp(state, config, { gearId }).ok, true);
     for (const recipeId of basicCraft) assert.equal(applyCampCraft(state, config, { recipeId }).ok, true);
     assert.equal(state.camp.resources.meds, 5);
@@ -75,9 +77,9 @@ test('advanced recipes require either the matching tech or the actual blueprint 
     assert.deepEqual(applyCampCraft(state, config, { recipeId: 'ammo_pack' }), locked);
     assert.deepEqual(applyArmoryForgeOp(state, config, { gearId: 'scrap_firearm', allowDuplicate: true }), locked);
     assert.deepEqual(camp, before);
-    assert.ok(canCraftRecipe(camp, config, 'ammo_pack').ok);
-    assert.ok(canForgeArmoryGear(camp, config, 'scrap_firearm').ok);
-    for (const recipe of [...CAMP_CRAFT_RECIPES, ...ARMORY_FORGE_RECIPES]) {
+    assert.equal(checkRecipe(getRecipe('ammo_pack'), createRecipeContext(null, config), 'camp-craft').reason, 'recipe-locked');
+    assert.equal(canForgeArmoryGear(camp, config, 'scrap_firearm').reason, 'recipe-locked');
+    for (const recipe of [...craft, ...ARMORY_FORGE_RECIPES]) {
         if ([...basicGear, ...basicCraft].includes(recipe.id)) continue;
         assert.ok(BACKBONE_TECH_MAP[recipe.requiredTechId]);
         assert.equal(recipe.requiredBlueprintId, `bp_${recipe.id}`);
@@ -108,7 +110,9 @@ test('expedition merges capped resources with crafted supplies; reports spend pa
     const { camp, tech } = state;
     Object.assign(camp.resources, { scrap: 50, chemical: 5, ammo: 10, bandage: 5, grenade: 4 });
     tech.unlockedIds.push('mil_blackpowder_incendiary', 'eco_bio_fermentation');
-    for (const recipeId of [...ids(CAMP_CRAFT_RECIPES), 'ammo_pack']) {
+    camp.lots['lot-1a'].building = { buildingId: 'workshop', level: 1 };
+    camp.lots['lot-1b'].building = { buildingId: 'clinic', level: 1 };
+    for (const recipeId of [...ids(craft), 'ammo_pack']) {
         assert.equal(applyCampCraft(state, config, { recipeId }).ok, true, recipeId);
     }
     const supplies = expeditionSupplies(camp, ['lead', 'ally']);
@@ -203,7 +207,7 @@ test('industry gates and backbone frontier agree with tech progress and reject m
     assert.equal(applyBuildStart(camp, config, build, { state }).reason, 'building-locked');
     assert.equal(applyProductionBillSet(camp, config, bill, { state }).reason, 'recipe-locked');
     assert.equal(applyProductionBillSet(camp, config, bill).reason, 'recipe-locked');
-    for (const [defs, check] of [[V2_BUILDING_CATALOG, isBuildingUnlocked], [PRODUCTION_RECIPES, isProductionRecipeUnlocked]]) {
+    for (const [defs, check] of [[V2_BUILDING_CATALOG, isBuildingUnlocked], [RECIPES.filter(r => r.destination === 'resources'), isRecipeUnlocked]]) {
         for (const def of defs) {
             assert.equal(check(def, state), !def.requiredTechId, def.id);
             if (!def.requiredTechId) continue;
@@ -217,7 +221,7 @@ test('industry gates and backbone frontier agree with tech progress and reject m
         ['eng_manual_salvage', 'eng_dc_microgrid']);
 });
 
-test('opening DOM excludes locked rows, hidden panes, future tech, pending derivatives and era-one routes', async (t) => {
+test('opening DOM explains current recipes but hides locked gear, future tech, pending derivatives and era-one routes', async (t) => {
     const state = start();
     state.tech.derivedNodes.pending = { id: 'pending', name: '待挂载科技', pendingParent: true };
     state.customRegistry = {
@@ -228,7 +232,13 @@ test('opening DOM excludes locked rows, hidden panes, future tech, pending deriv
     const { root } = await mount(t, state);
     for (const id of basicGear) assert.ok(root.querySelector(`[data-gear-id="${id}"]`));
     for (const id of basicCraft) assert.ok(root.querySelector(`[data-recipe-id="${id}"]`));
-    for (const recipe of [...ARMORY_FORGE_RECIPES, ...CAMP_CRAFT_RECIPES].filter((r) => r.requiredTechId)) {
+    for (const recipe of craft.filter(r => r.requiredTechId && r.era === 1)) {
+        const row = root.querySelector(`.igs-camp-craft-row[data-recipe-id="${recipe.id}"]`);
+        assert.equal(row.querySelector('button').disabled, true);
+        assert.match(row.textContent, /Lv\.1 起/);
+        assert.match(row.textContent, /缺科技：黑火药与燃烧剂/);
+    }
+    for (const recipe of [...ARMORY_FORGE_RECIPES.filter(r => r.requiredTechId), ...craft.filter(r => r.era > 1)]) {
         assert.ok(!root.innerHTML.includes(recipe.id), recipe.id);
         assert.ok(!root.textContent.includes(recipe.name), recipe.name);
     }
@@ -311,7 +321,9 @@ test('tech, blueprints and relics appear on acquisition; production also waits f
     assert.ok(root.querySelector('[data-relic-id="relic_17"]'));
     assert.ok(root.querySelector('[data-tech-id="eng_dc_microgrid"][data-state="active"]'));
     assert.ok(root.querySelector('[data-building-id="machine_shop"]'));
-    assert.equal(root.querySelector('[data-recipe-id="frag_grenade"], option[value="craft_component"]'), null);
+    assert.equal(root.querySelector('button[data-recipe-id="frag_grenade"]').disabled, true);
+    assert.equal(root.querySelector('option[value="craft_component"]'), null);
+    assert.match(root.querySelector('[data-production-recipe="craft_component"]').textContent, /缺达标设施/);
     assert.equal(root.querySelectorAll('[data-zeitgeist-id]').length, 3);
     assert.equal(applyZeitgeistPickOp(state, { routeId: 'iron_curtain' }).ok, true);
     camp.lots['lot-1b'].building = { buildingId: 'machine_shop', level: 1 };

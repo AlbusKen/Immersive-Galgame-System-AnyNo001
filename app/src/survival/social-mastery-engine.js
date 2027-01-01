@@ -1,5 +1,5 @@
 // 《末日求生》2.0 人类社会深度模拟纯函数引擎（Phase 4）：
-// 1. 6 大工种熟练度（Lv.0–5）与 Lv.4 专家 / Lv.5 大师专属隐藏配方；
+// 1. 6 大工种熟练度（Lv.0–5）与 Lv.4 专家 / Lv.5 大师称号；
 // 2. 5 维心智需求阶梯（diet / privacy / medical / work_balance / entertainment），无缝消费自创建筑 need_satisfy 原子；
 // 3. 性格特质、心理创伤治愈与同岗人际关系网协同（挚友/恋人 +15%，宿敌 -15% 与摩擦风险）；
 // 4. 营地内部思潮（≥4 人激活 3 大派系）与 10 项高张力「营火议事」投票表决。
@@ -26,7 +26,7 @@ function deterministicHash(str) {
 }
 
 // ============================================================================
-// 1. 六大工种熟练度（Lv.0–5）与大师级隐藏配方
+// 1. 六大工种熟练度（Lv.0–5）
 // ============================================================================
 
 export const CRAFT_LEVEL_XP_THRESHOLDS = Object.freeze([0, 30, 80, 160, 280, 450]);
@@ -40,7 +40,6 @@ export const CRAFT_DOMAINS = Object.freeze([
         ability: 'str',
         aliases: ['construction', 'build', '土木', '建筑'],
         expertPerk: '拆解设施 100% 无损返料，建造与维修效率 +25%',
-        masterPerk: '解锁大师工艺「加固省料维护」，营地维修耗材大幅降低',
     },
     {
         id: 'mechanics',
@@ -48,7 +47,6 @@ export const CRAFT_DOMAINS = Object.freeze([
         ability: 'int',
         aliases: ['mechanics', 'mechanical', 'craft', '机械', '工坊'],
         expertPerk: '拆解改装插件无损耗，加工与发电维护效率 +25%',
-        masterPerk: '解锁大师工艺「废铁手搓精密零件」，无需精炼钢材直出精密零件',
     },
     {
         id: 'agronomy',
@@ -56,7 +54,6 @@ export const CRAFT_DOMAINS = Object.freeze([
         ability: 'wis',
         aliases: ['agronomy', 'farming', 'farm', '农牧', '种植'],
         expertPerk: '农田抗酸雨/冻害减损 30%，产出效率 +25%',
-        masterPerk: '解锁大师工艺「高产军粮配制」，少量生粮直出高份加工军粮',
     },
     {
         id: 'medicine',
@@ -64,7 +61,6 @@ export const CRAFT_DOMAINS = Object.freeze([
         ability: 'wis',
         aliases: ['medicine', 'medical', 'heal', '医疗', '急救'],
         expertPerk: '重伤与心理创伤治疗效率 +25%，节省急救耗材',
-        masterPerk: '解锁大师工艺「草药古法急救包」，零化工药剂直出外科急救包',
     },
     {
         id: 'recon',
@@ -72,7 +68,6 @@ export const CRAFT_DOMAINS = Object.freeze([
         ability: 'dex',
         aliases: ['recon', 'scouting', 'scout', '侦察', '探索'],
         expertPerk: '远征避险与情报线索获取 +25%',
-        masterPerk: '解锁大师工艺「废土暗线变现」，整理情报直换废土信用券',
     },
     {
         id: 'combat',
@@ -80,7 +75,6 @@ export const CRAFT_DOMAINS = Object.freeze([
         ability: 'str',
         aliases: ['combat', 'guard', 'defense', '作战', '防卫'],
         expertPerk: '据点防线值守与反制压制效率 +25%',
-        masterPerk: '解锁大师工艺「精密土制军火」，低耗直产高品质战术破片弹',
     },
 ]);
 
@@ -102,63 +96,6 @@ export function normalizeCraftDomain(raw) {
     const key = String(raw || '').trim().toLowerCase();
     return DOMAIN_ALIAS_MAP[key] || null;
 }
-
-export const MASTER_RECIPES = Object.freeze([
-    {
-        id: 'master_handcrafted_component',
-        domain: 'mechanics',
-        requiredLevel: 5,
-        name: '废铁手搓精密零件',
-        inputs: { scrap: 6 },
-        outputs: { component: 1 },
-        description: 'Lv.5 机械大师独门手艺：凭手工车削与拆件拼接，无需钢材直接以 6 份废铁手搓 1 套精密零件。',
-    },
-    {
-        id: 'master_zero_chem_medkit',
-        domain: 'medicine',
-        requiredLevel: 5,
-        name: '无化工野战急救包',
-        inputs: { water: 2, food: 2 },
-        outputs: { medicine: 1 },
-        description: 'Lv.5 医疗大师秘方：通过蒸馏消毒与草药敷料，零化工药剂直出 1 盒外科急救包。',
-    },
-    {
-        id: 'master_low_cost_fortify',
-        domain: 'construction',
-        requiredLevel: 5,
-        name: '榫卯省料加固维护',
-        inputs: { wood: 2, scrap: 1 },
-        outputs: { repairPoints: 45 },
-        description: 'Lv.5 土木大师技艺：以极少废铁木材批量修缮营地设施，维护耗材减半。',
-    },
-    {
-        id: 'master_high_yield_ration',
-        domain: 'agronomy',
-        requiredLevel: 5,
-        name: '高产浓缩军粮',
-        inputs: { food: 2, water: 1 },
-        outputs: { ration: 3 },
-        description: 'Lv.5 农牧大师食谱：精细发酵与脱水锁鲜，2 份生粮即可产出 3 份高品质加工军粮。',
-    },
-    {
-        id: 'master_intel_brokerage',
-        domain: 'recon',
-        requiredLevel: 5,
-        name: '暗线情报换券',
-        inputs: { wood: 1 },
-        outputs: { scrip: 2 },
-        description: 'Lv.5 侦察大师人脉：整理废土安全路线图向过境商队变现，稳定换取废土信用券。',
-    },
-    {
-        id: 'master_precision_munitions',
-        domain: 'combat',
-        requiredLevel: 5,
-        name: '精工复装战术弹药',
-        inputs: { scrap: 3, fuel: 1 },
-        outputs: { alloy: 1, tacticalCharge: 1 },
-        description: 'Lv.5 作战大师军工素养：利用废铁与少量燃料精工复装高威弹药与精炼弹壳。',
-    },
-]);
 
 export function resolveCraftLevelFromXp(xp) {
     const val = Math.max(0, Number(xp) || 0);
@@ -211,9 +148,6 @@ export function awardCraftXp(surv, domain, xp, { xpRateBonusPct = 0 } = {}) {
     entry.level = Math.max(levelBefore, resolveCraftLevelFromXp(entry.xp));
     const levelAfter = entry.level;
     const leveledUp = levelAfter > levelBefore;
-    const unlockedMasterRecipes = (levelBefore < 5 && levelAfter >= 5)
-        ? MASTER_RECIPES.filter((r) => r.domain === normDomain)
-        : [];
     return {
         ok: true,
         domain: normDomain,
@@ -225,7 +159,6 @@ export function awardCraftXp(surv, domain, xp, { xpRateBonusPct = 0 } = {}) {
         leveledUp,
         isExpert: levelAfter >= 4,
         isMaster: levelAfter >= 5,
-        unlockedMasterRecipes,
     };
 }
 
@@ -273,35 +206,6 @@ function unwrapSurvivorList(survivors) {
         return Object.values(survivors.byId);
     }
     return Object.values(survivors);
-}
-
-export function listUnlockedMasterRecipes(survivors) {
-    const list = unwrapSurvivorList(survivors);
-    const living = list.filter(isLivingSurvivor);
-    const mastersByDomain = {};
-    for (const s of living) {
-        if (!s.mastery) continue;
-        for (const domainId of CRAFT_DOMAIN_IDS) {
-            const entry = s.mastery[domainId];
-            if (!entry) continue;
-            const lv = Math.max(Number(entry.level) || 0, resolveCraftLevelFromXp(entry.xp || 0));
-            if (lv >= 5) {
-                if (!mastersByDomain[domainId]) mastersByDomain[domainId] = [];
-                mastersByDomain[domainId].push(s.id || s.name || 'survivor');
-            }
-        }
-    }
-    const unlocked = [];
-    for (const recipe of MASTER_RECIPES) {
-        const masters = mastersByDomain[recipe.domain];
-        if (masters && masters.length > 0) {
-            unlocked.push({
-                ...recipe,
-                unlockedBy: [...masters],
-            });
-        }
-    }
-    return unlocked;
 }
 
 // ============================================================================
