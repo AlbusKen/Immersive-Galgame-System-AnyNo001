@@ -1139,6 +1139,25 @@ const gearInstanceSpec = {
 };
 const OP_SPECS = Object.freeze({
     ...BASE_OP_SPECS,
+    'radio-spawn': {
+        allowed: [...BASE_OP_SPECS['event-spawn'].allowed, 'context', 'expId', 'speakerId', 'message'],
+        validate(raw) {
+            if (!['camp', 'spire'].includes(raw.context)) return 'context';
+            if (!isNonEmptyString(raw.expId, 64)) return 'expId';
+            if (!isNonEmptyString(raw.speakerId, 64)) return 'speakerId';
+            if (!isNonEmptyString(raw.message, 400)) return 'message';
+            if (!isNonEmptyString(raw.eventId, 64)) return 'eventId';
+            return BASE_OP_SPECS['event-spawn'].validate(raw);
+        },
+    },
+    'spire-story-spawn': {
+        allowed: [...BASE_OP_SPECS['event-spawn'].allowed, 'expId', 'nodeId'],
+        validate(raw) {
+            if (!isNonEmptyString(raw.expId, 64)) return 'expId';
+            if (!isNonEmptyString(raw.nodeId, 64)) return 'nodeId';
+            return BASE_OP_SPECS['event-spawn'].validate(raw);
+        },
+    },
     'camp-work-cancel': BASE_OP_SPECS['camp-work-complete'],
     // 正文结案只允许关联同层标签，不接收模型给出的类型、方向或数值。
     'event-afterword': {

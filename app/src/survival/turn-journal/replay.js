@@ -95,7 +95,7 @@ import {
     getUnlockedRegionRings,
     settleDueDelegatedExpeditions,
 } from '../expedition-planner.js';
-import { applyRadioRespondOp, finishExpeditionRadio, tickCampRadioCalls, tickSpireRadioCalls } from '../radio-engine.js';
+import { applyRadioSpawnOp, applyRadioRespondOp, finishExpeditionRadio, tickCampRadioCalls, tickSpireRadioCalls } from '../radio-engine.js';
 import { COMBAT_GAIN_CATEGORIES, extractGainDirectives, parseStartFields } from '../../scene/combat-directives.js';
 import { canonicalizeIgsDirectives } from '../../scene/directive-tags.js';
 import { extractSceneDirectives } from '../../scene/scene-directives.js';
@@ -1510,6 +1510,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             state.camp.ops.push({ ...op, turnId, ordinal });
             return { ok: true };
         }
+        if (op.op === 'radio-spawn') return applyRadioSpawnOp(state, op);
         if (op.op === 'radio-respond') {
             const res = applyRadioRespondOp(state, config, op);
             if (!res.ok) return res;
@@ -1525,7 +1526,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             if (res.ok) {
                 const exp = state.expeditions.byId[op.expId];
                 if (exp.status !== 'active') finishExpeditionRadio(state, config, exp);
-                else if (op.op === 'spire-move' && !op.optionId) tickSpireRadioCalls(state, config, exp, { seedKey: sessionId });
+                else if (op.op === 'spire-move' && !op.optionId) tickSpireRadioCalls(state, config);
                 state.expeditions.ops.push({ ...op, turnId, ordinal });
                 recomputeCampDerived(state.camp, config, { ...campCtx, day: state.clock.day, survivors: state.survivors });
             }
@@ -1814,7 +1815,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
                     rollDailySpecialEvent(state, config, { sessionId, day: nextDay });
                 }
             }
-            if (!spire) tickCampRadioCalls(state, config, step.advanced, { seedKey: sessionId });
+            if (!spire) tickCampRadioCalls(state, config, step.advanced);
             settleReturningSquads(state, config, getAbilityScore);
             evaluatePersonalQuests(state);
             recomputeCampDerived(state.camp, config, campCtx);
@@ -2343,7 +2344,7 @@ function replayJournalFacts(lineageOrTurns, config, handlers) {
                         rollDailySpecialEvent(state, config, { sessionId, day: nextDay });
                     }
                 }
-                if (!activeLedList.length) tickCampRadioCalls(state, config, timeOutcome.advanced, { seedKey: sessionId });
+                if (!activeLedList.length) tickCampRadioCalls(state, config, timeOutcome.advanced);
                 settleReturningSquads(state, config, getAbilityScore);
             }
             evaluatePersonalQuests(state);
@@ -2422,6 +2423,7 @@ export function replayWithPendingDrafts(lineageOrTurns, pendingOps = [], config 
             || op.op === 'event-blueprint-pick' || op.op === 'relic-reverse'
             || op.op === 'event-afterword' || (op.op === 'event-resolve' && op.remember !== undefined)
             || (op.op === 'event-spawn' && op.continuation !== undefined)
+            || op.op === 'radio-spawn' || op.op === 'spire-story-spawn'
             || (op.op === 'chronicle-add' && op.eventCheck)
             || ((op.op === 'survivor-meet' || op.op === 'recruit') && op.eventCheck !== undefined)
             || op.op === 'camp-case-discover' || op.op === 'camp-case-resolve' || op.op === 'expedition-depart'
