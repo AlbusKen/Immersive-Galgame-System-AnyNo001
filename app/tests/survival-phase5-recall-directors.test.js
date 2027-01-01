@@ -1,4 +1,4 @@
-import { emptyWorldInfo, questReply } from './survival-director-fixture.js';
+import { emptyDirectorContext, questReply } from './survival-director-fixture.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -164,7 +164,7 @@ test('Phase 5B: 事件导演通过数据库取得四类 2.0 纪要，按原文�
         } }),
         callAI(messages) { calls.push(messages); return JSON.stringify(questReply()); },
     } });
-    await createCampEventDirector({ secondaryLlm, resolveWorldInfo: emptyWorldInfo }).requestEvent({ state });
+    await createCampEventDirector({ secondaryLlm, ...emptyDirectorContext }).requestEvent({ state });
     assert.equal(calls.length, 1);
     assert.ok(calls[0].at(-1).content.includes(text));
     for (const row of chronicles) {

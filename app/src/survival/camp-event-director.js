@@ -626,6 +626,7 @@ function channelAvailable(state, channel, exp) {
 export function createCampEventDirector({
     secondaryLlm = null,
     resolveWorldInfo,
+    readRecentStory,
     getPresetName = () => '',
     storage = null,
     getScopeKey = null,
@@ -697,8 +698,19 @@ export function createCampEventDirector({
         const options = { presetName: String(getPresetName() || '').trim(), shouldStart: current,
             leaseKey: room ? 'spire-event-director' : 'camp-event-director' };
         if (!secondaryLlm?.request) return { ok: false, reason: 'secondary-llm-unavailable' };
+        const scan = [user.content, recall.query];
+        if (!room) {
+            let story;
+            try {
+                story = await readRecentStory();
+            } catch (error) {
+                return { ok: false, reason: error?.reason || error?.message || '零层剧情读取失败' };
+            }
+            if (!story.ok) return story;
+            scan.push(story.text);
+        }
         const prompt = await buildDirectorMessages({
-            system: system.content, user: user.content, description: [user.content, recall.query].filter(Boolean).join('\n'),
+            system: system.content, user: user.content, description: scan.filter(Boolean).join('\n'),
             resolveWorldInfo, signal, shouldStart: current,
         });
         if (!prompt.ok) return prompt;

@@ -1318,6 +1318,13 @@ export function bootstrapIGS(options = {}) {
     const resolveWorldInfo = createImageWorldInfoSource(globalObject, { readExclude: readWorldInfoExclude });
     const campEventDirector = options.campEventDirector || createCampEventDirector({
         secondaryLlm, resolveWorldInfo,
+        async readRecentStory() {
+            const history = await globalObject.AutoCardUpdaterAPI.zeroLayer.readHistory({ version: 1, limit: 2 });
+            if (!history.ok) return { ok: false, reason: history.error.message || history.error.code };
+            const [first, second] = history.value.items;
+            const text = [first?.body, second?.input, second?.body].filter(part => part?.trim()).join('\n');
+            return { ok: true, text };
+        },
         getPresetName: readSecondaryPresetName,
         storage: safeLocalStorage,
         getScopeKey: resolveSyncScopeKey,
