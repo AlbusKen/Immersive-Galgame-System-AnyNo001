@@ -1,7 +1,7 @@
 // 只用已发布血统和确定性账本判断覆盖范围，不读取表、宿主或草稿。
 export function resolveLedgerCursor(state, confirmed = []) {
     const floors = state.ledgerFloors;
-    const positions = new Map(floors.map((floor, i) => [floor.turnId, i]));
+    const positions = confirmed.length ? new Map(floors.map((floor, i) => [floor.turnId, i])) : null;
     let through = 0;
     let last = -1;
     for (const batch of confirmed) {
@@ -9,7 +9,7 @@ export function resolveLedgerCursor(state, confirmed = []) {
         const anchor = positions.get(batch.anchorTurnId);
         // 其他分支和已回退的批次不在这条血统上。仍可继承分叉前的完整前缀。
         if (end === undefined || anchor === undefined) continue;
-        if (batch.firstSeq !== through + 1 || batch.lastSeq < batch.firstSeq
+        if (batch.firstSeq !== through + 1 || batch.lastSeq < batch.firstSeq || anchor < end
             || floors[end].through !== batch.lastSeq
             || state.chronicles[through]?.id !== batch.firstId
             || state.chronicles[batch.lastSeq - 1]?.id !== batch.lastId
@@ -23,6 +23,15 @@ export function resolveLedgerCursor(state, confirmed = []) {
         if (batchId) batches.set(turnId, batchId);
     }
     return { through, batches };
+}
+
+// 对待提交边界做与已确认批次相同的血统验证。返回候选，不提前发布给投影。
+export function previewLedgerConfirmation(state, data, boundary, input) {
+    const batch = { ...boundary, anchorTurnId: input.expectedHeadTurnId, indexCode: input.row.indexCode };
+    const confirmed = [...data.confirmed, batch];
+    const cursor = resolveLedgerCursor(state, confirmed);
+    return cursor.through === batch.lastSeq && !isLedgerCovered(state.ledgerCursor, { writeSeq: batch.lastSeq })
+        ? { cursor, confirmed } : null;
 }
 
 // 楼层必须同时命中回合与原始程序块；记录按写入顺序而非游戏日或显示位置判断。
@@ -56,7 +65,7 @@ export function ledgerItems(state) {
 }
 
 export function applyLedgerProgress(state, ledger) {
-    state.ledgerCursor = resolveLedgerCursor(state, ledger?.confirmed);
+    if (ledger?.confirmed?.length || !state.ledgerCursor) state.ledgerCursor = resolveLedgerCursor(state, ledger?.confirmed);
     if (!ledger?.tokenCounts) return;
     for (const { entry, key } of ledgerItems(state)) {
         const count = ledger.tokenCounts[key];

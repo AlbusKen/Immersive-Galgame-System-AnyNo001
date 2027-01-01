@@ -129,7 +129,9 @@ export function appendChronicleEntry(state, entry) {
     let originId;
     if (existing && existing.writeSeq <= state.ledgerFloors?.at(-1)?.through) {
         if (existing.title === title && existing.summary === summary && existing.overview === overview
-            && existing.details === details && existing.impact === impact) return existing;
+            && existing.details === details && existing.impact === impact
+            && (entry.participants || []).every(name => existing.participants.includes(name))
+            && (entry.tags || []).every(tag => existing.tags.includes(tag))) return existing;
         originId = id;
         id = `${originId}:${nextWriteSeq}`;
         existing = null;

@@ -208,6 +208,44 @@ for (const code of ['index-conflict', 'revision-conflict']) test(`${code}：AI �
     assert.equal(f.state().ledgerCursor.through, 1);
 });
 
+test('生成期间正常追加：只覆盖原批次，回执合并增量计数，锚点早于实际写入则不剥离', async () => {
+    const f = fixture();
+    f.reply = () => {
+        f.add();
+        f.rows.push([2, 'AM0008', '第二回合', '续写']);
+        return valid;
+    };
+    await f.publish();
+    assert.equal(f.calls.writes.length, 1);
+    const [input] = f.calls.writes;
+    assert.deepEqual([input.batchId, input.expectedHeadTurnId, input.row.indexCode], ['ledger:c1:c1', 't2', 'AM0009']);
+    assert.deepEqual(f.calls.saves.map(s => s.revision), [2, 3]);
+    assert.equal(f.state().ledgerCursor.through, 1);
+    assert.deepEqual(f.state().chronicles.map(e => e.tokenCount), [undefined, 10001]);
+    assert.equal(f.calls.counts.length, 2);
+    const old = replayJournal(f.turns.slice(0, 1), config, { ledger: f.data() });
+    assert.equal(old.ledgerCursor.through, 0);
+});
+
+test('确认第二批仍从最早的连续边界算起，换分支后共享已确认前缀不读表也不重算', async () => {
+    const f = fixture();
+    await f.publish();
+    f.add();
+    f.rows.push([2, 'AM0008', '交接', '第一批']);
+    await f.publish();
+    assert.deepEqual(f.data().confirmed.map(b => b.batchId), ['ledger:c1:c1', 'ledger:c2:c2']);
+    assert.deepEqual(f.data().tokenCounts, {});
+    f.head.branchId = 'fork';
+    f.head.revision++;
+    f.logicalSource.getCachedTable = () => { throw Error('投影不可读取纪要表'); };
+    await f.publish();
+    assert.deepEqual(f.calls.warnings, []);
+    assert.equal(f.state().ledgerCursor.through, 2);
+    assert.equal(f.calls.prompts.length, 2);
+    assert.equal(f.calls.counts.length, 2);
+    assert.equal(f.calls.saves.length, 4);
+});
+
 test('迟到回复不可跨分支落表；切换后等待原任务结束再处理新分支', async () => {
     const f = fixture();
     const started = Promise.withResolvers();

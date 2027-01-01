@@ -1,7 +1,7 @@
 import { formatLedgerLine } from './camp-chronicles.js';
 import {
     applyLedgerProgress, buildLedgerRow, isLedgerCovered, ledgerItems, ledgerMessages, parseLedgerSummary, readChronicleContext,
-    resolveLedgerCursor, selectLedgerBatch,
+    previewLedgerConfirmation, selectLedgerBatch,
 } from './camp-ledger-compression.js';
 
 const sameBranch = (a, b) => a?.sessionId === b?.sessionId && a?.branchId === b?.branchId;
@@ -19,9 +19,9 @@ export function createLedgerCompressionRunner({ getContext, getApi, logicalSourc
     let owner;
     let saving;
     const counts = new Map();
-    let unknown;
     let knownPending;
     let receipt;
+    let conflict;
 
     // saveMetadata 需要先挂载候选对象。未获保存确认前，投影和新一轮重放只可读旧进度。
     function read(snap) {
@@ -67,9 +67,8 @@ export function createLedgerCompressionRunner({ getContext, getApi, logicalSourc
         return null;
     }
 
-    async function prepare(job, data, items) {
-        const { context, state, snap } = job;
-        const tokenCounts = { ...data.tokenCounts };
+    async function countNew(job, tokenCounts, items) {
+        const { context } = job;
         let added = false;
         for (const { entry, key } of items) {
             if (entry.tokenCount != null) continue;
@@ -85,6 +84,14 @@ export function createLedgerCompressionRunner({ getContext, getApi, logicalSourc
             entry.tokenCount = tokenCounts[key] = counts.get(key);
             added = true;
         }
+        return added;
+    }
+
+    async function prepare(job, data, items) {
+        const { state, snap } = job;
+        const tokenCounts = { ...data.tokenCounts };
+        const added = await countNew(job, tokenCounts, items);
+        if (!job.alive()) return;
         const batch = selectLedgerBatch(state, items);
         let pending;
         try {
@@ -95,9 +102,14 @@ export function createLedgerCompressionRunner({ getContext, getApi, logicalSourc
             const fresh = await logicalSource.read();
             if (!job.alive() || !published(fresh) || !sameBranch(snap, fresh)) return;
             const latest = fresh.revision === snap.revision ? table : readChronicleContext(logicalSource.getCachedTable(fresh));
-            if (!latest || !fresh.turns.some(t => t.turnId === batch.boundary.turnId)) return;
+            if (!latest) return;
             const row = buildLedgerRow(state, batch.entries, latest.indexCode, summary);
-            pending = { boundary: batch.boundary, input: { ...identity(fresh), batchId: batch.boundary.batchId, row } };
+            const input = { ...identity(fresh), batchId: batch.boundary.batchId, row };
+            if (fresh.headTurnId !== snap.headTurnId) {
+                const currentState = replay(fresh);
+                if (!currentState || !previewLedgerConfirmation(currentState, data, batch.boundary, input)) return;
+            }
+            pending = { boundary: batch.boundary, input };
             data = { ...data, pending: { ...data.pending, [snap.branchId]: pending } };
         } finally {
             // 本次发布的新增计数和待写原文合并保存；没有增量不写盘。
@@ -106,33 +118,32 @@ export function createLedgerCompressionRunner({ getContext, getApi, logicalSourc
         return pending;
     }
 
-    async function confirm(job, receipt) {
-        const { snap, state } = job;
+    async function confirm(job) {
+        const { snap, state, candidate } = job;
         const data = read(snap);
-        const pending = data.pending[snap.branchId];
-        const batch = { ...pending.boundary, anchorTurnId: pending.input.expectedHeadTurnId, indexCode: receipt.indexCode };
-        const confirmed = [...data.confirmed, batch];
-        const cursor = resolveLedgerCursor(state, confirmed);
-        if (cursor.through !== batch.lastSeq) return;
+        const { confirmed, cursor } = candidate;
         const next = { confirmed, pending: { ...data.pending }, tokenCounts: { ...data.tokenCounts } };
         delete next.pending[snap.branchId];
-        for (const { entry, key } of ledgerItems(state)) {
-            if (isLedgerCovered(cursor, entry)) delete next.tokenCounts[key];
+        const remaining = [];
+        for (const item of ledgerItems(state)) {
+            if (isLedgerCovered(cursor, item.entry)) delete next.tokenCounts[item.key];
+            else remaining.push(item);
         }
+        // 生成期间新发布的条目不扩大原批次，计数随回执一起保存。
+        if (remaining.length) await countNew(job, next.tokenCounts, remaining);
         if (await save(job, next)) onView(snap, { ledgerCursor: cursor });
     }
 
     async function submit(job, pending) {
         const { snap, api } = job;
-        const { input, boundary } = pending;
+        const { input } = pending;
         if (!job.alive()) return;
         // 重启后仅剩待确认原文，先恢复；不能假定上次调用一定未开始。
-        if (unknown === pending || knownPending !== pending) {
+        if (knownPending !== pending) {
             const recovered = await recover({ abandonUnpublished: false });
             if (!recovered?.ok || !job.alive()) return;
             const fresh = await logicalSource.read();
             if (!job.alive() || !published(fresh) || !sameBranch(fresh, snap)) return;
-            unknown = null;
             knownPending = pending;
         }
         // 用原 revision 探测同批同内容。接口先查 duplicate，未命中时旧身份不能误写到新 head。
@@ -143,8 +154,8 @@ export function createLedgerCompressionRunner({ getContext, getApi, logicalSourc
         if (result?.ok === true) {
             // 新行会增加 revision。回执快照单独消费，避免本次发布既存 pending 又存游标。
             // 宿主会合并同头通知，所以还需主动刷新；重启丢失回执时由原稿 duplicate 恢复。
-            if (result.value.duplicate && result.value.revision === snap.revision) {
-                await confirm(job, result.value);
+            if (job.candidate && result.value.duplicate && result.value.revision === snap.revision) {
+                await confirm(job);
                 return;
             }
             receipt = { pending, value: result.value };
@@ -156,28 +167,36 @@ export function createLedgerCompressionRunner({ getContext, getApi, logicalSourc
         warn(code || 'append-failed');
         if (code === 'persist-unknown') {
             // 仅在显式恢复成功且重新取得本分支快照后，以原稿再确认一次。
-            unknown = pending;
+            knownPending = null;
             if (!job.recovering) {
                 job.recovering = true;
                 await submit(job, pending);
             }
         } else if (code === 'revision-conflict' || code === 'index-conflict') {
-            // 这两个结果意味着原批次确实不存在。只重定写入身份和被 AI 占用的编号，不重新生成。
+            // 这两个结果意味着原批次确实不存在。新快照重新分配编号，不覆盖其他写入。
+            conflict = pending;
             const fresh = await logicalSource.read();
             if (!job.alive() || !published(fresh) || !sameBranch(fresh, snap)) return;
-            const table = readChronicleContext(logicalSource.getCachedTable(fresh));
-            if (!table) return;
-            const data = read(fresh);
-            const latest = replay(fresh);
-            const target = { ...boundary, anchorTurnId: fresh.headTurnId };
-            if (!latest || resolveLedgerCursor(latest, [...data.confirmed, target]).through !== boundary.lastSeq) return;
-            const replacement = { boundary, input: { ...input, ...identity(fresh), row: { ...input.row, indexCode: table.indexCode } } };
-            if (fresh.revision === input.expectedRevision && table.indexCode === input.row.indexCode) return;
-            if (await save(job, { ...data, pending: { ...data.pending, [snap.branchId]: replacement } })) {
-                knownPending = replacement;
-                if (fresh.revision !== snap.revision) notify(fresh);
+            if (snap.revision !== fresh.revision) notify(fresh);
+            else if (job.candidate && !job.retargeted && input.expectedRevision !== fresh.revision) {
+                await retryConflict(job, read(snap), pending);
             }
         }
+    }
+
+    async function retryConflict(job, data, original) {
+        const { snap, state } = job;
+        const table = readChronicleContext(logicalSource.getCachedTable(snap));
+        if (!table) return;
+        const { boundary, input } = original;
+        const row = { ...input.row, indexCode: table.indexCode };
+        const pending = { boundary, input: { ...input, ...identity(snap), row } };
+        job.candidate = previewLedgerConfirmation(state, data, boundary, pending.input);
+        if (!job.candidate || !await save(job, { ...data, pending: { ...data.pending, [snap.branchId]: pending } })) return;
+        knownPending = pending;
+        conflict = null;
+        job.retargeted = true;
+        await submit(job, pending);
     }
 
     async function run(snap) {
@@ -197,12 +216,12 @@ export function createLedgerCompressionRunner({ getContext, getApi, logicalSourc
         const job = { context, api, snap, state, alive };
         let pending = data.pending[snap.branchId];
         if (pending) {
-            const batch = { ...pending.boundary, anchorTurnId: pending.input.expectedHeadTurnId };
-            if (resolveLedgerCursor(state, [...data.confirmed, batch]).through !== batch.lastSeq) return;
+            if (pending === conflict) return retryConflict(job, data, pending);
+            job.candidate = previewLedgerConfirmation(state, data, pending.boundary, pending.input);
+            if (!job.candidate) return;
             if (receipt?.pending === pending && snap.revision >= receipt.value.revision) {
-                const confirmed = receipt.value;
                 receipt = null;
-                await confirm(job, confirmed);
+                await confirm(job);
                 return;
             }
         } else {
@@ -216,7 +235,7 @@ export function createLedgerCompressionRunner({ getContext, getApi, logicalSourc
     function reset() {
         owner = null;
         queued = last = null;
-        unknown = null;
+        conflict = null;
         knownPending = null;
         receipt = null;
         counts.clear();
