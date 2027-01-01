@@ -1179,11 +1179,15 @@ const OP_SPECS = Object.freeze({
     'radio-spawn': {
         allowed: [...BASE_OP_SPECS['event-spawn'].allowed, 'context', 'expId', 'speakerId', 'message'],
         validate(raw) {
-            if (!['camp', 'spire'].includes(raw.context)) return 'context';
+            if (!['camp', 'spire', 'alert'].includes(raw.context)) return 'context';
             if (!isNonEmptyString(raw.expId, 64)) return 'expId';
             if (!isNonEmptyString(raw.speakerId, 64)) return 'speakerId';
             if (!isNonEmptyString(raw.message, 400)) return 'message';
             if (!isNonEmptyString(raw.eventId, 64)) return 'eventId';
+            if (raw.context === 'alert') {
+                const fields = ['v', 'op', 'context', 'expId', 'eventId', 'speakerId', 'message'];
+                return Object.keys(raw).find(key => !fields.includes(key)) || null;
+            }
             return BASE_OP_SPECS['event-spawn'].validate(raw);
         },
     },

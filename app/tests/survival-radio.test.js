@@ -273,6 +273,30 @@ async function runtime(t, ops, generate, secondaryLlm, world = worldInfoHost()) 
     return { api, doc: dom.window.document, scans: world.scans };
 }
 
+for (const spire of [false, true]) {
+    test(`告急回援：${spire ? '尖塔撤离' : '普通亲征撤退'}走原草稿动作，未到的威胁仍在`, async t => {
+        const plan = { v: 1, op: 'threat-plan', threatId: 'urgent', title: '潜伏者', archetype: 'raider_ambush', countdownSlots: 2 };
+        const { api, doc } = await runtime(t, [start, plan, { ...depart, spire }], null, {
+            request: async () => JSON.stringify({ speakerId: 'm1', message: '营门外有动静。' }),
+        });
+        if (spire) await api.spirePanel.open();
+        else await api.expeditionPanel.open();
+        const find = () => doc.querySelector('[data-radio-bulletin="alert"]');
+        for (let i = 0; i < 100 && !find()?.textContent.includes('营门外有动静'); i++) await tick();
+        assert.match(find()?.textContent, /营门外有动静/);
+        assert.doesNotMatch(find().textContent, /潜伏者/);
+        find().querySelector('[data-radio-action="rally"]').click();
+        for (let i = 0; i < 100 && find(); i++) await tick();
+        const after = await api.replayCampWithDrafts();
+        assert.deepEqual(after.pendingRejected, []);
+        const op = after.pendingOps.find(o => o.op === (spire ? 'spire-extract' : 'expedition-return'));
+        assert.equal(spire ? op?.mode : op?.outcome, spire ? 'attempt' : 'retreated');
+        assert.equal(after.preview.expeditions.byId.run.status, 'retreated');
+        assert.equal(after.preview.threat.active.status, 'approaching');
+        assert.equal(find(), null);
+    });
+}
+
 for (const channel of ['event', 'spire']) {
     test(`据点导演 ${channel}：三次重试只读一次最近两轮，剧情只用于原生扫描`, async t => {
         const request = t.mock.fn(() => '无效');

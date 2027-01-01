@@ -16,6 +16,7 @@ import { namedTemplateSlot, spireBagItem, spireReward } from './survival-combat-
 import { getRecipe } from './industry-engine.js';
 import { resolveSurvivalStarterSpec } from './survival-starter-deck.js';
 import { rallyAwayCampRaid } from './edict-raid-engine.js';
+import { listAwayAlerts } from './radio-engine.js';
 import { adjustSurvivorVitals, getSurvivorVitalTier } from './survivor-vitals.js';
 import { resolveProtagonistStatScore, runCampSkillCheck } from './camp-skill-check.js';
 import { hasCornerstone } from './camp-orders.js';
@@ -1517,6 +1518,12 @@ export function applySpireOp(state, config, op, advanceSlot) {
     }
     if (op.op === 'spire-discard' && !exp.pendingAmbush && !exp.pendingEncounter) return discardSpire(exp, op);
     if (op.op === 'spire-move' && op.optionId) return chooseSpireRoom(state, config, exp, op, advanceSlot);
+    // 入层推进时段可同时进入房间并收到告急。回援放弃未完成的房间，不跳过遭遇战或撤离风险。
+    if (op.op === 'spire-extract' && op.mode === 'attempt' && !exp.pendingEncounter && !exp.pendingAmbush
+        && (exp.pendingRoom || exp.pendingStory) && listAwayAlerts(state).some(a => a.expId === exp.expId)) {
+        exp.pendingRoom = null;
+        return extractSpire(state, config, exp, op.mode);
+    }
     if (exp.pendingRoom || exp.pendingEncounter || (exp.pendingStory && op.op !== 'spire-story-settle')
         || (exp.pendingAmbush && op.op !== 'spire-extract')) return { ok: false, reason: 'spire-pending' };
     switch (op.op) {

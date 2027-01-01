@@ -325,7 +325,8 @@ test('M1-4 tactical-check & combat depth: prepared advantage injects 0-cost trum
 
     // 4. 危机结算 op 真实损伤设施耐久
     const t1 = makeTurn('t1', null, 1, [
-        { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'm1_dmg' },
+        // 主角与初始同伴同在营，覆盖普通溃防；零守军现为据点沦陷。
+        { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'm1_dmg', protagonist: { name: '林野' } },
         { v: 1, op: 'camp-establish', campName: '旧砖窑' },
         { v: 1, op: 'build-start', lotId: 'lot-1a', buildingId: 'tent' },
         { v: 1, op: 'assign', survivorId: 'lead', post: 'build:lot-1a' },

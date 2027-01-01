@@ -673,6 +673,15 @@ export function createExpeditionPanel({
         return result;
     }
 
+    async function retreat(expId, scope) {
+        if (segmentRunner?.getState(expId)) return onFallbackSettleExpedition(expId);
+        if (!draftsStore || !scope) return { ok: false, message: '小队失联' };
+        return draftsStore.enqueueOp(scope, {
+            v: 1, op: 'expedition-return', expId,
+            outcome: 'retreated', summary: '中途紧急撤回营地',
+        }, { source: 'expedition-panel-retreat' });
+    }
+
     async function finishAction() {
         try {
             await refresh();
@@ -772,23 +781,10 @@ export function createExpeditionPanel({
             if (!expId || actionBusy) return;
             actionBusy = true;
             try {
-                if (segmentRunner?.getState(expId)) {
-                    const res = await onFallbackSettleExpedition(expId);
-                    actionNotice = res.ok ? '小队已撤离返营。' : res.message;
-                } else if (!draftsStore || !lastView?.scope) {
-                    actionNotice = '小队失联';
-                } else {
-                    const res = await draftsStore.enqueueOp(lastView.scope, {
-                        v: 1,
-                        op: 'expedition-return',
-                        expId,
-                        outcome: 'retreated',
-                        summary: '中途紧急撤回营地',
-                    }, { source: 'expedition-panel-retreat' });
-                    actionNotice = res && res.ok !== false
-                        ? '紧急撤回 · 士气 -3'
-                        : '归途受阻';
-                }
+                const segment = segmentRunner?.getState(expId);
+                const res = await retreat(expId, lastView?.scope);
+                actionNotice = res?.ok ? (segment ? '小队已撤离返营。' : '紧急撤回 · 士气 -3')
+                    : res?.message || '归途受阻';
                 pendingRetreatExpId = null;
             } finally {
                 await finishAction();
@@ -993,6 +989,7 @@ export function createExpeditionPanel({
         close,
         refresh,
         dispatchExpedition,
+        retreat,
         destroy,
     };
 }

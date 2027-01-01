@@ -1,4 +1,4 @@
-import { canAffordRadioChoice, listPendingRadioCalls, radioChoiceCosts } from '../../survival/radio-engine.js';
+import { canAffordRadioChoice, listAwayAlerts, listPendingRadioCalls, radioChoiceCosts } from '../../survival/radio-engine.js';
 import { getResourceDefsMap } from '../../survival/camp-resources.js';
 import { escapeHtml as esc } from './expedition-panel.js';
 
@@ -17,7 +17,10 @@ const CSS = `
 #${ROOT} button {cursor:pointer; min-height:38px}
 #${ROOT} button:disabled {opacity:.45; cursor:default}
 #${ROOT} button:enabled:hover, #${ROOT} button:focus-visible {color:#eceae4; text-shadow:0 0 14px #eceae470}
-#${ROOT} button:focus-visible {outline:1px dotted #eceae4; outline-offset:1px}
+#${ROOT} button:focus-visible {outline:none; box-shadow:0 0 12px #eceae428}
+#${ROOT} .bulletin .origin {color:#d96b6b}
+#${ROOT} .bulletin .impact {word-break:keep-all}
+#${ROOT} .bulletin .actions button {padding-inline:clamp(8px,4vw,26px); white-space:nowrap}
 #${ROOT} .strip, #${ROOT} .notice {position:absolute; right:2.5vw; top:max(22px,env(safe-area-inset-top)); max-width:95vw; display:flex; align-items:center; gap:16px; padding:4px 20px;
   background:var(--accent) top/100% 1px no-repeat,var(--line) bottom/100% 1px no-repeat,linear-gradient(90deg,#19191933,#191919ef 14%,#191919ef 86%,#19191947);
   font-size:13px; color:#eceae4e0; pointer-events:auto; animation:igsIncomingBreath 3.2s ease-in-out infinite}
@@ -212,10 +215,30 @@ function responseWindow(call, phase, failure) {
       </div></section>`;
 }
 
-export function createRadioPanel({ global = globalThis.window || globalThis, onRespond, spriteProvider } = {}) {
+function bulletinWindow(item, error, busy) {
+    const { facts, call, awayBrief } = item;
+    const title = facts ? facts.enemy : item.checkResult.tierLabel;
+    const status = facts ? `${facts.slots} 时段后抵达 · 留守 ${facts.defenders} 人 · 防线 ${facts.defense}`
+        : awayBrief.replace(`」· ${title}`, '」').replaceAll('。', '\n');
+    const disabled = busy ? 'disabled' : '';
+    return `<section class="curtain response bulletin" data-radio-bulletin="${facts ? 'alert' : 'result'}" role="dialog" aria-modal="true" aria-labelledby="igs-radio-title" tabindex="-1">
+      <div class="shell"><header><div class="freq"><span class="origin">${facts ? '据点告急' : '留守简报'}</span>
+        <span class="channel">CH-04 · 142.85 MHz</span><span class="caller">${esc(call?.speakerName || '')}</span></div>
+        ${waveform(false)}</header><h2 id="igs-radio-title" class="subject">${esc(title)}</h2>
+        <p class="impact">${esc(status)}</p>
+        ${call ? `<p>${esc(call.message)}</p>` : ''}
+        ${error ? `<p role="alert">${esc(error)}</p>` : ''}
+        <div class="actions">${facts ? `<button type="button" data-radio-action="rally" ${disabled}>立即回援</button>` : ''}
+          <button type="button" data-radio-action="hang" ${disabled}>${facts ? '继续探索' : '收起'}</button></div>
+      </div></section>`;
+}
+
+export function createRadioPanel({ global = globalThis.window || globalThis, onRespond, onRally, spriteProvider } = {}) {
     const doc = global.document;
     let root, style, view, current, noticeTimer, sending, config, failure, retryOp, resolved;
     let opened = false, destroyed = false;
+    let bulletin, channel, rallying, rallyError, scopeKey;
+    const dismissed = new Set();
 
     function mount() {
         if (root) return;
@@ -231,6 +254,7 @@ export function createRadioPanel({ global = globalThis.window || globalThis, onR
             const button = event.target.closest('button');
             if (!button || button.disabled) return;
             if (button.dataset.radioAction === 'answer') openCall(current.id);
+            else if (button.dataset.radioAction === 'rally') void rally();
             else if (button.dataset.radioAction === 'hang') close();
             else if (button.dataset.radioAction === 'abandon') openCall(current.id);
             else if (button.dataset.radioAction === 'retry') void respond(retryOp);
@@ -258,6 +282,12 @@ export function createRadioPanel({ global = globalThis.window || globalThis, onR
     }
 
     function render() {
+        if (bulletin) {
+            mount();
+            root.innerHTML = bulletinWindow(bulletin, rallyError, rallying);
+            root.querySelector('[role=dialog]').focus({ preventScroll: true });
+            return;
+        }
         if (resolved || failure || sending?.customReply) {
             const phase = resolved ? 'result' : failure ? 'failed' : 'waiting';
             root.innerHTML = responseWindow(resolved || current, phase, failure);
@@ -325,14 +355,74 @@ export function createRadioPanel({ global = globalThis.window || globalThis, onR
         }
     }
 
-    function sync(next, context) {
-        if (destroyed || !doc?.body) return;
+    async function rally() {
+        if (rallying || !bulletin?.facts) return;
+        const item = rallying = bulletin;
+        rallyError = null;
+        render();
+        try {
+            const result = await onRally(item);
+            if (rallying !== item || destroyed) return;
+            rallying = null;
+            if (result.ok) close();
+            else {
+                rallyError = result.message || '撤离受阻，请重试';
+                render();
+            }
+        } catch (error) {
+            if (rallying !== item || destroyed) return;
+            rallying = null;
+            rallyError = error.message;
+            render();
+        }
+    }
+
+    function syncBulletin(context) {
+        const active = context && !view?.gameOver?.gameOver;
+        const last = view?.threat?.lastResolution;
+        const items = active ? listAwayAlerts(view) : [];
+        if (active && last?.awayBrief) items.push(last);
+        const next = items.find(item => !dismissed.has(item.id + (item.facts ? ':alert' : ':result')));
+        if (next) {
+            const exp = view.expeditions?.byId?.[next.expId];
+            if (exp?.spire && (exp.pendingEncounter || exp.pendingAmbush)) return false;
+            const same = bulletin?.id === next.id && Boolean(bulletin.facts) === Boolean(next.facts);
+            if (same && bulletin.call?.message === next.call?.message && bulletin.facts?.slots === next.facts?.slots
+                && bulletin.facts?.defenders === next.facts?.defenders && bulletin.facts?.defense === next.facts?.defense
+                && bulletin.facts?.enemy === next.facts?.enemy) return true;
+            if (!same) rallyError = rallying = null;
+            bulletin = next;
+            opened = true;
+            render();
+            return true;
+        }
+        return false;
+    }
+
+    function sync(next, context, scope = scopeKey) {
+        if (destroyed || !doc?.body || next?.pendingReadError || next?.ok === false) return;
+        const snapshot = next?.preview || next;
+        if (!view || !snapshot || scopeKey !== scope) {
+            dismissed.clear();
+            // 初次载入只建立本作用域的结算基线；尚未抵达的告急仍须立即显示。
+            const baseline = snapshot?.threat?.lastResolution?.id;
+            if (baseline) dismissed.add(`${baseline}:result`);
+            rallying = rallyError = null;
+            scopeKey = scope;
+        }
+        channel = context;
         if (context !== 'camp') {
             clearTimeout(noticeTimer);
             root?.querySelector('.notice')?.remove();
         }
-        view = next?.preview || next;
+        view = snapshot;
         config = next?.config || (next ? config : null);
+        if (!sending && (!opened || bulletin) && syncBulletin(context)) return;
+        if (bulletin) {
+            bulletin = rallying = rallyError = null;
+            opened = false;
+            render();
+        }
         if (resolved) {
             const live = view?.radioCalls?.byId[resolved.id];
             if (context === resolved.context && live?.status === 'resolved' && live.expId === resolved.expId) return;
@@ -369,16 +459,22 @@ export function createRadioPanel({ global = globalThis.window || globalThis, onR
     }
 
     function openCall(callId) {
-        if (!current || current.id !== callId) return { ok: false, reason: 'radio-not-pending' };
+        if (bulletin || !current || current.id !== callId) return { ok: false, reason: 'radio-not-pending' };
         failure = retryOp = null;
         opened = true;
         render();
         return { ok: true };
     }
     function close() {
-        if (sending) return;
+        if (sending || rallying) return;
+        if (bulletin) {
+            dismissed.add(bulletin.id + (bulletin.facts ? ':alert' : ':result'));
+            sync(view, channel);
+            return;
+        }
         resolved = failure = retryOp = null;
         opened = false;
+        if (syncBulletin(channel)) return;
         render();
         root?.querySelector('button')?.focus({ preventScroll: true });
     }

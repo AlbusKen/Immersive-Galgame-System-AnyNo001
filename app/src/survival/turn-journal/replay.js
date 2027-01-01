@@ -97,6 +97,7 @@ import {
     settleDueDelegatedExpeditions,
 } from '../expedition-planner.js';
 import { applyRadioRespondOp, finishExpeditionRadio, tickCampRadioCalls, tickSpireRadioCalls } from '../radio-engine.js';
+import { protagonistTrip } from '../camp-presence.js';
 import { COMBAT_GAIN_CATEGORIES, extractGainDirectives, parseStartFields } from '../../scene/combat-directives.js';
 import { canonicalizeIgsDirectives } from '../../scene/directive-tags.js';
 import { extractSceneDirectives } from '../../scene/scene-directives.js';
@@ -1093,10 +1094,35 @@ function settleReturningSquads(state, config, getAbilityScore) {
     }
 }
 
-function advanceThreatClock(state, slots, sessionId) {
+function markAwayAlert(state, slots = 0) {
+    const threat = state.threat?.active;
+    if (threat?.status !== 'approaching' || threat.awayAlertSlot != null
+        || threat.countdownSlots - slots > 2) return;
+    const trip = protagonistTrip(state);
+    if (!trip) return;
+    // 时钟已推进，威胁尚未扣时；一次跨多段也保留首次达到阈值的时刻。
+    const elapsed = Math.max(0, Math.ceil(threat.countdownSlots - 2));
+    threat.awayAlertSlot = state.clock.totalSlots - slots + elapsed;
+    // 回营后再次出发不再就同一威胁来电。
+    threat.awayAlertExpId = trip.expId;
+}
+
+function resolveArrival(state, config, op, sessionId) {
+    const result = resolveThreatArrivalOp(state, config, op, { sessionId });
+    if (result.ok && getCampUnlockStatus(state).unlocked) ensureActiveThreat(state, { sessionId });
+    return result;
+}
+
+function advanceThreatClock(state, config, slots, sessionId) {
     ensureActiveThreat(state, { sessionId });
+    markAwayAlert(state, slots);
     const { threat } = tickThreatCountdown(state, slots);
-    if (slots <= 0 || threat?.status !== 'approaching') return;
+    if (slots <= 0) return;
+    // 读取当前状态而非本次是否跨零：旧档已抵近的威胁也在下一次推进时处理。
+    if (threat?.status === 'arrived' && isProtagonistAway(state)) {
+        return resolveArrival(state, config, { threatId: threat.id, mode: 'check' }, sessionId);
+    }
+    if (threat?.status !== 'approaching') return;
     const watch = evaluateSilentThreatPerception(state, { mode: 'watch', sessionId });
     if (watch.detected) applyThreatClueOp(state, watch.clueOp);
 }
@@ -1599,7 +1625,10 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
         }
         if (op.op === 'expedition-depart') {
             const res = applyExpeditionDepart(state, config, op, { ...ctx, sessionId });
-            if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
+            if (res.ok) {
+                recomputeCampDerived(state.camp, config, campCtx);
+                markAwayAlert(state);
+            }
             return res;
         }
         if (op.op === 'expedition-choice') {
@@ -1653,19 +1682,16 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             return res;
         }
         if (op.op === 'threat-plan') {
-            return applyThreatPlanOp(state, op);
+            const res = applyThreatPlanOp(state, op);
+            if (res.ok) markAwayAlert(state);
+            return res;
         }
         if (op.op === 'threat-clue') {
             return applyThreatClueOp(state, op);
         }
         if (op.op === 'threat-resolve') {
-            const res = resolveThreatArrivalOp(state, config, op, { sessionId });
-            if (res.ok) {
-                if (getCampUnlockStatus(state).unlocked) {
-                    ensureActiveThreat(state, { sessionId });
-                }
-                recomputeCampDerived(state.camp, config, campCtx);
-            }
+            const res = resolveArrival(state, config, op, sessionId);
+            if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
             return res;
         }
         if (op.op === 'camp-defense-plan') return applyCampDefensePlanOp(state, op);
@@ -1815,7 +1841,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             });
             advanceHomesteadBySlots(state, step.advanced);
             if (getCampUnlockStatus(state).unlocked) {
-                advanceThreatClock(state, step.advanced, sessionId);
+                advanceThreatClock(state, config, step.advanced, sessionId);
                 // 按经过时段同步休息恢复与值守消耗（仅对非跨日时段做平滑调整；跨日由 day-settle 主结算）
                 if (step.advanced > 0 && step.crossedDays.length === 0) {
                     const hasBed = (Number(state.camp?.memberCount) || 1) <= (Number(state.camp?.beds) || 0);
@@ -2357,7 +2383,7 @@ function replayJournalFacts(lineageOrTurns, config, handlers) {
                     });
                     advanceHomesteadBySlots(state, timeOutcome.advanced);
                     if (getCampUnlockStatus(state).unlocked) {
-                        advanceThreatClock(state, timeOutcome.advanced, sessionId);
+                        advanceThreatClock(state, config, timeOutcome.advanced, sessionId);
                     }
                     for (const exp of activeLedList) {
                         exp.elapsedSlots = (Number(exp.elapsedSlots) || 0) + timeOutcome.advanced;

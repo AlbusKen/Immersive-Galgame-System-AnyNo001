@@ -10,7 +10,8 @@
 import { createSeededRng, hashSeed32 } from './day-settle.js';
 import { applyResourceChange } from './camp-engine.js';
 import { applyWoundToMember } from './edict-raid-engine.js';
-import { isUnderTreatment } from './injury-care.js';
+import { campDefenders, campResidents, isProtagonistAway } from './camp-presence.js';
+import { getResourceDefsMap } from './camp-resources.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
 import { readMorale } from './morale.js';
 import { resolveCampResourceId } from './survivor-engine.js';
@@ -241,7 +242,7 @@ export function rollTacticalCheck({
 export function computeThreatCheckParams(state, threat) {
     const camp = state?.camp || {};
     const readiness = evaluateThreatReadiness(threat, camp, state);
-    const members = Object.values(state?.survivors?.byId || {}).filter(s => s?.status === 'member' && !isUnderTreatment(camp, s.id));
+    const members = campDefenders(state);
     const defense = Math.max(0, Number(camp.defense) || 0);
     const defenseBonus = Math.min(6, Math.floor(defense / 8));
     const baseStatBonus = Math.min(4, Math.floor(members.length / 2));
@@ -593,6 +594,8 @@ export function resolveThreatArrivalOp(state, config, op = {}, { sessionId = 'de
         });
     }
 
+    const fallen = checkResult.tier === 'catastrophic_collapse' && members.length <= 1;
+    const away = isProtagonistAway(state);
     const damagedLots = [];
     const resourceDeltas = {};
     const wounds = [];
@@ -634,6 +637,12 @@ export function resolveThreatArrivalOp(state, config, op = {}, { sessionId = 'de
     const isEra1 = Number.isFinite(rawEra) && rawEra > 0 ? rawEra <= 1 : day <= 11;
     const difficulty = String(op?.difficulty || state?.startConfig?.difficulty || camp?.difficulty || 'standard').trim().toLowerCase();
     const useEra1DurabilityGrace = isEra1 && difficulty !== 'hardcore';
+    const damageLot = (lot, loss, floor) => {
+        const curDur = Number.isFinite(Number(lot.durability)) ? Number(lot.durability) : 100;
+        const nextDur = Math.min(curDur, Math.max(floor, curDur - Math.round(loss)));
+        lot.durability = nextDur;
+        if (curDur > nextDur) damagedLots.push({ lotId: lot.id, label: lot.label, loss: curDur - nextDur, durability: nextDur });
+    };
     const applyLotDurabilityLoss = (lot, loss, floor) => {
         if (quarantine && damagedLots.length) return;
         const foodLine = ['farm', 'garden', 'well', 'water_tower', 'greenhouse'].includes(lot.building.buildingId);
@@ -647,11 +656,7 @@ export function resolveThreatArrivalOp(state, config, op = {}, { sessionId = 'de
             // 保住基本产能，不把已磨损设施免费修复。
             floor = Math.max(floor, 40);
         }
-        loss = Math.round(loss);
-        const curDur = Number.isFinite(Number(lot.durability)) ? Number(lot.durability) : 100;
-        const nextDur = curDur <= floor ? curDur : Math.max(floor, curDur - loss);
-        lot.durability = nextDur;
-        if (curDur > nextDur) damagedLots.push({ lotId: lot.id, label: lot.label, loss: curDur - nextDur, durability: nextDur });
+        damageLot(lot, loss, floor);
     };
 
     if (checkResult.tier === 'perfect_counter') {
@@ -688,6 +693,21 @@ export function resolveThreatArrivalOp(state, config, op = {}, { sessionId = 'de
         const lossMap = active.archetype === 'acid_rain' ? { food: -5, water: -5 } : { food: -4, wood: -5, scrap: -4 };
         loseResources(lossMap);
         wound(members.find(m => m.id !== 'lead') || members[0], 22);
+    } else if (fallen) {
+        // 姿态和技能已经参与掷骰；沦陷替换整档损失，不再叠加常规减免和抢收。
+        const oldLabel = checkResult.tierLabel;
+        checkResult.tierLabel = '据点沦陷（大失败）';
+        checkResult.breakdownText = checkResult.breakdownText.replace(oldLabel, checkResult.tierLabel);
+        moraleDelta = -30;
+        for (const [key, stock] of Object.entries(camp.resources)) {
+            if (stock > 0) addResource(key, -Math.floor(stock * 7 / 10));
+        }
+        for (const lot of targetLots) damageLot(lot, 100, useEra1DurabilityGrace ? 15 : 0);
+        for (const member of campResidents(state)) {
+            const rng = createSeededRng(`${sessionId}|fall|${active.id}|d${day}|${member.id}`);
+            const injury = applyWoundToMember(state, member.id, rng.int(40, 70), active.title);
+            if (injury) wounds.push(injury);
+        }
     } else {
         // catastrophic_collapse：大失败惨烈代价（建筑重损、物资大失、多人重伤）
         moraleDelta = -14;
@@ -701,12 +721,12 @@ export function resolveThreatArrivalOp(state, config, op = {}, { sessionId = 'de
         for (const victim of members.slice(0, 2)) wound(victim, 34);
     }
 
-    if (active.earlyHarvest) {
+    if (!fallen && active.earlyHarvest) {
         addResource('food', 3);
         addResource('water', 2);
     }
-    if (unprepared) moraleDelta -= 3;
-    if (moraleDelta < 0 && (shelter || stance === 'public_reassure')) moraleDelta = Math.round(moraleDelta * 0.2);
+    if (!fallen && unprepared) moraleDelta -= 3;
+    if (!fallen && moraleDelta < 0 && (shelter || stance === 'public_reassure')) moraleDelta = Math.round(moraleDelta * 0.2);
     let orderDelta = 0;
     if (active.archetype === 'camp_hazard' && moraleDelta < 0 && stance !== 'public_reassure') {
         const order = readMorale(camp.order, 78);
@@ -742,6 +762,7 @@ export function resolveThreatArrivalOp(state, config, op = {}, { sessionId = 'de
         archetype: active.archetype,
         title: active.title,
         mode,
+        ...(active.awayAlertSlot != null && { awayAlertSlot: active.awayAlertSlot }),
         resolvedDay: day,
         stance, unprepared, orderDelta,
         intelLevel: readiness.intelLevel,
@@ -773,15 +794,28 @@ export function resolveThreatArrivalOp(state, config, op = {}, { sessionId = 'de
         camp_hazard: '营地险情',
     };
     const archetypeTag = ARCHETYPE_TAG_LABEL[active.archetype] || active.archetype;
+    const resultTitle = `${away ? '留守应战' : '危机落幕'}「${active.title}」· ${checkResult.tierLabel}`;
+    const impact = [`士气 ${moraleDelta >= 0 ? '+' : ''}${moraleDelta}`,
+        ...wounds.map(w => `${w.name}${w.died ? '阵亡' : `负伤 +${w.added}`}`)].join(' · ');
+    let overview = `面对「${active.title}」（${advLabel}），最终${checkResult.tierLabel}。${dmgSummary}。`;
+    if (away || fallen) {
+        const defs = getResourceDefsMap(config);
+        const stocks = Object.entries(resourceDeltas).filter(([, n]) => n)
+            .map(([k, n]) => `${defs.get(k)?.name || k} ${n > 0 ? '+' : ''}${n}`).join(' · ');
+        overview = [resultTitle, impact, stocks, dmgSummary].filter(Boolean).join('。');
+        (state.pendingBriefLines ??= []).push(overview);
+        if (away) record.awayBrief = overview;
+    }
+
     appendChronicleEntry(state, {
         id: `chr_threat_${active.id}_d${day}`,
         kind: 'event',
         day,
         slotName: state.clock?.slotName || '夜晚',
-        title: `第${day}天·危机落幕「${active.title}」· ${checkResult.tierLabel}`,
-        overview: `面对「${active.title}」（${advLabel}），最终${checkResult.tierLabel}。${dmgSummary}。`,
+        title: `第${day}天·${resultTitle}`,
+        overview,
         details: `${dmgSummary}${homesteadImpact.notes?.length ? `；农牧坡：${homesteadImpact.notes.join('；')}` : ''}`,
-        impact: `士气 ${moraleDelta >= 0 ? `+${moraleDelta}` : moraleDelta}${wounds.length ? ` · 伤员 ${wounds.map((w) => w.name).join('/')}` : ''}`,
+        impact,
         participants: wounds.map((w) => w.name),
         location: camp.name || '据点',
         outcome: checkResult.tier,

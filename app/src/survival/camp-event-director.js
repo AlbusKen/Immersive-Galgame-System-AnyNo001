@@ -4,7 +4,7 @@
 import { getWeatherForDay } from './grid-thermal-engine.js';
 import { activeSquadIds, formatPrivateIntrigue, isDetained } from './camp-intrigue-engine.js';
 import { planEventCallback } from './camp-events.js';
-import { listPendingRadioCalls } from './radio-engine.js';
+import { listAwayAlerts, listPendingRadioCalls } from './radio-engine.js';
 import { personalLedgerExperience } from './camp-chronicles.js';
 import { resolveDestinationById } from './expedition-planner.js';
 import { shouldTriggerSpirePrefetch } from './spire-map-engine.js';
@@ -613,8 +613,21 @@ function spireRequest({ place, biome, squad, recall }, node) {
     };
 }
 
-function channelAvailable(state, channel, exp) {
+// 紧急无线电没有随机事件和结算代码；只向副模型提供可见事实和可选来电人。
+function alertRequest(state, { facts, members }) {
+    const user = JSON.stringify({ ...facts, members });
+    const names = members.map(m => m.name);
+    return {
+        messages: [{ content: `${RADIO_INSTRUCTION}据点告急，从 members 选一人以第一人称简短求援。只按已知事实，不猜测不明来敌身份，不写结果。只输出 JSON 对象：speakerId、message。` },
+            { content: user }],
+        recall: { state, entities: names, query: `据点告急 ${facts.enemy} ${names.join(' ')}` },
+    };
+}
+
+function channelAvailable(state, channel, exp, alert) {
     if (state.gameOver?.gameOver || !state.camp || state.camp.established === false) return false;
+    if (alert) return listAwayAlerts(state).some(a => a.id === alert.id && a.expId === alert.expId && !a.call
+        && a.facts.slots === alert.facts.slots);
     if (exp && state.expeditions?.byId?.[exp.expId]?.status !== 'active') return false;
     if (channel === 'room') return true;
     const away = activeSquadIds(state).has('lead');
@@ -681,15 +694,15 @@ export function createCampEventDirector({
         return { enabled, inFlight: flights.size > 0, lastError };
     }
 
-    async function requestEvent({ state, config, channel = 'event', exp, node, signal, shouldStart = () => true }) {
+    async function requestEvent({ state, config, channel = 'event', exp, node, alert, signal, shouldStart = () => true }) {
         const room = channel === 'room';
         const radio = channel === 'spire';
-        const type = room ? { profile: 'spire' } : selectDirectorType(state, radio);
+        const type = alert || room ? { profile: 'spire' } : selectDirectorType(state, radio);
         const quest = type.profile === 'quest' ? questLists(state, config) : null;
         const trip = room ? expeditionRecall(state, config, exp, node) : null;
         const scope = resolveScopeKey();
         const current = () => enabled && scope === resolveScopeKey() && shouldStart();
-        const { messages: [system, user], recall } = room ? spireRequest(trip, node) : {
+        const { messages: [system, user], recall } = alert ? alertRequest(state, alert) : room ? spireRequest(trip, node) : {
             messages: buildDirectorPromptMessages({ state, config, type, radio, quest,
                 recentTitles: Object.values(state.events?.byId || {}).map(e => e.title) }),
             recall: directorRecall(state, config, type.plan),
@@ -729,6 +742,13 @@ export function createCampEventDirector({
             const events = parsed?.events ?? (Array.isArray(parsed) ? parsed : [parsed]);
             if (!Array.isArray(events) || events.length !== 1) continue;
             const [raw] = events;
+            if (alert) {
+                const message = typeof raw?.message === 'string' && cleanText(raw.message, 400);
+                const caller = alert.members.find(m => m.id === raw?.speakerId);
+                if (!caller || !message) { reason = '缺少留守来电人或对话'; continue; }
+                return { ok: true, op: { v: 1, op: 'radio-spawn', context: 'alert', eventId: alert.id,
+                    expId: alert.expId, speakerId: caller.id, message } };
+            }
             if (quest) {
                 const spec = sanitizeQuestSpec(raw, quest);
                 if (!spec) continue;
@@ -752,19 +772,20 @@ export function createCampEventDirector({
         return { ok: false, reason };
     }
 
-    async function dispatch(view, channel, exp, node) {
+    async function dispatch(view, channel, exp, node, alert) {
         const { preview: state, config, scope } = view;
-        if (flights.has(channel) || !channelAvailable(state, channel, exp)) return;
+        const flight = alert ? `alert:${alert.id}` : channel;
+        if (flights.has(flight) || !channelAvailable(state, channel, exp, alert)) return;
         const request = channel === 'camp' ? requestSquadEvent : requestEvent;
         if (!request) return;
         const key = resolveScopeKey();
         const current = () => enabled && resolveScopeKey() === key && latest
-            && latest.preview.clock.totalSlots >= state.clock.totalSlots && channelAvailable(latest.preview, channel, exp);
-        flights.add(channel);
+            && latest.preview.clock.totalSlots >= state.clock.totalSlots && channelAvailable(latest.preview, channel, exp, alert);
+        flights.add(flight);
         lastError = '';
         notify();
         try {
-            const input = { state, config, exp, node, channel, shouldStart: current };
+            const input = { state, config, exp, node, alert, channel, shouldStart: current };
             if (channel === 'camp') input.recall = expeditionRecall(state, config, exp).recall;
             const result = await request(input);
             if (!current()) return;
@@ -779,7 +800,7 @@ export function createCampEventDirector({
         } catch (error) {
             if (current()) lastError = error?.message || '导演请求失败';
         } finally {
-            flights.delete(channel);
+            flights.delete(flight);
             notify();
         }
     }
@@ -791,11 +812,17 @@ export function createCampEventDirector({
         const key = resolveScopeKey();
         const previous = key === lastScope ? lastSlot : undefined;
         if (key !== lastScope) lastError = '';
+        const previousAlerts = key === lastScope ? listAwayAlerts(latest?.preview) : [];
         latest = { preview: state, scope: view.scope };
         lastSlot = slot;
         lastScope = key;
         if (!enabled || !state.camp?.established || state.gameOver?.gameOver) return;
         const tasks = [];
+        for (const alert of listAwayAlerts(state)) {
+            if (!alert.call && alert.members.length && !previousAlerts.some(a => a.id === alert.id)) {
+                tasks.push(dispatch(view, 'alert', null, null, alert));
+            }
+        }
         const active = Object.values(state.expeditions?.byId || {}).filter(exp => exp.status === 'active');
         const spire = active.find(exp => exp.spire);
         const target = spire?.prefetch;
