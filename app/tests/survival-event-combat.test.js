@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import { bootstrapSurvivalIGS } from '../src/core/bootstrap-survival.js';
 import { createIgsReaderHost } from '../src/visual/igs-ui/reader-host.js';
-import { createSurvivalCombatSession } from '../src/survival/survival-combat-session.js';
+import { createSurvivalCombatSession, planSurvivalEnemies } from '../src/survival/survival-combat-session.js';
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
 import { parseEventChoicesTag, replayJournal } from '../src/survival/turn-journal/replay.js';
@@ -237,6 +237,26 @@ test('旧迎战友军可在大厅移除、补位，开战沿用新阵容与原�
     doc.querySelector('#igs-survival-combat-host [data-combat-act="start"]').click();
     assert.equal(session.state().combatId, combatId);
     assert.deepEqual(Object.values(session.state().battle.units).filter(u => u.side === 'ally').map(u => u.name), ['林野', '苏禾']);
+});
+
+test('生存战前名牌按实际战斗档案区分常见与变种，重绘后保留', async t => {
+    const { api, doc } = await runtime(t);
+    const encounter = { kind: 'incident', combatId: 'mixed', enemyName: '废墟辐射巨鼠群', ring: 1, biome: 'urban_ruin' };
+    const { pools } = planSurvivalEnemies({ ...encounter, generate: true });
+    const names = ['废墟辐射巨鼠群', '游荡辐射腐尸'];
+    const labels = () => [...doc.querySelectorAll('#igs-survival-combat-host .is-enemy .igs-combat-plate small')]
+        .map(el => el.textContent);
+    for (const kinds of [['original', 'stitched'], ['stitched', 'original']]) {
+        const enemies = kinds.map((kind, i) => ({ name: names[i], templateCode: pools.normal.find(e => e.kind === kind).code }));
+        api.secondaryLlm.request.mock.mockImplementation(() => JSON.stringify({ enemies }));
+        const { session, controller } = await api.openLocalCombat(encounter);
+        assert.deepEqual([...session.state().lobby.enemies.values()].map(e => e.template.model), kinds);
+        const expected = kinds.map(kind => kind === 'stitched' ? '变种' : '常见');
+        assert.deepEqual(labels(), expected);
+        controller.refresh();
+        await tick();
+        assert.deepEqual(labels(), expected);
+    }
 });
 
 test('事件迎战同步显示整备，失败保留原选项且不会自动重发', async t => {
