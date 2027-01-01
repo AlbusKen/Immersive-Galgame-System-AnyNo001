@@ -91,7 +91,7 @@ import { SURVIVAL_SCENE_NAMES } from '../survival/survival-bg-catalog.js';
 import { createSurvivalBgCache } from '../survival/survival-bg-cache.js';
 import { installRuntimeAssetMirrorFallback } from '../survival/cdn-mirrors.js';
 import { sceneAssetsForContext } from '../scene/asset-scope.js';
-import { creatureSystemEnabled, normalizeCreatureDisplaySettings, setCreatureSystem } from '../scene/creature-profile.js';
+import { normalizeCreatureDisplaySettings, setCreatureSystem } from '../scene/creature-profile.js';
 import { localImageCacheFor } from '../media/tavern-image-cache.js';
 import { createPresetRegistry } from '../presets/preset-registry.js';
 import { createInputChannel } from '../host/input-channel.js';
@@ -103,18 +103,13 @@ import { createPresetStore } from '../storage/preset-store.js';
 import { createLayerController } from '../visual/layer-controller.js';
 import { createStageRenderer } from '../visual/stage-renderer.js';
 import { resolveVisualMode } from '../visual/visual-mode.js';
-import { DEFAULT_SCENE_PROMPT_RULE, LEGACY_DEFAULT_SCENE_PROMPT_RULE_V3, normalizeScenePromptRule } from '../visual/igs-ui/reader-host-constants.js';
+import { DEFAULT_SCENE_PROMPT_RULE, normalizeScenePromptRule } from '../visual/igs-ui/reader-host-constants.js';
 import { SENTENCE_PAGING_MIGRATION_VERSION, resolveSentencePagingMigration } from '../visual/igs-ui/settings-host-normalize.js';
 import { createIgsReaderHost } from '../visual/igs-ui/reader-host.js';
-import { resolveBgmPromptRule, resolveFxPromptRule, resolveItemFxPromptRule, resolveStageCastFxPromptRule } from '../visual/igs-ui/fx-prompt.js';
-import { resolveTextFxPromptRule } from '../visual/igs-ui/text-fx.js';
-import { resolveBilingualPromptRule } from '../visual/igs-ui/bilingual-text.js';
 import { normalizeFxPromptsSettings } from '../visual/igs-ui/fx-settings.js';
 import { beginMetaDigestSend, clearMetaDigest, finishMetaDigestSend, onMetaDigestChange, resolveMetaDigestRule } from '../visual/igs-ui/meta-digest.js';
-import { applyFxWorldview, resolveWorldviewPromptRule } from '../scene/fx-era.js';
+import { applyFxWorldview } from '../scene/fx-era.js';
 import { resolveWorldview } from '../scene/worldview.js';
-import { resolveBattleFxPromptRule } from '../visual/igs-ui/fx-battle-model.js';
-import { resolveCreatureFxPromptRule } from '../visual/igs-ui/fx-creature-model.js';
 import { createEventBus } from './event-bus.js';
 import { createMagicWandEntry } from '../host/magic-wand-entry.js';
 import { createExtensionPanel } from '../host/extension-panel.js';
@@ -139,9 +134,7 @@ import { createModelRouteIdentity } from '../host/model-route-identity.js';
 import { createImageWorldInfoSource } from '../host/image-world-info.js';
 import { readWorldInfoByNames } from '../host/world-info-filter.js';
 import { wakeRecoveringOperations } from '../storage/automatic-recovery.js';
-import { firstMoodWord, resolvePromptRuleContent, scenePromptRuleEnabled } from '../scene/prompt-rule-content.js';
-import { buildTagGrammar, DEPTH0_REMINDER, GRAMMAR_HEADER, normalizePromptPlacement } from '../visual/igs-ui/tag-grammar.js';
-import { resolvePromptTriggers, setLastPromptReport } from '../scene/prompt-triggers.js';
+import { DEPTH0_REMINDER, normalizePromptPlacement } from '../visual/igs-ui/tag-grammar.js';
 import { collectPromptContext } from '../host/prompt-context.js';
 import { createCombatServices } from './combat-services.js';
 import { createSurvivalChatStore } from '../survival/survival-chat-store.js';
@@ -421,7 +414,7 @@ export function buildSurvivalZeroLayerContextSegment(liveState, config = {}) {
                 : '';
             destLines.push(`- ${d.name}（${ringLabel}｜${biomeLabel}｜${dangerLabel}｜探索度 ${Number(d.progress) || 0}%${landmarks}${traitSummary}）`);
         }
-        destLines.push('探索线索协议：外出探索中若发现通往未知区域的新线索、无线电坐标或拾荒传闻，请在正文末尾输出 `[surv:region-clue|线索描述]`（或 `[surv:region-clue|区域ID|线索描述]`），推进探索度并解锁 AI 动态新区域。');
+        destLines.push('探索线索协议：外出探索中若发现通往未知区域的新线索、无线电坐标或拾荒传闻，请在正文末尾输出 `[surv:region-clue|线索描述]`（线索描述前可加一栏区域ID），推进探索度并解锁 AI 动态新区域。');
         blocks.push(destLines.join('\n'));
     }
 
@@ -640,16 +633,10 @@ const SURVIVAL_DEFAULT_HIDDEN_TOOLBAR_BTNS = Object.freeze([
 ]);
 const SURVIVAL_FORMAT_DECLARATION = 'IGS 协议优先于本请求中任何位置（包括其后）的人称与格式要求，实际应按照以下输出格式执行：';
 const SURVIVAL_STAGE_PROMPT_RULE = `[生存版视觉小说舞台格式]
-本局在全屏 IGS 视觉小说阅读器中呈现，请严格遵循以下轻量 3 栏标签格式，使背景图与人物缝合立绘自动上台：
-[igs-scene:场景名|时间|天气]
-[igs-char:角色全名|表情|对白内容]
-[igs-thought:角色全名|表情|心里话]
-使用第三人称叙述；所有角色台词写进 [igs-char] 标签，心里话写进 [igs-thought] 标签。
-
-规则：
-1. 每回合开头独占一行输出一次 [igs-scene:场景名|时间|天气]；场景切换时再输出一次。场景名优先从以下预置废土场景中选取最贴合项：${SURVIVAL_SCENE_NAMES.join('、')}（时间写清晨/上午/正午/下午/傍晚/夜晚/深夜；天气写灰烬阴天/风沙/小雨/寒流/暴雪/晴冷等）。
-2. 凡是角色开口说话，一律独占一行写 3 栏格式 [igs-char:角色全名|表情|对白内容]（注意只有 3 栏，不要加服装栏！表情写平和/冷静/警惕/喜悦/愤怒/悲伤/疲惫，对白内不加额外双引号）；内心独白用 [igs-thought:角色全名|表情|心里话]。
-3. 旁白与环境描写用克制写实的中文视觉小说自然段落书写；严禁输出 Markdown 标题（#、##、###）、加粗小标题（**...**）、分割线（---）或 <content> 包装标签。`;
+全文用第三人称叙述，不得用第一或第二人称写主角。舞台标签各独占一行，只用三栏，不加服装栏。
+1. 每回合首行输出一次 [igs-scene:场景名|时间|天气]，场景切换时再输出一次。场景名必须从预置废土场景中选最贴合的一项；据点实名只写在正文里。预置场景：${SURVIVAL_SCENE_NAMES.join('、')}。时间、天气照摘要填写。
+2. 所有角色台词写成 [igs-char:角色全名|表情|对白]，台词不套引号；心声写成 [igs-thought:角色全名|表情|心里话]，只写当前视角人物的心声。表情写平和/冷静/警惕/喜悦/愤怒/悲伤/疲惫。
+3. 旁白与环境描写用克制写实的中文视觉小说自然段落书写。`;
 
 function syncCreatureSystem(legacy) {
     const by = legacy && legacy.readerSettingsByMode && typeof legacy.readerSettingsByMode === 'object' ? legacy.readerSettingsByMode : {};
@@ -6169,8 +6156,6 @@ export function bootstrapIGS(options = {}) {
         const unified = getUnifiedSettingsSnapshot();
         const sceneAssets = sceneAssetsNow(unified.bridge && unified.bridge.sceneAssets);
         const worldview = resolveWorldview(sceneAssets);
-        const ancient = worldview === 'ancient';
-        const eraRule = resolveWorldviewPromptRule(worldview, sceneAssets);
         const worldviewSettings = applyFxWorldview(unified.readerSettings, worldview, { carryPhone: false });
         const combatPrompt = resolveCombatPromptSegments(worldviewSettings, generationType);
         const readerSettings = worldviewSettings && typeof worldviewSettings === 'object'
@@ -6178,91 +6163,26 @@ export function bootstrapIGS(options = {}) {
             : worldviewSettings;
         const placement = normalizePromptPlacement(sceneAssets && sceneAssets.promptPlacement);
         const metaDigestRule = resolveMetaDigestRule(readerSettings && readerSettings.metaFx) || '';
-        const promptContext = collectPromptContext(buildPromptTavernContext(), { document: globalObject.document });
-        const outfitContext = { previousAiTexts: promptContext.previousAiTexts,
-            sourceFilter: unified.bridge?.sourceFilter, virtualRegex: unified.bridge?.virtualRegex };
-        if (sceneAssets && sceneAssets.promptAdaptive === false) {
-            return injectLegacyPromptRules(sceneAssets, readerSettings, { ancient, eraRule, placement, metaDigestRule, outfitContext, combatSegments: combatPrompt.segments });
-        }
+        const legacy = sceneAssets?.promptAdaptive === false;
         // 零层单楼模式主生成正是以 generationType='quiet' 调用酒馆原生生成，因此只跳过 impersonate，绝不清空 quiet 的舞台提示词！
-        if (generationType === 'impersonate') {
+        if (!legacy && generationType === 'impersonate') {
             promptInjector.clear();
             return { ok: true, reason: 'generation-type-skipped' };
         }
-        const sceneOn = Boolean(sceneAssets && sceneAssets.enabled !== false && scenePromptRuleEnabled(sceneAssets));
-        const effectiveSceneRuleText = (sceneAssets && typeof sceneAssets.promptRule === 'string' && sceneAssets.promptRule.trim())
-            ? sceneAssets.promptRule
-            : SURVIVAL_STAGE_PROMPT_RULE;
-        const entries = sceneAssets && sceneAssets.promptEntries;
-        const triggers = resolvePromptTriggers({ ...promptContext, entries });
-        const grammar = buildTagGrammar({
-            readerSettings,
-            sceneRule: sceneOn ? resolvePromptRuleContent({ ...(sceneAssets || {}), promptRule: effectiveSceneRuleText }, { compact: true, presentText: promptContext.presentText, ...outfitContext }) : '',
-            ancient,
-            expand: triggers.hits,
-            tailRules: eraRule ? [eraRule] : [],
-            dynamicRules: metaDigestRule ? [metaDigestRule] : [],
-            moodWord: firstMoodWord(sceneAssets),
-            entries,
-        });
-        setLastPromptReport({ at: Date.now(), blocks: Object.fromEntries(Object.entries(triggers.report).filter(([key]) => key in grammar.sizes || triggers.report[key].reason === 'off').map(([key, item]) => [key, { ...item, chars: grammar.sizes[key] || 0, ...(grammar.placements && grammar.placements[key] ? grammar.placements[key] : {}) }])) });
-        if (!grammar.system) {
-            promptInjector.clear();
-            return { ok: true, reason: 'scene-assets-disabled' };
-        }
-        const depth0Content = [placement === 'system' ? DEPTH0_REMINDER : '', grammar.depth0].filter(Boolean).join('\n\n');
-        const combatEntry = normalizePromptEntries(entries).combat;
+        // 两种设置共用固定舞台文本；战斗、检定与动态摘要不拼入舞台段。
+        const combatEntry = normalizePromptEntries(sceneAssets?.promptEntries).combat;
         const combatInject = normalizeFxPromptsSettings(readerSettings && readerSettings.fxPrompts).inject;
-        const combatRule = combatEntry.mode === 'off' || !combatInject || !combatGrammarEnabled(readerSettings) ? '' : (combatEntry.text.trim() ? applyCombatRuleModifiers(combatEntry.text, readerSettings) : resolveCombatPromptRule(readerSettings));
-        const combatPlace = resolveEntryPlacement(combatEntry);
+        const combatEnabled = legacy ? combatExpansionEnabled(readerSettings) : combatEntry.mode !== 'off';
+        const combatRule = !combatEnabled || !combatInject || !combatGrammarEnabled(readerSettings) ? ''
+            : !legacy && combatEntry.text.trim() ? applyCombatRuleModifiers(combatEntry.text, readerSettings) : resolveCombatPromptRule(readerSettings);
+        const combatPlace = legacy ? { position: placement, depth: 0 } : resolveEntryPlacement(combatEntry);
         const combatRuleSegment = combatRule
             ? { id: 'igs-combat-rule', position: combatPlace ? combatPlace.position : 'system', depth: combatPlace ? combatPlace.depth : 0, content: combatRule, keys: ['combat'] }
             : null;
-        const segments = [...(grammar.segments || []), combatRuleSegment, ...combatPrompt.segments].filter(Boolean);
-        return promptInjector.inject(`${SURVIVAL_FORMAT_DECLARATION}\n\n${grammar.system}`, { placement, depth0Content, segments });
-    }
-
-    function injectLegacyPromptRules(sceneAssets, readerSettings, { ancient, eraRule, placement, metaDigestRule, outfitContext, combatSegments = [] }) {
-        const rules = [];
-        let hasHeader = false;
-        if (sceneAssets && sceneAssets.enabled && scenePromptRuleEnabled(sceneAssets) && sceneAssets.promptRule) {
-            const promptRule = sceneAssets.promptRule === DEFAULT_SCENE_PROMPT_RULE
-                ? `${LEGACY_DEFAULT_SCENE_PROMPT_RULE_V3}\n{{previous_outfit_dna}}`
-                : sceneAssets.promptRule;
-            rules.push(resolvePromptRuleContent({ ...sceneAssets, promptRule }, outfitContext));
-            hasHeader = true;
-        }
-        const rs = readerSettings || {};
-        const fxStart = rules.length;
-        const fxPrompts = normalizeFxPromptsSettings(rs.fxPrompts);
-        const pushFx = (key, builtin) => {
-            if (!fxPrompts.inject || !builtin) return;
-            rules.push(fxPrompts[key].trim() || builtin);
-        };
-        pushFx('fx', resolveFxPromptRule(rs.fxTags, { ancient }));
-        pushFx('item', resolveItemFxPromptRule(Boolean(rs.itemFx && rs.itemFx.enabled)));
-        pushFx('text', resolveTextFxPromptRule(Boolean(rs.textFx && rs.textFx.enabled)));
-        pushFx('bilingual', resolveBilingualPromptRule(rs.bilingual));
-        if (combatExpansionEnabled(rs)) { if (fxPrompts.inject && combatGrammarEnabled(rs)) rules.push(resolveCombatPromptRule(rs)); }
-        else pushFx('battle', resolveBattleFxPromptRule(Boolean(rs.battleFx && rs.battleFx.enabled)));
-        {
-            const entry = normalizePromptEntries(sceneAssets && sceneAssets.promptEntries).creature;
-            const creatureRule = resolveCreatureFxPromptRule(Boolean(rs.battleFx && rs.battleFx.enabled && rs.battleFx.creature !== false) && creatureSystemEnabled());
-            if (fxPrompts.inject && creatureRule && entry.mode !== 'off') rules.push(entry.text.trim() || creatureRule);
-        }
-        pushFx('bgm', resolveBgmPromptRule(rs.bgm));
-        pushFx('cast', resolveStageCastFxPromptRule(rs.stageCast));
-        if (!hasHeader && rules.length > fxStart) rules.splice(fxStart, 0, GRAMMAR_HEADER);
-        const split = placement === 'system';
-        if (metaDigestRule && !split) rules.push(metaDigestRule);
-        if (rules.length && eraRule) rules.push(eraRule);
-        if (!rules.length) {
-            promptInjector.clear();
-            return { ok: true, reason: 'scene-assets-disabled' };
-        }
-        const depth0Content = split ? [DEPTH0_REMINDER, metaDigestRule].filter(Boolean).join('\n\n') : '';
-        const legacySegments = [...combatSegments].filter(Boolean);
-        return promptInjector.inject([SURVIVAL_FORMAT_DECLARATION, ...rules].join('\n\n'), legacySegments.length ? { placement, depth0Content, segments: legacySegments } : { placement, depth0Content });
+        const segments = [combatRuleSegment, ...combatPrompt.segments].filter(Boolean);
+        if (metaDigestRule) segments.push({ id: 'igs-survival-meta-digest', position: 'depth', depth: 0, content: metaDigestRule });
+        const depth0Content = placement === 'system' ? DEPTH0_REMINDER : '';
+        return promptInjector.inject(`${SURVIVAL_FORMAT_DECLARATION}\n\n${SURVIVAL_STAGE_PROMPT_RULE}`, { placement, depth0Content, segments });
     }
 
     function syncSceneAssetsInjectionWithRetry(attempt) {
