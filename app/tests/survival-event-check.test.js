@@ -66,7 +66,7 @@ test('开篇和自定义行动提示词约束提议边界，不让模型先写�
 });
 
 for (const [id, passed] of [['gate_win', true], ['gate_fail', false]]) {
-    test(`提交后自动续写，${id} 只注入对应分支；末段上限、并发、重放均不重复`, async () => {
+    test(`提交后自动续写，${id} 只注入对应分支；后续推进、并发、重放均不重复`, async () => {
         const storage = memory();
         const ops = [];
         let reads = 0, commits = 0, generations = 0;
@@ -81,6 +81,7 @@ for (const [id, passed] of [['gate_win', true], ['gate_fail', false]]) {
             },
             submitSegment: async req => {
                 generations++;
+                if (req.segmentIndex === 3) return { ok: true, body: '继续观察。' };
                 if (req.segmentIndex === 1) return { ok: true, body: `${suspense}${choices}[surv:res|food|-5]${tag}` };
                 assert.equal(ops.length, 1);
                 assert.equal(req.action.checkId, ops[0].chronicleId);
@@ -95,7 +96,7 @@ for (const [id, passed] of [['gate_win', true], ['gate_fail', false]]) {
             },
             commitSegment: async () => { commits++; await tick(); return { ok: true, turnId: `t${commits}`, ordinal: commits }; },
         });
-        const ready = await runner.start('camp-event', id, { maxSegments: 1 });
+        const ready = await runner.start('camp-event', id);
         assert.equal(ready.phase, 'segment-ready');
         assert.equal(ready.segment.body, '我放下了手中的枪。');
         assert.equal(reads, 0);
@@ -117,8 +118,11 @@ for (const [id, passed] of [['gate_win', true], ['gate_fail', false]]) {
         assert.equal(committed.ok, true);
         assert.equal(repeated.duplicate, true);
         assert.equal(commits, 2);
-        assert.equal((await runner.submitCustomAction(id, '继续')).reason, 'segment-limit-reached');
-        assert.equal(generations, 2);
+        const next = await runner.submitCustomAction(id, '继续');
+        if (passed) assert.equal(next.reason, 'segment-already-concluded');
+        else assert.equal(next.segment.segmentIndex, 3);
+        assert.equal(generations, passed ? 2 : 3);
+        assert.equal(ops.length, 1);
         const check = parseSegmentOutcome(tag, event).check;
         const args = { check, segmentIndex: 1, eventId: id };
         assert.deepEqual(runEventCheck(args), runEventCheck(args));
@@ -278,6 +282,7 @@ test('自定义行动经真实 bootstrap 自动续写，先入日志再请求；
     assert.equal(api.getState().igsUi.activeReader.snapshot.messageId, 3);
     assert.ok(reader().classList.contains('igs-awaiting-reply'));
     assert.equal(reader().querySelector('[data-choice-type]'), null);
+    assert.equal(reader().querySelector('[data-sh-action="conclude-event"]'), null);
     const assertSilent = () => {
         assert.doesNotMatch(reader().textContent, hidden);
         assert.doesNotMatch(reader().querySelector('#igs-input')?.value || '', hidden);

@@ -29,7 +29,7 @@ test('M4a：五个入口共用六档好感，独立私聊保留自己的输出�
     assert.equal(parseFavorDelta('明显下降'), -8);
     assertFavor(buildDeepInteractionPrompt({ target, nearby: [nearby] }));
     assertFavor(buildSpecialEventPrompt({ event }));
-    assertFavor(buildImmersiveEventSegmentPrompt({ event, isFinalSegment: true }));
+    assertFavor(buildImmersiveEventSegmentPrompt({ event, action: { kind: 'conclude' } }));
     assertFavor(buildLedExpeditionCommandPrompt(trip).turnPrompts.find(p => p.position === 'system').content);
     let system;
     const chat = createCampNpcInteraction({ secondaryLlm: { request({ messages }) {
@@ -49,7 +49,7 @@ test('M4a：营地深入互动、事件三阶段、亲征出发及指挥只写�
     const depart = buildLedExpeditionDepartPrompt(trip);
     assert.match(depart, /前往「旧诊所」/);
     for (const text of [talk, depart, buildImmersiveEventOpeningPrompt({ linkedEvent: event }),
-        buildImmersiveEventSegmentPrompt({ event }), buildImmersiveEventSegmentPrompt({ event, isFinalSegment: true }),
+        buildImmersiveEventSegmentPrompt({ event }), buildImmersiveEventSegmentPrompt({ event, action: { kind: 'conclude' } }),
         ...buildLedExpeditionCommandPrompt(trip).turnPrompts.map(p => p.content)]) {
         assert.doesNotMatch(text, /\[igs-(?:scene|char|thought):/);
     }

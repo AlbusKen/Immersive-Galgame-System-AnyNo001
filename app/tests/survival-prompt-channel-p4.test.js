@@ -575,8 +575,6 @@ test('P4-3: camp event opening & outcome prompts split playerText from system gu
         state,
         linkedEvent: ev,
         segmentIndex: 2,
-        maxSegments: 6,
-        isFinalSegment: false,
     });
     assert.equal(midSegment.playerText, '我带人把铁门反锁，再从高处喊话试探对方来意。');
     assert.doesNotMatch(midSegment.playerText, /【演出硬性要求】|【当前权威实时状态|\[surv:event-resolve/);
@@ -584,7 +582,7 @@ test('P4-3: camp event opening & outcome prompts split playerText from system gu
     const midSys = midSegment.turnPrompts.find((p) => p.position === 'system');
     const midD0 = midSegment.turnPrompts.find((p) => p.position === 'depth' && p.depth === 0);
     assert.ok(midSys, 'mid segment has system guide');
-    assert.ok(midSys.content.includes('[营地沉浸事件·第2/6段推进'), 'mid segment system guide carries header');
+    assert.ok(midSys.content.includes('[营地沉浸事件·第2段推进'), 'mid segment system guide carries header');
     assert.ok(midSys.content.includes('【当前权威实时状态'), 'mid segment system guide carries authoritative state');
     assert.ok(midSys.content.includes('【演出硬性要求】'), 'mid segment system guide carries rules');
     assert.ok(midSys.content.includes(`[surv:event-resolve|${ev.id}|`), 'mid segment system guide carries resolve protocol');
@@ -595,18 +593,17 @@ test('P4-3: camp event opening & outcome prompts split playerText from system gu
 
     const finalSegment = buildImmersiveEventSegmentTurnPayload({
         event: { id: ev.id, title: ev.title, meta: { linkedEventId: ev.id, npcName: ev.npcName || '' } },
-        action: { kind: 'custom', text: '我亮明底牌要求对方立刻撤离。' },
+        action: { kind: 'conclude', text: '收束' },
         state,
         linkedEvent: ev,
-        segmentIndex: 6,
-        maxSegments: 6,
-        isFinalSegment: true,
+        segmentIndex: 3,
     });
     const finalSys = finalSegment.turnPrompts.find((p) => p.position === 'system');
     const finalD0 = finalSegment.turnPrompts.find((p) => p.position === 'depth' && p.depth === 0);
     assert.ok(finalSys.content.includes('终段必须结案'), 'final segment enforces mandatory conclusion');
     assert.ok(finalSys.content.includes(`[surv:event-resolve|${ev.id}|`), 'final segment carries resolve tag');
     assert.match(finalD0.content, /必须输出 \[surv:event-resolve/);
+    assert.doesNotMatch(finalSys.content, /event-choices|event-check|最大段数/);
 });
 
 test('P4-4: 探险指令与引导分离，后台预生成使用混合召回并在区域后注入完整账本', async t => {
