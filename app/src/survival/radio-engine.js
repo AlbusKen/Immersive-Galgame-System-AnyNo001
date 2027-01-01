@@ -4,7 +4,30 @@ import { validateEventSettlements } from './event-settlement-rules.js';
 import { RECIPES } from './industry-engine.js';
 import { readMorale } from './morale.js';
 import { applySurvivorWounds } from './survivor-engine.js';
-import { applyThreatClueOp } from './threat-intel-engine.js';
+import { applyThreatClueOp, getThreatHudView } from './threat-intel-engine.js';
+import { campDefenders, isProtagonistAway } from './camp-presence.js';
+
+// 告急只投影现有威胁和袭营预警，不创建可选项事件、额外倒计时或第二套结算。
+export function listAwayAlerts(state) {
+    const threat = state?.threat?.active;
+    const warning = state?.awayRaidWarning;
+    const approaching = threat?.status === 'approaching' && threat.awayAlertSlot != null;
+    if ((!approaching && !warning) || !isProtagonistAway(state)) return [];
+    const present = id => state.expeditions.byId[id]?.status === 'active';
+    const members = campDefenders(state).map(({ id, name }) => ({ id, name }));
+    const alerts = [];
+    const add = (id, expId, source, enemy, slots) => alerts.push({
+        id, expId, members, call: source.awayCall,
+        facts: { enemy, slots, defenders: members.length, defense: Math.max(0, Number(state.camp.defense) || 0) },
+    });
+    if (approaching && present(threat.awayAlertExpId)) {
+        const hud = getThreatHudView(state);
+        const enemy = hud?.intelStage >= 2 && hud.responseMode !== 'unknown' ? hud.displayTitle : '不明来敌';
+        add(threat.id, threat.awayAlertExpId, threat, enemy, threat.countdownSlots);
+    }
+    if (warning && present(warning.expId)) add(warning.raidId, warning.expId, warning, warning.enemyName, warning.etaSlots);
+    return alerts;
+}
 
 export function listPendingRadioCalls(state, context = null) {
     const calls = state?.radioCalls;
@@ -39,6 +62,14 @@ export function radioChoiceCosts(camp, option) {
 // 与 event-spawn 一致：导演已经校验过选项，重放仅恢复来电与面板字段。
 export function applyRadioSpawnOp(state, op) {
     const { eventId: id, context, expId, speakerId } = op;
+    if (context === 'alert') {
+        const alert = listAwayAlerts(state).find(a => a.id === id && a.expId === expId);
+        const speaker = alert?.members.find(m => m.id === speakerId);
+        if (!speaker) return { ok: false, reason: 'radio-stale' };
+        const source = state.awayRaidWarning?.raidId === id ? state.awayRaidWarning : state.threat.active;
+        source.awayCall ??= { speakerId, speakerName: speaker.name, message: op.message };
+        return { ok: true, call: source.awayCall };
+    }
     const calls = state.radioCalls;
     if (Object.hasOwn(calls.byId, id)) return { ok: true, call: calls.byId[id] };
     const exp = state.expeditions.byId[expId];

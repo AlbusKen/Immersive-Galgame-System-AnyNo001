@@ -8,6 +8,7 @@ import { buildSurvivorSkillCharacter } from './survivor-engine.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
 import { readMorale } from './morale.js';
 import { isUnderTreatment } from './injury-care.js';
+import { campDefenders } from './camp-presence.js';
 import { factionPressure } from './threat-intel-engine.js';
 
 export const CAMP_EDICTS = Object.freeze({
@@ -168,12 +169,6 @@ function availableDefenders(state) {
     return Object.values(state?.survivors?.byId || {}).filter(s => s?.status === 'member' && !isUnderTreatment(state.camp, s.id));
 }
 
-function campDefenders(state) {
-    const away = new Set(Object.values(state.expeditions?.byId || {})
-        .filter(exp => exp.status === 'active').flatMap(exp => exp.squad));
-    return availableDefenders(state).filter(s => !away.has(s.id));
-}
-
 // 只给出预警快照；倒计时与真实损失由时钟及原有 raid-respond 流程负责。
 export function evaluateAwayCampRaidWarning(state, config, { seedKey, awaySlots }) {
     if (!state.camp?.established || state.awayRaidWarning || awaySlots < 1) return null;
@@ -215,7 +210,6 @@ export function advanceAwayCampRaid(state, config, exp, slots, sessionId) {
         raid.status = 'warning';
         raid.awayExpId = exp.expId;
         state.awayRaidWarning = next;
-        state.pendingBriefLines.push(`${next.enemyName}将在两时段后抵达，威胁 ${raid.effectiveStrength}，留守 ${next.defenders} 人，防线 ${next.defense}。`);
     }
 }
 

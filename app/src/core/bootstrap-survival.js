@@ -78,6 +78,7 @@ import { createSpriteEditorPanel } from '../visual/survival/sprite-editor-panel.
 import { createExpeditionPanel, expeditionSupplies } from '../visual/survival/expedition-panel.js';
 import { createSpirePanel } from '../visual/survival/spire-panel.js';
 import { createRadioPanel } from '../visual/survival/radio-panel.js';
+import { listAwayAlerts } from '../survival/radio-engine.js';
 import { requestSquadEvent } from '../survival/radio-director.js';
 import { encodeEventSettlements } from '../survival/event-settlement-encoder.js';
 import { createProtagonistCreatorPanel } from '../visual/survival/protagonist-creator.js';
@@ -3378,7 +3379,35 @@ export function bootstrapIGS(options = {}) {
         return after;
     }
 
-    const radioPanel = options.radioPanel || createRadioPanel({ global: globalObject, spriteProvider, onRespond: respondRadio });
+    async function rallyFromRadio({ id, expId }) {
+        const scope = resolveSyncScopeKey();
+        const before = await publicApi.replayCampWithDrafts();
+        if (!before.ok || before.pendingReadError || scope !== resolveSyncScopeKey()
+            || !listAwayAlerts(before.preview).some(a => a.id === id && a.expId === expId)) {
+            return { ok: false, reason: 'radio-stale', message: '未能确认营地状况' };
+        }
+        if (before.preview.expeditions.byId[expId].spire) {
+            if (!spirePanel.isOpen()) {
+                const opened = await openSpireMap(before);
+                if (!opened.ok || scope !== resolveSyncScopeKey()) return { ok: false, reason: 'spire-not-active' };
+            }
+            return spirePanel.rally(expId);
+        }
+        const result = await expeditionPanel.retreat(expId, before.scope);
+        if (!result.ok) return result;
+        const after = await publicApi.replayCampWithDrafts();
+        if (!after.ok || after.pendingReadError || scope !== resolveSyncScopeKey()
+            || after.preview.expeditions.byId[expId]?.status !== 'retreated') {
+            return { ok: false, reason: 'retreat-not-confirmed', message: '未能确认返营' };
+        }
+        expeditionPanel.close();
+        await campPanel.open({ primaryMode: true, tab: 'build' });
+        return after;
+    }
+
+    const radioPanel = options.radioPanel || createRadioPanel({
+        global: globalObject, spriteProvider, onRespond: respondRadio, onRally: rallyFromRadio,
+    });
     // 各面板的内部返回按钮直接调用各自的 close；只订阅开关属性，不观察大地图子树。
     const radioObserver = globalObject.MutationObserver && globalObject.document?.documentElement
         ? new globalObject.MutationObserver(() => syncRadio(cachedHudPreview)) : null;
@@ -3396,8 +3425,8 @@ export function bootstrapIGS(options = {}) {
             const root = globalObject.document.getElementById(SURVIVAL_COMBAT_HOST_ID);
             if (root) radioObserver.observe(root, { attributes: true, attributeFilter: ['data-open'] });
         }
-        const context = combat ? null : spire ? 'spire' : campPanel.getState?.().open ? 'camp' : null;
-        radioPanel.sync(view, context);
+        const context = combat ? null : spire ? 'spire' : campPanel.getState?.().open ? 'camp' : 'hud';
+        radioPanel.sync(view, context, resolveSyncScopeKey());
     }
 
     async function openSpireMap(opts = {}) {
@@ -3496,7 +3525,7 @@ export function bootstrapIGS(options = {}) {
         draftsStore: expeditionDrafts,
         replayCampWithDrafts: (opts) => (publicApi && typeof publicApi.replayCampWithDrafts === 'function'
             ? publicApi.replayCampWithDrafts(opts).then(view => {
-                if (!spirePanel.isOpen?.() || view.preview?.radioCalls?.seq) syncRadio(view);
+                syncRadio(view);
                 return { ...view, spirePlanning: true };
             })
             : Promise.resolve({ ok: false, reason: 'public-api-not-ready' })),
@@ -3668,7 +3697,7 @@ export function bootstrapIGS(options = {}) {
     const expeditionPanel = options.expeditionPanel || createExpeditionPanel({
         global: globalObject,
         replayCampWithDrafts: (opts) => (publicApi && typeof publicApi.replayCampWithDrafts === 'function'
-            ? publicApi.replayCampWithDrafts(opts)
+            ? publicApi.replayCampWithDrafts(opts).then(view => { syncRadio(view); return view; })
             : Promise.resolve({ ok: false, reason: 'public-api-not-ready' })),
         turnComposer,
         draftsStore: expeditionDrafts,
@@ -3838,7 +3867,7 @@ export function bootstrapIGS(options = {}) {
         logicalSource,
         turnComposer,
         replayCampWithDrafts: (opts) => (publicApi && typeof publicApi.replayCampWithDrafts === 'function'
-            ? publicApi.replayCampWithDrafts(opts)
+            ? publicApi.replayCampWithDrafts(opts).then(view => { syncRadio(view); return view; })
             : Promise.resolve({ ok: false, reason: 'public-api-not-ready' })),
         spriteProvider,
         regionDirector,

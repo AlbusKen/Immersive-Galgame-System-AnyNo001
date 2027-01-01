@@ -604,6 +604,25 @@ export function createSpirePanel({
         return { ok: true };
     }
 
+    async function rally(expId) {
+        if (!isOpen() || exp?.expId !== expId || (busy && !storyRequest)) {
+            return { ok: false, reason: 'spire-busy', message: '行动中，请稍后重试' };
+        }
+        cancelStory();
+        busy = true;
+        try {
+            const result = await onExtract({ expId, mode: 'attempt' });
+            if (!result.ok) return result;
+            question = storyResult = null;
+            const updated = await refresh(result);
+            if (updated.reason === 'spire-not-active') await onBackToCamp?.();
+            else if (!updated.ok) return updated;
+            return result;
+        } finally {
+            busy = false;
+        }
+    }
+
     async function handleClick(event) {
         const btn = event.target.closest('[data-spire-action]');
         if (!btn || busy || btn.disabled || !isOpen()) return;
@@ -737,5 +756,5 @@ export function createSpirePanel({
         root?.remove();
         root = null;
     }
-    return { open, close, refresh, destroy, isOpen };
+    return { open, close, refresh, rally, destroy, isOpen };
 }
