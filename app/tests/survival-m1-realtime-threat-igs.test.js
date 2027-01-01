@@ -10,8 +10,12 @@ import {
     computeSyncedRealtimeAdvance,
 } from '../src/survival/realtime-clock-engine.js';
 import {
+    SUPPORTED_THREAT_ARCHETYPES,
+    applyThreatClueOp,
+    applyThreatPlanOp,
     computeIntelStage,
     getThreatHudView,
+    listZoneThreatTraces,
     buildNpcThreatCluePromptBlock,
 } from '../src/survival/threat-intel-engine.js';
 import {
@@ -215,6 +219,48 @@ test('M1-3 threat-intel-engine: dynamic 1-9 clue scale, strict 0/N fog-of-war ma
     assert.equal(hud1.intelStage, 1);
     assert.equal(hud1.revealedTitle, null);
     assert.ok(hud1.recommendedPreps.length >= 2);
+});
+
+test('尸潮计划与自定义线索分别按位置回退，保留合规文本，重放后警报一致', () => {
+    const scouting = '坡口停过两辆摩托，方齿胎纹，油味还新；车头朝北绕去，多半是在记咱们的哨。';
+    const valid = '墙外拖痕密布，成群的腐尸循声靠近。';
+    const plan = { v: 1, op: 'threat-plan', threatId: 'horde', archetype: 'zombie_horde', title: '尸潮', maxIntel: 6 };
+    const templates = applyThreatPlanOp({}, plan).threat.clueBank;
+    const turns = [makeTurn('t1', null, 1, [
+        { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'clue' },
+        { v: 1, op: 'camp-establish', campName: '旧砖窑' },
+        { ...plan, clueBank: [{ text: scouting }, { text: valid }] },
+        { v: 1, op: 'threat-clue', channel: 'recon' },
+        { v: 1, op: 'threat-clue', channel: 'igs-event', text: scouting },
+    ])];
+    const config = buildSampleSurvivalConfig();
+    const replay = () => replayJournal(turns, config, { sessionId: 'clue' });
+    const state = replay();
+    const { active } = state.threat;
+    assert.deepEqual(active.clueBank.map(c => c.text), [templates[0].text, valid]);
+    assert.deepEqual(active.cluesFound.map(c => c.text), templates.slice(0, 2).map(c => c.text));
+    assert.equal(getThreatHudView(state).displayTitle, '疑似：丧尸尸潮');
+    assert.equal(getThreatHudView(state).displaySubtitle, templates[1].text);
+    assert.deepEqual(replay().threat.active, active);
+});
+
+test('各类型地面痕迹原文入账，已有记录不回写', () => {
+    for (const archetype of SUPPORTED_THREAT_ARCHETYPES) {
+        const state = {};
+        const { threat } = applyThreatPlanOp(state, { archetype, maxIntel: 5 });
+        const traces = listZoneThreatTraces(state, 'kiln_yard', { includeHidden: true });
+        assert.equal(traces.length, 2, archetype);
+        if (archetype === 'camp_hazard') assert.equal(threat.clueBank[0].text, traces[0].clueText);
+        const oldText = archetype === 'raider_ambush' ? '腐臭的尸群' : '摩托车辙';
+        threat.cluesFound.push({ level: 1, text: oldText });
+        threat.intelLevel = 1;
+        for (const trace of traces) {
+            applyThreatClueOp(state, { channel: 'field-trace', clueKey: trace.clueKey, text: trace.clueText });
+        }
+        assert.deepEqual(threat.cluesFound.map(c => c.text), [oldText, ...traces.map(t => t.clueText)], archetype);
+        applyThreatClueOp(state, { channel: 'recon', text: oldText });
+        assert.equal(threat.cluesFound.at(-1).text, threat.clueBank[3 % threat.clueBank.length].text, archetype);
+    }
 });
 
 test('M1-4 tactical-check & combat depth: prepared advantage injects 0-cost trump cards & trap damage vs blind disadvantage shuffles curse hazards & ambush debuffs', () => {

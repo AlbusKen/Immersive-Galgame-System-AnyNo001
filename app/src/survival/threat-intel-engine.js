@@ -875,6 +875,32 @@ export function evaluateSilentThreatPerception(state, options = {}) {
     return result || miss('no-watch');
 }
 
+// 只拦截明确指向其他类型的证据；「踩点」也用于腐狼绕营，不能单独判冲突。
+const RAIDER_SIGNS = /摩托|车辙|胎纹|油味|记(?:咱们的)?哨|弹壳|烟头|烟蒂|铁锈帮|掠夺者/;
+const HORDE_SIGNS = /尸群|尸潮|丧尸|腐尸|特殊感染者/;
+const BEAST_SIGNS = /兽群|兽印|腐狼|鬃毛|三趾爪印/;
+const CLUE_CONFLICTS = Object.freeze({
+    acid_rain: [RAIDER_SIGNS, HORDE_SIGNS, BEAST_SIGNS, /寒潮|霜冻/],
+    deep_freeze: [RAIDER_SIGNS, HORDE_SIGNS, BEAST_SIGNS, /酸雨|酸云/],
+    zombie_horde: [RAIDER_SIGNS, BEAST_SIGNS],
+    mutant_beasts: [RAIDER_SIGNS, HORDE_SIGNS],
+    raider_ambush: [HORDE_SIGNS, BEAST_SIGNS, /腐臭|孢子/],
+    camp_hazard: [RAIDER_SIGNS, HORDE_SIGNS, BEAST_SIGNS, /酸雨|寒潮/],
+});
+
+function fallbackThreatClues(archetype) {
+    // 营内急患没有独立种子，复用同类型地面痕迹，不借用兽群线索。
+    return FALLBACK_THREAT_SEEDS.find(s => s.archetype === archetype)?.clueBank
+        ?? THREAT_GROUND_TRACES[archetype].map(t => ({ channel: 'recon', specialty: 'any', text: t.clueText }));
+}
+
+function threatClueText(archetype, raw, index) {
+    const text = String(raw || '').trim().slice(0, 180);
+    if (!CLUE_CONFLICTS[archetype]?.some(pattern => pattern.test(text))) return text;
+    const bank = fallbackThreatClues(archetype);
+    return bank[index % bank.length].text;
+}
+
 export function applyThreatPlanOp(state, op, { fromFallback = false } = {}) {
     if (!state || typeof state !== 'object') return { ok: false, reason: 'state-missing' };
     if (!state.threat || typeof state.threat !== 'object') state.threat = createInitialThreatState();
@@ -891,9 +917,9 @@ export function applyThreatPlanOp(state, op, { fromFallback = false } = {}) {
         ? op.clueBank.slice(0, 9).map((c, idx) => ({
             channel: ['npc-chat', 'recon', 'igs-event', 'expedition'].includes(c?.channel) ? c.channel : (['npc-chat', 'recon', 'igs-event', 'expedition'][idx % 4] || 'recon'),
             specialty: String(c?.specialty || 'any').slice(0, 24),
-            text: String(c?.text || '').trim().slice(0, 180),
+            text: threatClueText(arch.id, c?.text, idx),
         })).filter((c) => c.text)
-        : (FALLBACK_THREAT_SEEDS.find((s) => s.archetype === arch.id)?.clueBank || FALLBACK_THREAT_SEEDS[0].clueBank).map((c) => ({ ...c }));
+        : fallbackThreatClues(arch.id).map((c) => ({ ...c }));
 
     state.threat.active = {
         id: String(op?.threatId || `thr_d${state.clock?.day || 1}_op`).slice(0, 64),
@@ -997,7 +1023,7 @@ export function applyThreatClueOp(state, op) {
     } else if (stageInfoNext.stage >= 2) {
         fallbackText = `${sourceName}确认目标直指「${active.targetLabel}」，必须抓紧针对布防！`;
     }
-    const clueText = String(op?.text || fallbackText).trim().slice(0, 180);
+    const clueText = threatClueText(active.archetype, op?.text || fallbackText, nextIdx);
     active.intelLevel = Math.min(maxIntel, active.intelLevel + 1);
     const clueEntry = {
         level: active.intelLevel,
