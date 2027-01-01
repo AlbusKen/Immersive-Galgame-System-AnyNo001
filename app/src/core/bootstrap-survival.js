@@ -24,7 +24,7 @@ import { createPointsFloorRecord } from '../survival/points-floor-record-surviva
 import { createDraftsStore, createPendingFloorNoteQueue, draftScopeKey } from '../survival/turn-journal/drafts-store.js';
 import { replayJournal, replayWithPendingDrafts, extractVisibleStoryExcerpt, parseBodySurvivalTags, separateEndingSettlement, prepareCompanionsForCommit, takeEventRecruits } from '../survival/turn-journal/replay.js';
 import { getCampUnlockStatus, getPrologueHungerStatus } from '../survival/camp-engine.js';
-import { buildUnsummarizedLedgerBlock, MEMORY_RECALL_COUNT, personalLedgerExperience } from '../survival/camp-chronicles.js';
+import { buildUnsummarizedLedgerBlock, MEMORY_RECALL_COUNT } from '../survival/camp-chronicles.js';
 import { extractGainDirectives } from '../scene/combat-directives.js';
 import { getRecipe } from '../survival/industry-engine.js';
 import { createLedgerCompressionRunner } from '../survival/camp-ledger-compression-runner.js';
@@ -35,7 +35,7 @@ import { collectPendingDraftsForSnapshot, compactPendingDraftOps, composeTurnInp
 import { SURVIVAL_FORMAT_INPUT_PROMPT } from '../survival/format-input-prompt.js';
 import { createNoTagSpeakerFallback } from '../survival/no-tag-speaker-fallback.js';
 import { createCampNpcInteraction } from '../survival/camp-npc-interaction.js';
-import { createCampEventDirector } from '../survival/camp-event-director.js';
+import { createCampEventDirector, expeditionMemory } from '../survival/camp-event-director.js';
 import { createCampChatterDirector } from '../survival/camp-chatter-director.js';
 import { createRegionDirector } from '../survival/region-director.js';
 import { compileInitialCampTerrain } from '../survival/region-compiler.js';
@@ -134,7 +134,7 @@ import { buildInitialState } from '../scene/stats/stat-build.js';
 import { createTraitCodexStore } from './stats-trait-runtime.js';
 import { writeCheckedStorage } from '../storage/checked-storage-write.js';
 import { isBackgroundGenerationActive } from '../host/background-generation.js';
-import { createSecondaryLlmCallLog, createShujukuSecondaryLlm } from '../host/shujuku-secondary-llm.js';
+import { createSecondaryLlmCallLog, createShujukuSecondaryLlm, recallChronicles } from '../host/shujuku-secondary-llm.js';
 import { createModelRouteIdentity } from '../host/model-route-identity.js';
 import { createImageWorldInfoSource } from '../host/image-world-info.js';
 import { readWorldInfoByNames } from '../host/world-info-filter.js';
@@ -1375,9 +1375,14 @@ export function bootstrapIGS(options = {}) {
             if (epoch !== welcomeChatEpoch) return { ok: false, reason: 'scope-changed' };
             const spire = record.meta?.spire;
             const expedition = kind === 'expedition' ? view?.preview?.expeditions?.byId?.[spire?.expId || id] : null;
+            let spireMemory;
             if (spire) {
                 if (expedition?.status !== 'active' || !expedition.spire) return { ok: false, reason: 'spire-not-active' };
                 const node = expedition.spireMap.floors.flat().find(n => n.id === spire.nodeId);
+                spireMemory = expeditionMemory(view.preview, expedition.squad, expedition.destName,
+                    `第${node.floor}层`, node.title, expedition.prefetch.event.title);
+                const recalled = await recallChronicles(api, { ...spireMemory,
+                    query: spireMemory.entities.join(' ') }).catch(() => null);
                 const team = expedition.squad.map(memberId => view.preview.survivors.byId[memberId]).filter(Boolean)
                     .map(({ name, status, hp, maxHp, injury, stamina, wounds }) => ({ name, status, hp, maxHp, injury, stamina, wounds }));
                 const reports = view.preview.combatLedger.reports.filter(r => expedition.nodes.some(n => n.reportId === r.reportId)
@@ -1398,6 +1403,10 @@ export function bootstrapIGS(options = {}) {
                         `需要选择时文末输出 [surv:event-choices|地名|探险|settle::抉择::做法::预写结果|settle::绕行::做法::预写结果|settle::交换::做法::预写结果]。按情境改写。${EVENT_COMBAT_RULE}`,
                     ].join('\n'),
                 }];
+                if (recalled?.text.trim()) turnPrompts.push({
+                    id: 'igs-survival-spire-chronicles', position: 'system', role: 'system',
+                    content: `【召回纪要】\n${recalled.text}`,
+                });
             } else if (kind === 'expedition') {
                 const exp = expedition;
                 const squadMembers = exp.squad.map((memberId) => view.preview.survivors.byId[memberId]);
@@ -1412,12 +1421,11 @@ export function bootstrapIGS(options = {}) {
                     content: `${formatExpeditionScopedBrief(view.preview, exp, view.config)}\n当前第 ${segmentIndex} 段。未返营时文末输出 [surv:event-choices|探险决断|探险|advance::继续探索::行动说明|settle::撤离返营::带队撤回::小队返营]。`,
                 }];
             }
-            // 尖塔沿用导演的小队视角；亲征不携带营地幕后暗线。
+            // 尖塔账本与纪要使用同一份外出名单；亲征不携带营地幕后暗线。
             const perTurnCtx = kind === 'expedition'
                 ? buildSurvivalTurnContext({
                     ...view.preview,
-                    ...(spire && { chronicles: view.preview.chronicles.filter(entry =>
-                        expedition.squad.some(memberId => personalLedgerExperience(view.preview, entry, memberId)?.text)) }),
+                    ...spireMemory?.state,
                     camp: { ...view.preview.camp, intrigue: null },
                 }, view.config)
                 : snap?.ok === true ? prepareMainMemoryRecallBeforeSubmit({
@@ -3286,7 +3294,8 @@ export function bootstrapIGS(options = {}) {
     async function generateRadioReply(op, call, preview, shouldStart) {
         const api = globalObject.AutoCardUpdaterAPI;
         const failure = { ok: false, reason: 'radio-reply-failed' };
-        if (typeof api?.submitZeroLayerConcurrent !== 'function') return failure;
+        const squadReply = call.context === 'camp';
+        if (!squadReply && typeof api?.submitZeroLayerConcurrent !== 'function') return failure;
         const controller = new AbortController();
         let timeout, reply, ending;
         try {
@@ -3295,16 +3304,23 @@ export function bootstrapIGS(options = {}) {
                 id: 'igs-radio-reply', position: 'system', role: 'system',
                 content: `你是${call.speakerName}，地点：${call.source}，在场成员仅有${names.join('、')}。按营长指令收束这次来电。只返回 JSON：{"reply":"第一人称简短回电，不加姓名","ending":"结局结果栏，写清人物、所得、代价或伤势"}。不写标签、选项或结算代码。`,
             };
-            const opts = buildZeroLayerSubmitOptions({ markerId: `igs_${call.id}`, previewOnly: true, skipTableBackfill: true,
-                turnPrompts: [prompt], signal: controller.signal });
-            // 外派小队只延续导演按本队召回的来电，不让零层再混入全营记忆。
-            if (call.context === 'camp') opts.dbAssist.hybridRecall = false;
-            const body = api.submitZeroLayerConcurrent(`${call.storyLead || call.summary}\n${call.message}\n我的回话：${op.customReply}`, opts);
+            const input = `${call.storyLead || call.summary}\n${call.message}\n我的回话：${op.customReply}`;
+            let body;
+            if (squadReply) {
+                const recall = { ...expeditionMemory(preview, call.participants, call.source), query: call.source };
+                body = secondaryLlm.request({ system: prompt.content, user: input, recall }, {
+                    leaseKey: 'radio-reply', presetName: readSecondaryPresetName(), shouldStart, signal: controller.signal,
+                });
+            } else {
+                const opts = buildZeroLayerSubmitOptions({ markerId: `igs_${call.id}`, previewOnly: true, skipTableBackfill: true,
+                    turnPrompts: [prompt], signal: controller.signal });
+                body = api.submitZeroLayerConcurrent(input, opts);
+            }
             const result = await Promise.race([body, new Promise(resolve => {
                 timeout = setTimer(() => { controller.abort(); resolve(null); }, options.radioTimeoutMs ?? 60000);
             })]);
             if (!result || result.ok === false) return failure;
-            const data = JSON.parse(String(result.body).trim().replace(/^```(?:json)?\s*|\s*```$/gi, ''));
+            const data = JSON.parse(String(squadReply ? result : result.body).trim().replace(/^```(?:json)?\s*|\s*```$/gi, ''));
             reply = data.reply.trim();
             ending = data.ending.trim();
             if (!reply || !ending) return failure;

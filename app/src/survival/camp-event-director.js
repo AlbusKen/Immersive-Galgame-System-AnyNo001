@@ -563,17 +563,22 @@ export function buildEventSpawnOp(ev, targetDay) {
     };
 }
 
-// 尖塔和委派小队同样只带本队参与的经历；地貌和楼层仅供剧情房使用。
+// 外出记忆含主角相关经历，但不改变实际在场和可结算的小队名单。
+export function expeditionMemory(state, squadIds, ...topics) {
+    const ids = [...new Set([...squadIds, 'lead'])];
+    const participants = [...new Set(ids.map(id => state.survivors.byId[id]?.name).filter(Boolean))];
+    const chronicles = (state.chronicles || []).filter(entry =>
+        ids.some(id => personalLedgerExperience(state, entry, id)?.text));
+    return { state: { chronicles, ledgerCursor: state.ledgerCursor }, participants,
+        entities: [...participants, ...topics].filter(Boolean) };
+}
+
 function expeditionRecall(state, config, exp, node) {
     const dest = resolveDestinationById(state, config, exp.destId);
     const place = exp.destName || dest?.name || exp.destId;
     const biome = node && (dest?.biome || exp.spireMap?.biome);
     const squad = exp.squad.map(id => state.survivors.byId[id]).filter(Boolean);
-    const participants = squad.map(s => s.name).filter(Boolean);
-    const chronicles = (state.chronicles || []).filter(entry =>
-        squad.some(s => personalLedgerExperience(state, entry, s.id)?.text));
-    const recall = { state: { chronicles, ledgerCursor: state.ledgerCursor }, participants,
-        entities: [...participants, place, biome].filter(Boolean),
+    const recall = { ...expeditionMemory(state, exp.squad, place, biome),
         query: node ? `${place} 第${node.floor}层 ${node.title}` : place };
     return { place, biome, squad, recall };
 }

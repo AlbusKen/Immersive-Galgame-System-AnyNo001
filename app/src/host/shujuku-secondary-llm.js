@@ -28,7 +28,7 @@ function staleError() {
     return Object.assign(new Error('副 API 请求已过期或被取消，迟到结果已丢弃。'), { reason: 'request-stale' });
 }
 
-async function recallChronicles(api, { query, entities, participants }) {
+export async function recallChronicles(api, { query, entities, participants }) {
     let result;
     try {
         result = await api.recallZeroLayerChronicles({
