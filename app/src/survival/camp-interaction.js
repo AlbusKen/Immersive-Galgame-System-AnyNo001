@@ -4,6 +4,7 @@
 // - 评估互动倾向（好感/赠礼/士气增益 vs 逆向恶化 vs 叛乱/暗杀/破坏暗流）；
 // - 构建触发酒馆主生成与全屏 IGS 演出的单人/多人深入互动零层提示词。
 
+import { SURVIVAL_FAVOR_LEVELS } from './format-input-prompt.js';
 import { pickNextGreeting } from './camp-chatter-director.js';
 import { buildSceneParticipantsPerspective } from './npc-perspective.js';
 import { revealsPrivateRole } from './camp-intrigue-engine.js';
@@ -318,7 +319,7 @@ export function buildDeepInteractionPrompt({
     const nearbyBlock = rawNearby.length
         ? [
             `周围不远处还有其他人在场：\n${rawNearby.map(formatPerson).join('\n')}`,
-            '若对话声传过去、话题牵涉到他们或气氛起波澜，附近的角色可能会自然凑过来搭话或一起加入对话（凡开口者均用 [igs-char:角色全名|表情|对白] 呈现）。',
+            '若对话声传过去、话题牵涉到他们或气氛起波澜，附近的角色可能会自然凑过来搭话或一起加入对话。',
         ].join('\n')
         : `周围暂时没有其他营地成员，现场只有你与${targetName}两人。`;
 
@@ -340,7 +341,7 @@ export function buildDeepInteractionPrompt({
         chat && !revealsPrivateRole(chat) ? `刚才仅营长和${targetName}知道的私聊，旁人没有听见，承接话头而非复述：\n${chat}` : '',
         '若幕后另有个人隐情，照常说话，不无故自曝或故作慌乱。只有反复追问击中实际矛盾才留一句破绽，其他人不得因此全知。',
         riskRule,
-        '文末附一条本次互动纪要 [surv:chronicle|简短标题|一句话核心概要|经过详情（2~3句）|关系或物资变动]，仅附实际发生的标签：[surv:favor|姓名|微涨/上升/大涨/微降/下降/大降|原因]、[surv:trust|姓名|微涨/上升/大涨/微降/下降/骤降|原因]、[surv:res|资源|±数量|原因]、[surv:morale|±数值|原因]、[surv:incident|rebellion/assassination/sabotage|主谋名|简述]。',
+        `文末附一条本次互动纪要 [surv:chronicle|简短标题|一句话核心概要|经过详情（2~3句）|关系或物资变动]，仅附实际发生的标签：[surv:favor|姓名|${SURVIVAL_FAVOR_LEVELS}|原因]、[surv:trust|姓名|微涨/上升/大涨/微降/下降/骤降|原因]、[surv:res|资源|±数量|原因]、[surv:morale|±数值|原因]、[surv:incident|rebellion/assassination/sabotage|主谋名|简述]。`,
         '确有既有疑点且当面对质戳中矛盾才附 [surv:intrigue-clue|strong/proof|姓名|破绽摘要]，仅写可核实的矛盾，实证才用 proof。',
     ].filter(Boolean).join('\n');
 }

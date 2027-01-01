@@ -10,6 +10,7 @@ import { resolveDialogueSkillCheck, revealsPrivateRole } from './camp-intrigue-e
 import { evaluateSilentThreatPerception } from './threat-intel-engine.js';
 import { stripCotBlocks } from './logical-message-view.js';
 import { parseFavorDelta } from './survivor-engine.js';
+import { SURVIVAL_FAVOR_LEVELS } from './format-input-prompt.js';
 
 const CHAT_STORAGE_PREFIX = 'igs_surv_npc_chat_v1:';
 const MAX_PERSISTED_BYTES = 56000;
@@ -215,7 +216,7 @@ export function createCampNpcInteraction({
             '只写自己的话与动作，约60–180字。不抢话，绝不代写玩家的任何一句话、动作或解说玩家内心。不推进探索、不改资源，不输出 XML。',
             p.secretSelf && '绝不无故自爆，不演眼神慌乱。冷静圆谎、转移话题或反问试探；只有营长精准戳中实质矛盾并步步紧逼时才露出言辞破绽或情绪裂隙。',
             '仅在实际发生时于末尾静默附相应标记，每类最多一条，只能填自己的姓名，不解释规则，也不点明任何幕后身份。',
-            '情绪变化 [surv:favor|姓名|微涨/上升/大涨/微降/下降/大降|原因]；是否信得过对方发生变化 [surv:trust|姓名|微涨/上升/大涨/微降/下降/骤降|原因]。',
+            `情绪变化 [surv:favor|姓名|${SURVIVAL_FAVOR_LEVELS}|原因]；是否信得过对方发生变化 [surv:trust|姓名|微涨/上升/大涨/微降/下降/骤降|原因]。`,
             threatCluePrompt && '只有自然谈及并透露了下面的具体征兆才附 [clue:unlock]。', threatCluePrompt,
             '只有当场戳穿实质矛盾才附 [surv:intrigue-clue|strong/proof|姓名|破绽摘要]，只记可核实细节，确有实证才能用 proof。',
             '只有彻底撕破脸或被逼入绝境并实际爆发危机才附 [surv:incident|rebellion/assassination/sabotage|主谋名|简述]。',

@@ -653,7 +653,8 @@ test('P4-4: 探险指令与引导分离，后台预生成使用混合召回并�
     assert.ok(sysPrompt, 'expedition command has system guide');
     assert.ok(sysPrompt.content.includes('[主角带队探险 · 指挥推进'));
     assert.ok(sysPrompt.content.includes('强空间锁定与上下文隔离'));
-    assert.ok(sysPrompt.content.includes('[igs-scene:旧诊所|'));
+    assert.ok(sysPrompt.content.includes('本轮剧情必须发生在「旧诊所」现场，严禁在未撤离前突然切回'));
+    assert.doesNotMatch(sysPrompt.content, /\[igs-scene:/);
     assert.ok(sysPrompt.content.includes('输出规则：'));
     assert.ok(sysPrompt.content.includes('[surv:exp-return|exp_9|'));
 

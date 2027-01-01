@@ -3,6 +3,7 @@
 // - 同伴日常闲聊气泡（npc_visit）忽略/跳过零惩罚，杜绝逼玩家反复等副模型；
 // - 严禁导入 visual / host / core。
 
+import { SURVIVAL_FAVOR_LEVELS } from './format-input-prompt.js';
 import { applyResourceChange, getResourceDefsMap } from './camp-engine.js';
 import { assignPersonalQuest, evaluateRecruitPersuasionCheck, resolveCampResourceId } from './survivor-engine.js';
 import { spawnWastelandVisitor } from './expedition-planner.js';
@@ -2050,7 +2051,7 @@ export function buildSpecialEventPrompt({
         targetNpc ? `关联角色：${targetNpc.name}（${targetNpc.roleTitle || '幸存者'}，好感 ${targetNpc.dims?.好感 ?? 0}${targetNpc.appearance ? `；外貌着装：${targetNpc.appearance}` : ''}）` : '',
         nearbyList.length ? `周围不远处还有其他人在场：${nearbyList.map((s) => `${s.name}（${s.roleTitle || '幸存者'}${s.appearance ? `，${s.appearance.slice(0, 42)}` : ''}）`).join('、')}，若有动静可能自然凑过来搭话或帮忙。` : '',
         recalledChroniclesPrompt || '',
-        '请以 IGS 舞台剧本格式展开该特殊事件的交互经过，并在文末附带实际发生的结果标签：[surv:event-resolve|' + (event?.id || 'event') + '|简短结果]、[surv:chronicle|简短纪要标题|一句话核心概要|经过详情（2~3句）|物资与关系变动]，如有数值变动按需附 [surv:favor|角色名|上升/大涨/下降|原因]、[surv:res|资源|±数量|原因]、[surv:morale|±数值|原因]。',
+        `请以 IGS 舞台剧本格式展开该特殊事件的交互经过，并在文末附带实际发生的结果标签：[surv:event-resolve|${event?.id || 'event'}|简短结果]、[surv:chronicle|简短纪要标题|一句话核心概要|经过详情（2~3句）|物资与关系变动]，如有数值变动按需附 [surv:favor|角色名|${SURVIVAL_FAVOR_LEVELS}|原因]、[surv:res|资源|±数量|原因]、[surv:morale|±数值|原因]。`,
     ].filter(Boolean);
 
     return lines.join('\n');
