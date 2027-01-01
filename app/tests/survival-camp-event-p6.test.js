@@ -2866,3 +2866,69 @@ test('D3：三次编码失败不发布正文，中断可重试、放弃', async 
     await waitForGate(() => !igs.segmentRunner.isProtagonistLocked());
     assert.equal((await igs.replayCampWithDrafts()).preview.events.byId.ev_p6_gate.status, 'auto-resolved');
 });
+
+async function playCustomEnding(t, { body, ending, effects }) {
+    const { dom, win } = createFakeReaderDom();
+    const api = createP6aConsequenceHost();
+    win.AutoCardUpdaterAPI = api;
+    const logicalSource = createLogicalChatSource(() => api);
+    await logicalSource.read();
+    const igs = bootstrapIGS({ global: win, igsUi: createFakeIgsUi(), indexedDB: null, logicalSource, survivalConfig: getConfig(),
+        campEventDirector: {}, campChatterDirector: {}, autoAttachExplorationPill: false, autoAttachCampLauncher: false,
+        autoEnterSurvivalUi: false, startupDelayMs: 60000 });
+    t.after(async () => { await igs.shutdown(); dom.window.close(); });
+    const request = t.mock.method(igs.secondaryLlm, 'request', async () => JSON.stringify([{ effects }]));
+    const view = await igs.replayCampWithDrafts();
+    const linkedEvent = view.preview.events.byId.ev_p6a_gate;
+    const flight = igs.startCampEventAction({ linkedEvent, view, text: '修好水箱，把工具还给同伴。' });
+    await waitForGate(() => api.concurrentCalls.length === 1);
+    api.concurrentCalls[0].resolve(`${body}[surv:event-resolve|${linkedEvent.id}|${ending}]`);
+    assert.equal((await flight).ok, true);
+    assert.equal(api.commitCalls.length, 0);
+    assert.deepEqual(request.mock.calls.map(c => c.arguments[1].leaseKey), ['event-settlement']);
+    const input = JSON.parse(request.mock.calls[0].arguments[0].user);
+    assert.deepEqual(input.participants, ['m1']);
+    assert.equal(input.ending, ending);
+    assert.equal(JSON.stringify(input).includes(body), false);
+    assert.equal((await igs.openImmersiveCampEvent('continue', linkedEvent.id)).ok, true);
+    assert.equal(api.commitCalls.length, 1);
+    const ops = parseTurnBlock(api.commitCalls[0].input).ops.filter(op => op.op === 'event-resolve');
+    assert.equal(ops.length, 1);
+    const after = await igs.replayCampWithDrafts({ force: true });
+    assert.equal(after.authoritative.events.byId[linkedEvent.id].status, 'resolved');
+    assert.equal(after.pendingOps.filter(op => op.op === 'event-resolve').length, 0);
+    return { before: view.authoritative, after: after.authoritative, settled: ops[0].presetChoice.effects };
+}
+
+test('D3：首段结案，正文抢收木料和结局回收净水各入账一次', async t => {
+    const { before, after, settled } = await playCustomEnding(t, {
+        body: '我收起水箱旁的干木板。[surv:res|wood|+2|抢收木板]',
+        ending: '水箱的接口已经拧紧，接缝不再渗漏。守在旁边的同伴把接水盆端到滤网边，将刚才接住的清水重新滤过，装进干净的水壶里，一起交回仓库。',
+        // 结局编码不能按导演规则把字符串转成数字，也不能把非参与角色的好感改指 m1。
+        effects: { resources: { water: 3, food: '2' }, favorTarget: 'lead', favorDelta: 4 },
+    });
+    assert.deepEqual(settled, { resources: { water: 3 } });
+    assert.equal(after.camp.resources.wood, before.camp.resources.wood + 2);
+    assert.equal(after.camp.resources.water, before.camp.resources.water + 3);
+});
+
+test('D3：同楼同种资源不同数量，结局新增的木料不被正文吞掉', async t => {
+    const { before, after, settled } = await playCustomEnding(t, {
+        body: '我收起水箱旁的干木板。[surv:res|wood|+2|抢收木板]',
+        ending: '修完水箱后，众人把不再需要的旧支架也拆了下来。几根结实的横梁取下铁钉后还能派上用场，值守的同伴把它们另捆成一束送到了木料仓。',
+        effects: { resources: { wood: 3 } },
+    });
+    assert.deepEqual(settled.resources, { wood: 3 });
+    assert.equal(after.camp.resources.wood, before.camp.resources.wood + 5);
+});
+
+test('D3：同楼结果重复正文的同一人好感，只兑现正文一次，不再附加结局信任', async t => {
+    const { before, after, settled } = await playCustomEnding(t, {
+        body: '我替同伴接过沉重的扳手。[surv:favor|m1|+2|帮忙修好水箱]',
+        ending: '同伴把最后一颗螺丝拧紧，擦干手上的水，临走前特意道谢。刚才我替他接过沉重的扳手，帮忙修好水箱，他对我的态度也比先前亲切了些。',
+        effects: { favorDelta: 2 },
+    });
+    assert.deepEqual(settled, {});
+    assert.equal(after.survivors.byId.m1.dims.好感, before.survivors.byId.m1.dims.好感 + 2);
+    assert.equal(after.survivors.byId.m1.dims.信任, before.survivors.byId.m1.dims.信任);
+});
