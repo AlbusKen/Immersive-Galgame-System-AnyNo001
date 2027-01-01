@@ -835,7 +835,8 @@ export function createImmersiveSegmentRunner({
             });
             const body = outcome.check ? eventStoryBody(story) : story;
             // 检定悬念、裁定回执、战报有自己的结算入口。普通自定义段先编码，失败不发布正文。
-            if (res?.ok && body.trim() && rec.kind === 'camp-event' && !rec.meta?.spire && requestSpec.action?.kind === 'custom'
+            if (res?.ok && body.trim() && requestSpec.action?.kind === 'custom'
+                && (rec.kind === 'camp-event' ? !rec.meta?.spire : rec.kind === 'expedition' && rec.meta?.spire)
                 && !requestSpec.action.reportId && !outcome.check && encodeSettlements) {
                 const choices = outcome.choices.filter(choice => choice.type === 'settle');
                 const ending = outcome.pendingResolution?.summary;

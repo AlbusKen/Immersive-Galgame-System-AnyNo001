@@ -13,6 +13,7 @@ import {
 } from './spire-map-engine.js';
 import { drawSpireEvents, resolveSpireEvent } from './spire-events.js';
 import { namedTemplateSlot, spireBagItem, spireReward } from './survival-combat-rewards.js';
+import { getRecipe } from './industry-engine.js';
 import { resolveSurvivalStarterSpec } from './survival-starter-deck.js';
 import { rallyAwayCampRaid } from './edict-raid-engine.js';
 import { adjustSurvivorVitals, getSurvivorVitalTier } from './survivor-vitals.js';
@@ -1294,15 +1295,51 @@ function moveSpire(state, config, exp, op, advanceSlot) {
     return { ok: true, node };
 }
 
+function applySpireRoomEffect(state, exp, node, effect, items = []) {
+    const lead = state.survivors.byId.lead;
+    if ((lead.stamina ?? 100) < effect.stamina || 100 - (lead.injury || 0) <= effect.hp) {
+        return { ok: false, reason: 'spire-exhausted', message: '体力或生命不足' };
+    }
+    const slot = effect.reward && spireReward(effect.reward, `${exp.seed}|${node.id}`, 0, effect.rarity || 'rare', spireArchetype(state));
+    const item = spireBagItem(slot);
+    const gains = [...items, ...(effect.bagItems || []).map(id => ({ name: getRecipe(id)?.name || id, kind: 'item', recipeId: id }))];
+    if (item) gains.push(item);
+    if (gains.length || effect.resources) {
+        const packed = packStoryItems(state, exp, gains, effect.resources);
+        if (!packed.ok) return packed;
+    }
+    if (effect.hp) updateSpireHealth(lead, -effect.hp / 100);
+    if (effect.stamina) adjustSurvivorVitals(lead, { staminaDelta: -effect.stamina });
+    if (effect.points || slot?.kind === 'card') (exp.spireRewards ??= []).push({
+        id: node.id, floor: node.floor, points: effect.points, slot: item ? null : slot,
+    });
+    return { ok: true, text: [effect.text, slot?.name, effect.points && `生存积分 +${effect.points}`].filter(Boolean).join(' · ') };
+}
+
 function settleSpireStory(state, config, exp, op, advanceSlot) {
     if (exp.pendingStory?.nodeId !== op.nodeId) return { ok: false, reason: 'spire-story-mismatch' };
     const node = exp.nodes[exp.currentNodeIndex];
-    const check = packStoryItems(state, exp, op.items, op.resources);
+    const { effects = {}, cost = {} } = op.settlement || {};
+    const resources = { ...op.resources };
+    const payment = { ...cost };
+    for (const [key, delta] of Object.entries(effects.resources || {})) {
+        const target = delta > 0 ? resources : payment;
+        target[key] = (target[key] || 0) + Math.abs(delta);
+    }
+    // 和正文消耗一样只动本趟行囊。先在副本支付，超重或体力不足不扣账。
+    let bag = exp;
+    if (Object.keys(payment).length) {
+        bag = { ...exp, bagLoot: { ...exp.bagLoot } };
+        const paid = discardSpire(bag, { resources: payment });
+        if (!paid.ok) return { ...paid, message: '行囊物资不足' };
+    }
+    const check = applySpireRoomEffect(state, bag, node, { ...effects, text: op.outcomeText, resources }, op.items);
     if (!check.ok) return check;
+    if (bag !== exp) Object.assign(exp, bag);
     exp.pendingStory = null;
     advanceSlot();
     if (checkSpireLoss(state, exp)) return { ok: true };
-    node.outcomeText = op.outcomeText || '';
+    node.outcomeText = check.text;
     if (node.outcomeText) (exp.storyLogs ??= []).push(node.outcomeText);
     if (op.combat) {
         exp.pendingEncounter = spireEncounter(state, exp, node, op.combat);
@@ -1441,20 +1478,9 @@ function chooseSpireRoom(state, config, exp, { nodeId, optionId }, advanceSlot) 
             : action === 'avoid' ? { text: '你沿原路绕过了这里。' }
                 : action === 'event' && resolveSpireEvent(state, party, room.eventId, index, seed, room.story);
         if (!effect) return invalid;
-        const lead = state.survivors.byId.lead;
-        if ((lead.stamina ?? 100) < effect.stamina || 100 - (lead.injury || 0) <= effect.hp) {
-            return { ok: false, reason: 'spire-exhausted', message: '体力或生命不足' };
-        }
-        const slot = effect.reward && spireReward(effect.reward, seed, 0, 'rare', spireArchetype(state));
-        const item = spireBagItem(slot);
-        if (item || effect.resources) {
-            const packed = packStoryItems(state, exp, item ? [item] : [], effect.resources);
-            if (!packed.ok) return packed;
-        }
-        if (effect.hp) updateSpireHealth(lead, -effect.hp / 100);
-        if (effect.stamina) adjustSurvivorVitals(lead, { staminaDelta: -effect.stamina });
-        if (effect.points || slot?.kind === 'card') reward({ points: effect.points, slot: item ? null : slot });
-        room.result = [effect.text, slot?.name, effect.points && `生存积分 +${effect.points}`].filter(Boolean).join(' · ');
+        const result = applySpireRoomEffect(state, exp, node, effect);
+        if (!result.ok) return result;
+        room.result = result.text;
         if (effect.rescue) {
             const wild = Object.values(state.survivors.byId).filter(s => s.status === 'wild').length;
             const visitor = wild < 2 && spawnWastelandVisitor(state, config, {

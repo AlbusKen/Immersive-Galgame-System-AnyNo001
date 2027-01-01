@@ -427,11 +427,22 @@ const BASE_OP_SPECS = Object.freeze({
         },
     },
     'spire-story-settle': {
-        allowed: ['v', 'op', 'expId', 'nodeId', 'outcomeText', 'resources', 'items', 'combat', 'completeExpedition'],
+        allowed: ['v', 'op', 'expId', 'nodeId', 'outcomeText', 'settlement', 'resources', 'items', 'combat', 'completeExpedition'],
         validate(raw) {
             if (!isNonEmptyString(raw.expId, 64)) return 'expId';
             if (!isNonEmptyString(raw.nodeId, 64)) return 'nodeId';
             if (!isOptionalString(raw.outcomeText, 1200)) return 'outcomeText';
+            if (raw.settlement !== undefined) {
+                const c = raw.settlement;
+                if (!isPlainObject(c) || !isPlainObject(c.effects)) return 'settlement';
+                const e = c.effects;
+                if ([c.cost, e.resources].some(map => map !== undefined && (!isPlainObject(map)
+                    || Object.entries(map).some(([key, value]) => Object.hasOwn(Object.prototype, key) || !Number.isInteger(value))))
+                    || ['stamina', 'points', 'hp'].some(k => e[k] !== undefined && !Number.isInteger(e[k]))
+                    || ['reward', 'rarity'].some(k => e[k] !== undefined && typeof e[k] !== 'string')
+                    || (e.bagItems !== undefined && (!Array.isArray(e.bagItems)
+                        || !e.bagItems.every(id => typeof id === 'string')))) return 'settlement';
+            }
             if (raw.resources !== undefined && !isSpireBundle(raw.resources)) return 'resources';
             if (raw.items !== undefined && (!Array.isArray(raw.items) || raw.items.length > 24 || !raw.items.every(item =>
                 isNonEmptyString(item, 80) || (isPlainObject(item) && isNonEmptyString(item.name, 80)

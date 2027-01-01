@@ -24,7 +24,9 @@ import { createPointsFloorRecord } from '../survival/points-floor-record-surviva
 import { createDraftsStore, createPendingFloorNoteQueue, draftScopeKey } from '../survival/turn-journal/drafts-store.js';
 import { replayJournal, replayWithPendingDrafts, extractVisibleStoryExcerpt, parseBodySurvivalTags, separateEndingSettlement, prepareCompanionsForCommit, takeEventRecruits } from '../survival/turn-journal/replay.js';
 import { getCampUnlockStatus, getPrologueHungerStatus } from '../survival/camp-engine.js';
-import { buildUnsummarizedLedgerBlock, MEMORY_RECALL_COUNT } from '../survival/camp-chronicles.js';
+import { buildUnsummarizedLedgerBlock, MEMORY_RECALL_COUNT, personalLedgerExperience } from '../survival/camp-chronicles.js';
+import { extractGainDirectives } from '../scene/combat-directives.js';
+import { getRecipe } from '../survival/industry-engine.js';
 import { createLedgerCompressionRunner } from '../survival/camp-ledger-compression-runner.js';
 import { generateBatchId, parseTurnBlock } from '../survival/turn-journal/block.js';
 import { hasBatchInTurns } from '../survival/turn-journal/lineage.js';
@@ -1383,14 +1385,17 @@ export function bootstrapIGS(options = {}) {
                 turnPrompts = [...(turnPrompts || []), {
                     id: 'igs-survival-spire', position: 'system', role: 'system',
                     content: [
+                        formatExpeditionScopedBrief(view.preview, expedition, view.config),
+                        `当前事件「${expedition.prefetch.event.title}」：${expedition.prefetch.event.summary}`,
                         `小队抵达${expedition.destName}第${node.floor}层「${node.title}」。${expedition.destDescription} ${node.flavor}`,
                         `队伍现状：${JSON.stringify(team)}；已知战损：${JSON.stringify(reports)}；已走路线：${expedition.nodes.map(n => n.title).join('、')}。`,
                         `已知缴获：${JSON.stringify(expedition.bagLoot)}，${expedition.bagItems.map(i => i.name).join('、')}。此前决断：${(expedition.storyLogs || []).join('；')}。`,
                         '只写此处的沉浸式正文，尊重伤亡和行动，不编造途中变化，不复述或重复发放已有物资，不自行返营或推进时间。',
-                        '真实获得才写 [igs-fx:item|获得|名称|描述|类别|稀有度]，结伴写 [surv:companion|姓名|职业身份|外貌简述]。',
+                        '正文已经发生的所得照常写 [surv:res|资源|+N/-N]、[igs-fx:item|获得|名称|描述|类别|稀有度]，结伴写 [surv:companion|姓名|职业身份|外貌简述]。',
+                        '选项和结局结果栏只写新后果的文案，不写数值、代码或标签，不重复正文已标记的所得，不把尚未选择的结果提前记入正文。',
                         segmentPacingGuide('spire', segmentIndex, action),
                         segmentIndex > 1 ? `结案时正文照常写出完整结局，文末输出 [surv:exp-return|${id}|${CONCLUSION_NARRATIVE}]，不再给选项。` : '',
-                        `需要选择时文末输出 [surv:event-choices|地名|探险|settle::抉择::做法::预写结果::废铁+1，物品:旧钥匙|settle::绕行::做法::预写结果|settle::交换::做法::预写结果::口粮+1]。按情境改写。${EVENT_COMBAT_RULE}`,
+                        `需要选择时文末输出 [surv:event-choices|地名|探险|settle::抉择::做法::预写结果|settle::绕行::做法::预写结果|settle::交换::做法::预写结果]。按情境改写。${EVENT_COMBAT_RULE}`,
                     ].join('\n'),
                 }];
             } else if (kind === 'expedition') {
@@ -1407,10 +1412,12 @@ export function bootstrapIGS(options = {}) {
                     content: `${formatExpeditionScopedBrief(view.preview, exp, view.config)}\n当前第 ${segmentIndex} 段。未返营时文末输出 [surv:event-choices|探险决断|探险|advance::继续探索::行动说明|settle::撤离返营::带队撤回::小队返营]。`,
                 }];
             }
-            // 亲征沿用同一份区域和完整账本，但不把营地幕后暗线带到外部现场。
+            // 尖塔沿用导演的小队视角；亲征不携带营地幕后暗线。
             const perTurnCtx = kind === 'expedition'
                 ? buildSurvivalTurnContext({
                     ...view.preview,
+                    ...(spire && { chronicles: view.preview.chronicles.filter(entry =>
+                        expedition.squad.some(memberId => personalLedgerExperience(view.preview, entry, memberId)?.text)) }),
                     camp: { ...view.preview.camp, intrigue: null },
                 }, view.config)
                 : snap?.ok === true ? prepareMainMemoryRecallBeforeSubmit({
@@ -1444,15 +1451,15 @@ export function bootstrapIGS(options = {}) {
                 if (!composed.ok) return composed;
                 modelInput = composed.input;
             }
-            const previewRes = await api.submitZeroLayerConcurrent(
-                modelInput,
-                buildZeroLayerSubmitOptions({
-                    markerId: markerId || `seg_camp_${id}_${segmentIndex}`,
-                    previewOnly: true,
-                    turnPrompts: mergedTurnPrompts,
-                    signal,
-                }, { includeConcurrent: false }),
-            );
+            const submitOptions = buildZeroLayerSubmitOptions({
+                markerId: markerId || `seg_camp_${id}_${segmentIndex}`,
+                previewOnly: true,
+                turnPrompts: mergedTurnPrompts,
+                signal,
+            }, { includeConcurrent: false });
+            // 剧情房承接按参与人召回的导演题目，关闭零层的全营混合召回。
+            if (spire) submitOptions.dbAssist.hybridRecall = false;
+            const previewRes = await api.submitZeroLayerConcurrent(modelInput, submitOptions);
             if (!previewRes || previewRes.ok === false || !String(previewRes.body || '').trim()) {
                 return {
                     ok: false,
@@ -1463,6 +1470,10 @@ export function bootstrapIGS(options = {}) {
             return {
                 ok: true,
                 body: String(previewRes.body),
+                ...(spire && {
+                    settlementLists: { profile: 'spire', participants: expedition.squad, resources: view.config.resources },
+                    separateEnding: code => separateSpireEnding(code, previewRes.body, view),
+                }),
                 ...(kind === 'camp-event' && action?.kind === 'custom' && !action.reportId && {
                     separateEnding: code => separateEndingSettlement(code, previewRes.body, view.preview, view.config),
                     settlementLists: {
@@ -1503,7 +1514,7 @@ export function bootstrapIGS(options = {}) {
                     }
                 }
                 // 结局与当段正文一次发布，不再为同一结局排第二条草稿。
-                if (ending?.settlement) {
+                if (!spire && ending?.settlement) {
                     const choiceId = `ending_${segmentIndex}`;
                     ops.push({ v: 1, op: 'event-resolve', eventId: id, choiceId, remember: true,
                         presetChoice: { id: choiceId, label: '剧情结案', outcomeText: ending.summary, ...ending.settlement },
@@ -1632,7 +1643,6 @@ export function bootstrapIGS(options = {}) {
                     spirePanel.close();
                     return campPanel.open({ primaryMode: true, tab: 'build' });
                 }
-                prefetchSpire(exp, view.preview);
                 if (!exp.pendingStory || !expedition?.meta?.spire) return openSpireMap(view);
             }
             if (expedition && summary.kind === 'expedition' && reportOp.reportId) {
@@ -2025,82 +2035,104 @@ export function bootstrapIGS(options = {}) {
 
     function clearSpireStories() {
         for (const rec of segmentRunner.listActive()) {
-            if (rec.meta?.spire) clearSpireStory(rec.id);
+            if (rec.meta?.spire) segmentRunner.clearRecord(rec.id);
         }
     }
 
-    const storyFlights = new Map();
-    function generateSpireStory(exp, node, fingerprint) {
-        const key = storyKey(exp, node.id);
-        const flight = segmentRunner.start('expedition', key, {
-            pregenerate: true, previewOnly: true, title: node.title, badgeLabel: exp.destName,
-            playerText: `进入${exp.destName}的${node.title}。${node.flavor}`,
-            meta: { kind: 'expedition', spire: { expId: exp.expId, nodeId: node.id, fingerprint } },
-        }).catch(error => ({ ok: false, message: error.message })).finally(() => {
-            if (storyFlights.get(key) === flight) storyFlights.delete(key);
-        });
-        storyFlights.set(key, flight);
-        return flight;
-    }
-
-    function prefetchSpire(exp, preview) {
-        const target = exp?.prefetch;
-        if (!target || exp.currentFloor !== target.targetFloor - 2 || exp.pendingRoom || exp.pendingEncounter || preview.gameOver?.gameOver) return;
-        const node = exp.spireMap.floors[target.targetFloor - 1][0];
-        const key = storyKey(exp, node.id);
-        if (!segmentRunner.getState(key) && !storyFlights.has(key)) void generateSpireStory(exp, node, target.fingerprint);
-    }
-
-    function clearSpireStory(key) {
-        storyFlights.delete(key);
-        segmentRunner.clearRecord(key);
-    }
-
-    async function enterSpireStory(exp, node, signal, preview) {
-        const key = storyKey(exp, node.id);
-        const scope = resolveSyncScopeKey();
-        const invalid = () => signal.aborted || state.destroyed || scope !== resolveSyncScopeKey();
-        const fingerprint = computeSpireTeamFingerprint(preview, exp);
-        const viewing = r => r?.phase === SEGMENT_PHASES.VIEWING && r.segments.at(-1)?.committed;
-        // 从进房开始计时；离开地图只停止等待，超时才丢弃本次生成，允许原地重试。
-        async function waitForStory(flight) {
-            let timer, cancel;
-            const deadline = new Promise(resolve => {
-                cancel = () => resolve({ ok: false, reason: 'aborted' });
-                if (invalid()) return cancel();
-                signal.addEventListener('abort', cancel, { once: true });
-                timer = setTimer(() => {
-                    if (!invalid() && storyFlights.get(key) === flight) clearSpireStory(key);
-                    resolve({ ok: false, reason: 'story-timeout', message: '废土遭遇生成超时' });
-                }, options.spireStoryTimeoutMs ?? 90000);
-            });
-            try {
-                return await Promise.race([flight, deadline]);
-            } finally {
-                clearTimer(timer);
-                signal.removeEventListener('abort', cancel);
+    function separateSpireEnding(code, body, view) {
+        const { effects } = separateEndingSettlement(code, body, view.preview, view.config);
+        // 正文物品已由回放入包。逐件抵扣同一结果中的同名所得，不吞掉另一件同类物品。
+        for (const gain of extractGainDirectives(stripCotBlocks(body)).directives) {
+            const index = effects.bagItems?.findIndex(id => id === gain.name || getRecipe(id)?.name === gain.name);
+            if (index >= 0) effects.bagItems.splice(index, 1);
+            if (gain.slot === effects.reward && effects.reward) {
+                delete effects.reward;
+                delete effects.rarity;
             }
+        }
+        return code;
+    }
+
+    // 预取由导演的时段观察器发起。房间只等通知，不轮询回放；手动重试仍走同一导演。
+    async function enterSpireStory(exp, node, signal, retry) {
+        const key = storyKey(exp, node.id);
+        const record = segmentRunner.getState(key);
+        if (record) {
+            if (record.phase === SEGMENT_PHASES.FAILED) return openSpireWaiting(key, record);
+            return openImmersiveCampEvent('opening', key, signal);
+        }
+        if (exp.prefetch?.event) return { ok: true, event: exp.prefetch.event };
+        const scope = resolveSyncScopeKey();
+        let timer, cancel, unsubscribe;
+        const current = () => timer != null && !signal.aborted && !state.destroyed && scope === resolveSyncScopeKey();
+        const deadline = new Promise(resolve => {
+            cancel = () => resolve({ ok: false, reason: 'aborted' });
+            signal.addEventListener('abort', cancel, { once: true });
+            timer = setTimer(() => resolve({ ok: false, reason: 'story-timeout', message: '废土遭遇生成超时' }), options.spireStoryTimeoutMs ?? 90000);
+        });
+        async function readQuestion() {
+            const inFlight = campEventDirector.getStatus().inFlight;
+            if (inFlight) await new Promise(resolve => {
+                unsubscribe = campEventDirector.subscribe(status => { if (!status.inFlight) resolve(); });
+            });
+            if (!current()) return { ok: false, reason: 'aborted' };
+            let view = await publicApi.replayCampWithDrafts();
+            const run = view.preview?.expeditions?.byId?.[exp.expId];
+            if (!current() || run?.pendingStory?.nodeId !== node.id) return { ok: false, reason: 'spire-story-mismatch' };
+            if (!run.prefetch?.event && retry && !inFlight) {
+                const result = await campEventDirector.requestEvent({ state: view.preview, config: view.config,
+                    channel: 'room', exp: run, node, shouldStart: current });
+                if (!result.ok || !current()) return { ok: false, message: '废土遭遇生成失败' };
+                const saved = await draftsStore.enqueueOp(view.scope, result.op, { source: 'event-director' });
+                if (!saved.ok) return saved;
+                view = await publicApi.replayCampWithDrafts();
+            }
+            const event = view.preview?.expeditions?.byId?.[exp.expId]?.prefetch?.event;
+            return event ? { ok: true, event } : { ok: false, message: '废土遭遇生成失败' };
         }
         try {
-            let rec = segmentRunner.getState(key);
-            const flight = storyFlights.get(key);
-            if (flight && (!rec || rec.meta?.spire?.fingerprint === fingerprint)) {
-                const result = await waitForStory(flight);
-                if (invalid()) return;
-                if (result?.ok === false) return result;
-                rec = segmentRunner.getState(key);
-            }
-            if (!viewing(rec) && (rec?.phase !== SEGMENT_PHASES.SEGMENT_READY || rec.meta?.spire?.fingerprint !== fingerprint)) {
-                if (rec) clearSpireStory(key);
-                const generated = await waitForStory(generateSpireStory(exp, node, fingerprint));
-                if (invalid()) return;
-                if (!generated?.ok) return generated || { ok: false };
-            }
-            return await openImmersiveCampEvent('opening', key, signal);
-        } catch (error) {
-            if (!invalid()) survivalIgsHud?.setEventStageOverlay?.(null);
-            return { ok: false, message: error.message };
+            return await Promise.race([readQuestion(), deadline]);
+        } finally {
+            unsubscribe?.();
+            clearTimer(timer);
+            timer = null;
+            signal.removeEventListener('abort', cancel);
         }
+    }
+
+    async function openSpireWaiting(key, record) {
+        const scopeKey = resolveSyncScopeKey();
+        const ordinal = record?.segments.at(-1)?.ordinal || logicalSource.getCached()?.turns.at(-1)?.ordinal;
+        survivalIgsHud.setEventStageOverlay({ mode: 'waiting', spire: true, eventId: key });
+        const opened = await publicApi.openViewerFromMessage(ordinal, 'web', { skipTitle: true, startAtEnd: true })
+            .catch(() => ({ ok: false }));
+        if (opened?.ok === false || scopeKey !== resolveSyncScopeKey()) {
+            survivalIgsHud.setEventStageOverlay(null);
+            return { ok: false, message: '阅读器打开失败' };
+        }
+        readerEvent = { id: key, ordinal, scopeKey };
+        spirePanel.close();
+        if (record) showSegmentFailure(key, record.lastError, () => retryImmersiveCampEvent(key));
+        return { ok: true };
+    }
+
+    async function submitSpireStory(exp, action) {
+        const nodeId = exp.pendingStory.nodeId;
+        const view = await publicApi.replayCampWithDrafts();
+        const run = view.preview?.expeditions?.byId?.[exp.expId];
+        if (run?.pendingStory?.nodeId !== nodeId) return { ok: false, reason: 'spire-story-mismatch' };
+        const event = run.prefetch.event;
+        if (action.kind === 'choice') {
+            const { outcomeText, cost, effects } = event.choices[action.choiceIdx];
+            return enqueueSpire('spire-story-settle', { expId: run.expId, nodeId, outcomeText, settlement: { cost, effects } }, view);
+        }
+        const key = storyKey(run, nodeId);
+        const opened = await openSpireWaiting(key);
+        if (!opened.ok) return opened;
+        return followSegment(key, segmentRunner.start('expedition', key, {
+            title: event.title, badgeLabel: run.destName, action, playerText: action.text,
+            meta: { kind: 'expedition', spire: { expId: run.expId, nodeId, fingerprint: computeSpireTeamFingerprint(view.preview, run) } },
+        }));
     }
 
     async function writeSpireRewards(exp, from, scope) {
@@ -2134,11 +2166,10 @@ export function bootstrapIGS(options = {}) {
             await draftsStore.removeOp(before.scope, enq.id);
             return written;
         }
-        if (data.optionId === 'emergency') clearSpireStory(storyKey(run, data.nodeId));
         const exp = activeSpire(after.preview);
         if (!exp || after.preview.gameOver?.gameOver) {
             if (op !== 'spire-story-settle') clearSpireStories();
-        } else if (op === 'spire-move') prefetchSpire(exp, after.preview);
+        }
         syncRadio(after);
         return after;
     }
@@ -2354,6 +2385,17 @@ export function bootstrapIGS(options = {}) {
         // ============================================================
         // 分支 A：settle:: 本地即时结算 → 标记运行器 resolved → 回据点弹结果
         // ============================================================
+        if (spire && effectiveType === 'settle') {
+            if (!matchedChoice) return { ok: false, reason: 'choice-not-found' };
+            const settlement = await persistImmersiveEventResolution(rec, {
+                summary: matchedChoice.presetOutcome || matchedChoice.desc || matchedChoice.label,
+                label: matchedChoice.label, code: matchedChoice.settlement,
+            });
+            if (!settlement.ok) return reportImmersiveResolutionFailure(rec, settlement);
+            const result = await segmentRunner.chooseOption(rec.id, matchedChoice);
+            if (!result.ok) return reportImmersiveResolutionFailure(rec, result);
+            return presentExpeditionOutcome(rec, settlement, 'settle');
+        }
         if (rec.kind === 'expedition' && effectiveType === 'settle') {
             const parsedExpEffects = parsePresetEffectsSpec(
                 matchedChoice?.presetEffectsSpec || '',
@@ -2363,21 +2405,7 @@ export function bootstrapIGS(options = {}) {
             for (const [k, v] of Object.entries(parsedExpEffects?.effects?.resources || {})) {
                 if (Number(v) > 0) bonusLoot[k] = Number(v);
             }
-            if (spire) {
-                if (!matchedChoice) return { ok: false, reason: 'choice-not-found' };
-                const spec = matchedChoice.presetEffectsSpec || '';
-                const items = Array.from(spec.matchAll(/(?:物品|item)[:：]([^，,；;]+)/gi), m => m[1].trim().slice(0, 80)).filter(Boolean);
-                const fight = /(?:战斗|combat)[:：]([^，,；;:：]+)(?:[:：]([^，,；;]+))?/i.exec(spec);
-                const combat = fight ? { enemyName: fight[1].trim(), enemyTier: /首领|boss/i.test(fight[2]) ? 'boss' : /精英|elite/i.test(fight[2]) ? 'elite' : 'normal' } : undefined;
-                const settlement = await persistImmersiveEventResolution(rec, {
-                    summary: matchedChoice.presetOutcome || matchedChoice.desc || matchedChoice.label,
-                    label: matchedChoice.label, loot: bonusLoot, items, combat,
-                });
-                if (!settlement.ok) return reportImmersiveResolutionFailure(rec, settlement);
-                const result = await segmentRunner.chooseOption(rec.id, matchedChoice);
-                if (!result.ok) return reportImmersiveResolutionFailure(rec, result);
-                return presentExpeditionOutcome(rec, settlement, 'settle');
-            }
+
             const choiceSignal = `${matchedChoice?.label || ''} ${matchedChoice?.desc || ''}`;
             const hasPositiveMorale = Number(parsedExpEffects?.effects?.morale) > 0;
             const looksPositiveReturn = /(?:满载|见好就收|安全撤离|安全返|顺利返|平安返|带回)/.test(choiceSignal);
@@ -2559,11 +2587,17 @@ export function bootstrapIGS(options = {}) {
     async function followSegment(id, flight) {
         const scopeKey = resolveSyncScopeKey();
         const reading = () => readerEvent?.id === id && readerEvent.scopeKey === scopeKey;
+        const spire = id.startsWith('spire_') && Boolean(segmentRunner.getState(id)?.meta?.spire);
+        const waiting = phase => survivalIgsHud.setEventStageOverlay({ mode: 'waiting', eventId: id,
+            targetOrdinal: readerEvent.ordinal, ...(spire && { spire, phase }) });
         if (reading()) {
             app.igsUi.setSegmentWaiting?.(true);
-            survivalIgsHud.setEventStageOverlay({ mode: 'waiting', eventId: id, targetOrdinal: readerEvent.ordinal });
+            waiting(SEGMENT_PHASES.GENERATING);
         }
-        const result = await flight;
+        const unsubscribe = spire && segmentRunner.subscribe(({ event, record }) => {
+            if (event === 'encoding' && record.id === id && reading()) waiting(SEGMENT_PHASES.ENCODING);
+        });
+        const result = await (unsubscribe ? flight.finally(unsubscribe) : flight);
         if (state.destroyed || scopeKey !== resolveSyncScopeKey() || result?.duplicate) return result;
         if (!reading()) {
             await campPanel?.refresh?.();
@@ -2577,13 +2611,15 @@ export function bootstrapIGS(options = {}) {
     }
 
     function showSegmentFailure(id, result, onRetry) {
-        survivalIgsHud.setEventStageOverlay({ mode: 'failed', eventId: id, title: segmentRunner.getState(id)?.title,
+        const rec = segmentRunner.getState(id);
+        survivalIgsHud.setEventStageOverlay({ mode: 'failed', eventId: id, title: rec?.title,
             targetOrdinal: readerEvent.ordinal, error: result?.error || result?.message || result?.reason, onRetry,
-            onForceResolve: () => forceResolveImmersiveCampEvent(id), onAbandon: () => abandonImmersiveCampEvent(id) });
+            ...(rec?.meta?.spire ? { spire: true } : { onForceResolve: () => forceResolveImmersiveCampEvent(id) }),
+            onAbandon: () => abandonImmersiveCampEvent(id) });
     }
 
     // 营地结算持久化并经重放接受后，才允许运行器提交终态。
-    async function persistImmersiveEventResolution(rec, { summary, label, source, outcome = 'returned', loot = null, items = [], combat }) {
+    async function persistImmersiveEventResolution(rec, { summary, label, source, outcome = 'returned', loot = null, code }) {
         try {
             const view = await publicApi.replayCampWithDrafts({ force: true });
             if (!view?.ok) return { ok: false, reason: 'resolution-replay-failed' };
@@ -2592,12 +2628,12 @@ export function bootstrapIGS(options = {}) {
                 const run = view.preview.expeditions.byId[expId];
                 if (run?.pendingStory?.nodeId !== nodeId) return { ok: false, reason: 'spire-story-mismatch' };
                 const after = await enqueueSpire('spire-story-settle', {
-                    expId, nodeId, outcomeText: summary, resources: loot || {}, items, ...(combat ? { combat } : {}),
+                    expId, nodeId, outcomeText: summary, ...(code && { settlement: code }),
                 }, view);
                 if (!after.ok) return after;
                 const expedition = after.preview.expeditions.byId[expId];
                 if (expedition?.pendingStory) return { ok: false, reason: 'resolution-replay-rejected' };
-                return { ...after, expedition, summary, label, loot, items };
+                return { ...after, expedition, summary, label, effects: code?.effects, cost: code?.cost };
             }
             if (rec.kind === 'expedition') {
                 const exp = view.preview.expeditions.byId[rec.id];
@@ -2663,8 +2699,17 @@ export function bootstrapIGS(options = {}) {
             if (exp.status === 'active') await openSpireMap(settlement);
             else await campPanel.open({ primaryMode: true, tab: 'build' });
             if (exp.pendingEncounter) return openSpireEncounter(exp, exp.pendingEncounter);
-            const chips = Object.entries(settlement.loot || {}).map(([id, n]) => ({ label: `${resourceNames.get(id) || id} +${n}`, tone: 'good' }));
-            for (const item of settlement.items) chips.push({ label: `${item.name || item} +1`, tone: 'good' });
+            const { stamina, hp, points, bagItems = [] } = settlement.effects || {};
+            const chips = bagItems.map(id => ({ label: `${getRecipe(id)?.name || id} +1`, tone: 'good' }));
+            for (const [id, delta] of Object.entries(settlement.effects?.resources || {})) {
+                chips.push({ label: `${resourceNames.get(id) || id} ${delta > 0 ? '+' : ''}${delta}`, tone: delta > 0 ? 'good' : 'bad' });
+            }
+            for (const [id, cost] of Object.entries(settlement.cost || {})) {
+                chips.push({ label: `${resourceNames.get(id) || id} −${cost}`, tone: 'bad' });
+            }
+            if (stamina) chips.push({ label: `体力 −${stamina}`, tone: 'bad' });
+            if (hp) chips.push({ label: `生命 −${hp}%`, tone: 'bad' });
+            if (points) chips.push({ label: `生存积分 +${points}`, tone: 'good' });
             const outcomeModal = {
                 kind: 'expedition', title: rec.title, subtitle: settlement.label,
                 badgeLabel: exp.status === 'active' ? exp.destName : '探险归来', badgeTone: 'good',
@@ -2703,12 +2748,17 @@ export function bootstrapIGS(options = {}) {
     }
 
     function reportImmersiveResolutionFailure(rec, result) {
+        if (rec.meta?.spire && !rec.isConclusionSegment) {
+            const message = result.message || '结算失败，请重试或改选其他行动';
+            survivalIgsHud.setEventStageOverlay({ ...buildEventStageOverlayForRecord(rec), combatError: message });
+            return { ...result, message };
+        }
         const message = `结案保存失败（${result?.reason || 'storage-write-error'}）：${result?.message || result?.error?.message || '请重试结案或放弃，事件记录与主角锁已保留'}`;
         try { globalObject?.toastr?.error?.(message, '结案失败'); } catch { /* ignore */ }
         const seg = rec.segments?.[rec.segments.length - 1];
         if (seg?.committed && rec.isConclusionSegment) {
             survivalIgsHud?.setEventStageOverlay?.({ mode: 'failed', eventId: rec.id, title: rec.title,
-                targetOrdinal: seg.ordinal, error: message, failureTitle: '结案保存失败',
+                targetOrdinal: seg.ordinal, error: message, failureTitle: '结案保存失败', ...(rec.meta?.spire && { spire: true }),
                 onRetry: () => confirmImmersiveCampEventConclusion(rec.id),
                 onAbandon: () => abandonImmersiveCampEvent(rec.id) });
         } else if (seg?.committed) survivalIgsHud?.setEventStageOverlay?.({
@@ -2736,7 +2786,8 @@ export function bootstrapIGS(options = {}) {
         const pendingRes = rec.pendingResolution || null;
         if (rec.phase !== SEGMENT_PHASES.VIEWING || !rec.isConclusionSegment || !pendingRes) return { ok: false, reason: 'no-pending-conclusion' };
         const narrative = pendingRes.summary || extractOutcomeNarrativeExcerpt(bodyText, 340);
-        const settlement = await persistImmersiveEventResolution(rec, { summary: narrative, label: '剧情结案', source: 'immersive-event-conclusion' });
+        const settlement = await persistImmersiveEventResolution(rec, { summary: narrative, label: '剧情结案', source: 'immersive-event-conclusion',
+            ...(rec.meta?.spire && { code: pendingRes.settlement }) });
         if (!settlement.ok) return reportImmersiveResolutionFailure(rec, settlement);
         const linkedEv = settlement.event;
         const confRes = segmentRunner.confirmResolution(rec.id);
@@ -3344,6 +3395,7 @@ export function bootstrapIGS(options = {}) {
         onExtract: data => enqueueSpire('spire-extract', data),
         onOpenEncounter: openSpireEncounter,
         onEnterStoryNode: enterSpireStory,
+        onSubmitStory: submitSpireStory,
         onBackToCamp: () => campPanel.open({ primaryMode: true, tab: 'build' }),
         onLoadGame: options.onLoadGame || (() => {
             // 真正的存档跟随酒馆聊天；阅读器的快速读档只改变页码。

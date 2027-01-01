@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import { bootstrapSurvivalIGS } from '../src/core/bootstrap-survival.js';
 import { createCampEventDirector } from '../src/survival/camp-event-director.js';
+import { directorReply } from './survival-director-fixture.js';
+import { validateOp } from '../src/survival/turn-journal/ops-schema.js';
+import { applySpireOp } from '../src/survival/expedition-planner.js';
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
 import { replayWithPendingDrafts } from '../src/survival/turn-journal/replay.js';
 import { computeExpeditionCarryState } from '../src/survival/spire-map-engine.js';
@@ -162,7 +165,7 @@ function runtime(t, ops, survivalConfig = config, spireStoryTimeoutMs) {
         async submitZeroLayerConcurrent(input, opts) {
             requests.push({ input, opts });
             const extra = input.includes('打开铁柜') ? '[igs-fx:item|获得|铁牌|残缺|宝物|稀有][surv:companion|阿林|医生|短发]' : '';
-            return { ...scope, ok: true, body: `门开了。${extra}[surv:event-choices|木屋|探险|settle::取走::检查::背上包裹。::废铁+2，物品:铜匙|advance::追问::问路::问路]` };
+            return { ...scope, ok: true, body: `门开了。${extra}[surv:event-choices|木屋|探险|settle::取走::检查::背上包裹。|settle::追问::问路::认出路标。|settle::绕行::绕开木屋::避开了守卫。]` };
         },
         async commitZeroLayerPreparedTurn({ input, body }) {
             const ordinal = turns.length + 1;
@@ -349,14 +352,44 @@ async function leaveRoom(doc) {
     }
 }
 const storyId = 'spire_run_f5_0';
-async function walkToStory({ api, doc }, phase = SEGMENT_PHASES.SEGMENT_READY) {
+const storyEffects = { stamina: 7, hp: 5, points: 15, reward: 'weapon', rarity: 'rare', bagItems: ['smoke_bomb'] };
+function storyModels(ctx) {
+    const event = directorReply();
+    event.choices[0].cost = { scrap: 1 };
+    event.choices[0].effects = storyEffects;
+    const calls = ctx.calls = [];
+    ctx.api.secondaryLlm.request = async (req, opts) => {
+        calls.push({ req, key: opts.leaseKey });
+        if (opts.leaseKey === 'spire-event-director') return JSON.stringify(event);
+        if (opts.leaseKey === 'event-settlement') return JSON.stringify(JSON.parse(req.user).ending
+            ? [{ effects: { points: 10 } }]
+            : [{ effects: { bagItems: ['smoke_bomb'], points: 12, resources: { scrap: 2 } } }, { effects: { points: 10 } }, { effects: { stamina: 7 } }]);
+        throw Error(opts.leaseKey);
+    };
+}
+
+async function customStory(ctx, text = '走近商旅') {
+    await until(() => ctx.doc.querySelector('.story-input input'));
+    const input = ctx.doc.querySelector('.story-input input');
+    input.value = text;
+    input.dispatchEvent(new ctx.doc.defaultView.Event('input', { bubbles: true }));
+    click(ctx.doc, 'story-custom');
+}
+
+async function walkToStory(ctx, custom = true) {
+    const { api, doc } = ctx;
+    if (!ctx.calls) storyModels(ctx);
     assert.ok((await api.openSpireMap()).ok);
     for (const floor of [3, 4, 5]) {
-        if (floor === 5) assert.equal(api.segmentRunner.getState(storyId)?.phase, phase);
+        if (floor === 5) assert.equal(api.segmentRunner.getState(storyId), null);
         click(doc, 'advance');
         await until(async () => (await api.replayCampWithDrafts()).preview.expeditions.byId.run.currentFloor === floor);
         await tick();
         await leaveRoom(doc);
+    }
+    if (custom) {
+        await customStory(ctx);
+        await until(() => ctx.getOverlay()?.mode === 'segment');
     }
 }
 
@@ -376,71 +409,78 @@ test('第05层预取 scope-changed 只按当前存档重投已生成的正文，
     await until(() => ctx.reader.length);
     assert.equal(ctx.api.segmentRunner.getState(storyId).phase, SEGMENT_PHASES.VIEWING);
     await ctx.api.openSpireMap();
-    assert.deepEqual(ctx.reader, [2, 2]);
+    assert.deepEqual(ctx.reader, [1, 2, 2]);
     assert.deepEqual(calls.map(c => c.expectedBranchId), ['old', 'main']);
+    assert.deepEqual(calls.map(c => Object.hasOwn(c, 'skipTableBackfill')), [false, false]);
     assert.equal(calls[1].expectedSessionId, 'spire');
     assert.equal(ctx.requests.length, 1);
     assert.equal(ctx.turns.length, 2);
     assert.equal(ctx.api.spirePanel.isOpen(), false);
 });
 
-test('第05层失败不放行，重试或主动改走奇遇', async t => {
+test('第05层导演失败不放行，原地重试仍由导演出题，不改走模板奇遇', async t => {
     const ctx = runtime(t, beforeThirdFloor());
-    const host = ctx.doc.defaultView.AutoCardUpdaterAPI;
-    host.submitZeroLayerConcurrent = async () => ({ok:false,message:'连接失败'});
-    await walkToStory(ctx, SEGMENT_PHASES.FAILED);
-    await until(() => ctx.doc.querySelector('[data-choice="emergency"]'));
+    storyModels(ctx);
+    const request = ctx.api.secondaryLlm.request;
+    const failed = t.mock.method(ctx.api.secondaryLlm, 'request', async () => '');
+    await walkToStory(ctx, false);
+    await until(() => ctx.doc.querySelector('[data-spire-action="retry"]'));
+    assert.deepEqual(failed.mock.calls.map(c => c.arguments[1].leaseKey), ['camp-chatter-director', ...Array(3).fill('spire-event-director')]);
+    assert.equal(ctx.doc.querySelector('[data-choice="emergency"]'), null);
     assert.ok((await ctx.api.replayCampWithDrafts()).preview.expeditions.byId.run.pendingStory);
+    ctx.api.secondaryLlm.request = request;
     click(ctx.doc, 'retry');
-    await until(() => ctx.doc.querySelector('[data-choice="emergency"]'));
-    ctx.doc.querySelector('[data-choice="emergency"]').click();
-    await until(() => ctx.doc.querySelector('[data-choice="avoid"]'));
-    await leaveRoom(ctx.doc);
+    await until(() => ctx.doc.querySelector('.story-choice'));
+    assert.equal(ctx.calls[0].key, 'spire-event-director');
+    assert.equal(ctx.requests.length, 0);
+    click(ctx.doc, 'story-choice');
+    await until(() => ctx.doc.querySelector('.story-next'));
     assert.equal((await ctx.api.replayCampWithDrafts()).preview.expeditions.byId.run.pendingStory, null);
 });
 
-test('第05层等待在途生成，完成后进入阅读器', async t => {
-    const ctx = runtime(t, beforeThirdFloor());
-    const host = ctx.doc.defaultView.AutoCardUpdaterAPI;
-    const submit = host.submitZeroLayerConcurrent;
-    let release;
-    const stalled = new Promise(resolve => { release = resolve; });
-    host.submitZeroLayerConcurrent = async (...args) => {
-        const result = await submit(...args);
-        await stalled;
+function delayDirector(ctx) {
+    storyModels(ctx);
+    const request = ctx.api.secondaryLlm.request;
+    const stalled = Promise.withResolvers();
+    ctx.api.secondaryLlm.request = async (...args) => {
+        const result = await request(...args);
+        await stalled.promise;
         return result;
     };
-    await walkToStory(ctx, SEGMENT_PHASES.GENERATING);
+    return stalled.resolve;
+}
+
+test('第05层等待在途导演，完成后展示预取的三项而非打开阅读器', async t => {
+    const ctx = runtime(t, beforeThirdFloor());
+    const release = delayDirector(ctx);
+    await walkToStory(ctx, false);
     assert.match(ctx.doc.documentElement.textContent, /正在展开废土遭遇/);
     release();
-    await until(() => ctx.reader.length === 1);
-    assert.equal(ctx.requests.length, 1);
+    await until(() => ctx.doc.querySelector('.story-choice'));
+    assert.equal(ctx.doc.querySelectorAll('.story-choice').length, 3);
+    assert.deepEqual(ctx.calls.map(c => c.key), ['camp-chatter-director', 'spire-event-director']);
+    assert.equal(ctx.requests.length, 0);
+    assert.equal(ctx.reader.length, 0);
 });
 
-test('在途超时仍停在剧情层，原地重试后迟到的首轮正文不得覆盖或重复提交', async t => {
+test('在途超时仍停在剧情层，原地重试接收迟到的导演题目，不重复提交', async t => {
     const ctx = runtime(t, beforeThirdFloor(), config, 100);
-    const host = ctx.doc.defaultView.AutoCardUpdaterAPI;
-    const submit = host.submitZeroLayerConcurrent;
-    const stalled = Promise.withResolvers();
-    t.after(stalled.resolve);
-    host.submitZeroLayerConcurrent = async (...args) => {
-        const res = await submit(...args);
-        if (ctx.requests.length === 1) await stalled.promise;
-        return res;
-    };
-    await walkToStory(ctx, SEGMENT_PHASES.GENERATING);
+    const release = delayDirector(ctx);
+    await walkToStory(ctx, false);
     await until(() => ctx.doc.querySelector('[data-spire-action="retry"]'));
     assert.match(ctx.doc.querySelector('.room-body').textContent, /生成超时/);
     assert.ok((await ctx.api.replayCampWithDrafts()).preview.expeditions.byId.run.pendingStory);
     assert.equal(ctx.turns.length, 1);
     click(ctx.doc, 'retry');
-    await until(() => ctx.reader.length === 1);
-    stalled.resolve();
-    await tick();
-    assert.equal(ctx.requests.length, 2);
+    release();
+    await customStory(ctx);
+    await until(() => ctx.reader.length === 2);
+    assert.equal(ctx.calls.filter(call => call.key === 'spire-event-director').length, 1);
+    assert.equal(ctx.requests.length, 1);
     assert.equal(ctx.turns.length, 2);
     assert.equal(ctx.api.segmentRunner.getState(storyId).phase, SEGMENT_PHASES.VIEWING);
 });
+
 
 test('搜刮、侦察、奇遇均弹出场景并提供独立交互，不发起生成', async t => {
     const dom = new JSDOM('<!doctype html><body></body>');
@@ -484,8 +524,10 @@ test('搜刮、侦察、奇遇均弹出场景并提供独立交互，不发起�
     }
 });
 
-test('第3/8层预取不落盘，5/10层直接接入阅读器，自定义输入、行囊和结算回切', async t => {
-    const { api, doc, requests, turns, reader, outcomes, getOverlay } = runtime(t, beforeThirdFloor());
+test('第3/8层只预取题目，5/10层自定义后接入阅读器、行囊和结算回切', async t => {
+    const ctx = runtime(t, beforeThirdFloor());
+    storyModels(ctx);
+    const { api, doc, requests, turns, reader, outcomes, getOverlay } = ctx;
     assert.equal((await api.openSpireMap()).ok, true);
     const advance = async floor => {
         click(doc, 'advance');
@@ -496,28 +538,32 @@ test('第3/8层预取不落盘，5/10层直接接入阅读器，自定义输入�
         await leaveRoom(doc);
     };
     await advance(3);
-    await until(() => requests.length === 1);
-    assert.equal(requests[0].opts.previewOnly, true);
-    assert.match(requests[0].opts.turnPrompts.map(p => p.content).join(''), /战损.*scrap/s);
+    assert.equal(ctx.calls.filter(c => c.key === 'spire-event-director').length, 1);
+    assert.equal(requests.length, 0);
     assert.equal(turns.length, 1);
     await advance(4);
-    assert.equal(api.segmentRunner.getState(storyId).phase, SEGMENT_PHASES.SEGMENT_READY);
+    assert.equal(api.segmentRunner.getState(storyId), null);
     await advance(5);
-    await until(() => reader.length === 1);
+    await customStory(ctx);
+    await until(() => reader.length === 2);
+    assert.equal(requests[0].opts.previewOnly, true);
+    assert.match(requests[0].opts.turnPrompts.map(p => p.content).join(''), /战损.*scrap/s);
     assert.equal(requests.length, 1);
     assert.equal(api.spirePanel.isOpen(), false);
     const custom = await api.submitReaderInput('打开铁柜');
     assert.equal(custom.ok, true, JSON.stringify(custom));
-    assert.equal(reader.length, 2);
+    assert.deepEqual(reader, [1, 2, 3]);
+    assert.deepEqual((await api.replayCampWithDrafts()).preview.expeditions.byId.run.bagItems.map(i => i.name), ['铁牌']);
     const settle = () => getOverlay().onSubmitAction({ kind: 'choice', choiceIdx: 0 });
     assert.equal((await settle()).ok, true);
     const { preview } = await api.replayCampWithDrafts();
     const run = preview.expeditions.byId.run;
     assert.equal(run.pendingStory, null);
-    assert.deepEqual(run.bagItems.map(i => i.name), ['铁牌', '铜匙']);
+    assert.deepEqual(run.bagItems.map(i => i.name), ['铁牌', '烟雾遮蔽弹']);
     assert.ok(Object.values(preview.survivors.byId).some(s => s.name === '阿林'));
     assert.equal(api.spirePanel.isOpen(), true);
     assert.equal(outcomes[0].outcomeText, '背上包裹。');
+    assert.ok(outcomes[0].chips.some(c => c.label === '生存积分 +12'));
     assert.ok(outcomes[0].chips.some(c => c.label === '废铁 +2'));
     const ledger = await api.combatServices.getLedger().effectiveState({ raw: true, includePendingRewards: true });
     assert.ok(ledger.ok && ledger.characters.size, JSON.stringify({ reason: ledger.reason, diagnostics: ledger.diagnostics, count: ledger.characters?.size }));
@@ -525,12 +571,14 @@ test('第3/8层预取不落盘，5/10层直接接入阅读器，自定义输入�
     await advance(6);
     await advance(7);
     await advance(8);
-    await until(() => requests.length === 3);
+    await until(() => ctx.calls.filter(call => call.key === 'spire-event-director').length === 2);
+    assert.equal(requests.length, 2);
     assert.equal(turns.length, 3);
     await advance(9);
-    assert.equal(api.segmentRunner.getState('spire_run_f10_0').phase, SEGMENT_PHASES.SEGMENT_READY);
+    assert.equal(api.segmentRunner.getState('spire_run_f10_0'), null);
     await advance(10);
-    await until(() => reader.length === 3);
+    await customStory(ctx);
+    await until(() => reader.length === 5);
     assert.equal((await settle()).ok, true);
     assert.equal((await api.replayCampWithDrafts()).preview.expeditions.byId.run.status, 'returned');
     assert.equal(api.spirePanel.isOpen(), false);
@@ -538,20 +586,26 @@ test('第3/8层预取不落盘，5/10层直接接入阅读器，自定义输入�
     assert.equal(requests.length, 3);
 });
 
-test('单人读档在第5层无预取时现场生成，提交失败可重试，不重复提交已读正文', async t => {
+test('单人读档在第5层无预取时重试导演，提交失败可重试，不重复提交正文', async t => {
     const ops = [...beforeThirdFloor(), move('f3_0'), { ...move('f3_0'), optionId: 'leave' },
         move('f4_0'), { ...move('f4_0'), optionId: 'rest' }, move('f5_0')];
-    const { api, doc, reader, requests, turns } = runtime(t, ops);
+    const ctx = runtime(t, ops);
+    storyModels(ctx);
+    const { api, doc, reader, requests, turns } = ctx;
     const host = doc.defaultView.AutoCardUpdaterAPI;
     const commit = host.commitZeroLayerPreparedTurn;
     host.commitZeroLayerPreparedTurn = async () => ({ ok: false, message: '连接超时' });
     await api.openSpireMap();
-    assert.equal(requests.length, 1);
+    assert.equal(requests.length, 0);
     assert.ok(doc.querySelector('[data-spire-action="retry"]'));
+    click(doc, 'retry');
+    await customStory(ctx);
+    await until(() => ctx.getOverlay()?.mode === 'failed');
     assert.equal(turns.length, 1);
     host.commitZeroLayerPreparedTurn = commit;
-    click(doc, 'retry');
-    await until(() => reader.length === 1);
+    await ctx.getOverlay().onRetry();
+    assert.deepEqual(reader, [1, 2]);
+    assert.equal(requests.length, 1);
     assert.equal(turns.length, 2);
 });
 
@@ -805,11 +859,13 @@ test('自动结案：尖塔自然结案，末页停留后回地图并呈现结�
     const host = doc.defaultView.AutoCardUpdaterAPI;
     const submit = host.submitZeroLayerConcurrent;
     host.submitZeroLayerConcurrent = async (...args) => ({ ...await submit(...args),
-        body: `木门在风中合拢。[surv:exp-return|${storyId}|离开木屋]` });
-    const request = t.mock.method(api.secondaryLlm, 'request', async () => '');
+        body: `木门在风中合拢。[surv:res|scrap|+1][igs-fx:item|获得|烟雾遮蔽弹|铁罐|道具|稀有][surv:exp-return|${storyId}|离开木屋]` });
+    const request = t.mock.method(api.secondaryLlm, 'request', async () =>
+        JSON.stringify([{ effects: { points: 10, resources: { scrap: 1 }, bagItems: ['smoke_bomb'] } }]));
     assert.doesNotMatch(renderEventStageDockHtml(getOverlay()), /收束|conclude-event|返回探险/);
     await api.submitReaderInput('离开木屋');
-    assert.equal(request.mock.callCount(), 0);
+    assert.equal(request.mock.callCount(), 1);
+    assert.equal(JSON.parse(request.mock.calls[0].arguments[0].user).ending, '离开木屋');
     const { createSurvivalIgsHud } = await import('../src/visual/survival/survival-igs-hud.js');
     const hud = createSurvivalIgsHud({ global: doc.defaultView });
     t.after(() => hud.destroy());
@@ -821,7 +877,7 @@ test('自动结案：尖塔自然结案，末页停留后回地图并呈现结�
     await until(() => outcomes.length);
     assert.equal(outcomes.length, 1);
     assert.equal(outcomes[0].outcomeText, '离开木屋');
-    assert.equal(request.mock.callCount(), 0);
+    assert.equal(request.mock.callCount(), 1);
     assert.equal(ctx.requests.length, 2);
     assert.equal(ctx.turns.length, 3);
     assert.ok(ctx.requests[1].opts.turnPrompts.find(p => p.id === 'igs-survival-spire').content.includes(`[surv:exp-return|${storyId}|`));
@@ -832,4 +888,161 @@ test('自动结案：尖塔自然结案，末页停留后回地图并呈现结�
     assert.equal(view.preview.expeditions.byId.run.pendingStory, null);
     assert.equal(view.pendingOps.some(op => op.op === 'expedition-return'), false);
     assert.equal(view.pendingOps.filter(op => op.op === 'spire-story-settle').length, 1);
+    assert.equal(view.preview.expeditions.byId.run.spireRewards.at(-1).points, 10);
+    const effects = view.pendingOps.find(op => op.op === 'spire-story-settle').settlement.effects;
+    assert.deepEqual(effects.bagItems, []);
+    assert.deepEqual(effects.resources, {});
+    assert.deepEqual(view.preview.expeditions.byId.run.bagItems.map(item => item.name), ['烟雾遮蔽弹']);
+    assert.doesNotMatch(ctx.turns.at(-1).input, /event-resolve/);
+});
+
+test('剧情房关闭能重入；预设在地图零请求结算体力、生命、行囊、奖励与积分，重放一致', async t => {
+    const ctx = runtime(t, beforeThirdFloor());
+    const { api, doc, turns, reader, requests } = ctx;
+    await walkToStory(ctx, false);
+    const before = (await api.replayCampWithDrafts()).preview;
+    const event = before.expeditions.byId.run.prefetch.event;
+    const lead = before.survivors.byId.lead;
+    assert.equal(doc.querySelector('.story-sheet p').textContent, event.summary);
+    assert.deepEqual([...doc.querySelectorAll('.story-choice span')].map(el => el.textContent), event.choices.map(c => c.label));
+    assert.match(doc.querySelector('.story-choice').textContent, /体力 −7 · 生命 −5% · 废铁 −1/);
+    assert.doesNotMatch(doc.querySelector('.story-choice').textContent, /积分|烟雾遮蔽弹|武器/);
+    const requestCount = ctx.calls.length;
+    click(doc, 'story-close');
+    assert.equal(doc.querySelector('.story-sheet'), null);
+    click(doc, 'advance');
+    await until(() => doc.querySelector('.story-choice'));
+    click(doc, 'story-choice');
+    await until(() => doc.querySelector('.story-next'));
+    assert.match(doc.querySelector('.story-sheet p').textContent, /商旅.*生存积分 \+15/);
+    click(doc, 'story-next');
+    await until(() => !doc.querySelector('.story-sheet'));
+    assert.equal(api.spirePanel.isOpen(), true);
+    assert.equal(ctx.calls.length, requestCount);
+    assert.deepEqual([reader.length, requests.length, turns.length], [0, 0, 1]);
+    const view = await api.replayCampWithDrafts();
+    const run = view.preview.expeditions.byId.run;
+    assert.equal(run.pendingStory, null);
+    assert.deepEqual(view.pendingOps.filter(o => o.op === 'spire-story-settle').map(o => o.settlement.effects), [storyEffects]);
+    const after = view.preview.survivors.byId.lead;
+    assert.equal(after.stamina, lead.stamina - 7);
+    assert.equal(after.hp, Math.round((lead.hp ?? 100) - after.maxHp * .05));
+    assert.equal(run.spireRewards.at(-1).points, 15);
+    assert.equal(run.bagItems.length, 2);
+    assert.equal(run.bagItems[0].recipeId, 'smoke_bomb');
+    assert.deepEqual(run.bagItems[1].reward, spireReward('weapon', `${run.seed}|f5_0`, 0, 'rare'));
+    const replayed = replay([...beforeThirdFloor(), ...view.pendingOps]);
+    assert.deepEqual(replayed.expeditions.byId.run.bagItems, run.bagItems);
+    assert.deepEqual(replayed.expeditions.byId.run.spireRewards, run.spireRewards);
+    assert.deepEqual([replayed.survivors.byId.lead.stamina, replayed.survivors.byId.lead.hp], [after.stamina, after.hp]);
+});
+
+test('旧剧情结算仍能重放；打包一次，体力或生命不足不扣账不推进，拒绝错误结构', () => {
+    const route = [...beforeThirdFloor(), move('f3_0'), { ...move('f3_0'), optionId: 'leave' },
+        move('f4_0'), { ...move('f4_0'), optionId: 'rest' }, move('f5_0')];
+    const old = { op: 'spire-story-settle', v: 1, expId: 'run', nodeId: 'f5_0', items: ['铜匙'], resources: { scrap: 1 }, outcomeText: '旧日志' };
+    assert.ok(validateOp(old).ok);
+    const original = replay([...route, old]).expeditions.byId.run;
+    assert.equal(original.pendingStory, null);
+    assert.equal(original.storyLogs.at(-1), '旧日志');
+    assert.deepEqual(original.bagItems.map(i => i.name), ['铜匙']);
+    const op = { ...old, settlement: { cost: {}, effects: storyEffects } };
+    assert.ok(validateOp(op).ok);
+    assert.equal(validateOp({ ...old, settlement: { effects: { bagItems: [1] } } }).ok, false);
+    const current = replay([...route, op]).expeditions.byId.run;
+    assert.equal(current.bagLoot.scrap, original.bagLoot.scrap);
+    assert.equal(current.bagItems.length, 3);
+    for (const vitals of [{ stamina: 6 }, { injury: 95 }]) {
+        const state = replay(route);
+        Object.assign(state.survivors.byId.lead, vitals);
+        const previous = structuredClone(state);
+        assert.deepEqual(applySpireOp(state, config, op, () => assert.fail('不应推进')),
+            { ok: false, reason: 'spire-exhausted', message: '体力或生命不足' });
+        assert.deepEqual(state, previous);
+    }
+});
+
+test('尖塔正文与导演只带小队经历，编码只带文案；连续自定义保留阅读器，遮罩三态与重试', async t => {
+    const note = (chronicleId, title, who) => ({ v: 1, op: 'chronicle-add', chronicleId, title, summary: `${title}记录`, participants: [who] });
+    const ctx = runtime(t, [...beforeThirdFloor(), note('route', '小队航线', 'lead'), note('base', '留守秘闻', 'm1'),
+        note('spy', '营地暗线', 'lead')]);
+    const { api, doc, requests, turns, getOverlay, reader } = ctx;
+    await walkToStory(ctx, false);
+    const director = ctx.calls.find(c => c.key === 'spire-event-director').req;
+    assert.deepEqual(director.recall.participants, ['林野']);
+    assert.doesNotMatch(JSON.stringify(director), /留守秘闻|暗线/);
+    const host = doc.defaultView.AutoCardUpdaterAPI;
+    const submit = host.submitZeroLayerConcurrent;
+    const bodyGate = Promise.withResolvers(), codeGate = Promise.withResolvers();
+    host.submitZeroLayerConcurrent = async (...args) => { await bodyGate.promise; return submit(...args); };
+    const request = api.secondaryLlm.request;
+    api.secondaryLlm.request = async (...args) => { await codeGate.promise; return request(...args); };
+    await customStory(ctx);
+    await until(() => getOverlay()?.phase === 'generating');
+    assert.deepEqual(reader, [1]);
+    assert.equal(api.spirePanel.isOpen(), false);
+    bodyGate.resolve();
+    await until(() => getOverlay()?.phase === 'encoding');
+    assert.equal(turns.length, 1);
+    const opts = requests[0].opts;
+    const prompts = opts.turnPrompts.map(p => p.content).join('\n');
+    assert.match(prompts, /实际参与人数：共 1 人（仅主角「林野」独行/);
+    assert.match(prompts, /小队航线/);
+    assert.doesNotMatch(prompts, /留守秘闻|暗线|内鬼|hiddenRoles/);
+    assert.equal(opts.dbAssist.hybridRecall, false);
+    assert.equal(Object.hasOwn(opts, 'skipTableBackfill'), false);
+    codeGate.resolve();
+    await until(() => getOverlay()?.mode === 'segment');
+    assert.deepEqual(reader, [1, 2]);
+    const encoded = ctx.calls.find(c => c.key === 'event-settlement').req;
+    assert.match(encoded.system, /effects.stamina/);
+    assert.deepEqual(JSON.parse(encoded.user).participants, ['lead']);
+    assert.doesNotMatch(JSON.stringify(encoded), /门开了|小队航线|recall|留守秘闻/);
+    const prev = (await api.replayCampWithDrafts()).preview.expeditions.byId.run;
+    const invalid = t.mock.method(api.secondaryLlm, 'request', async () => '[]');
+    const failed = await api.submitReaderInput('打开铁柜');
+    assert.equal(failed.ok, false);
+    assert.equal(invalid.mock.callCount(), 3);
+    assert.equal(getOverlay().mode, 'failed');
+    assert.ok(getOverlay().spire && getOverlay().onAbandon);
+    assert.deepEqual(reader, [1, 2]);
+    assert.equal(api.spirePanel.isOpen(), false);
+    assert.equal(turns.length, 2);
+    const view = await api.replayCampWithDrafts();
+    assert.deepEqual(view.preview.expeditions.byId.run, prev);
+    assert.ok(!view.pendingOps.some(o => o.op === 'spire-story-settle'));
+    invalid.mock.restore();
+    await getOverlay().onRetry();
+    assert.equal(getOverlay().mode, 'segment');
+    assert.deepEqual(reader, [1, 2, 3]);
+    assert.deepEqual((await api.replayCampWithDrafts()).preview.expeditions.byId.run.bagItems.map(i => i.name), ['铁牌']);
+});
+
+test('尖塔遮罩在非末页也展示波形，编码失败原位重试或放弃，重试后退场', async t => {
+    const { createSurvivalIgsHud } = await import('../src/visual/survival/survival-igs-hud.js');
+    const dom = new JSDOM('<!doctype html><body><div id="igs-overlay" class="igs-mode-web"></div></body>');
+    const hud = createSurvivalIgsHud({ global: dom.window });
+    t.after(() => { hud.destroy(); dom.window.close(); });
+    const doc = dom.window.document;
+    const stage = { spire: true, eventId: storyId, mode: 'waiting' };
+    hud.setEventStageOverlay(stage);
+    hud.setReaderLastPage(false);
+    const veil = doc.querySelector('.igs-spire-wait');
+    assert.ok(veil.querySelector('.wave .primary'));
+    assert.match(veil.textContent, /小队正在行动/);
+    hud.setEventStageOverlay({ ...stage, phase: SEGMENT_PHASES.ENCODING });
+    assert.match(veil.textContent, /编码中/);
+    const failure = { ...stage, mode: 'failed', error: '结算编码未完成', onRetry: () => hud.setEventStageOverlay(stage),
+        onAbandon: () => hud.setEventStageOverlay(null) };
+    hud.setEventStageOverlay(failure);
+    assert.deepEqual([...veil.querySelectorAll('button')].map(el => el.textContent), ['重试', '放弃']);
+    veil.querySelector('button').click();
+    await tick();
+    assert.equal(veil.dataset.phase, 'generating');
+    hud.setEventStageOverlay({ mode: 'segment', choices: [] });
+    assert.equal(veil.isConnected, false);
+    hud.setEventStageOverlay(failure);
+    doc.querySelector('[data-sh-action="abandon-event"]').click();
+    await tick();
+    assert.equal(doc.querySelector('.igs-spire-wait'), null);
 });

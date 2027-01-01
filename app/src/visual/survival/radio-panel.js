@@ -159,7 +159,7 @@ const TRACKS = {
     ],
 };
 
-function waveform(weak) {
+export function waveform(weak) {
     const [ghost, primary] = weak ? TRACKS.weak : TRACKS.strong;
     const accent = '#eceae4';
     return `<svg class="wave" viewBox="0 0 980 36" preserveAspectRatio="none" fill="none" aria-hidden="true">

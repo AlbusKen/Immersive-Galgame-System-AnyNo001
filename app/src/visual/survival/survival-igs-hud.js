@@ -10,6 +10,7 @@ import { extractCombatStart } from '../../scene/combat-directives.js';
 import { matchSurvivalBackground } from '../../survival/survival-bg-catalog.js';
 import { IGS_UI_FONT_SANS, IGS_UI_FONT_SERIF } from '../../styles/ui-material.js';
 import { scheduleFontGuard } from '../igs-ui/font-guard.js';
+import { waveform } from './radio-panel.js';
 import {
     getOutcomeIllustrationSpec,
     getPbrPedestalUrl,
@@ -36,6 +37,22 @@ const GAL_DOCK = `${READER} #${IGS_EVENT_DOCK_SLOT_ID}[data-layout="galgame"]`;
 const READER_SUBPAGE = '.igs-turn-index-open, .igs-record-screen-open:not(#igs-survival-combat-host)';
 
 const HUD_CSS = `
+.igs-spire-wait {position:fixed; inset:0; z-index:2147483069; display:grid; place-items:center; overflow:auto; color:#eceae4; background:radial-gradient(ellipse at 50% 48%,#303134,#191a1c 72%); text-align:center; font:15px/1.7 ${IGS_UI_FONT_SANS}; isolation:isolate}
+.igs-spire-wait::before,.igs-spire-wait::after {content:''; position:absolute; inset:0; pointer-events:none; z-index:-1}
+.igs-spire-wait::before {opacity:.10; background:url("data:image/svg+xml,%3Csvg viewBox='0 0 140 140' width='140' height='140' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.84' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Cpath fill='%23fff' filter='url(%23n)' d='M0 0h140v140H0z'/%3E%3C/svg%3E")}
+.igs-spire-wait::after {background:repeating-linear-gradient(transparent 0 3px,#0002 3px 4px)}
+.igs-spire-wait section {display:grid; justify-items:center; gap:24px; width:min(84vw,680px); padding:32px 0; overflow-wrap:anywhere}
+.igs-spire-wait small {font-size:12px; letter-spacing:5px; opacity:.7}
+.igs-spire-wait strong {font:500 clamp(21px,3vw,30px)/1.6 ${IGS_UI_FONT_SERIF}; letter-spacing:.16em}
+.igs-spire-wait .wave {width:100%; height:clamp(30px,4vw,46px); overflow:visible; opacity:.85}
+.igs-spire-wait .wave path {vector-effect:non-scaling-stroke}
+.igs-spire-wait:not([data-phase="failed"]) .primary {stroke-dasharray:340 900; animation:igs-spire-signal 5s linear infinite}
+@keyframes igs-spire-signal {from {stroke-dashoffset:340} to {stroke-dashoffset:-900}}
+.igs-spire-wait p {margin:0; opacity:.8; font:inherit}
+.igs-spire-wait footer {display:flex; gap:16px}
+.igs-spire-wait button {appearance:none; font:inherit; letter-spacing:3px; color:inherit; background:#eceae410; border:1px solid #eceae448; border-radius:2px; padding:10px 26px; height:auto; box-shadow:none; cursor:pointer}
+.igs-spire-wait button:hover,.igs-spire-wait button:focus-visible {background:#eceae425}
+@media (prefers-reduced-motion:reduce) {.igs-spire-wait:not([data-phase="failed"]) .primary {animation:none; stroke-dasharray:none}}
 #${IGS_HUD_ROOT_ID} {
   position: fixed;
   inset: 0;
@@ -1052,6 +1069,7 @@ export function createSurvivalIgsHud({
     let prologuePending = null;
     let turnPending = null;
     let eventStageOverlay = null;
+    let spireVeil = null;
     let outcomeModal = null;
     let readerIsLastPage = true;
     let currentReaderMessageId = null;
@@ -1390,7 +1408,7 @@ export function createSurvivalIgsHud({
                 || Number(currentReaderMessageId) === Number(eventStageOverlay.targetOrdinal);
             const pendingStoryCombat = !eventStageOverlay && !isEventSegmentFloor?.(lastView?.snapshot?.turns?.length, lastView?.snapshot?.headTurnId)
                 && extractPendingStoryCombat(lastView, activeLedExp);
-            const showEventDock = Boolean(!readerSubModalOpen && eventStageOverlay && ov && !isEmbeddedOverlay(ov) && readerIsLastPage && eventOrdinalOk);
+            const showEventDock = Boolean(!spireVeil && !readerSubModalOpen && eventStageOverlay && ov && !isEmbeddedOverlay(ov) && readerIsLastPage && eventOrdinalOk);
             const showCombatPrompt = Boolean(
                 !readerSubModalOpen
                 && pendingStoryCombat
@@ -2076,6 +2094,7 @@ export function createSurvivalIgsHud({
     function destroy() {
         if (destroyed) return;
         destroyed = true;
+        spireVeil?.remove();
         cancelConclusion();
         if (autoJumpTimer != null) { clearTimeout(autoJumpTimer); autoJumpTimer = null; }
         if (observer) { try { observer.disconnect(); } catch { /* ignore */ } observer = null; }
@@ -2139,9 +2158,40 @@ export function createSurvivalIgsHud({
         }
     }
 
+    // 独立于末页选项栏：切换正文楼层时阅读器会重绘，遮罩保持在原位。
+    function syncSpireVeil(stage) {
+        const d = doc();
+        if (!stage?.spire || !['waiting', 'failed'].includes(stage.mode)) {
+            const old = spireVeil;
+            if (!old) return;
+            spireVeil = null;
+            if (stage && old.animate && !global.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+                old.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 260, easing: 'ease-out' }).onfinish = () => old.remove();
+            } else old.remove();
+            return;
+        }
+        if (!spireVeil) {
+            spireVeil = d.createElement('div');
+            spireVeil.className = 'igs-spire-wait';
+            spireVeil.setAttribute('aria-live', 'polite');
+            spireVeil.addEventListener('click', handleActionClick);
+            d.documentElement.appendChild(spireVeil);
+        }
+        const failed = stage.mode === 'failed';
+        const encoding = stage.phase === 'encoding';
+        spireVeil.dataset.phase = failed ? 'failed' : encoding ? 'encoding' : 'generating';
+        spireVeil.innerHTML = `<section><small>尖塔探险 · ${failed ? '行动中断' : encoding ? '编码中' : '推演中'}</small>
+            ${waveform(failed)}<strong>${failed ? escapeHtml(stage.failureTitle || '推演中断') : encoding ? '正在核对行动结果……' : '小队正在行动……'}</strong>
+            ${failed ? `<p>${escapeHtml(stage.error?.message || stage.error)}</p><footer>
+                <button type="button" data-sh-action="retry-event-segment">重试</button>
+                <button type="button" data-sh-action="abandon-event">放弃</button></footer>` : ''}</section>`;
+        if (failed) spireVeil.querySelector('button').focus({ preventScroll: true });
+    }
+
     function setEventStageOverlay(next) {
         cancelConclusion();
         eventStageOverlay = next && typeof next === 'object' ? { ...next } : null;
+        syncSpireVeil(eventStageOverlay);
         if (eventStageOverlay) {
             readerIsLastPage = eventStageOverlay.startAtEnd !== false;
             if (eventStageOverlay.targetOrdinal != null) {
