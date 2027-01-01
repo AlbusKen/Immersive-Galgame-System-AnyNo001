@@ -5,7 +5,7 @@ import {
     appendChronicleEntry,
     extractAcuChroniclesFromTables,
     inferChronicleSalience,
-    pruneChroniclesBySalience,
+    trimLedgerTimeline,
     recallCampMemories,
     recallChroniclesForNpc,
 } from '../src/survival/camp-chronicles.js';
@@ -149,7 +149,7 @@ test('2. 显著度保底槽：25 条日常搬砖刷屏后，第 3 天的宿怨/�
     assert.equal(hit.salience, 'milestone');
 });
 
-test('3. 分层淘汰：写入 160 条纪要后总量 <= 140 且早期 milestone 一条不丢', () => {
+test('3. 分层淘汰：165 条未总结纪要全保留，全部归档后保留 140 条且早期 milestone 一条不丢', () => {
     const state = makeMockState(45);
     const milestoneIds = [];
     for (let i = 1; i <= 5; i += 1) {
@@ -175,7 +175,13 @@ test('3. 分层淘汰：写入 160 条纪要后总量 <= 140 且早期 milestone
         });
     }
 
-    assert.ok(state.chronicles.length <= 140, `总量应 <= 140，实际 ${state.chronicles.length}`);
+    trimLedgerTimeline(state);
+    assert.equal(state.chronicles.length, 165);
+    assert.deepEqual(state.chronicles.map(c => c.id),
+        [...milestoneIds, ...Array.from({ length: 160 }, (_, i) => `chr_fill_${i + 6}`)]);
+    state.ledgerCursor = { through: 165 };
+    trimLedgerTimeline(state);
+    assert.equal(state.chronicles.length, 140);
     for (const id of milestoneIds) {
         assert.ok(state.chronicles.some((c) => c.id === id), `早期里程碑 ${id} 绝不能被淘汰`);
     }

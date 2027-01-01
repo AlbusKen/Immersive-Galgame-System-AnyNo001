@@ -24,7 +24,8 @@ import { createPointsFloorRecord } from '../survival/points-floor-record-surviva
 import { createDraftsStore, createPendingFloorNoteQueue, draftScopeKey } from '../survival/turn-journal/drafts-store.js';
 import { replayJournal, replayWithPendingDrafts, extractVisibleStoryExcerpt, parseBodySurvivalTags, prepareCompanionsForCommit, takeEventRecruits } from '../survival/turn-journal/replay.js';
 import { getCampUnlockStatus, getPrologueHungerStatus } from '../survival/camp-engine.js';
-import { recallChroniclesForNpc } from '../survival/camp-chronicles.js';
+import { buildUnsummarizedLedgerBlock, MEMORY_RECALL_COUNT } from '../survival/camp-chronicles.js';
+import { createLedgerCompressionRunner } from '../survival/camp-ledger-compression-runner.js';
 import { generateBatchId, parseTurnBlock, stripSurvTurnTags } from '../survival/turn-journal/block.js';
 import { hasBatchInTurns } from '../survival/turn-journal/lineage.js';
 import { loadSurvivalConfig } from '../survival/config/load.js';
@@ -434,15 +435,10 @@ export function buildSurvivalZeroLayerContextSegment(liveState, config = {}) {
     };
 }
 
-export const SURVIVAL_DB_ASSIST_DISABLED = Object.freeze({
-    plot: false,
-    hybridRecall: false,
-});
-
 export function buildZeroLayerSubmitOptions(submitOpts = null, { includeConcurrent = false } = {}) {
     const src = submitOpts && typeof submitOpts === 'object' ? submitOpts : {};
     const out = {
-        dbAssist: { plot: false, hybridRecall: false },
+        dbAssist: { plot: false, hybridRecall: true, hybridRecallCount: MEMORY_RECALL_COUNT },
     };
     if (includeConcurrent && src.concurrent !== undefined) {
         out.concurrent = Boolean(src.concurrent);
@@ -992,10 +988,11 @@ export function bootstrapIGS(options = {}) {
         return clearedBatches;
     }
 
+    let ledgerView = null;
     function zeroLayerPromptInputTransform(ctx = {}) {
         const rawText = String(ctx?.raw ?? '');
         if (state.destroyed) return rawText;
-        return projectSurvivalPromptInput(rawText);
+        return projectSurvivalPromptInput(rawText, ctx, ledgerView);
     }
 
     function detachZeroLayerInputTransform() {
@@ -1090,6 +1087,37 @@ export function bootstrapIGS(options = {}) {
         return logicalSource.getCachedTable?.(snapshot) ?? null;
     }
 
+    const ledgerRunner = createLedgerCompressionRunner({
+        getContext: () => getSillyTavernContext(globalObject),
+        getApi: () => globalObject.AutoCardUpdaterAPI,
+        logicalSource, secondaryLlm, recover: recoverZeroLayerSafe,
+        replay(snap) {
+            const loaded = resolveActiveSurvivalConfig();
+            if (!loaded?.ok || !loaded.config) return null;
+            return replayJournal(snap.turns, replayConfig(loaded.config), {
+                sessionId: snap.sessionId, getAbilityScore: readSurvivalAbilityScore,
+            });
+        },
+        onView(snap, live) {
+            if (cachedHudPreview && cachedHudScope?.sessionId === snap.sessionId
+                && cachedHudScope.branchId === snap.branchId
+                && cachedHudPreview.ledgerCursor?.through !== live.ledgerCursor.through) {
+                cachedHudPreview = null;
+                cachedHudScope = null;
+            }
+            holdLedgerView(snap, live);
+        },
+        warn: reason => llmCallLog.add('warn', `程序纪要暂未确认：${reason}`),
+    });
+    const readLedger = ledgerRunner.read;
+
+    function holdLedgerView(snap, live) {
+        if (!snap || !live?.ledgerCursor) return;
+        ledgerView = {
+            sessionId: snap.sessionId, branchId: snap.branchId, cursor: live.ledgerCursor,
+        };
+    }
+
     function recordMemoryRecallSnapshot(snapshot) {
         lastMemoryRecallSnapshot = snapshot;
         try {
@@ -1100,15 +1128,11 @@ export function bootstrapIGS(options = {}) {
     }
 
     function prepareMainMemoryRecallBeforeSubmit({
-        playerText = '',
         snap = null,
         allOps = [],
-        turnPrompts = [],
         stateOverride = null,
         configOverride = null,
     } = {}) {
-        const cleanPlayer = String(playerText || '').trim();
-        const callerTurnPrompts = Array.isArray(turnPrompts) ? turnPrompts : [];
         const loaded = configOverride ? { ok: true, config: configOverride } : resolveActiveSurvivalConfig();
         const effectiveConfig = (loaded && loaded.ok === true && loaded.config) ? loaded.config : null;
         const effectiveSnap = snap || logicalSource.getCached();
@@ -1121,6 +1145,7 @@ export function bootstrapIGS(options = {}) {
                 replayConfig(effectiveConfig),
                 {
                     sessionId: effectiveSnap?.sessionId || 'session',
+                    ledger: readLedger(effectiveSnap),
                     getAbilityScore: readSurvivalAbilityScore,
                 },
             );
@@ -1129,91 +1154,23 @@ export function bootstrapIGS(options = {}) {
             liveState = readCachedSurvivalPreview();
         }
 
+        holdLedgerView(effectiveSnap, liveState);
+        return buildSurvivalTurnContext(liveState, effectiveConfig);
+    }
+
+    function buildSurvivalTurnContext(liveState, config) {
         const perTurnPrompts = [];
-        const survivalWorldSegment = buildSurvivalZeroLayerContextSegment(liveState, { ...effectiveConfig, tavernUserName: resolveTavernContext()?.name1 });
-        if (survivalWorldSegment && survivalWorldSegment.content) {
+        const identity = tavernExclusion();
+        const survivalWorldSegment = buildSurvivalZeroLayerContextSegment(liveState, { ...config, tavernUserName: identity.tavernUserName });
+        if (survivalWorldSegment) perTurnPrompts.push(survivalWorldSegment);
+        const content = buildUnsummarizedLedgerBlock(liveState);
+        if (content) {
             perTurnPrompts.push({
-                id: survivalWorldSegment.id,
+                id: 'igs-survival-unsummarized-ledger',
                 position: 'depth',
                 depth: 1,
                 role: 'system',
-                content: survivalWorldSegment.content,
-            });
-        }
-
-        if (!cleanPlayer) {
-            return { turnPrompts: perTurnPrompts };
-        }
-
-        // 营地深入互动、特殊事件与亲征探险已将定制召回块拼入 playerText 或 turnPrompts 时，避免重复注入
-        const hasRecallInTurnPrompts = callerTurnPrompts.some(
-            (tp) => tp && (tp.id === 'igs-survival-memory-recall' || /\[(相关纪要召回|营地记忆召回|探险相关过往记忆)/.test(String(tp.content || ''))),
-        );
-        if (hasRecallInTurnPrompts || /\[(相关纪要召回|营地记忆召回|探险相关过往记忆)/.test(cleanPlayer)) {
-            recordMemoryRecallSnapshot({
-                at: Date.now(),
-                mode: 'inline',
-                queryText: cleanPlayer.slice(0, 160),
-                source: hasRecallInTurnPrompts ? 'turn-prompts' : 'inline-player-prompt',
-                entries: [],
-                promptBlock: '',
-                diagnostics: { skipped: hasRecallInTurnPrompts ? 'already-in-turn-prompts' : 'already-inline' },
-            });
-            return { turnPrompts: perTurnPrompts };
-        }
-
-        if (!effectiveConfig || !liveState) {
-            return { turnPrompts: perTurnPrompts };
-        }
-
-        const activeLedExp = Object.values(liveState?.expeditions?.byId || {}).find(
-            (e) => e && e.status === 'active' && e.mode === 'led',
-        ) || null;
-        const byId = liveState?.survivors?.byId || {};
-        const squadNames = activeLedExp
-            ? Array.from(new Set((Array.isArray(activeLedExp.squad) ? activeLedExp.squad : ['lead']).map((id) => byId[id]?.name || '').filter(Boolean)))
-            : [];
-        const isImmersiveEventPrompt = /\[营地沉浸事件/.test(cleanPlayer)
-            || callerTurnPrompts.some((tp) => tp && (String(tp.id || '').startsWith('igs-survival-event-') || /\[营地沉浸事件/.test(String(tp.content || ''))));
-        const strippedQuery = isImmersiveEventPrompt
-            ? cleanPlayer
-                .replace(/【演出硬性要求】[\s\S]*$/m, '')
-                .replace(/\[营地沉浸事件[^\]]*\]/g, '')
-                .trim()
-                .slice(0, 260)
-            : cleanPlayer;
-        const mode = activeLedExp ? 'expedition' : (isImmersiveEventPrompt ? 'event' : 'main');
-        const recentTurns = readRecentMainTurnsForRecall(effectiveSnap, 2);
-        const recalled = recallChroniclesForNpc({
-            mode,
-            queryText: strippedQuery || cleanPlayer.slice(0, 200),
-            recentTurns,
-            locationHint: activeLedExp ? (activeLedExp.destName || '') : (liveState?.camp?.name || ''),
-            state: liveState,
-            config: effectiveConfig,
-            stateChronicles: liveState?.chronicles || [],
-            acuTableData: readSafeAcuTablesForRecall(effectiveSnap),
-            identity: tavernExclusion(),
-            allowedEntityNames: activeLedExp ? [...squadNames, activeLedExp.destName || ''] : null,
-            limit: activeLedExp ? 4 : 5,
-        });
-        recordMemoryRecallSnapshot({
-            at: Date.now(),
-            mode,
-            queryText: cleanPlayer.slice(0, 160),
-            recentTurnsCount: recentTurns.length,
-            source: 'turn-prompt',
-            entries: recalled.entries,
-            promptBlock: recalled.promptBlock,
-            diagnostics: recalled.diagnostics,
-        });
-        if (recalled.promptBlock) {
-            perTurnPrompts.push({
-                id: 'igs-survival-memory-recall',
-                position: 'depth',
-                depth: 1,
-                role: 'system',
-                content: recalled.promptBlock,
+                content,
             });
         }
         return { turnPrompts: perTurnPrompts };
@@ -1253,7 +1210,7 @@ export function bootstrapIGS(options = {}) {
         },
         recoverZeroLayer: recoverZeroLayerSafe,
         getBrief: typeof options.getTurnBrief === 'function' ? options.getTurnBrief : buildAutoSurvivalBrief,
-        onBeforeSubmit: prepareMainMemoryRecallBeforeSubmit,
+        onBeforeSubmit: ({ snap, allOps }) => prepareMainMemoryRecallBeforeSubmit({ snap, allOps }),
     });
     const turnInputBar = options.turnInputBar || createTurnInputBar({
         global: globalObject,
@@ -1567,10 +1524,6 @@ export function bootstrapIGS(options = {}) {
                     ? { playerText: buildLedExpeditionDepartPrompt({ expedition: exp, squadMembers, dest, camp: view.preview.camp, clock: view.preview.clock, state: view.preview, combatRule: EVENT_COMBAT_RULE }), turnPrompts: [] }
                     : buildLedExpeditionCommandPrompt({ expedition: exp, squadMembers, dest, commandText: playerText, camp: view.preview.camp, clock: view.preview.clock, state: view.preview, combatRule: EVENT_COMBAT_RULE });
                 playerText = payload.playerText;
-                if (segmentIndex === 1 && record.meta.departure === true) {
-                    recordMemoryRecallSnapshot({ at: Date.now(), mode: 'expedition', source: 'expedition-depart',
-                        queryText: exp.destName, entries: [], promptBlock: playerText, diagnostics: [] });
-                }
                 turnPrompts = [...payload.turnPrompts, ...(turnPrompts || []), {
                     id: 'igs-survival-expedition-segment', position: 'system', role: 'system',
                     content: `${formatExpeditionScopedBrief(view.preview, exp, view.config)}\n当前第 ${segmentIndex}/${maxSegments} 段。${isFinalSegment
@@ -1578,12 +1531,14 @@ export function bootstrapIGS(options = {}) {
                         : '未返营时文末输出 [surv:event-choices|探险决断|探险|advance::继续探索::行动说明|settle::撤离返营::带队撤回::小队返营]。'}`,
                 }];
             }
-            const perTurnCtx = kind !== 'expedition' && snap && snap.ok === true
-                ? prepareMainMemoryRecallBeforeSubmit({
-                    playerText,
+            // 亲征沿用同一份区域和完整账本，但不把营地幕后暗线带到外部现场。
+            const perTurnCtx = kind === 'expedition'
+                ? buildSurvivalTurnContext({
+                    ...view.preview,
+                    camp: { ...view.preview.camp, intrigue: null },
+                }, view.config)
+                : snap?.ok === true ? prepareMainMemoryRecallBeforeSubmit({
                     snap,
-                    allOps: [],
-                    turnPrompts,
                     stateOverride: view?.ok ? view.preview : null,
                     configOverride: view?.ok ? view.config : null,
                 })
@@ -4209,6 +4164,7 @@ export function bootstrapIGS(options = {}) {
             try {
                 return replayJournal(cached.turns, replayConfig(loaded.config), {
                     sessionId: cached.sessionId || 'session',
+                    ledger: readLedger(cached),
                     getAbilityScore: readSurvivalAbilityScore,
                 });
             } catch { /* ignore */ }
@@ -4343,30 +4299,7 @@ export function bootstrapIGS(options = {}) {
             const byId = auth?.survivors?.byId || {};
             const squadIds = Array.from(new Set((Array.isArray(activeLedExp.squad) && activeLedExp.squad.length ? activeLedExp.squad : ['lead']).filter(Boolean)));
             const squadMembers = squadIds.map((id) => byId[id] || { id, name: id === 'lead' ? '主角' : id, roleTitle: id === 'lead' ? '营长' : '队员' });
-            const squadNames = squadMembers.map((s) => s.name || s.id).filter(Boolean);
             const expConfig = view?.config || resolveActiveSurvivalConfig().config || {};
-            const expRecalled = recallChroniclesForNpc({
-                mode: 'expedition',
-                queryText: text,
-                recentTurns: readRecentMainTurnsForRecall(null, 2),
-                locationHint: activeLedExp.destName || '',
-                state: auth,
-                config: expConfig,
-                stateChronicles: auth?.chronicles || [],
-                acuTableData: readSafeAcuTablesForRecall(view?.snapshot),
-                identity: tavernExclusion(),
-                allowedEntityNames: [...squadNames, activeLedExp.destName || ''],
-                limit: 4,
-            });
-            recordMemoryRecallSnapshot({
-                at: Date.now(),
-                mode: 'expedition',
-                queryText: text.slice(0, 160),
-                source: 'expedition-command',
-                entries: expRecalled.entries,
-                promptBlock: expRecalled.promptBlock,
-                diagnostics: expRecalled.diagnostics,
-            });
             const expDest = (expConfig?.destinations || []).find((d) => d.id === activeLedExp.destId)
                 || listUnlockedQuestDestinations(auth).find((d) => d.id === activeLedExp.destId)
                 || null;
@@ -4378,7 +4311,6 @@ export function bootstrapIGS(options = {}) {
                 clock: auth?.clock || {},
                 state: auth,
                 dest: expDest,
-                recalledChroniclesPrompt: expRecalled.promptBlock,
             });
             const scopedBrief = formatExpeditionScopedBrief(auth, { ...activeLedExp, squad: squadIds }, expConfig);
             await campPanel.open({ primaryMode: true, tab: 'build' });
@@ -5048,6 +4980,7 @@ export function bootstrapIGS(options = {}) {
             ok: true,
             state: replayJournal(snap.turns, replayConfig(effectiveConfig), {
                 sessionId: snap.sessionId || 'session',
+                ledger: readLedger(snap),
                 getAbilityScore: readSurvivalAbilityScore,
                 ...(handlers && typeof handlers === 'object' ? handlers : {}),
             }),
@@ -5122,9 +5055,11 @@ export function bootstrapIGS(options = {}) {
         const pendingOps = pendingItems.map((item) => item.op);
         const replayed = replayWithPendingDrafts(snap.turns, pendingOps, replayConfig(resolvedConfig), {
             sessionId: snap.sessionId || 'session',
+            ledger: readLedger(snap),
             getAbilityScore: readSurvivalAbilityScore,
             ...(handlers && typeof handlers === 'object' ? handlers : {}),
         });
+        holdLedgerView(snap, replayed.authoritative);
         cachedHudPreview = replayed.preview;
         cachedHudScope = { sessionId: snap.sessionId, branchId: snap.branchId, headTurnId: snap.headTurnId };
         return {
@@ -5370,6 +5305,10 @@ export function bootstrapIGS(options = {}) {
     const offLogicalSource = logicalSource.subscribe((ev) => {
         if (!state.destroyed) {
             ensureZeroLayerInputTransformRegistered();
+            if (ev?.kind === 'scope-invalidated') {
+                ledgerRunner.reset();
+                ledgerView = null;
+            }
             events.emit('igs:logical-source-updated', ev);
             const snap = ev?.snapshot?.ok === true ? ev.snapshot : (ev?.ok === true ? ev : null);
             if (snap && snap.status === 'recovery-required') {
@@ -5379,6 +5318,7 @@ export function bootstrapIGS(options = {}) {
                 // 假流式配合：流式生成/preparing/busy 期间绝不提前消费半截文本或触发阅读器重载，待 status === 'published' 后一次性加载
                 const isPublished = !snap.status || snap.status === 'published';
                 if (isPublished) {
+                    void ledgerRunner.notify(snap);
                     const count = snap.turns.length;
                     if (snap.headTurnId && snap.headTurnId !== lastObservedHeadTurnId) {
                         lastObservedHeadTurnId = snap.headTurnId;
@@ -5411,6 +5351,7 @@ export function bootstrapIGS(options = {}) {
             if (snap && snap.ok === true) {
                 if (snap.status === 'recovery-required') maybeAutoHealRecovery(snap);
                 if (Array.isArray(snap.turns)) {
+                    void ledgerRunner.notify(snap);
                     lastObservedTurnCount = snap.turns.length;
                     maybeAutoEnterSurvivalIgs(snap);
                 }
@@ -6390,6 +6331,8 @@ export function bootstrapIGS(options = {}) {
             if (state.destroyed) return;
             clearChatChangedTimer();
             welcomeChatEpoch += 1;
+            ledgerRunner.reset();
+            ledgerView = null;
             logicalSource.invalidate?.();
             pendingProtagonist = null;
             lastPrologueRetry = null;
@@ -6494,6 +6437,7 @@ export function bootstrapIGS(options = {}) {
     function destroy() {
         if (state.destroyed) return { ok: true, reason: 'already-destroyed' };
         state.destroyed = true;
+        ledgerRunner.reset();
         state.status = 'destroyed';
         setCombatTerminologyTheme('classic');
         let finish;

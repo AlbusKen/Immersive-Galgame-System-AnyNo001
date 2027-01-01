@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 
 import { bootstrapIGS } from '../src/core/bootstrap-survival.js';
+import { MEMORY_RECALL_COUNT } from '../src/survival/camp-chronicles.js';
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
 import { createLogicalChatSource } from '../src/survival/logical-chat-source.js';
 import { formatTurnBlock, parseTurnBlock } from '../src/survival/turn-journal/block.js';
@@ -279,10 +280,10 @@ test('P6-1 & P6-2: map event modal shows only 准备中/前往 (no choices/custo
         assert.equal(campEl.querySelector('[data-camp-action="open-special-event"][data-event-id="ev_p6_gate"]'), null, 'generating event must NOT show bubble on camp map');
         assert.equal(campEl.querySelector('[data-camp-event-modal="1"]'), null, 'event modal must NOT pop up while segment 1 is still preparing');
 
-        // 核对后台预生成调用参数：previewOnly: true + dbAssist:{plot:false,hybridRecall:false} + turnPrompts
+        // 核对后台预生成调用参数：previewOnly: true + 混合召回 + turnPrompts
         assert.equal(api.concurrentCalls.length, 1, 'pregeneration submitted via submitZeroLayerConcurrent');
         assert.equal(api.concurrentCalls[0].opts.previewOnly, true);
-        assert.deepEqual(api.concurrentCalls[0].opts.dbAssist, { plot: false, hybridRecall: false });
+        assert.deepEqual(api.concurrentCalls[0].opts.dbAssist, { plot: false, hybridRecall: true, hybridRecallCount: MEMORY_RECALL_COUNT });
         assert.ok(Array.isArray(api.concurrentCalls[0].opts.turnPrompts) && api.concurrentCalls[0].opts.turnPrompts.length > 0);
         // 后台预生成阶段未锁定主角
         assert.equal(igs.segmentRunner.isProtagonistLocked(), false);

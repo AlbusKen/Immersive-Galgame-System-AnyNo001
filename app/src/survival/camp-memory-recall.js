@@ -249,10 +249,9 @@ export function inferChronicleSalience(entry) {
         return 'milestone';
     }
 
-    // 2. 高显著度：亲征、遇险/有伤亡、正文标签、废土基石、突发事件抉择、同伴自主处置、明显关系变动
+    // 2. 高显著度：亲征、遇险/有伤亡、废土基石、突发事件抉择、同伴自主处置、明显关系变动
     if (
         source === 'led-expedition'
-        || source === 'body-tag'
         || outcome === 'rough'
         || outcome === 'defeat'
         || outcome === 'incident'
@@ -295,7 +294,7 @@ export function pruneChroniclesBySalience(list, { maxTotal = 140, maxProtected =
 
     const remainingSlots = Math.max(0, maxTotal - keptProtected.length);
     // 其余配额优先给近期 normal，若还有空再给近期 low
-    const keptNormals = normals.slice(-remainingSlots);
+    const keptNormals = remainingSlots > 0 ? normals.slice(-remainingSlots) : [];
     const leftForLow = Math.max(0, remainingSlots - keptNormals.length);
     const keptLows = leftForLow > 0 ? lows.slice(-leftForLow) : [];
 
