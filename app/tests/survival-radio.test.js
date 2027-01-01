@@ -202,7 +202,7 @@ test('正文伤势写入数值，爬塔血条同步且轻伤不覆盖重伤', as
     assert.equal(doc.querySelector('.member[title^="老陶"] .health').textContent, '78 / 100');
 });
 
-async function runtime(t, ops, generate) {
+async function runtime(t, ops, generate, secondaryLlm) {
     const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost/' });
     dom.window.AutoCardUpdaterAPI = {
         submitZeroLayerConcurrent: generate,
@@ -216,11 +216,35 @@ async function runtime(t, ops, generate) {
         },
     };
     const api = bootstrapSurvivalIGS({ global: dom.window, indexedDB: null, startupDelayMs: 0, autoAttachMagicWand: false,
-        survivalConfig: config, autoAttachExplorationPill: false, radioTimeoutMs: 15 });
+        survivalConfig: config, autoAttachExplorationPill: false, radioTimeoutMs: 15, secondaryLlm,
+        ...(secondaryLlm && { campChatterDirector: {} }) });
     t.after(async () => { await api.shutdown(); dom.window.close(); });
     await api.replayCampWithDrafts();
     return { api, doc: dom.window.document };
 }
+
+test('尖塔界面时段推进：据点导演只请求一次，草稿订阅自动显示来电', async t => {
+    const calls = [];
+    const dice = t.mock.method(Math, 'random', () => 0.1);
+    const { api, doc } = await runtime(t, [start, depart], null, {
+        async request(req, options) {
+            calls.push(options.leaseKey);
+            return JSON.stringify(callOp('spire'));
+        },
+    });
+    dice.mock.restore();
+    await api.spirePanel.open();
+    const view = await api.replayCampWithDrafts();
+    assert.deepEqual(calls, []);
+    assert.ok((await api.draftsStore.enqueueOp(view.scope, clock(1))).ok);
+    for (let i = 0; i < 100 && !doc.querySelector('[data-radio-alert]'); i++) await tick();
+    assert.ok(doc.querySelector('[data-radio-alert]'), api.eventDirector.getStatus().lastError);
+    const after = await api.replayCampWithDrafts();
+    assert.deepEqual(calls, ['camp-event-director']);
+    assert.deepEqual(after.pendingRejected, []);
+    assert.equal(after.pendingOps.filter(op => op.op === 'radio-spawn').length, 1);
+    assert.equal(listPendingRadioCalls(after.preview, 'spire').length, 1);
+});
 
 for (const mode of ['choice', 'custom', 'timeout']) {
     test(`装配 ${mode}：开关、草稿和预览调用次数`, async t => {

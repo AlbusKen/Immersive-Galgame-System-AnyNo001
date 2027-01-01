@@ -1369,12 +1369,8 @@ export function bootstrapIGS(options = {}) {
             if (state.destroyed || resolveSyncScopeKey() !== `${scope.sessionId}|${scope.branchId || 'main'}`) {
                 return { ok: false, reason: 'request-stale' };
             }
-            const saved = await draftsStore.enqueueOp(scope, op, { source: 'event-director' });
-            if (saved.ok && !state.destroyed) {
-                if (op.op === 'event-spawn') await campPanel.refresh();
-                else if (op.op === 'radio-spawn') syncRadio(await publicApi.replayCampWithDrafts());
-            }
-            return saved;
+            // 草稿订阅会刷新据点预览（面板关闭时也生效），不再为新题重复回放。
+            return draftsStore.enqueueOp(scope, op, { source: 'event-director' });
         },
     });
     const campChatterDirector = options.campChatterDirector || createCampChatterDirector({
@@ -3603,7 +3599,7 @@ export function bootstrapIGS(options = {}) {
         draftsStore: expeditionDrafts,
         replayCampWithDrafts: (opts) => (publicApi && typeof publicApi.replayCampWithDrafts === 'function'
             ? publicApi.replayCampWithDrafts(opts).then(view => {
-                if (!spirePanel.isOpen?.()) syncRadio(view);
+                if (!spirePanel.isOpen?.() || view.preview?.radioCalls?.seq) syncRadio(view);
                 return { ...view, spirePlanning: true };
             })
             : Promise.resolve({ ok: false, reason: 'public-api-not-ready' })),

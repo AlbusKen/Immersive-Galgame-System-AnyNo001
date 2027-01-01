@@ -7,6 +7,7 @@ import { planEventCallback } from './camp-events.js';
 import { listPendingRadioCalls } from './radio-engine.js';
 import { personalLedgerExperience } from './camp-chronicles.js';
 import { resolveDestinationById } from './expedition-planner.js';
+import { shouldTriggerSpirePrefetch } from './spire-map-engine.js';
 import { settlementRules, validateEventSettlements } from './event-settlement-rules.js';
 
 const DIRECTOR_ENABLED_KEY = 'igs_surv_event_director_enabled_v1';
@@ -540,17 +541,25 @@ export function buildEventSpawnOp(ev, targetDay) {
     };
 }
 
-function spireRequest(state, config, exp, node, squad) {
+// 尖塔和委派小队同样只带本队参与的经历；地貌和楼层仅供剧情房使用。
+function expeditionRecall(state, config, exp, node) {
     const dest = resolveDestinationById(state, config, exp.destId);
     const place = exp.destName || dest?.name || exp.destId;
-    const biome = dest?.biome || exp.spireMap?.biome;
+    const biome = node && (dest?.biome || exp.spireMap?.biome);
+    const squad = exp.squad.map(id => state.survivors.byId[id]).filter(Boolean);
     const participants = squad.map(s => s.name).filter(Boolean);
     const chronicles = (state.chronicles || []).filter(entry =>
         squad.some(s => personalLedgerExperience(state, entry, s.id)?.text));
+    const recall = { state: { chronicles, ledgerCursor: state.ledgerCursor }, participants,
+        entities: [...participants, place, biome].filter(Boolean),
+        query: node ? `${place} 第${node.floor}层 ${node.title}` : place };
+    return { place, biome, squad, recall };
+}
+
+function spireRequest({ place, biome, squad, recall }, node) {
     const rules = settlementRules('spire');
     return {
-        recall: { state: { chronicles, ledgerCursor: state.ledgerCursor }, participants,
-            entities: [...participants, place, biome].filter(Boolean), query: `${place} 第${node.floor}层 ${node.title}` },
+        recall,
         messages: [
             { role: 'system', content: `为远征小队写尖塔剧情房奇遇，只用当前小队。${EVENT_FORMAT}\n${rules.text}` },
             { role: 'user', content: JSON.stringify({ place, biome, floor: node.floor, title: node.title, flavor: node.flavor,
@@ -629,10 +638,10 @@ export function createCampEventDirector({
         const room = channel === 'room';
         const radio = channel === 'spire';
         const type = room ? { profile: 'spire' } : selectDirectorType(state);
-        const squad = room ? exp.squad.map(id => state.survivors.byId[id]).filter(Boolean) : null;
+        const trip = room ? expeditionRecall(state, config, exp, node) : null;
         const scope = resolveScopeKey();
         const current = () => enabled && scope === resolveScopeKey() && shouldStart();
-        const req = room ? spireRequest(state, config, exp, node, squad) : {
+        const req = room ? spireRequest(trip, node) : {
             messages: buildDirectorPromptMessages({ state, config, type, radio,
                 recentTitles: Object.values(state.events?.byId || {}).map(e => e.title) }),
             recall: directorRecall(state, config, type.plan),
@@ -658,7 +667,7 @@ export function createCampEventDirector({
             const events = parsed?.events ?? (Array.isArray(parsed) ? parsed : [parsed]);
             if (!Array.isArray(events) || events.length !== 1) continue;
             const [raw] = events;
-            const event = sanitizeDirectorEvent(raw, state, { ...type, generatedDay: day, squad,
+            const event = sanitizeDirectorEvent(raw, state, { ...type, generatedDay: day, squad: trip?.squad,
                 resources: room ? undefined : config?.resources?.map(r => r.id) });
             if (!event) continue;
             const op = buildEventSpawnOp(event, day);
@@ -688,7 +697,9 @@ export function createCampEventDirector({
         lastError = '';
         notify();
         try {
-            const result = await request({ state, config, exp, node, channel, shouldStart: current });
+            const input = { state, config, exp, node, channel, shouldStart: current };
+            if (channel === 'camp') input.recall = expeditionRecall(state, config, exp).recall;
+            const result = await request(input);
             if (!current()) return;
             if (!result?.ok) { lastError = result?.reason || '导演出题失败'; return; }
             if (channel === 'room') {
@@ -713,7 +724,7 @@ export function createCampEventDirector({
         const key = resolveScopeKey();
         const previous = key === lastScope ? lastSlot : undefined;
         if (key !== lastScope) lastError = '';
-        latest = view;
+        latest = { preview: state, scope: view.scope };
         lastSlot = slot;
         lastScope = key;
         if (!enabled || !state.camp?.established || state.gameOver?.gameOver) return;
@@ -721,7 +732,7 @@ export function createCampEventDirector({
         const active = Object.values(state.expeditions?.byId || {}).filter(exp => exp.status === 'active');
         const spire = active.find(exp => exp.spire);
         const target = spire?.prefetch;
-        if (target && !target.event && spire.currentFloor === target.targetFloor - 2
+        if (target && !target.event && shouldTriggerSpirePrefetch(spire)?.targetNodeId === target.targetNodeId
             && (spire.expId !== lastRoom?.expId || target.targetNodeId !== lastRoom?.nodeId || lastRoom.key !== key)) {
             const node = spire.spireMap.floors[target.targetFloor - 1][0];
             lastRoom = { expId: spire.expId, nodeId: node.id, key };

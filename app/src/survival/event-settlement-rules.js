@@ -63,7 +63,7 @@ const spireRules = [
 
 const revisitTypes = ['报复', '报恩', '再遇', '后果'];
 const callbackRules = [
-    `本次续写：原事件摘要、势力、回访类型（${revisitTypes.join('/')}）仅限所给旧事，不可改写或改向。`,
+    `本次续写：原事件摘要、势力、回访类型（${revisitTypes.join('/')}）仅限所给旧事，未列势力时不指定势力。只写新梗概和选项，不得改写旧事或改向。`,
 ];
 const recruitRules = [
     '本次为早期招募：来访者请求入营，至少一项可游说。游说选项写 effects.persuasionRecruit.visitor，其他选项省略。',
@@ -76,6 +76,7 @@ function collectRecruit(raw, input, code, { existingNames }) {
     if (!record(visitor) || existingNames.includes(visitor.name)) return;
     const parts = [visitor.name, visitor.gender, visitor.description];
     if (visitor.factionId !== undefined) parts.push(visitor.factionId);
+    if (parts.some(value => typeof value !== 'string')) return;
     const parsed = parseEventRecruitParts(parts);
     if (parsed) code.effects.persuasionRecruit = { visitor: parsed };
 }
