@@ -621,6 +621,70 @@ test('P4-4: 探险指令与引导分离，后台预生成使用混合召回并�
     assert.equal(igs.getLastMemoryRecall(), null);
 });
 
+test('M2：真实启动订阅异步写纪要，确认前保留两处程序记录，确认后主回合、事件和亲征均剥离', async t => {
+    const start = makeStartTurn();
+    start.input = start.input.replace('"brief":""', '"brief":"净水井旧摘要"');
+    const env = createFakeZeroLayerEnv({ initialTurns: [start] });
+    const cfg = getConfig();
+    const context = env.win.SillyTavern.getContext();
+    const generating = Promise.withResolvers();
+    const permit = Promise.withResolvers();
+    const saved = Promise.withResolvers();
+    const writes = [];
+    let transform;
+    let counts = 0;
+    context.chatMetadata = {};
+    context.getTokenCountAsync = async () => { counts++; return 5001; };
+    context.saveMetadata = async () => {
+        if (context.chatMetadata.igsSurvivalLedger['sess-p4'].confirmed.length) saved.resolve();
+        return true;
+    };
+    env.win.SillyTavern.getContext = () => context;
+    env.api.registerZeroLayerPromptInputTransform = fn => { transform = fn; return () => {}; };
+    const original = env.api.zeroLayer.getSnapshot;
+    env.api.zeroLayer.getSnapshot = async () => {
+        const { value } = await original();
+        return { ok: true, value: { ...value, revision: value.revision + writes.length, snapshotToken: 'test' } };
+    };
+    env.api.zeroLayer.readTable = async () => ({ ok: true, value: {
+        ...(await env.api.zeroLayer.getSnapshot()).value,
+        tableData: { sheet: { name: '纪要表', content: [['row_id', '编码索引', '概览', '纪要']] } },
+    } });
+    env.api.appendZeroLayerChronicle = async input => {
+        writes.push(input);
+        return { ok: true, value: { duplicate: false, revision: 2, indexCode: 'AM0001' } };
+    };
+    env.api.callAI = async () => { generating.resolve(); return permit.promise; };
+    const draftsStore = createDraftsStore({ indexedDB: null });
+    const igs = bootstrapIGS({ global: env.win, indexedDB: null, draftsStore, survivalConfig: cfg,
+        autoAttachExplorationPill: false, autoAttachCampLauncher: false, startupDelayMs: 60000 });
+    t.after(async () => { await igs.shutdown(); env.dom.window.close(); });
+    await generating.promise;
+    const history = () => transform({ raw: start.input, sessionId: 'sess-p4', branchId: 'main', turnId: start.turnId, phase: 'history' });
+    assert.equal(history(), '开局\n\n【营地程序摘要】\n净水井旧摘要');
+    const submit = () => igs.turnComposer.submitTurnQueued({ playerText: '巡视', previewOnly: true });
+    assert.equal((await submit()).ok, true);
+    assertLedger(env.serialCalls.at(-1).opts.turnPrompts);
+    permit.resolve(JSON.stringify({ summary: '营地检修', chronicleText: '老陶更换滤网并交还库房钥匙。' }));
+    await saved.promise;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(writes.length, 1);
+    assert.equal(history(), '开局');
+    assert.equal((await submit()).ok, true);
+    const linkedEvent = { id: 'ev_m2', title: '北门异响', status: 'active', summary: '有人敲门。', storyLead: '门外传来敲击声。',
+        choices: [{ id: 'c1', label: '交谈' }, { id: 'c2', label: '警戒' }] };
+    assert.equal((await igs.pregenerateImmersiveCampEvent({ linkedEvent, stageOnly: true, force: true })).ok, true);
+    const { scope } = await igs.replayCampWithDrafts();
+    await draftsStore.enqueueOp(scope, { v: 1, op: 'expedition-depart', expId: 'exp_9', leader: 'lead', squad: ['lead'], destId: cfg.destinations[0].id });
+    assert.equal((await igs.submitBackgroundExpeditionTurn({ expId: 'exp_9', playerText: '查看四周' })).ok, true);
+    assert.equal(env.concurrentCalls.length, 2);
+    for (const call of [env.serialCalls.at(-1), ...env.concurrentCalls]) {
+        assert.doesNotMatch(JSON.stringify(call.opts.turnPrompts), /净水井滤网检修|库房交接|igs-survival-unsummarized-ledger/);
+        assert.equal(history(), '开局');
+    }
+    assert.equal(counts, 2);
+});
+
 test('P4-5: pregenerateImmersiveCampEvent previewOnly path sends clean playerText + ledger + hybrid recall', async () => {
     const env = createFakeZeroLayerEnv();
     const cfg = getConfig();
