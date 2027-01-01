@@ -25,10 +25,11 @@ import {
     getDurabilityStatus,
     getEffectiveBuildingLevelDef,
     getFacilityModDef,
-    getProductionRecipe,
+    getRecipe,
+    createRecipeContext,
+    checkRecipe,
     isBuildingUnlocked,
     isManufacturingBuilding,
-    isProductionRecipeUnlocked,
     resolveBuildingWorkerSlots,
     UNMANNED_BASE_EFFICIENCY,
 } from './industry-engine.js';
@@ -872,11 +873,10 @@ export function applyProductionBillSet(camp, config, op, context = {}) {
         return { ok: true, removed: camp.productionBills.length < before, billId, billsCount: camp.productionBills.length };
     }
 
-    const recipe = getProductionRecipe(op.recipeId, context.customRegistry);
-    if (!recipe) {
-        return { ok: false, reason: 'unknown-recipe', message: `未知加工配方：${op.recipeId}` };
-    }
-    if (!isProductionRecipeUnlocked(recipe, context.state, context.customRegistry)) return { ok: false, reason: 'recipe-locked' };
+    const recipes = createRecipeContext(context.state, config, context.customRegistry);
+    const recipe = getRecipe(op.recipeId, recipes.registry);
+    const check = checkRecipe(recipe, recipes, 'bill-set', op.lotId);
+    if (!check.canSchedule) return { ok: false, reason: check.reason };
     const mode = ['keep_stock', 'make_count', 'continuous'].includes(op.mode) ? op.mode : 'keep_stock';
     const targetAmount = Math.max(0, Math.floor(Number(op.targetAmount ?? 10) || 0));
     const entry = {

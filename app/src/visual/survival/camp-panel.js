@@ -34,7 +34,6 @@ import { parseTurnBlock } from '../../survival/turn-journal/block.js';
 import { buildEventSpawnOp } from '../../survival/camp-event-director.js';
 import {
     buildCombatBridgePayload,
-    canCraftRecipe,
     canForgeArmoryGear,
     canRepairArmoryGear,
     computeArmoryRepairPlan,
@@ -45,11 +44,8 @@ import {
     FORGED_GEAR_QUALITIES,
     listForgedGear,
     ARMORY_FORGE_RECIPES,
-    CAMP_CRAFT_RECIPES,
-    collectUnlockedBlueprintIds,
     getArmoryForgeRecipe,
     listUnlockedArmoryRecipes,
-    listUnlockedCraftRecipes,
     resolveRecipeCost,
 } from '../../survival/camp-arsenal.js';
 import { getCornerstoneDefs, hasCornerstone, listActiveOrders } from '../../survival/camp-orders.js';
@@ -119,12 +115,13 @@ import {
     getDurabilityStatus,
     getEffectiveBuildingLevelDef,
     getFacilityModDef,
-    getProductionRecipe,
+    getRecipe,
+    checkRecipe,
+    createRecipeContext,
     INDUSTRY_RESOURCES_V2,
-    PRODUCTION_RECIPES,
+    RECIPES,
     V2_BUILDING_CATALOG,
     isBuildingUnlocked,
-    isProductionRecipeUnlocked,
 } from '../../survival/industry-engine.js';
 import {
     evaluateCampNoise,
@@ -142,6 +139,7 @@ import {
     requestBlueprintDraft,
 } from '../../survival/blueprint-director.js';
 import {
+    BACKBONE_TECH_MAP,
     listVisibleBackboneTechs,
     summarizeTechEffects,
     canStartTech,
@@ -171,7 +169,6 @@ import {
     ensureSurvivorMastery,
     evaluateCampNeedsLadder,
     getCraftEfficiencyBonus,
-    listUnlockedMasterRecipes,
     NEEDS_DIMENSIONS,
 } from '../../survival/social-mastery-engine.js';
 import {
@@ -250,6 +247,7 @@ export const CAMP_RESOURCE_LABELS = Object.freeze({
     chemical: '化工原料',
     core_cell: '能源核',
     ammo: '弹药',
+    repairPoints: '维修点',
     parts: '零件',
     cloth: '布料',
     ration: '口粮',
@@ -3765,8 +3763,8 @@ export function createCampPanel({
             const mode = String(modeSel?.value || billDraftMode || 'keep_stock').trim();
             const targetAmount = Math.max(1, Math.min(999, Math.floor(Number(targetIn?.value ?? billDraftTarget) || 10)));
             const billId = `bill_${recipeId}_${Date.now().toString(36).slice(-4)}`;
-            const rec = getProductionRecipe(recipeId, lastView?.preview?.customRegistry);
-            if (!canUseProductionRecipe(rec, lastView?.preview)) return;
+            const rec = getRecipe(recipeId, lastView?.preview?.customRegistry);
+            if (!checkRecipe(rec, createRecipeContext(lastView.preview, lastView.config), 'bill-set').canSchedule) return;
             await enqueueCampOp(
                 { v: 1, op: 'bill-set', billId, recipeId, mode, targetAmount, enabled: true },
                 `已添加自动化工单「${rec?.name || recipeId}」`,
@@ -3775,7 +3773,7 @@ export function createCampPanel({
         }
         if (action === 'bill-toggle') {
             const billId = target.getAttribute('data-bill-id');
-            const bill = visibleProductionBills(lastView?.preview).find((b) => b.id === billId);
+            const bill = lastView?.preview?.camp?.productionBills?.find(b => b.id === billId);
             if (!bill) return;
             const nextEnabled = bill.enabled === false;
             await enqueueCampOp(
@@ -4068,8 +4066,8 @@ export function createCampPanel({
         if (action === 'armory-forge') {
             const gearId = target.getAttribute('data-gear-id');
             if (!gearId) return;
-            const rec = listUnlockedArmoryRecipes(lastView?.preview).find((r) => r.id === gearId);
-            if (!rec) return;
+            const state = lastView?.preview;
+            if (!canForgeArmoryGear(state?.camp, lastView?.config, gearId, { state, allowDuplicate: true }).ok) return;
             await enqueueCampOp({ v: 1, op: 'armory-forge', gearId, allowDuplicate: true }, '');
             return;
         }
@@ -5079,7 +5077,8 @@ export function createCampPanel({
         if (action === 'camp-craft') {
             const recipeId = target.getAttribute('data-recipe-id');
             const recipeName = target.getAttribute('data-recipe-name') || recipeId;
-            if (!listUnlockedCraftRecipes(lastView?.preview).some((recipe) => recipe.id === recipeId)) return;
+            const recipe = getRecipe(recipeId, lastView?.preview?.customRegistry);
+            if (!checkRecipe(recipe, createRecipeContext(lastView?.preview, lastView?.config), 'camp-craft').ok) return;
             await enqueueCampOp({ v: 1, op: 'camp-craft', recipeId }, `已制作「${recipeName}」`);
             return;
         }
@@ -7228,17 +7227,47 @@ export function createCampPanel({
         `;
     }
 
-    function formatMissingCraftMaterials(cost, resources, resDefs) {
+    function recipeHints(recipe, check, buildings, resDefs) {
+        const names = recipe.buildings.map(id => buildings.get(id)?.name).filter(Boolean);
+        const station = `${[...new Set(names)].join(' / ')} Lv.${recipe.minLevel} 起`;
         const missing = [];
-        for (const [resId, needRaw] of Object.entries(cost || {})) {
-            const need = Number(needRaw) || 0;
-            const have = Number(resources?.[resId]) || 0;
-            if (have + 1e-9 < need) {
-                const name = resDefs.get(resId)?.name || OUTCOME_RES_LABEL[resId] || resId;
-                missing.push(`${name} ${formatNumber(have)}/${formatNumber(need)}`);
-            }
+        if (!check.facility) missing.push('缺达标设施');
+        if (!check.unlocked) {
+            const tech = BACKBONE_TECH_MAP[recipe.requiredTechId];
+            missing.push(tech ? `缺科技：${tech.name}${recipe.requiredBlueprintId ? '或对应图纸' : ''}` : '待研究');
         }
-        return missing.length ? `缺 ${missing.join('、')}` : '';
+        if (check.reason === 'no-operator') missing.push('待驻岗');
+        if (check.reason === 'no-power') missing.push('缺电');
+        if (check.reason === 'no-operational-facility') missing.push('设施停机');
+        for (const { id, need, have } of check.missing) {
+            const name = resDefs.get(id)?.name || OUTCOME_RES_LABEL[id] || id;
+            missing.push(`缺 ${name} ${formatNumber(have)}/${formatNumber(need)}`);
+        }
+        return `<div class="igs-camp-craft-tag">${escapeHtml(station)}</div>${missing.length
+            ? `<div class="igs-camp-reason" data-craft-missing="1">${escapeHtml(missing.join(' · '))}</div>` : ''}`;
+    }
+
+    // 主面板、快捷入口、科技和工单共享本次预览的设施与图纸，不缓存跨回合状态。
+    function recipeView(preview, config, power) {
+        const registry = preview.customRegistry;
+        const context = createRecipeContext(preview, config, registry, power);
+        const buildings = getBuildingDefsMap(config, registry);
+        const resDefs = getResourceDefsMap(config);
+        const era = computeCurrentEra(preview);
+        const production = [];
+        const craft = [];
+        const byId = new Map();
+        const recipes = [...Object.values(registry?.recipes || {}), ...RECIPES.filter(r => getRecipe(r.id, registry) === r)];
+        for (const recipe of recipes) {
+            if (recipe.era > era) continue;
+            const bill = recipe.destination === 'resources';
+            const check = checkRecipe(recipe, context, bill ? 'bill-set' : 'camp-craft');
+            const row = { recipe, check, hints: recipeHints(recipe, check, buildings, resDefs) };
+            (bill ? production : craft).push(row);
+            byId.set(recipe.id, row);
+        }
+        const bills = (preview.camp?.productionBills || []).filter(bill => byId.get(bill?.recipeId)?.recipe.destination === 'resources');
+        return { context, era, buildings, recipes, craft, production, bills, byId };
     }
 
     // 据点制作：消耗品、装备及作战加成
@@ -7374,7 +7403,7 @@ export function createCampPanel({
             </div>`, { qualityColor: selected.qualityColor });
     }
 
-    function renderCampArsenalHtml(view, forgedGear) {
+    function renderCampArsenalHtml(view, forgedGear, catalog) {
         const { config, preview } = view;
         const camp = preview?.camp;
         if (!camp || camp.established === false) return '';
@@ -7383,22 +7412,21 @@ export function createCampPanel({
         const bagTotal = Object.values(bag).reduce((a, b) => a + (Number(b) || 0), 0);
         const stockLabel = [camp.battleBuff && '热餐', bagTotal > 0 && bagTotal].filter(Boolean).join(' · ');
 
-        const recipeRows = listUnlockedCraftRecipes(preview).map((recipe) => {
-            const check = canCraftRecipe(camp, config, recipe.id, preview);
-            const cost = resolveRecipeCost(recipe, camp, config);
-            const count = recipe.kind === 'item' ? (Number(bag[recipe.id]) || 0) : (camp.battleBuff?.id === recipe.id ? 1 : 0);
-            const isFull = recipe.kind === 'buff' ? count >= 1 : count >= (recipe.maxStack || 3);
-            const countLabel = recipe.kind === 'buff' ? (count > 0 ? '已备好' : '') : `${count}/${recipe.maxStack || 3}`;
-            const missingLabel = (!check.ok && !isFull) ? formatMissingCraftMaterials(cost, camp.resources, resDefs) : '';
+        const recipeRows = catalog.craft.map(({ recipe, check, hints }) => {
+            const { cost } = check;
+            const meal = recipe.destination === 'battleBuff';
+            const count = meal ? (camp.battleBuff?.id === recipe.id ? 1 : 0) : (Number(bag[recipe.id]) || 0);
+            const isFull = check.reason === 'craft-buff-already-active' || check.reason === 'craft-bag-full';
+            const countLabel = meal ? (count > 0 ? '已备好' : '') : `${count}/${recipe.maxStack}`;
             return `
               <div class="igs-camp-craft-row" data-recipe-id="${escapeHtml(recipe.id)}" data-can-craft="${check.ok ? '1' : '0'}">
                 <div class="igs-camp-craft-info">
                   <div class="igs-camp-craft-head">
                     <strong>${escapeHtml(recipe.name)}</strong>
                     ${countLabel ? `<span class="igs-camp-tag" data-tone="${count > 0 ? 'good' : ''}">${escapeHtml(countLabel)}</span>` : ''}
-                    ${missingLabel ? `<span class="igs-camp-tag" data-tone="bad" data-craft-missing="1">${escapeHtml(missingLabel)}</span>` : ''}
                   </div>
                   <div class="igs-camp-craft-tag">${escapeHtml(recipe.shortTag)}</div>
+                  ${hints}
                   <div class="igs-camp-kv-row">${renderCostPills(cost, camp.resources, resDefs)}</div>
                 </div>
                 <button
@@ -7410,7 +7438,7 @@ export function createCampPanel({
                   data-recipe-id="${escapeHtml(recipe.id)}"
                   data-recipe-name="${escapeHtml(recipe.name)}"
                   ${check.ok ? '' : 'disabled'}
-                >${isFull ? '已满' : (recipe.kind === 'buff' ? '备餐' : '制作')}</button>
+                >${isFull ? '已满' : (meal ? '备餐' : '制作')}</button>
               </div>
             `;
         }).join('');
@@ -7424,10 +7452,12 @@ export function createCampPanel({
         }).join('');
         const factorHtml = factors.map(({ label, delta }) =>
             `<span class="igs-camp-tag">${escapeHtml(label)}${delta > 0 ? '+' : ''}${delta}</span>`).join('');
-        const armoryRecipes = listUnlockedArmoryRecipes(preview);
+        const { blueprintIds } = catalog.context;
+        const armoryRecipes = listUnlockedArmoryRecipes(preview, blueprintIds)
+            .filter(r => !r.requiredTechId || BACKBONE_TECH_MAP[r.requiredTechId].era <= catalog.era);
         const armoryRows = armoryRecipes.map((recipe) => {
             const count = counts.get(recipe.id) || 0;
-            const check = canForgeArmoryGear(camp, config, recipe.id, { state: preview, allowDuplicate: true });
+            const check = canForgeArmoryGear(camp, config, recipe.id, { state: preview, allowDuplicate: true, blueprintIds });
             const cost = resolveRecipeCost(recipe, camp, config);
             const slotLabel = ARMORY_SLOT_LABELS[recipe.slot] || recipe.slot || '装备';
             const statParts = Object.entries(recipe.statBonus || {})
@@ -8051,7 +8081,6 @@ export function createCampPanel({
         const survRestArmed = survArrivedWarn && threatAdvanceArmedKey === '1:深休整';
         const scheduleBarHtml = renderCampScheduleBarHtml(view);
         const needsReport = evaluateCampNeedsLadder(preview?.camp, survs, preview?.customRegistry || null);
-        const masterRecipes = listUnlockedMasterRecipes(survs);
         const councilFactions = classifyCouncilFactions(survs);
         const councilState = preview?.council || null;
         const activeCouncilIssue = councilState?.activeIssue || null;
@@ -8087,12 +8116,6 @@ export function createCampPanel({
             ${Array.isArray(needsReport.customSources) && needsReport.customSources.length > 0
                 ? `<div class="igs-camp-muted-note">自创设施贡献：${needsReport.customSources.slice(0, 4).map((cs) => escapeHtml(cs.name || cs.blueprintId || '自创设施')).join('、')}</div>`
                 : ''}
-            ${masterRecipes.length > 0 ? `
-              <div class="igs-master-recipes-strip" data-master-recipes="1">
-                <span class="igs-camp-tag" data-tone="good">Lv.5 大师配方已解锁 (${masterRecipes.length})</span>
-                ${masterRecipes.map((mr) => `<span class="igs-camp-tag" data-tone="accent" title="${escapeHtml(mr.description || '')}">${escapeHtml(mr.name)}</span>`).join('')}
-              </div>
-            ` : ''}
           </div>
         `;
         const councilCardHtml = (councilFactions.active || activeCouncilIssue)
@@ -8696,7 +8719,7 @@ export function createCampPanel({
         }
     }
 
-    function renderOilBuildingUseHtml(view) {
+    function renderOilBuildingUseHtml(view, catalog) {
         const preview = view?.preview;
         const camp = preview?.camp;
         const config = view?.config;
@@ -8799,21 +8822,17 @@ export function createCampPanel({
         // 工坊/拆柴棚现场提供随手制作战备物资入口
         let craftHtml = '';
         if (useView.supportsCraft) {
-            const quickRecipes = listUnlockedCraftRecipes(preview).slice(0, 3).map((rec) => {
-                const check = canCraftRecipe(camp, config, rec.id, preview);
-                const cost = resolveRecipeCost(rec, camp, config);
-                const missingLabel = !check.ok ? formatMissingCraftMaterials(cost, camp.resources, resDefs) : '';
+            const quickRecipes = catalog.craft.slice(0, 3).map(({ recipe: rec, check, hints }) => {
                 return `
                   <div class="igs-threat-card">
                     <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
                       <strong style="font-size:12.5px;color:#e8edf5;">${escapeHtml(rec.name)}</strong>
                       <div style="display:flex;align-items:center;gap:4px;">
-                        ${missingLabel ? `<span class="igs-camp-tag" data-tone="bad" data-craft-missing="1">${escapeHtml(missingLabel)}</span>` : ''}
                         <span class="igs-camp-tag">${escapeHtml(rec.shortTag || '战备')}</span>
                       </div>
                     </div>
                     <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
-                      <div class="igs-camp-kv-row">${renderCostPills(cost, camp.resources, resDefs)}</div>
+                      <div>${hints}<div class="igs-camp-kv-row">${renderCostPills(check.cost, camp.resources, resDefs)}</div></div>
                       <button type="button" class="igs-camp-btn" data-size="sm" data-variant="${check.ok ? 'primary' : ''}" data-camp-action="camp-craft" data-recipe-id="${escapeHtml(rec.id)}" data-recipe-name="${escapeHtml(rec.name)}" ${check.ok ? '' : 'disabled'}>敲制</button>
                     </div>
                   </div>
@@ -10032,17 +10051,6 @@ export function createCampPanel({
         { label: '灰薯私酿酒坊', kind: 'custom_building', text: '用灰薯和净水搭一座小型私酿酒坊，每日酿制劣质烈酒换取营地券并提振士气，但需要原料维持' },
     ]);
 
-    function canUseProductionRecipe(recipe, preview) {
-        return isProductionRecipeUnlocked(recipe, preview) && Object.values(preview?.camp?.lots || {}).some((lot) =>
-            lot?.building && (!recipe.buildings?.length || recipe.buildings.includes(lot.building.buildingId)));
-    }
-
-    function visibleProductionBills(preview) {
-        const bills = preview?.camp?.productionBills;
-        return (Array.isArray(bills) ? bills : []).filter((bill) =>
-            canUseProductionRecipe(getProductionRecipe(bill?.recipeId, preview.customRegistry), preview));
-    }
-
     function renderWorkRows(jobs) {
         if (!jobs.length) return '';
         const dayMs = clockSync.getDayMs();
@@ -10063,7 +10071,7 @@ export function createCampPanel({
         }).join('');
     }
 
-    function renderIndustryDrawerHtml(view) {
+    function renderIndustryDrawerHtml(view, catalog) {
         const preview = view?.preview;
         const config = view?.config || {};
         const camp = preview?.camp;
@@ -10085,11 +10093,8 @@ export function createCampPanel({
         });
         const noise = evaluateCampNoise(camp, config, customRegistry);
 
-        const bills = visibleProductionBills(preview);
-        const allRecipes = [
-            ...Object.values(customRegistry?.recipes || {}),
-            ...PRODUCTION_RECIPES,
-        ].filter((recipe) => canUseProductionRecipe(recipe, preview));
+        const { bills, production } = catalog;
+        const allRecipes = production.filter(row => row.check.canSchedule).map(row => row.recipe);
         const modeLabels = { keep_stock: '维持库存', make_count: '定量制造', continuous: '持续运转' };
         const formatResMap = (obj) => Object.entries(obj || {})
             .filter(([, v]) => Number(v) > 0)
@@ -10098,7 +10103,7 @@ export function createCampPanel({
 
         const billRowsHtml = bills.length
             ? bills.map((b) => {
-                const rec = getProductionRecipe(b.recipeId, customRegistry);
+                const { recipe: rec, hints } = catalog.byId.get(b.recipeId);
                 const enabled = b.enabled !== false;
                 const modeTxt = modeLabels[b.mode] || b.mode;
                 const targetTxt = b.mode === 'continuous'
@@ -10108,7 +10113,8 @@ export function createCampPanel({
                   <div class="igs-ind-bill-row" data-bill-id="${escapeHtml(b.id)}" data-enabled="${enabled ? '1' : '0'}">
                     <div class="igs-ind-bill-copy">
                       <strong>${escapeHtml(rec?.name || b.recipeId)}${rec?.isCustom ? ' <span class="igs-camp-tag" data-tone="accent">自创</span>' : ''}</strong>
-                      <span>${escapeHtml(modeTxt)} · ${escapeHtml(targetTxt)}${rec ? ` · ${escapeHtml(formatResMap(rec.inputs))} → ${escapeHtml(formatResMap(rec.outputs))}` : ''}</span>
+                      <span>${escapeHtml(modeTxt)} · ${escapeHtml(targetTxt)} · ${escapeHtml(formatResMap(rec.inputs))} → ${escapeHtml(formatResMap(rec.outputs))}</span>
+                      ${hints}
                     </div>
                     <div class="igs-ind-bill-actions">
                       <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="bill-toggle" data-bill-id="${escapeHtml(b.id)}">${enabled ? '暂停' : '启用'}</button>
@@ -10119,6 +10125,16 @@ export function createCampPanel({
             }).join('')
             : '';
 
+        const catalogHtml = production.map(({ recipe, check, hints }) => `
+          <div class="igs-camp-craft-row" data-production-recipe="${escapeHtml(recipe.id)}">
+            <div class="igs-camp-craft-info">
+              <div class="igs-camp-craft-head"><strong>${escapeHtml(recipe.name)}</strong>
+                <span class="igs-camp-tag" data-tone="${check.ok ? 'good' : 'warn'}">${check.ok ? '可生产' : check.canSchedule ? '可挂单' : '未开放'}</span>
+              </div>
+              ${hints}
+              <div class="igs-camp-craft-tag">${escapeHtml(formatResMap(check.cost))} → ${escapeHtml(formatResMap(recipe.outputs))}</div>
+            </div>
+          </div>`).join('');
         const recipeOptionsHtml = allRecipes.map((r) => `
           <option value="${escapeHtml(r.id)}"${r.id === billDraftRecipeId ? ' selected' : ''}>${escapeHtml(`${r.name}（${formatResMap(r.inputs)} → ${formatResMap(r.outputs)}）`)}</option>
         `).join('');
@@ -10166,6 +10182,10 @@ export function createCampPanel({
                   <button type="button" class="igs-camp-btn" data-size="sm" data-variant="primary" data-camp-action="bill-add" ${allRecipes.length ? '' : 'disabled'}>添加</button>
                 </div>
               </div>
+              <details data-production-catalog="1" style="margin-top:10px">
+                <summary class="igs-camp-craft-head" style="cursor:pointer">配方目录 · ${production.length} 项　▾</summary>
+                <div class="igs-camp-craft-list">${catalogHtml}</div>
+              </details>
             </div>
 
             <div class="igs-camp-section">
@@ -10209,16 +10229,14 @@ export function createCampPanel({
         `;
     }
 
-    function visibleCustomBlueprints(preview) {
-        const unlocked = collectUnlockedBlueprintIds(preview);
+    function visibleCustomBlueprints(preview, unlocked) {
         return listCustomBlueprints(preview).filter((bp) => unlocked.has(bp.id)
             && (bp.kind !== 'custom_tech' || (preview.tech?.derivedNodes?.[bp.id] && !preview.tech.derivedNodes[bp.id].pendingParent)));
     }
 
-    function renderBlueprintsDrawerHtml(view) {
+    function renderBlueprintsDrawerHtml(view, registered) {
         const preview = view?.preview;
         if (!preview) return '<div class="igs-camp-section"><div class="igs-camp-muted-note">蓝图未就绪</div></div>';
-        const registered = visibleCustomBlueprints(preview);
         const slotLimit = getBlueprintSlotLimit(preview);
         const personalLib = loadPersonalBlueprintLibrary(getSafeLocalStorage());
 
@@ -10313,14 +10331,14 @@ export function createCampPanel({
         `;
     }
 
-    function indexTechUnlocks(config, registry) {
+    function indexTechUnlocks(catalog) {
         const byTech = new Map();
         const add = (techId, type, name) => {
             if (!techId) return;
             if (!byTech.has(techId)) byTech.set(techId, { buildings: [], recipes: [] });
             byTech.get(techId)[type].push(name);
         };
-        for (const def of getBuildingDefsMap(config, registry).values()) {
+        for (const def of catalog.buildings.values()) {
             add(def.requiredTechId, 'buildings', def.name);
             for (const level of def.levels || []) {
                 if (level?.requires?.techId) add(level.requires.techId, 'buildings', `${def.name} Lv.${level.level}`);
@@ -10329,10 +10347,7 @@ export function createCampPanel({
                 if (branch?.requires?.techId) add(branch.requires.techId, 'buildings', `${def.name} Lv.3${key}`);
             }
         }
-        for (const recipe of PRODUCTION_RECIPES) {
-            if (getProductionRecipe(recipe.id, registry) === recipe) add(recipe.requiredTechId, 'recipes', recipe.name);
-        }
-        for (const recipes of [CAMP_CRAFT_RECIPES, ARMORY_FORGE_RECIPES, Object.values(registry?.recipes || {})]) {
+        for (const recipes of [catalog.recipes, ARMORY_FORGE_RECIPES]) {
             for (const recipe of recipes) add(recipe.requiredTechId, 'recipes', recipe.name);
         }
         return byTech;
@@ -10351,22 +10366,22 @@ export function createCampPanel({
         return lines.map(line => `<div>${escapeHtml(line)}</div>`).join('');
     }
 
-    function renderTechDrawerHtml(view) {
+    function renderTechDrawerHtml(view, catalog) {
         const preview = view?.preview;
         if (!preview) return '<div class="igs-camp-section"><div class="igs-camp-muted-note">科技树未就绪</div></div>';
         const tech = preview.tech || { unlockedIds: [], activeTechId: null, progressById: {}, derivedNodes: {}, zeitgeist: null, relicInventory: [] };
         const unlockedSet = new Set(Array.isArray(tech.unlockedIds) ? tech.unlockedIds : []);
         const activeTechId = tech.activeTechId || null;
-        const curEra = computeCurrentEra(preview);
+        const curEra = catalog.era;
         const zeitMod = getZeitgeistModifiers(preview);
         const visibleTechs = listVisibleBackboneTechs(tech);
         const trackNodes = visibleTechs.filter((n) => n.track === activeTechTrack);
         const derivedList = Object.values(tech.derivedNodes || {}).filter((node) => node && !node.pendingParent
             && (unlockedSet.has(node.id) || activeTechId === node.id || canStartTech(tech, node.id).ok));
         const activeNode = [...visibleTechs, ...derivedList].find((node) => node.id === activeTechId);
-        const blueprintIds = collectUnlockedBlueprintIds(preview);
-        const blueprints = [...listUnlockedCraftRecipes(preview), ...listUnlockedArmoryRecipes(preview)]
-            .filter((recipe) => blueprintIds.has(recipe.requiredBlueprintId));
+        const { blueprintIds } = catalog.context;
+        const blueprints = [...catalog.craft.map(row => row.recipe), ...ARMORY_FORGE_RECIPES]
+            .filter(r => blueprintIds.has(r.requiredBlueprintId) && BACKBONE_TECH_MAP[r.requiredTechId].era <= curEra);
         const relics = (tech.relicInventory || []).filter((relic) => {
             const id = typeof relic === 'string' ? relic : relic?.id;
             return id && !relic?.lockedByResearch && !relic?.pendingParent && !relic?.blueprintId && !blueprintIds.has(id);
@@ -10391,7 +10406,7 @@ export function createCampPanel({
             : '';
 
         const eraNames = ['', '残火', '工业', '联防', '奇迹'];
-        const unlocks = indexTechUnlocks(view.config, preview.customRegistry);
+        const unlocks = indexTechUnlocks(catalog);
         const resDefs = getResourceDefsMap(view.config);
         const nodeCardsHtml = trackNodes.map((node) => {
             const done = unlockedSet.has(node.id);
@@ -10995,10 +11010,12 @@ export function createCampPanel({
             adjacencyByLot: adjacencyReport.byLot,
         });
         const noiseReport = evaluateCampNoise(camp, config, customRegistry);
-        const registeredBpCount = visibleCustomBlueprints(preview).length;
+        const catalog = recipeView(preview, config, powerGridReport.ratio);
+        const registered = visibleCustomBlueprints(preview, catalog.context.blueprintIds);
+        const registeredBpCount = registered.length;
         const forgedGear = listForgedGear(camp);
         const gearJobs = (camp.workQueue || []).filter(job => job.kind === 'gear-repair' && job.status === 'running');
-        const billsCount = visibleProductionBills(preview).length + gearJobs.length;
+        const billsCount = catalog.bills.length + gearJobs.length;
         const eraReport = evaluateEraProgression(preview, {
             day: curDayForV2,
             gridReport: powerGridReport,
@@ -11287,7 +11304,7 @@ export function createCampPanel({
                       ${renderWorkRows(gearJobs.filter(job => job.lotId === selectedLot?.id))}
                       ${mapViewMode === 'oil' && selectedLot?.building ? `
                         <details class="igs-facility-management"><summary>派工 · 升级与管理</summary>${renderLotDetailHtml(lastView)}</details>
-                        ${renderOilBuildingUseHtml(lastView)}` : renderLotDetailHtml(lastView)}
+                        ${renderOilBuildingUseHtml(lastView, catalog)}` : renderLotDetailHtml(lastView)}
                         </div>
                         <div class="igs-camp-drawer-pane" data-drawer-pane="homestead" data-active="${drawerTab === 'homestead' ? '1' : '0'}">
                           ${renderHomesteadDrawerHtml(lastView)}
@@ -11306,19 +11323,19 @@ export function createCampPanel({
                         </div>
                         <div class="igs-camp-drawer-pane" data-drawer-pane="industry" data-active="${drawerTab === 'industry' ? '1' : '0'}">
                           ${renderWorkRows(gearJobs)}
-                          ${renderIndustryDrawerHtml(lastView)}
+                          ${renderIndustryDrawerHtml(lastView, catalog)}
                         </div>
                         <div class="igs-camp-drawer-pane" data-drawer-pane="blueprints" data-active="${drawerTab === 'blueprints' ? '1' : '0'}">
-                          ${renderBlueprintsDrawerHtml(lastView)}
+                          ${renderBlueprintsDrawerHtml(lastView, registered)}
                         </div>
                         <div class="igs-camp-drawer-pane" data-drawer-pane="tech" data-active="${drawerTab === 'tech' ? '1' : '0'}">
-                          ${renderTechDrawerHtml(lastView)}
+                          ${renderTechDrawerHtml(lastView, catalog)}
                         </div>
                         <div class="igs-camp-drawer-pane" data-drawer-pane="strategy" data-active="${drawerTab === 'strategy' ? '1' : '0'}">
                           ${renderStrategyDrawerHtml(lastView)}
                         </div>
                         <div class="igs-camp-drawer-pane" data-drawer-pane="arsenal" data-active="${drawerTab === 'arsenal' ? '1' : '0'}">
-                          ${renderCampArsenalHtml(lastView, forgedGear)}
+                          ${renderCampArsenalHtml(lastView, forgedGear, catalog)}
                         </div>
                       </div>
                       ${renderPendingDrawerHtml(lastView)}
