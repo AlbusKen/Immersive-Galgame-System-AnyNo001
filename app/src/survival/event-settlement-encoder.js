@@ -41,7 +41,7 @@ export async function encodeEventSettlements(secondaryLlm, {
         let parsed;
         try { parsed = JSON.parse(raw); } catch { continue; }
         if (!Array.isArray(parsed) || parsed.length !== count) continue;
-        const codes = validateEventSettlements(parsed, { ...lists, profile });
+        const codes = validateEventSettlements(parsed, { ...lists, profile, source: 'encoder' });
         if (codes) return { ok: true, codes };
     }
     return { ok: false, reason: 'event-settlement-invalid' };
