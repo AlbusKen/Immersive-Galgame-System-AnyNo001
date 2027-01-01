@@ -411,15 +411,13 @@ export function buildImmersiveEventOpeningPrompt({ state, config = null, linkedE
     ].filter(Boolean).join('\n');
 }
 
-// 构造多段沉浸事件后续推进/终段结案提示词（第 2~maxSegments 段；到达上限段强制要求输出 [surv:event-resolve|...] 结案）
+// 多段沉浸事件：仅按玩家的收束行动切换为结局提示。
 export function buildImmersiveEventSegmentPrompt({
     event,
     action,
     state,
     linkedEvent = null,
     segmentIndex = 2,
-    maxSegments = 6,
-    isFinalSegment = false,
 } = {}) {
     const day = Number(state?.clock?.day) || 1;
     const slotName = state?.clock?.slotName || '白天';
@@ -434,8 +432,7 @@ export function buildImmersiveEventSegmentPrompt({
     const activeThreat = state?.threat?.active;
     const readiness = activeThreat ? evaluateThreatReadiness(activeThreat, camp) : null;
     const segIdx = Math.max(2, Math.floor(Number(segmentIndex) || 2));
-    const maxSeg = Math.max(segIdx, Math.floor(Number(maxSegments) || 6));
-    const finalSeg = Boolean(isFinalSegment || segIdx >= maxSeg);
+    const concluding = action?.kind === 'conclude';
     const targetEventId = String(linkedEvent?.id || event?.meta?.linkedEventId || event?.linkedEventId || event?.id || '').trim();
     const evTitle = event?.title || linkedEvent?.title || '营地事件';
     const evBadge = event?.badgeLabel || linkedEvent?.badgeLabel || String(evTitle).slice(0, 8);
@@ -459,23 +456,21 @@ export function buildImmersiveEventSegmentPrompt({
         ? `[surv:event-resolve|${targetEventId}|简短结果]`
         : '[surv:event-resolve|事件标题|简短结果]';
 
-    const header = finalSeg
-        ? `[营地沉浸事件·第${segIdx}/${maxSeg}段（终段必须结案）｜「${evTitle}」｜第${day}天·${slotName}]`
-        : `[营地沉浸事件·第${segIdx}/${maxSeg}段推进｜「${evTitle}」｜第${day}天·${slotName}]`;
+    const header = `[营地沉浸事件·第${segIdx}段${concluding ? '（终段必须结案）' : '推进'}｜「${evTitle}」｜第${day}天·${slotName}]`;
 
     const rules = action?.reportId ? [
         `以程序战报中的胜负、撤退、伤势和消耗为准，用标准 IGS 舞台标签写完事件结局，文末必须输出 ${resolveTagSpec}。不要重复发放奖励、扣除损耗、再次开战或给出选项。`,
-    ] : finalSeg
+    ] : concluding
         ? [
             '【演出硬性要求】',
-            `1. 本段已到达营地事件最大段数上限（第 ${segIdx}/${maxSeg} 段），请承接现场写出尘埃落定的完整结局——**本段必须正式结案，严禁继续留白或输出 [surv:event-choices]！**`,
+            '1. 营长选择收束，请承接现场写出完整结局。本段必须正式结案，严禁留白、发起检定或再给出选项。',
             `2. 根据处置好坏，在文末输出合法数值结算标签（如 [surv:res|资源|+N/-N]、[surv:favor|姓名|${SURVIVAL_FAVOR_LEVELS}|原因]、[surv:morale|+N/-N|原因]、[surv:chronicle|标题|简明经过]），并**必须**附带 ${resolveTagSpec} 完成结案。`,
-            '3. 【极速精炼约束】请将内部思考压缩在 120 字以内，不要反复核对历史楼层，立刻输出 180~320 字紧凑结局正文与结算标签。',
+            `3. 【极速精炼约束】请将内部思考压缩在 120 字以内，不要反复核对历史楼层，立刻输出 180~320 字紧凑结局正文与结算标签，必须输出 ${resolveTagSpec}。`,
         ]
         : [
             '【演出硬性要求】',
             EVENT_COMBAT_RULE,
-            `1. 请承接当前营地事件现场，写出主角按此方案推进后的现场演变与人物反应（当前第 ${segIdx}/${maxSeg} 段）。`,
+            `1. 请承接当前营地事件现场，写出主角按此方案推进后的现场演变与人物反应（当前第 ${segIdx} 段）。`,
             `2. 若事态自然尘埃落定，请在文末输出合法数值结算标签并附带 ${resolveTagSpec} 完成结案（结案时不要输出 [surv:event-choices]）；若局势仍有后续转折需要营长继续决断，请在文末另起一行输出选择标签（同时包含 \`advance::\` 推进项与至少 1 个 \`settle::\` 结案项）：`,
             `[surv:event-choices|${String(evTitle).slice(0, 18)}|${String(evBadge).slice(0, 8)}|advance::继续追查::说明::推进动作句|settle::当场收尾::说明::50~100字预制结果::士气+2]`,
             '3. 【极速精炼约束】请将内部思考压缩在 120 字以内，不要反复核对历史楼层，立刻输出 180~320 字紧凑正文与文末标签。',
@@ -489,7 +484,6 @@ export function buildImmersiveEventSegmentPrompt({
         readiness ? `当前据点备战态势参考：${readiness.label}（${readiness.summary}）。若玩家方案善用了已有布防或情报应给予明显优势回报；若盲目硬干则承担真实代价。` : '',
         cluePrompt,
         ...rules,
-        action?.reportId ? '' : BLUEPRINT_RULE,
-        action?.reportId ? '' : EVENT_CHECK_RULE,
+        ...(!action?.reportId && !concluding ? [BLUEPRINT_RULE, EVENT_CHECK_RULE] : []),
     ].filter(Boolean).join('\n');
 }

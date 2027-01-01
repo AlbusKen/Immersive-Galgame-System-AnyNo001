@@ -512,7 +512,7 @@ export function buildImmersiveEventOpeningTurnPayload({ state, config = null, li
     return splitImmersiveEventOpeningPrompt(rawPrompt, { state, linkedEvent });
 }
 
-export function splitImmersiveEventSegmentPrompt(rawPrompt, { action = null, isFinalSegment = false, segmentIndex = 2, maxSegments = 6 } = {}) {
+export function splitImmersiveEventSegmentPrompt(rawPrompt, { action = null } = {}) {
     const raw = String(rawPrompt || '').trim();
     const customText = String(action?.text || action?.label || '').trim();
     const choiceText = [
@@ -537,10 +537,6 @@ export function splitImmersiveEventSegmentPrompt(rawPrompt, { action = null, isF
             continue;
         }
         systemLines.push(line);
-    }
-
-    if (isFinalSegment) {
-        reminderLines.push(`本段已达最大段数上限（第 ${segmentIndex}/${maxSegments} 段），除仅提议检定的悬念段外必须输出 [surv:event-resolve|...] 完成结案，严禁再输出 [surv:event-choices]。`);
     }
 
     const turnPrompts = [];
@@ -571,8 +567,6 @@ export function buildImmersiveEventSegmentTurnPayload({
     state,
     linkedEvent = null,
     segmentIndex = 2,
-    maxSegments = 6,
-    isFinalSegment = false,
 } = {}) {
     const rawPrompt = buildImmersiveEventSegmentPrompt({
         event,
@@ -580,15 +574,8 @@ export function buildImmersiveEventSegmentTurnPayload({
         state,
         linkedEvent,
         segmentIndex,
-        maxSegments,
-        isFinalSegment,
     });
-    return splitImmersiveEventSegmentPrompt(rawPrompt, {
-        action,
-        isFinalSegment: Boolean(isFinalSegment || segmentIndex >= maxSegments),
-        segmentIndex,
-        maxSegments,
-    });
+    return splitImmersiveEventSegmentPrompt(rawPrompt, { action });
 }
 const LEGACY_STATS_INTENT_PREFIXES = Object.freeze([
     'igs:stats-generation:pending:v1:',
@@ -1470,7 +1457,7 @@ export function bootstrapIGS(options = {}) {
             return { ...view, getAbilityScore: readSurvivalAbilityScore };
         },
         saveEventCheck: (scope, op) => draftsStore.enqueueOp(scope, op, { source: 'event-outcome' }),
-        submitSegment: async ({ kind, id, segmentIndex, maxSegments, isFinalSegment, playerText, turnPrompts, markerId, signal, record, action, checkOp }) => {
+        submitSegment: async ({ kind, id, segmentIndex, playerText, turnPrompts, markerId, signal, record, action, checkOp }) => {
             try { syncSceneAssetsInjection('normal'); } catch { /* ignore */ }
             const api = globalObject && globalObject.AutoCardUpdaterAPI;
             if (!api || typeof api.submitZeroLayerConcurrent !== 'function') {
@@ -1482,6 +1469,7 @@ export function bootstrapIGS(options = {}) {
                 ? await publicApi.replayCampWithDrafts().catch(() => null)
                 : null;
             if (epoch !== welcomeChatEpoch) return { ok: false, reason: 'scope-changed' };
+            const concluding = action?.kind === 'conclude';
             const spire = record.meta?.spire;
             const expedition = kind === 'expedition' ? view?.preview?.expeditions?.byId?.[spire?.expId || id] : null;
             if (spire) {
@@ -1499,24 +1487,32 @@ export function bootstrapIGS(options = {}) {
                         `已知缴获：${JSON.stringify(expedition.bagLoot)}，${expedition.bagItems.map(i => i.name).join('、')}。此前决断：${(expedition.storyLogs || []).join('；')}。`,
                         '只写此处的沉浸式正文，尊重伤亡和行动，不编造途中变化，不复述或重复发放已有物资，不自行返营或推进时间。',
                         '真实获得才写 [igs-fx:item|获得|名称|描述|类别|稀有度]，结伴写 [surv:companion|姓名|职业身份|外貌简述]。',
-                        isFinalSegment ? `文末用 [surv:exp-return|${id}|此处事件的结果] 收束，不再给选项。`
+                        concluding ? `本段必须结束此处剧情，文末用 [surv:exp-return|${id}|此处事件的结果] 收束，不再给选项。`
                             : `文末输出 [surv:event-choices|地名|探险|settle::抉择::做法::预写结果::废铁+1，物品:旧钥匙|advance::追问::做法::追问内容]。按情境改写，至少一项 settle。${EVENT_COMBAT_RULE}`,
                     ].join('\n'),
                 }];
             } else if (kind === 'expedition') {
                 const exp = expedition;
-                const squadMembers = exp.squad.map((memberId) => view.preview.survivors.byId[memberId]);
-                const dest = getAvailableDestinations(view.preview, view.config).find((d) => d.id === exp.destId);
-                const payload = segmentIndex === 1 && record.meta.departure === true
-                    ? { playerText: buildLedExpeditionDepartPrompt({ expedition: exp, squadMembers, dest, camp: view.preview.camp, clock: view.preview.clock, state: view.preview, combatRule: EVENT_COMBAT_RULE }), turnPrompts: [] }
-                    : buildLedExpeditionCommandPrompt({ expedition: exp, squadMembers, dest, commandText: playerText, camp: view.preview.camp, clock: view.preview.clock, state: view.preview, combatRule: EVENT_COMBAT_RULE });
-                playerText = payload.playerText;
-                turnPrompts = [...payload.turnPrompts, ...(turnPrompts || []), {
+                if (!concluding) {
+                    const squadMembers = exp.squad.map((memberId) => view.preview.survivors.byId[memberId]);
+                    const dest = getAvailableDestinations(view.preview, view.config).find((d) => d.id === exp.destId);
+                    const payload = segmentIndex === 1 && record.meta.departure === true
+                        ? { playerText: buildLedExpeditionDepartPrompt({ expedition: exp, squadMembers, dest, camp: view.preview.camp, clock: view.preview.clock, state: view.preview, combatRule: EVENT_COMBAT_RULE }), turnPrompts: [] }
+                        : buildLedExpeditionCommandPrompt({ expedition: exp, squadMembers, dest, commandText: playerText, camp: view.preview.camp, clock: view.preview.clock, state: view.preview, combatRule: EVENT_COMBAT_RULE });
+                    playerText = payload.playerText;
+                    turnPrompts = [...payload.turnPrompts, ...(turnPrompts || [])];
+                }
+                turnPrompts = [...(turnPrompts || []), {
                     id: 'igs-survival-expedition-segment', position: 'system', role: 'system',
-                    content: `${formatExpeditionScopedBrief(view.preview, exp, view.config)}\n当前第 ${segmentIndex}/${maxSegments} 段。${isFinalSegment
+                    content: `${formatExpeditionScopedBrief(view.preview, exp, view.config)}\n当前第 ${segmentIndex} 段。${concluding
                         ? `本段必须完成返营并输出 [surv:exp-return|${id}|返营简述]，不再输出选项。`
                         : '未返营时文末输出 [surv:event-choices|探险决断|探险|advance::继续探索::行动说明|settle::撤离返营::带队撤回::小队返营]。'}`,
                 }];
+            } else if (concluding) {
+                const linkedEvent = view?.preview?.events?.byId?.[record.meta?.linkedEventId || id];
+                ({ playerText, turnPrompts } = buildImmersiveEventSegmentTurnPayload({
+                    event: record, state: view?.preview, linkedEvent, action, segmentIndex,
+                }));
             }
             // 亲征沿用同一份区域和完整账本，但不把营地幕后暗线带到外部现场。
             const perTurnCtx = kind === 'expedition'
@@ -1580,7 +1576,7 @@ export function bootstrapIGS(options = {}) {
                 branchId: previewRes.branchId || snap?.branchId || 'default',
             };
         },
-        commitSegment: async ({ kind, id, segmentIndex, input, body, markerId, expectedSessionId, expectedBranchId, reportId, checkId }) => {
+        commitSegment: async ({ kind, id, segmentIndex, action, input, body, markerId, expectedSessionId, expectedBranchId, reportId, checkId }) => {
             const api = globalObject && globalObject.AutoCardUpdaterAPI;
             if (!api || typeof api.commitZeroLayerPreparedTurn !== 'function') {
                 return { ok: false, code: 'commit-api-unavailable', message: '零层回写接口不可用' };
@@ -1631,7 +1627,7 @@ export function bootstrapIGS(options = {}) {
                 committed = scopeChanged();
             }
             if (committed?.ok === false && (committed.code || committed.reason) === 'scope-changed') {
-                if (checkId) return scopeChanged();
+                if (checkId || action?.kind === 'conclude') return scopeChanged();
                 if (id.startsWith('spire_')) {
                     // 只允许预取的旧期望值失效；真正切档、换节点或草稿所在楼层变更不能重投。
                     const view = await publicApi.replayCampWithDrafts({ force: true });
@@ -2758,7 +2754,6 @@ export function bootstrapIGS(options = {}) {
         // 分支 B：留在当前段等下一幕；主动关闭阅读器不取消生成。
 
         const nextSegIdx = rec.segmentIndex + 1;
-        const nextIsFinal = nextSegIdx >= rec.maxSegments;
         const segPayload = rec.kind === 'expedition'
             ? { playerText: isCustom ? action.text : (matchedChoice?.actionText || matchedChoice?.label || action.label), turnPrompts: [] }
             : buildImmersiveEventSegmentTurnPayload({
@@ -2769,8 +2764,6 @@ export function bootstrapIGS(options = {}) {
             state: preview,
             linkedEvent: linkedEv,
             segmentIndex: nextSegIdx,
-            maxSegments: rec.maxSegments,
-            isFinalSegment: nextIsFinal,
         });
 
         const opts = { ...segPayload, input: segPayload.playerText, reportId: action.reportId };
@@ -2940,9 +2933,9 @@ export function bootstrapIGS(options = {}) {
         if (seg?.committed) survivalIgsHud?.setEventStageOverlay?.({
             mode: rec.isConclusionSegment ? 'conclusion' : 'force-resolve-pending',
             eventId: rec.id, title: rec.title || '营地事件',
-            segmentIndex: rec.segmentIndex, maxSegments: rec.maxSegments,
+            segmentIndex: rec.segmentIndex,
             targetOrdinal: seg.ordinal, diagnostic: rec.forceResolveDiagnostic,
-            choices: (rec.choices || []).filter((c) => c.type !== 'advance'), disableCustomInput: true,
+            choices: rec.choices, disableCustomInput: true,
             settlementLines: extractOutcomeSettlementLines(seg.body || ''),
             onConfirmOutcome: () => confirmImmersiveCampEventConclusion(rec.id),
             onForceResolve: () => forceResolveImmersiveCampEvent(rec.id),
@@ -3250,17 +3243,13 @@ export function bootstrapIGS(options = {}) {
             : (Number.isInteger(lastSeg?.ordinal) && lastSeg.ordinal >= 1 ? lastSeg.ordinal : null);
 
         if (openRec.phase === SEGMENT_PHASES.FORCE_RESOLVE_PENDING) {
-            const settleChoices = enrichSegmentChoicesWithLiveEvent(
-                (openRec.choices || []).filter((c) => c && c.type !== 'advance'),
-                liveEv,
-            );
+            const settleChoices = enrichSegmentChoicesWithLiveEvent(openRec.choices || [], liveEv);
             return {
                 mode: 'force-resolve-pending',
                 kind: openRec.kind,
                 eventId: openRec.id,
                 title: openRec.title || liveEv?.title || '营地事件',
                 segmentIndex: openRec.segmentIndex,
-                maxSegments: openRec.maxSegments,
                 targetOrdinal: resolvedOrdinal,
                 diagnostic: openRec.forceResolveDiagnostic,
                 choices: settleChoices,
@@ -3280,7 +3269,6 @@ export function bootstrapIGS(options = {}) {
                 eventId: openRec.id,
                 title: openRec.title || liveEv?.title || '事态落定',
                 segmentIndex: openRec.segmentIndex,
-                maxSegments: openRec.maxSegments,
                 targetOrdinal: resolvedOrdinal,
                 settlementLines,
                 onConfirmOutcome: () => confirmImmersiveCampEventConclusion(openRec.id),
@@ -3297,7 +3285,7 @@ export function bootstrapIGS(options = {}) {
         if (openRec.meta?.spire && !rawChoices.length) {
             rawChoices = [{ id: 'leave', type: 'settle', label: '离开', presetOutcome: extractVisibleStoryExcerpt(lastSeg?.body || '') }];
         }
-        if (!rawChoices.length) return null;
+        if (lastSeg?.eventCheck) return { mode: 'waiting', eventId: openRec.id, targetOrdinal: resolvedOrdinal };
         const enrichedChoices = lastSeg?.checkId ? rawChoices.map(choice => {
             if (choice.type !== 'recruit') return choice;
             const visitor = liveView?.preview?.survivors?.byId?.[choice.survivorId];
@@ -3313,10 +3301,10 @@ export function bootstrapIGS(options = {}) {
             eventId: openRec.id,
             title: openRec.title || liveEv?.title || '营长决断',
             segmentIndex: openRec.segmentIndex,
-            maxSegments: openRec.maxSegments,
             targetOrdinal: resolvedOrdinal,
             choices: enrichedChoices,
             onSubmitAction: (action) => handleImmersiveSegmentAction(openRec.id, action),
+            onConclude: () => followSegment(openRec.id, segmentRunner.requestConclusion(openRec.id)),
         };
     }
 
