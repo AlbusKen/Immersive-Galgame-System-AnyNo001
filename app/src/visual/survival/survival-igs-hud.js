@@ -801,7 +801,6 @@ export function renderEventStageDockHtml(eventStageOverlay, { campResources = nu
         return eventStageOverlay.label
             ? `<div class="igs-sh-cinema">${renderEventTransitionHtml(eventStageOverlay.label)}</div>` : '';
     }
-    const maxSeg = Number.isInteger(eventStageOverlay.maxSegments) ? eventStageOverlay.maxSegments : null;
 
     const hasCampRes = Boolean(campResources && typeof campResources === 'object');
     const campRes = hasCampRes ? campResources : {};
@@ -833,10 +832,14 @@ export function renderEventStageDockHtml(eventStageOverlay, { campResources = nu
 
     if (mode === 'opening' || mode === 'segment') {
         const choicesHtml = renderChoicesHtml(eventStageOverlay.choices, { galgame: true });
+        const concludeHtml = typeof eventStageOverlay.onConclude === 'function'
+            ? '<button type="button" class="igs-sh-galgame-bar igs-sh-choice-btn" data-sh-action="conclude-event"><div class="igs-sh-choice-label">收束</div></button>'
+            : '';
         return `
             <div class="igs-sh-event-dock" data-sh-event-dock="${escapeHtml(mode)}" data-sh-galgame="1">
               <div class="igs-sh-galgame-choices">
                 ${choicesHtml}
+                ${concludeHtml}
               </div>
             </div>
         `;
@@ -864,9 +867,9 @@ export function renderEventStageDockHtml(eventStageOverlay, { campResources = nu
     }
 
     if (mode === 'force-resolve-pending') {
-        const settleChoices = (Array.isArray(eventStageOverlay.choices) ? eventStageOverlay.choices : []).filter((c) => c && c.type !== 'advance');
+        const settleChoices = eventStageOverlay.choices || [];
         const diagMsg = eventStageOverlay.diagnostic?.message
-            || `本事件已达上限（${maxSeg || 6}段）仍未检出结案标记，请强制结案，或放弃（后果等同于「不管了」）以解除主角锁定。`;
+            || '未检出结案标记，请强制结案或放弃。';
         return `
             <div class="igs-sh-event-dock igs-sh-cinema" data-sh-event-dock="force-resolve-pending">
               ${illustration}
@@ -1912,11 +1915,21 @@ export function createSurvivalIgsHud({
             }
             return;
         }
-        if (action === 'confirm-event-outcome') {
-            const fn = eventStageOverlay?.onConfirmOutcome;
-            eventStageOverlay = null;
+        if (action === 'conclude-event' || action === 'confirm-event-outcome') {
+            const prev = eventStageOverlay;
+            const fn = action === 'conclude-event' ? prev?.onConclude : prev?.onConfirmOutcome;
+            if (typeof fn !== 'function') return;
+            const waiting = { mode: 'waiting', targetOrdinal: prev.targetOrdinal, eventId: prev.eventId };
+            eventStageOverlay = waiting;
             render();
-            if (typeof fn === 'function') await fn();
+            try {
+                await fn();
+            } finally {
+                if (eventStageOverlay === waiting) {
+                    eventStageOverlay = prev;
+                    render();
+                }
+            }
             return;
         }
         if (action === 'retry-event-segment') {

@@ -3,9 +3,9 @@
 //   idle -> generating -> segment-ready -> viewing
 //        -> (processing -> generating -> segment-ready ...)
 //        -> resolved
-// 异常/上限分支：
+// 异常分支：
 //   - 任意生成失败或重载发现后台中断 -> failed（保留 lastError 与 retrySnapshot；绝不自动重发，仅显式 retry() 才重发）
-//   - 到达段数上限（营地事件 6 段、探险 10 段）仍未输出结案标签 -> force-resolve-pending（附可诊断标志，不擅自伪造结果）
+//   - 玩家要求收束但未输出当前目标的结案标签 -> force-resolve-pending（不擅自伪造结果）
 // 持久化：
 //   - 使用全新键名 igs.survival.segmentRunner.v1:<sessionId>|<branchId>（旧营地运行器仅做数据迁移）
 //   - 存储 JSON 损坏时返回结构化可诊断错误，不静默伪装为空状态，也不隐式覆盖损坏数据。
@@ -21,11 +21,6 @@ export const SEGMENT_RUNNER_STORAGE_PREFIX = 'igs.survival.segmentRunner.v1:';
 const LEGACY_CAMP_RUNNER_STORAGE_PREFIX = 'igs_surv_immersive_event_runner_v1:';
 
 export const SEGMENT_RUNNER_KINDS = Object.freeze(['camp-event', 'expedition']);
-
-export const DEFAULT_MAX_SEGMENTS = Object.freeze({
-    'camp-event': 6,
-    expedition: 10,
-});
 
 export const SEGMENT_PHASES = Object.freeze({
     IDLE: 'idle',
@@ -250,7 +245,6 @@ export function createImmersiveSegmentRunner({
     sessionId = 'default',
     branchId = 'default',
     now = () => Date.now(),
-    maxSegmentsByKind = DEFAULT_MAX_SEGMENTS,
     buildTurnRequest = null,
     storagePrefix = SEGMENT_RUNNER_STORAGE_PREFIX,
 } = {}) {
@@ -261,11 +255,6 @@ export function createImmersiveSegmentRunner({
         } catch {
             return Date.now();
         }
-    };
-
-    const resolvedMaxByKind = {
-        'camp-event': Math.max(1, Math.floor(Number(maxSegmentsByKind?.['camp-event']) || DEFAULT_MAX_SEGMENTS['camp-event'])),
-        expedition: Math.max(1, Math.floor(Number(maxSegmentsByKind?.expedition) || DEFAULT_MAX_SEGMENTS.expedition)),
     };
 
     let manualScope = normalizeScopeInput({ sessionId, branchId });
@@ -333,8 +322,6 @@ export function createImmersiveSegmentRunner({
                 kind: rec.kind,
                 phase: rec.phase,
                 segmentIndex: rec.segmentIndex,
-                maxSegments: rec.maxSegments,
-                isFinalSegment: Boolean(rec.isFinalSegment),
                 title: rec.title || '',
                 badgeLabel: rec.badgeLabel || '',
                 pendingActionSummary: rec.pendingAction?.kind === 'custom' ? rec.title
@@ -404,7 +391,8 @@ export function createImmersiveSegmentRunner({
 
             const currentSeg = rec.segments.find((s) => s && s.segmentIndex === rec.segmentIndex) || null;
             const hasCurrentBody = Boolean(currentSeg && typeof currentSeg.body === 'string' && currentSeg.body.trim().length > 0);
-            if (hasCurrentBody && !currentSeg.eventCheck && !rec.isConclusionSegment && rec.phase !== SEGMENT_PHASES.RESOLVED) {
+            if (hasCurrentBody && !currentSeg.eventCheck && !rec.isConclusionSegment
+                && !rec.forceResolveRequired && rec.phase !== SEGMENT_PHASES.RESOLVED) {
                 // 旧段落原文原样保留，仅恢复当前决策，避免每次阅读器渲染重扫正文。
                 rec.choices = withLegacyCombat(rec.choices, currentSeg.body);
             }
@@ -466,7 +454,6 @@ export function createImmersiveSegmentRunner({
             const id = String(old.linkedEventId || key || old.eventId || 'legacy-recovery');
             const outcomeStage = old.phase === 'processing' || old.phase === 'outcome-ready' || old.retryStage === 'outcome';
             const index = outcomeStage ? 2 : 1;
-            const max = resolvedMaxByKind['camp-event'];
             const ts = Number(old.updatedAt) || nowMs();
             const body = typeof old.openingBody === 'string' ? old.openingBody : '';
             const committed = Number.isInteger(old.openingOrdinal) && old.openingOrdinal >= 1;
@@ -507,7 +494,7 @@ export function createImmersiveSegmentRunner({
             mapped[id] = {
                 kind: 'camp-event', id, title: String(old.title || '旧版营地事件恢复'), badgeLabel: String(old.badgeLabel || '旧档恢复'),
                 phase, engaged: outcomeStage || committed || (!old.stageOnly && !['pregenerating', 'opening-ready'].includes(old.phase) && old.retryStage !== 'pregenerate'),
-                segmentIndex: index, maxSegments: max, isFinalSegment: index >= max, segments, choices,
+                segmentIndex: index, segments, choices,
                 pendingAction: action, isConclusionSegment: Boolean(pendingResolution), pendingResolution,
                 resolution: old.phase === 'completed' ? { mode: 'legacy-completed' } : null,
                 forceResolveRequired: false, forceResolved: false, forceResolveDiagnostic: null,
@@ -515,7 +502,7 @@ export function createImmersiveSegmentRunner({
                 lastError: phase === SEGMENT_PHASES.FAILED ? { code: diagnostic,
                     message: `旧版事件需手动恢复：${String(old.lastError || old.phase || '记录损坏')}；可重试、强制结案或放弃`, stage: outcomeStage ? 'custom' : 'opening', at: nowMs() } : null,
                 retrySnapshot: phase === SEGMENT_PHASES.FAILED ? {
-                    stage: outcomeStage ? 'custom' : 'opening', segmentIndex: index, maxSegments: max, isFinalSegment: index >= max,
+                    stage: outcomeStage ? 'custom' : 'opening', segmentIndex: index,
                     playerText, input: playerText, markerId: makeDefaultMarkerId('camp-event', id, index, 'legacy'),
                     turnPrompts: [{ position: 'system', content: `旧版营地事件恢复。事件：${old.title || id}。已知开篇：${body}。玩家行动：${action?.text || action?.label || ''}。请承接现场生成${outcomeStage ? '处置结局' : '开篇'}，保留 IGS 舞台与生存标签。` }],
                     action, retryCount: Number(old.retryCount) || 0,
@@ -777,8 +764,6 @@ export function createImmersiveSegmentRunner({
                     kind: rec.kind,
                     id: rec.id,
                     segmentIndex: rec.segmentIndex,
-                    maxSegments: rec.maxSegments,
-                    isFinalSegment: rec.isFinalSegment,
                     playerText: requestSpec.playerText,
                     turnPrompts: cloneTurnPrompts(requestSpec.turnPrompts),
                     markerId: requestSpec.markerId,
@@ -840,11 +825,22 @@ export function createImmersiveSegmentRunner({
 
             const { body: rawBody, meets } = takeEventRecruits(typeof res?.body === 'string' ? res.body : '', checkOp, preview);
             const eventId = rec.meta?.linkedEventId || rec.id;
+            const concluding = requestSpec.action?.kind === 'conclude';
             // 有人待邀时延后收尾，即使模型误附结案也不能在玩家选择前自动结案。
-            const story = checkOp ? eventStoryBody(rawBody, eventId, meets.length > 0) : rawBody;
+            let story = checkOp ? eventStoryBody(rawBody, eventId, meets.length > 0) : rawBody;
+            // 错误目标不能进入正文重放（探险返营可能回退命中当前小队），也不接入下一轮选择或检定。
+            const expectedTag = rec.kind === 'expedition' ? 'exp-return' : 'event-resolve';
+            if (concluding) {
+                for (const tag of parseBodySurvivalTags(story)) {
+                    if (tag.kind === 'event-choices' || tag.kind === 'event-check'
+                        || (['event-resolve', 'exp-return'].includes(tag.kind) && (tag.kind !== expectedTag || tag.parts[0] !== eventId))) {
+                        story = story.replace(tag.raw, '');
+                    }
+                }
+            }
             const outcome = parseSegmentOutcome(story, {
-                kind: rec.kind, id: rec.id, title: rec.title,
-                allowCheck: !checkOp && !requestSpec.action?.reportId,
+                kind: rec.kind, id: eventId, title: rec.title,
+                allowCheck: !concluding && !checkOp && !requestSpec.action?.reportId,
             });
             const body = outcome.check ? eventStoryBody(story) : story;
             if (!res || res.ok === false || !body.trim()) {
@@ -871,6 +867,7 @@ export function createImmersiveSegmentRunner({
 
             const segment = {
                 segmentIndex: rec.segmentIndex,
+                ...(concluding ? { action: requestSpec.action } : {}),
                 ...(requestSpec.action?.reportId ? { reportId: requestSpec.action.reportId } : {}),
                 ...(outcome.check ? { eventCheck: outcome.check } : {}),
                 ...(checkOp ? { checkId: checkOp.chronicleId } : {}),
@@ -910,27 +907,20 @@ export function createImmersiveSegmentRunner({
                 rec.choices = [];
                 rec.forceResolveRequired = false;
                 rec.forceResolveDiagnostic = null;
-            } else if (rec.isFinalSegment && !outcome.check && !checkOp) {
-                const droppedAdvanceChoices = outcome.choices.filter((c) => c.type === 'advance');
-                const settleChoices = outcome.choices.filter((c) => c.type === 'settle');
-                const expectedTag = rec.kind === 'expedition' ? 'exp-return' : 'event-resolve';
+            } else if (concluding) {
                 const diag = {
-                    code: 'max-segments-without-resolution',
+                    code: 'conclusion-without-resolution',
                     kind: rec.kind,
                     id: rec.id,
                     segmentIndex: rec.segmentIndex,
-                    maxSegments: rec.maxSegments,
                     expectedTag,
-                    hadChoicesTag: outcome.hasChoicesTag,
-                    droppedAdvanceChoiceCount: droppedAdvanceChoices.length,
-                    remainingSettleChoiceCount: settleChoices.length,
-                    message: `已达最大段数上限（${rec.maxSegments}段）但正文未输出 [surv:${expectedTag}|...] 结案标签，已转为强制结案待决状态`,
+                    message: `收束正文缺少当前目标的 [surv:${expectedTag}|${eventId}|...] 结案标签，请强制结案或放弃。`,
                     detectedAt: nowMs(),
                 };
                 rec.phase = SEGMENT_PHASES.FORCE_RESOLVE_PENDING;
                 rec.isConclusionSegment = false;
                 rec.pendingResolution = null;
-                rec.choices = outcome.choices.filter(c => c.type !== 'advance');
+                rec.choices = [];
                 rec.forceResolveRequired = true;
                 rec.forceResolveDiagnostic = diag;
                 rec.diagnostics.push(diag);
@@ -938,9 +928,7 @@ export function createImmersiveSegmentRunner({
                 rec.phase = SEGMENT_PHASES.SEGMENT_READY;
                 rec.isConclusionSegment = false;
                 rec.pendingResolution = null;
-                rec.choices = checkOp && rec.isFinalSegment
-                    ? outcome.choices.filter(choice => choice.type !== 'advance')
-                    : outcome.choices;
+                rec.choices = outcome.choices;
                 if (meets.length) {
                     if (!rec.choices.some(c => c.type === 'settle')) {
                         rec.choices.push({ id: 'leave', type: 'settle', label: '告辞' });
@@ -1005,12 +993,7 @@ export function createImmersiveSegmentRunner({
         }
 
         const opts = isPlainObject(opening) ? opening : {};
-        const maxSegments = Math.max(
-            1,
-            Math.floor(Number(opts.maxSegments) || resolvedMaxByKind[kind] || DEFAULT_MAX_SEGMENTS[kind]),
-        );
         const segmentIndex = 1;
-        const isFinalSegment = segmentIndex >= maxSegments;
         const engaged = kind === 'expedition' ? true : opts.pregenerate !== true;
 
         const originRecords = records;
@@ -1025,8 +1008,6 @@ export function createImmersiveSegmentRunner({
             phase: SEGMENT_PHASES.GENERATING,
             engaged,
             segmentIndex,
-            maxSegments,
-            isFinalSegment,
             segments: [],
             choices: [],
             pendingAction: null,
@@ -1056,8 +1037,6 @@ export function createImmersiveSegmentRunner({
                     id: entityId,
                     stage: 'opening',
                     segmentIndex,
-                    maxSegments,
-                    isFinalSegment,
                     action: null,
                     record: structuredClone(rec),
                 });
@@ -1089,8 +1068,6 @@ export function createImmersiveSegmentRunner({
                 rec.retrySnapshot = {
                     stage: 'opening',
                     segmentIndex,
-                    maxSegments,
-                    isFinalSegment,
                     playerText,
                     input,
                     turnPrompts,
@@ -1117,8 +1094,6 @@ export function createImmersiveSegmentRunner({
         const requestSpec = {
             stage: 'opening',
             segmentIndex,
-            maxSegments,
-            isFinalSegment,
             playerText,
             input: input || playerText,
             turnPrompts,
@@ -1249,6 +1224,7 @@ export function createImmersiveSegmentRunner({
                 kind: rec.kind,
                 id: rec.id,
                 segmentIndex: seg.segmentIndex,
+                action: seg.action,
                 reportId: seg.reportId,
                 checkId: seg.checkId,
                 input: opts.input != null ? String(opts.input) : seg.input,
@@ -1361,17 +1337,6 @@ export function createImmersiveSegmentRunner({
         if (!action.checkId && rec.segments.at(-1)?.eventCheck) {
             return { ok: false, reason: 'event-outcome-pending' };
         }
-        // 上限段仍须容纳战报或悬念结局，不放开普通行动的段数限制。
-        if (!postCombat && !action.checkId && (rec.phase === SEGMENT_PHASES.FORCE_RESOLVE_PENDING || rec.segmentIndex >= rec.maxSegments)) {
-            return {
-                ok: false,
-                reason: 'segment-limit-reached',
-                phase: rec.phase,
-                segmentIndex: rec.segmentIndex,
-                maxSegments: rec.maxSegments,
-                record: structuredClone(rec),
-            };
-        }
         if (rec.phase === SEGMENT_PHASES.SEGMENT_READY) {
             // 玩家经由旧楼层/目录直接点开并触发停靠栏推进时，若段落仍停在 segment-ready，先无感补齐 openSegment 转入 viewing，避免报 invalid-phase-for-action
             try {
@@ -1404,12 +1369,10 @@ export function createImmersiveSegmentRunner({
         const myEpoch = getFlightEpoch(flightKey);
         const isInvalidated = () => getFlightEpoch(flightKey) !== myEpoch || originRecords[rec.id] !== rec;
         const nextSegmentIndex = rec.segmentIndex + 1;
-        const nextIsFinalSegment = nextSegmentIndex >= rec.maxSegments;
 
         rec.engaged = true;
         rec.phase = SEGMENT_PHASES.PROCESSING;
         rec.segmentIndex = nextSegmentIndex;
-        rec.isFinalSegment = nextIsFinalSegment;
         rec.pendingAction = structuredClone(action);
         rec.lastError = null;
         rec.updatedAt = nowMs();
@@ -1423,8 +1386,6 @@ export function createImmersiveSegmentRunner({
         rec.retrySnapshot = {
             stage,
             segmentIndex: nextSegmentIndex,
-            maxSegments: rec.maxSegments,
-            isFinalSegment: nextIsFinalSegment,
             playerText,
             input: input || playerText,
             turnPrompts,
@@ -1443,8 +1404,6 @@ export function createImmersiveSegmentRunner({
                     id: rec.id,
                     stage,
                     segmentIndex: nextSegmentIndex,
-                    maxSegments: rec.maxSegments,
-                    isFinalSegment: nextIsFinalSegment,
                     action: structuredClone(action),
                     record: structuredClone(rec),
                 });
@@ -1493,8 +1452,6 @@ export function createImmersiveSegmentRunner({
         const requestSpec = {
             stage,
             segmentIndex: nextSegmentIndex,
-            maxSegments: rec.maxSegments,
-            isFinalSegment: nextIsFinalSegment,
             playerText,
             input: input || playerText,
             turnPrompts,
@@ -1642,6 +1599,16 @@ export function createImmersiveSegmentRunner({
             action,
             opts: isPlainObject(opts) ? opts : {},
         });
+    }
+
+    async function requestConclusion(id) {
+        const scope = ensureLoaded();
+        const blocked = guardCorruptStorage();
+        if (blocked) return blocked;
+        const rec = records[id];
+        if (!rec) return { ok: false, reason: 'record-not-found' };
+        const action = { kind: 'conclude', text: '收束', label: '收束' };
+        return advanceWithAction(scope, rec, { stage: action.kind, action });
     }
 
     async function submitCustomAction(id, text, opts = {}) {
@@ -1838,8 +1805,6 @@ export function createImmersiveSegmentRunner({
         const requestSpec = {
             stage: snap.stage || (snap.segmentIndex <= 1 ? 'opening' : 'advance'),
             segmentIndex: Number(snap.segmentIndex) || rec.segmentIndex,
-            maxSegments: rec.maxSegments,
-            isFinalSegment: (Number(snap.segmentIndex) || rec.segmentIndex) >= rec.maxSegments,
             playerText: ov.playerText != null ? String(ov.playerText) : String(snap.playerText || ''),
             input: ov.input != null ? String(ov.input) : String(snap.input || snap.playerText || ''),
             turnPrompts: Array.isArray(ov.turnPrompts) ? cloneTurnPrompts(ov.turnPrompts) : cloneTurnPrompts(snap.turnPrompts),
@@ -1851,7 +1816,6 @@ export function createImmersiveSegmentRunner({
         const originRecords = records;
         const myEpoch = getFlightEpoch(flightKey);
         rec.segmentIndex = requestSpec.segmentIndex;
-        rec.isFinalSegment = requestSpec.isFinalSegment;
         rec.retrySnapshot = structuredClone(requestSpec);
         rec.phase = SEGMENT_PHASES.GENERATING;
         rec.lastError = null;
@@ -1981,6 +1945,7 @@ export function createImmersiveSegmentRunner({
         openSegment,
         chooseOption,
         submitCustomAction,
+        requestConclusion,
         confirmResolution,
         forceResolve,
         retry,

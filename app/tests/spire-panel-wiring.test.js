@@ -15,7 +15,7 @@ import { flipOrder } from '../src/combat/flip.js';
 import { createSpirePanel, SPIRE_PANEL_STYLE_ID } from '../src/visual/survival/spire-panel.js';
 import { getSpireMapBgUrl } from '../src/visual/survival/camp-panel-icons.js';
 import { describeEffects, describeKeywords, describeTrigger } from '../src/visual/igs-ui/combat-card-art.js';
-import { extractPendingStoryCombat } from '../src/visual/survival/survival-igs-hud.js';
+import { extractPendingStoryCombat, renderEventStageDockHtml } from '../src/visual/survival/survival-igs-hud.js';
 
 const config = validateSurvivalConfig(buildSampleSurvivalConfig()).value;
 const start = { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'spire-test', protagonist: { name: '林野' } };
@@ -763,4 +763,33 @@ test('翻牌超重不锁选择，装备和杂物入行囊，丢弃后仅返营�
     const final = await heroOf(api);
     assert.equal(final.collection.length, hero.collection.length + 1);
     assert.deepEqual(final.gear, hero.gear);
+});
+
+test('M4b：尖塔第五层收束仅结算剧情房间，远征保持 active 并返回地图', async t => {
+    const ctx = runtime(t, beforeThirdFloor());
+    await walkToStory(ctx);
+    await until(() => ctx.reader.length);
+    const { api, requests, turns, outcomes, getOverlay } = ctx;
+    const host = ctx.doc.defaultView.AutoCardUpdaterAPI;
+    const submit = host.submitZeroLayerConcurrent;
+    host.submitZeroLayerConcurrent = async (...args) => ({ ...await submit(...args),
+        body: `屋门合上了。[surv:exp-return|${storyId}|小队离开木屋]` });
+    assert.match(renderEventStageDockHtml(getOverlay()), /收束/);
+    assert.equal((await getOverlay().onConclude()).ok, true);
+    assert.equal(requests.length, 2);
+    assert.equal(turns.length, 3);
+    const prompt = requests[1].opts.turnPrompts.find(p => p.id === 'igs-survival-spire').content;
+    assert.ok(prompt.includes(`[surv:exp-return|${storyId}|`));
+    assert.doesNotMatch(prompt, /必须完成返营|event-choices/);
+    assert.equal(getOverlay().mode, 'conclusion');
+    assert.equal((await getOverlay().onConfirmOutcome()).ok, true);
+    const view = await api.replayCampWithDrafts();
+    const exp = view.preview.expeditions.byId.run;
+    assert.equal(exp.pendingStory, null);
+    assert.equal(exp.status, 'active');
+    assert.equal(view.pendingOps.filter(op => op.op === 'spire-story-settle').length, 1);
+    assert.equal(view.pendingOps.some(op => op.op === 'expedition-return'), false);
+    assert.equal(api.spirePanel.isOpen(), true);
+    assert.equal(outcomes.length, 1);
+    assert.equal(outcomes[0].outcomeText, '小队离开木屋');
 });

@@ -532,7 +532,7 @@ test('P6-5: failed (no auto-retry) and force-resolve-pending expose visible retr
         }
     }
 
-    // Part B: force-resolve-pending 状态（达到段数上限未结案）提供可见「强制结案」「放弃」出口并解锁主角
+    // Part B: force-resolve-pending 状态（收束未结案）提供可见「强制结案」「放弃」出口并解锁主角
     {
         const { dom, win } = createFakeReaderDom();
         const api = createMockHost();
@@ -541,9 +541,7 @@ test('P6-5: failed (no auto-retry) and force-resolve-pending expose visible retr
         const logicalSource = createLogicalChatSource(() => api);
         await logicalSource.read();
 
-        // 使用 maxSegmentsByKind: { 'camp-event': 2 } 快速验证到达段数上限进入 force-resolve-pending
         const customRunner = createImmersiveSegmentRunner({
-            maxSegmentsByKind: { 'camp-event': 2, expedition: 10 },
             submitSegment: async ({ playerText }) => {
                 const res = await api.submitZeroLayerConcurrent(playerText, { previewOnly: true });
                 return res;
@@ -573,8 +571,8 @@ test('P6-5: failed (no auto-retry) and force-resolve-pending expose visible retr
             await p1;
             await igs.openImmersiveCampEvent('opening', 'ev_p6_gate');
 
-            // 推进至上限第 2/2 段，模型未输出 [surv:event-resolve] -> 进入 force-resolve-pending
-            win.document.querySelector(`#${IGS_EVENT_DOCK_SLOT_ID} [data-choice-type="advance"]`).click();
+            igs.survivalIgsHud.setReaderLastPage(true);
+            win.document.querySelector(`#${IGS_EVENT_DOCK_SLOT_ID} [data-sh-action="conclude-event"]`).click();
             await new Promise((r) => setTimeout(r, 30));
             api.concurrentCalls[1].resolve('第2段仍未结案[surv:event-choices|东门铁网异响|铁网异响|advance::还要追::还要追::还要追]');
             await new Promise((r) => setTimeout(r, 50));
@@ -1165,7 +1163,6 @@ test('P6a-2: abandon in failed, force-resolve-pending (HUD + camp), and processi
         await logicalSource.read();
 
         const customRunner = createImmersiveSegmentRunner({
-            maxSegmentsByKind: { 'camp-event': 2, expedition: 10 },
             submitSegment: async ({ playerText, signal }) => api.submitZeroLayerConcurrent(playerText, { previewOnly: true, signal }),
             commitSegment: async ({ input, body, markerId }) => api.commitZeroLayerPreparedTurn({ input, body, markerId }),
         });
@@ -1195,9 +1192,9 @@ test('P6a-2: abandon in failed, force-resolve-pending (HUD + camp), and processi
             await p1;
             await igs.openImmersiveCampEvent('opening', 'ev_p6a_gate');
 
-            // 推进到第 2/2 段未结案 -> force-resolve-pending
+            // 收束回复未结案 -> force-resolve-pending
             igs.survivalIgsHud.setReaderLastPage(true);
-            win.document.querySelector(`#${IGS_EVENT_DOCK_SLOT_ID} [data-choice-type="advance"]`).click();
+            win.document.querySelector(`#${IGS_EVENT_DOCK_SLOT_ID} [data-sh-action="conclude-event"]`).click();
             await new Promise((r) => setTimeout(r, 30));
             api.concurrentCalls[1].resolve('第2段仍未结案[surv:event-choices|净水箱渗漏告警|净水渗漏|advance::再查::再查::再查]');
             await new Promise((r) => setTimeout(r, 50));
@@ -1692,7 +1689,6 @@ test('P6a-6: failed settleCampEventIgnore leaves processing/failed event recover
         };
 
         const customRunner = createImmersiveSegmentRunner({
-            maxSegmentsByKind: { 'camp-event': 2, expedition: 10 },
             submitSegment: async ({ playerText, signal }) => api.submitZeroLayerConcurrent(playerText, { previewOnly: true, signal }),
             commitSegment: async ({ input, body, markerId }) => api.commitZeroLayerPreparedTurn({ input, body, markerId }),
         });
@@ -1721,7 +1717,7 @@ test('P6a-6: failed settleCampEventIgnore leaves processing/failed event recover
             await p1;
             await igs.openImmersiveCampEvent('opening', 'ev_p6a_gate');
             igs.survivalIgsHud.setReaderLastPage(true);
-            win.document.querySelector(`#${IGS_EVENT_DOCK_SLOT_ID} [data-choice-type="advance"]`).click();
+            win.document.querySelector(`#${IGS_EVENT_DOCK_SLOT_ID} [data-sh-action="conclude-event"]`).click();
             await new Promise((r) => setTimeout(r, 30));
             api.concurrentCalls[1].resolve('第2段仍未结案[surv:event-choices|净水箱渗漏告警|净水渗漏|advance::再查::再查::再查]');
             await new Promise((r) => setTimeout(r, 50));
@@ -1767,7 +1763,7 @@ for (const failure of ['enqueue-false', 'enqueue-throw', 'replay-rejected', 'rep
             },
         };
         const makeRunner = () => createImmersiveSegmentRunner({
-            storage, sessionId: 'sess-p6', branchId: 'main', maxSegmentsByKind: { 'camp-event': 1 },
+            storage, sessionId: 'sess-p6', branchId: 'main',
             submitSegment: async () => ({ ok: true, body: '等待营长拍板。' }),
             commitSegment: (req) => api.commitZeroLayerPreparedTurn(req),
         });
@@ -1786,6 +1782,8 @@ for (const failure of ['enqueue-false', 'enqueue-throw', 'replay-rejected', 'rep
         } };
         let runner = makeRunner();
         await runner.start('camp-event', 'ev_p6_gate', { title: '东门铁网异响' });
+        await runner.openSegment('ev_p6_gate');
+        await runner.requestConclusion('ev_p6_gate');
         const boot = async () => {
             const logicalSource = createLogicalChatSource(() => api);
             await logicalSource.read();
@@ -1972,7 +1970,6 @@ test('FX4-E1: B1 force-resolution followed by a committed late tag never settles
     const api = createMockHost();
     win.AutoCardUpdaterAPI = api;
     const runner = createImmersiveSegmentRunner({
-        maxSegmentsByKind: { 'camp-event': 1 },
         submitSegment: async () => ({ ok: true, body: '等待营长拍板。' }),
         commitSegment: (req) => api.commitZeroLayerPreparedTurn(req),
     });
@@ -1985,6 +1982,8 @@ test('FX4-E1: B1 force-resolution followed by a committed late tag never settles
         startupDelayMs: 60000, eventPregenDelayMs: 60000 });
     try {
         await runner.start('camp-event', 'ev_p6_gate', { title: '东门铁网异响' });
+        await runner.openSegment('ev_p6_gate');
+        await runner.requestConclusion('ev_p6_gate');
         await igs.openImmersiveCampEvent('opening', 'ev_p6_gate');
         assert.equal((await igs.forceResolveImmersiveCampEvent('ev_p6_gate')).ok, true);
         const forced = await igs.replayCampWithDrafts({ force: true });
@@ -2255,7 +2254,7 @@ test('P7-B2: first legacy active expedition continuation preserves command and e
         assert.match(prompts, /指挥推进/);
         assert.match(prompts, /已离营.*12/);
         assert.doesNotMatch(sent.inputText + prompts, /主角带队探险 · 出发|从「.*」出发|本轮只写小队抵达/);
-        assert.equal(h.igs.segmentRunner.getState(h.id).maxSegments, 10);
+        assert.equal('maxSegments' in h.igs.segmentRunner.getState(h.id), false);
         await h.ready();
     } finally { await h.close(); }
 });
@@ -2540,5 +2539,102 @@ test('F3: bootstrap observes report snapshot write failure without reopening com
         await opened.session.finish();
         await h.tick();
         assert.equal(h.api.concurrentCalls.length, 2, 'recovered handoff never settles again');
+    } finally { await h.close(); }
+});
+
+test('M4b：营地无选项也可收束，等待中不可重复提交，结案落账一次且回到营地', async () => {
+    const { dom, win } = createFakeReaderDom();
+    win.document.querySelector('#igs-overlay').remove();
+    win.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
+    win.scrollTo = () => {};
+    const api = createMockHost();
+    win.AutoCardUpdaterAPI = api;
+    const logicalSource = createLogicalChatSource(() => api);
+    await logicalSource.read();
+    const igs = bootstrapIGS({ global: win, indexedDB: null,
+        logicalSource, survivalConfig: getConfig(), autoAttachExplorationPill: false,
+        autoAttachCampLauncher: false, autoEnterSurvivalUi: false,
+        startupDelayMs: 60000, eventPregenDelayMs: 60000 });
+    const tick = () => new Promise(resolve => setTimeout(resolve, 80));
+    const conclude = () => win.document.querySelector('[data-sh-action="conclude-event"]');
+    try {
+        const id = 'ev_p6_gate';
+        const opening = igs.pregenerateImmersiveCampEvent({ linkedEvent: { id, title: '东门铁网异响' } });
+        await tick();
+        api.concurrentCalls[0].resolve('[igs-scene:砖窑营地|黄昏|阴]\n风声里传来一阵铁网撞击声。');
+        await opening;
+        await igs.openImmersiveCampEvent('opening', id);
+        igs.survivalIgsHud.setReaderLastPage(true);
+        const button = conclude();
+        assert.equal(button.textContent.trim(), '收束');
+        assert.equal(win.document.querySelector('[data-sh-action="pick-event-choice"]'), null);
+        button.click();
+        button.click();
+        await tick();
+        assert.equal(conclude(), null);
+        assert.equal(api.concurrentCalls.length, 2);
+        const { opts, inputText } = api.concurrentCalls[1];
+        assert.equal(opts.previewOnly, true);
+        assert.equal(inputText, '收束');
+        const guide = opts.turnPrompts.find(p => p.id === 'igs-survival-event-segment-guide').content;
+        assert.ok(guide.includes(`[surv:event-resolve|${id}|简短结果]`));
+        assert.doesNotMatch(guide, /event-choices|event-check|最大段数/);
+        api.concurrentCalls[1].resolve(`风停了，铁网牢牢固定在木桩上。[surv:event-resolve|${id}|修好了东门的铁网，哨兵重新上岗。]`);
+        await tick();
+        igs.survivalIgsHud.setReaderLastPage(true);
+        assert.equal(conclude(), null);
+        assert.equal(api.commitCalls.length, 2);
+        assert.equal(igs.segmentRunner.isProtagonistLocked(), true);
+        const finish = win.document.querySelector('[data-sh-action="confirm-event-outcome"]');
+        finish.click();
+        finish.click();
+        await tick();
+        const view = await igs.replayCampWithDrafts({ force: true });
+        assert.equal(view.authoritative.events.byId[id].status, 'resolved');
+        assert.equal(view.pendingOps.filter(op => op.op === 'event-resolve').length, 0);
+        assert.equal(igs.segmentRunner.isProtagonistLocked(), false);
+        assert.equal(igs.campPanel.getState().open, true);
+        const modal = win.document.querySelector('[data-camp-event-outcome-modal]');
+        assert.match(modal.textContent, /修好了东门的铁网/);
+        modal.querySelector('[data-camp-action="close-event-outcome"]').click();
+        for (let i = 0; i < 15 && modal.isConnected; i++) await tick();
+        assert.equal(win.document.querySelector('[data-camp-event-outcome-modal]'), null);
+        assert.equal(igs.campPanel.getState().open, true);
+        assert.equal(api.concurrentCalls.length, 2);
+    } finally { await igs.shutdown(); dom.window.close(); }
+});
+
+test('M4b：带队探险主动收束一次返营，不重演出发或混入推进要求', async () => {
+    const h = await createP7Harness({ legacy: true });
+    try {
+        await h.igs.submitReaderInput('沿仓库后门追踪脚印');
+        await h.tick();
+        await h.ready();
+        await h.igs.openImmersiveCampEvent('continue', h.id);
+        h.igs.survivalIgsHud.setReaderLastPage(true);
+        const doc = h.win.document;
+        const button = doc.querySelector('[data-sh-action="conclude-event"]');
+        assert.equal(button.textContent.trim(), '收束');
+        assert.ok(doc.querySelector('[data-choice-type="advance"]'));
+        button.click();
+        await h.tick();
+        assert.equal(h.api.concurrentCalls.length, 2);
+        const prompt = h.api.concurrentCalls[1].opts.turnPrompts.map(p => p.content).join('\n');
+        assert.ok(prompt.includes(`本段必须完成返营并输出 [surv:exp-return|${h.id}|返营简述]，不再输出选项`));
+        assert.doesNotMatch(prompt, /主角带队探险 · 出发|指挥推进|若小队仍留在外部探险|不要输出返营标签|未返营时文末输出/);
+        await h.ready(`小队平安抵达。[surv:exp-return|${h.id}|带回补给]`);
+        h.igs.survivalIgsHud.setReaderLastPage(true);
+        const finish = doc.querySelector('[data-sh-action="confirm-event-outcome"]');
+        finish.click();
+        finish.click();
+        await h.tick();
+        const after = await h.igs.replayCampWithDrafts({ force: true });
+        assert.equal(after.authoritative.expeditions.byId[h.id].status, 'returned');
+        assert.equal(after.pendingOps.filter(op => op.op === 'expedition-return').length, 0);
+        assert.equal(h.igs.segmentRunner.isProtagonistLocked(), false);
+        assert.equal(h.api.commitCalls.length, 2);
+        assert.equal(h.api.concurrentCalls.length, 2);
+        assert.equal(h.igs.campPanel.getState().open, true);
+        assert.match(doc.querySelector('[data-camp-event-outcome-modal]').textContent, /探险结果/);
     } finally { await h.close(); }
 });
