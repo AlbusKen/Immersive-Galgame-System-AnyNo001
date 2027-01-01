@@ -942,6 +942,19 @@ html[data-camp-panel-open="1"] #igs-survival-igs-hud .igs-sh-banner {
   white-space: nowrap;
   cursor: pointer;
 }
+@media (max-width: 540px) {
+  #${CAMP_PANEL_ROOT_ID} [data-camp-event-outcome-modal] .igs-camp-outcome-modal {
+    width: 100%;
+    max-height: 100%;
+    overflow-y: auto;
+  }
+  #${CAMP_PANEL_ROOT_ID} [data-camp-event-outcome-modal] .igs-camp-outcome-hero {
+    flex-shrink: 0;
+  }
+  #${CAMP_PANEL_ROOT_ID} [data-camp-event-outcome-modal] .igs-camp-outcome-foot {
+    flex-wrap: wrap;
+  }
+}
 `;
 
 const SCHEDULE_DISPLAY_META = Object.freeze({
@@ -2840,7 +2853,7 @@ export function createCampPanel({
             } else if (segLock.phase === 'failed') {
                 message = `「${lbl}」生成中断，请先重试、强制结案或放弃后再行动`;
             } else if (segLock.phase === 'force-resolve-pending') {
-                message = `「${lbl}」已达段数上限，请先强制结案或放弃后再行动`;
+                message = `「${lbl}」待结案，请先强制结案或放弃后再行动`;
             }
             return {
                 kind: 'immersive-event',
@@ -8337,11 +8350,11 @@ export function createCampPanel({
         } else if (isForceResolvePending) {
             const diagMsg = String(
                 segState?.forceResolveDiagnostic?.message
-                || `已达段数上限（${segState?.maxSegments || 6}段）但未检出结案标记，请强制结案，或放弃（后果等同于「${ignoreActionLabel}」）以解除主角锁定。`,
+                || '未检出结案标记，请强制结案或放弃。',
             );
             recoveryBoxHtml = `
               <div class="igs-camp-event-recovery-box" data-event-recovery="force-resolve-pending" data-tone="warn">
-                <div><strong>已达段数上限</strong> · ${escapeHtml(diagMsg)}</div>
+                <div><strong>待结案</strong> · ${escapeHtml(diagMsg)}</div>
                 <div class="igs-camp-event-recovery-actions">
                   ${hasSegBody ? `<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-immersive-event" data-mode="continue" data-event-id="${escapeHtml(ev.id)}">前往</button>` : ''}
                   <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="force-resolve-immersive-event" data-event-id="${escapeHtml(ev.id)}">强制结案</button>
