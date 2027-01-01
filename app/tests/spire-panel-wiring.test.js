@@ -1046,3 +1046,46 @@ test('尖塔遮罩在非末页也展示波形，编码失败原位重试或放�
     await tick();
     assert.equal(doc.querySelector('.igs-spire-wait'), null);
 });
+
+test('尖塔导演与正文共享主角和同队记忆；正文按场景召回纪要，召回失败仍可续写', async t => {
+    const ops = beforeThirdFloor();
+    ops[1] = { ...depart, squad: ['lead', 'm1'] };
+    const note = (chronicleId, title, who) => ({ v: 1, op: 'chronicle-add', chronicleId, title, summary: title, participants: [who] });
+    const ctx = runtime(t, [...ops, note('hero', '主角约定', 'lead'), note('partner', '队友见闻', 'm1'),
+        note('base', '留守秘闻', 'm2'), note('hidden', '营地暗线', 'm1')]);
+    const { api, doc, requests } = ctx;
+    await walkToStory(ctx, false);
+    const director = ctx.calls.find(c => c.key === 'spire-event-director').req;
+    const names = ['林野', '老陶'];
+    assert.deepEqual(director.recall.participants, names);
+    assert.deepEqual(director.recall.entities.slice(0, 2), names);
+    assert.match(JSON.stringify(director.recall.state.chronicles), /主角约定/);
+    assert.match(JSON.stringify(director.recall.state.chronicles), /队友见闻/);
+    assert.doesNotMatch(JSON.stringify(director), /留守秘闻|暗线|hiddenRoles/);
+    const exp = (await api.replayCampWithDrafts()).preview.expeditions.byId.run;
+    const node = exp.spireMap.floors.flat().find(n => n.id === 'f5_0');
+    const entities = [...names, exp.destName, `第${node.floor}层`, node.title, exp.prefetch.event.title];
+    const recall = t.mock.fn(async () => ({
+        ok: true, value: { text: '两人曾走过石桥。', rows: [{ indexCode: 'bridge', participants: names }] },
+    }));
+    doc.defaultView.AutoCardUpdaterAPI.recallZeroLayerChronicles = recall;
+    await customStory(ctx);
+    await until(() => ctx.getOverlay()?.mode === 'segment');
+    assert.equal(recall.mock.callCount(), 1);
+    assert.deepEqual(recall.mock.calls[0].arguments[0], { query: entities.join(' '), entities,
+        participants: names, count: 30, recentTurns: 2 });
+    const { turnPrompts, dbAssist } = requests[0].opts;
+    assert.equal(dbAssist.hybridRecall, false);
+    assert.deepEqual(turnPrompts.filter(p => p.id === 'igs-survival-spire-chronicles'), [{
+        id: 'igs-survival-spire-chronicles', position: 'system', role: 'system', content: '【召回纪要】\n两人曾走过石桥。',
+    }]);
+    assert.match(JSON.stringify(turnPrompts), /主角约定/);
+    assert.match(JSON.stringify(turnPrompts), /队友见闻/);
+    assert.doesNotMatch(JSON.stringify(turnPrompts), /留守秘闻|暗线|hiddenRoles/);
+    recall.mock.mockImplementation(async () => { throw Error('召回失败'); });
+    await api.submitReaderInput('打开铁柜');
+    assert.equal(recall.mock.callCount(), 2);
+    assert.equal(requests[1].opts.dbAssist.hybridRecall, false);
+    assert.doesNotMatch(JSON.stringify(requests[1].opts.turnPrompts), /召回纪要|石桥|留守秘闻|暗线/);
+    assert.equal(ctx.getOverlay().mode, 'segment');
+});

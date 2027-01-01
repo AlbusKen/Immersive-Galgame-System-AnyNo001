@@ -4,7 +4,7 @@ import { JSDOM } from 'jsdom';
 import { bootstrapSurvivalIGS } from '../src/core/bootstrap-survival.js';
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
 import { applyRadioRespondOp, applyRadioSpawnOp, listPendingRadioCalls, tickCampRadioCalls } from '../src/survival/radio-engine.js';
-import { buildEventSpawnOp, createCampEventDirector, sanitizeDirectorEvent } from '../src/survival/camp-event-director.js';
+import { buildEventSpawnOp, createCampEventDirector, expeditionMemory, sanitizeDirectorEvent } from '../src/survival/camp-event-director.js';
 import { requestSquadEvent } from '../src/survival/radio-director.js';
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
 import { validateOp } from '../src/survival/turn-journal/ops-schema.js';
@@ -303,6 +303,16 @@ for (const mode of ['choice', 'custom', 'timeout']) {
         }
         if (mode !== 'choice') {
             assert.ok(requests[0].opts.previewOnly);
+            const { input, opts } = requests[0];
+            assert.equal(input, `路上有倒木。\n倒木挡道，怎么处理？\n我的回话：守好门`);
+            assert.deepEqual(opts, {
+                markerId: 'igs_radio_1', previewOnly: true, skipTableBackfill: true, signal: opts.signal,
+                dbAssist: { plot: false, hybridRecall: true, hybridRecallCount: 30 },
+                turnPrompts: [{
+                    id: 'igs-radio-reply', position: 'system', role: 'system',
+                    content: `你是老陶，地点：${call.source}，在场成员仅有老陶。按营长指令收束这次来电。只返回 JSON：{"reply":"第一人称简短回电，不加姓名","ending":"结局结果栏，写清人物、所得、代价或伤势"}。不写标签、选项或结算代码。`,
+                }],
+            });
             if (mode === 'custom') {
                 assert.equal(call.customReply, '守好门');
                 assert.equal(call.resolutionText, '听清了。\n门口找到一份废铁。');
@@ -320,12 +330,14 @@ for (const mode of ['choice', 'custom', 'timeout']) {
     });
 }
 
-test('委派小队时段命中：只用本队与目的地，队长来电，三选项经过统一规则后落盘', async () => {
+test('委派小队时段命中：只召回本队与主角，队长来电，三选项经过统一规则后落盘', async () => {
     const state = replay(field.slice(0, -1));
     const exp = state.expeditions.byId.away;
+    state.survivors.byId.m2 = { id: 'm2', name: '阿九', status: 'member' };
     state.chronicles = [
         { day: 1, title: '寻找绷带', participants: ['老陶'] },
-        { day: 1, title: '留守人员值班', participants: ['林野'] },
+        { day: 1, title: '主角旧事', participants: ['林野'] },
+        { day: 1, title: '留守人员值班', participants: ['阿九'] },
         { day: 1, title: '内鬼身份', participants: ['老陶'] },
     ];
     const requests = [], ops = [];
@@ -350,10 +362,11 @@ test('委派小队时段命中：只用本队与目的地，队长来电，三�
     assert.equal(requests.length, 3, director.getStatus().lastError);
     for (const { req, opts } of requests) {
         assert.equal(opts.leaseKey, 'radio-director');
-        assert.deepEqual(req.recall.participants, ['老陶']);
-        assert.deepEqual(req.recall.entities, ['老陶', exp.destName]);
-        assert.deepEqual(req.recall.state.chronicles, [state.chronicles[0]]);
-        assert.doesNotMatch(JSON.stringify(req), /内鬼|暗线|留守人员|林野/);
+        assert.deepEqual(req.recall.participants, ['老陶', '林野']);
+        assert.deepEqual(req.recall.entities, ['老陶', '林野', exp.destName]);
+        assert.deepEqual(req.recall.state.chronicles, state.chronicles.slice(0, 2));
+        assert.doesNotMatch(JSON.stringify(req), /内鬼|暗线|留守人员|阿九/);
+        assert.deepEqual(JSON.parse(req.messages[1].content).squad, [{ id: 'm1', name: '老陶' }]);
     }
     assert.equal(ops.length, 1);
     const [op] = ops;
@@ -412,11 +425,14 @@ test('radio-respond 结构与重放：新结算代码按参与人落账，旧日
 test('编码三次失败不加草稿、不落账；放弃回到来电，重试成功仅写一条回复', async t => {
     const calls = [];
     let valid = false;
-    const { api, doc } = await runtime(t, field, async (input, opts) => {
-        calls.push({ input, opts });
-        return { ok: true, body: JSON.stringify({ reply: '刚搬开一根。', ending: '队员拿到废铁。' }) };
-    }, { request(req, opts) {
+    const note = (chronicleId, title, who) => ({ v: 1, op: 'chronicle-add', chronicleId, title, summary: title, participants: [who] });
+    const ops = [...field, note('out', '小队记录', 'm1'), note('home', '主角记录', 'lead'),
+        note('base', '留守记录', 'm2'), note('spy', '营地暗线', 'lead')];
+    const { api, doc } = await runtime(t, ops, null, { request(req, opts) {
         calls.push({ req, opts });
+        if (opts.leaseKey === 'radio-reply') {
+            return JSON.stringify({ reply: '刚搬开一根。', ending: '队员拿到废铁。' });
+        }
         return valid ? '[{"effects":{"resources":{"scrap":1}}}]' : '[{"effects":{"resources":{"scrap":999}}}]';
     } });
     await api.campPanel.open();
@@ -428,8 +444,17 @@ test('编码三次失败不加草稿、不落账；放弃回到来电，重试�
         for (let i = 0; i < 100 && !doc.querySelector('[data-radio-failed]'); i++) await tick();
         const failed = doc.querySelector('[data-radio-failed]');
         assert.match(failed.textContent, /推演中断/);
-        assert.deepEqual(calls.map(c => c.opts.leaseKey || '正文'), ['正文', 'event-settlement', 'event-settlement', 'event-settlement']);
-        assert.equal(calls[0].opts.dbAssist.hybridRecall, false);
+        assert.deepEqual(calls.map(c => c.opts.leaseKey), ['radio-reply', 'event-settlement', 'event-settlement', 'event-settlement']);
+        const { req } = calls[0];
+        const dest = before.preview.expeditions.byId.away.destName;
+        assert.deepEqual(req.recall.participants, ['老陶', '林野']);
+        assert.deepEqual(req.recall.entities, ['老陶', '林野', dest]);
+        assert.equal(req.recall.query, dest);
+        assert.match(JSON.stringify(req.recall.state.chronicles), /小队记录/);
+        assert.match(JSON.stringify(req.recall.state.chronicles), /主角记录/);
+        assert.doesNotMatch(JSON.stringify(req), /留守记录|内鬼|暗线|hiddenRoles|dbAssist/);
+        assert.match(req.system, /在场成员仅有老陶。.*简短回电.*结局结果栏/);
+        assert.equal(req.user, '路上有倒木。\n倒木挡道，怎么处理？\n我的回话：搬开倒木');
         for (const { req } of calls.slice(1)) assert.doesNotMatch(JSON.stringify(req), /搬开|刚搬|recall/);
         const after = await api.replayCampWithDrafts();
         assert.deepEqual(after.pendingOps, before.pendingOps);
@@ -441,7 +466,7 @@ test('编码三次失败不加草稿、不落账；放弃回到来电，重试�
     }
     for (let i = 0; i < 100 && !doc.querySelector('[data-radio-result]'); i++) await tick();
     assert.equal(doc.querySelector('[data-radio-result]').dataset.radioContext, 'camp');
-    assert.deepEqual(calls.map(c => c.opts.leaseKey || '正文'), ['正文', 'event-settlement']);
+    assert.deepEqual(calls.map(c => c.opts.leaseKey), ['radio-reply', 'event-settlement']);
     const final = await api.replayCampWithDrafts();
     assert.equal(final.pendingOps.filter(op => op.op === 'radio-respond').length, 1);
     assert.equal(final.preview.camp.resources.scrap, before.preview.camp.resources.scrap + 1);
@@ -562,3 +587,39 @@ test('未接来电优先改选付得起且无 cost 的项，再选可支付项�
         }
     }
 });
+
+test('外出记忆：追加主角、重复队员和队内主角只记一次，不改变原小队', () => {
+    const state = replay(field);
+    const squad = Object.freeze(['m1', 'm1']);
+    assert.deepEqual(expeditionMemory(state, squad).participants, ['老陶', '林野']);
+    assert.deepEqual(expeditionMemory(state, ['lead', 'm1', 'lead']).participants, ['林野', '老陶']);
+    assert.deepEqual(expeditionMemory(state, []).participants, ['林野']);
+});
+
+for (const mode of ['reject', 'timeout']) {
+    test(`委派回电副请求 ${mode}：不调用零层预生成、不编码、不落账`, async t => {
+        const generate = t.mock.fn();
+        const request = t.mock.fn(async () => {
+            if (mode === 'timeout') return new Promise(() => {});
+            throw Error('副请求失败');
+        });
+        const { api, doc } = await runtime(t, field, generate, { request });
+        await api.campPanel.open();
+        const before = await api.replayCampWithDrafts();
+        assert.ok(api.openRadioCall('radio_1').ok);
+        doc.querySelector('[data-radio-open] input').value = '绕个路';
+        doc.querySelector('[data-radio-action="reply"]').click();
+        for (let i = 0; i < 100 && !doc.querySelector('[data-radio-failed]'); i++) await new Promise(r => setTimeout(r, 10));
+        assert.ok(doc.querySelector('[data-radio-failed]'));
+        assert.equal(generate.mock.callCount(), 0);
+        assert.equal(request.mock.callCount(), 1);
+        const [req, opts] = request.mock.calls[0].arguments;
+        assert.deepEqual(req.recall.participants, ['老陶', '林野']);
+        assert.equal(opts.leaseKey, 'radio-reply');
+        assert.equal(opts.signal.aborted, mode === 'timeout');
+        const after = await api.replayCampWithDrafts();
+        assert.deepEqual(after.pendingOps, before.pendingOps);
+        assert.deepEqual(after.preview.radioCalls, before.preview.radioCalls);
+        assert.deepEqual(after.preview.camp.resources, before.preview.camp.resources);
+    });
+}

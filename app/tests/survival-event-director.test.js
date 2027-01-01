@@ -354,8 +354,8 @@ test('时段命中后按位置分流，三类各自单飞，已投放未处理�
     await advance(23);
     assert.deepEqual(ops.map(o => o.op).sort(), ['event-spawn', 'radio-spawn']);
     assert.equal(ops.find(o => o.context === 'camp').expId, 'team');
-    assert.deepEqual(squadRecall.participants, ['阿九']);
-    assert.deepEqual(squadRecall.entities, ['阿九', '码头']);
+    assert.deepEqual(squadRecall.participants, ['阿九', '陈默']);
+    assert.deepEqual(squadRecall.entities, ['阿九', '陈默', '码头']);
     assert.deepEqual(squadRecall.state.chronicles, [state.chronicles[0]]);
     assert.doesNotMatch(JSON.stringify(squadRecall), /内鬼|暗线|留守者|老陶/);
     state.events.byId.e = { status: 'active', title: '前一件事件' };
