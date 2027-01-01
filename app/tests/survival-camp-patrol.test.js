@@ -59,12 +59,13 @@ test('亲征撤回后巡视：等待发布时正文增量不能触发连续自�
     assert.equal(preview.events.byId.night.status, 'active');
     doc.querySelector('[data-camp-action="interact-survivor"][data-survivor-id="lead"]').click();
     await tick();
-    doc.querySelector('[data-camp-action="sync-and-open-reader"]').click();
+    doc.querySelector('.igs-camp-op-stage [data-camp-action="sync-and-open-reader"]').click();
     await firstRead.promise;
     // 无外部通知，下一次事件循环前只应有首次确认，不能把自己的 read 当作新一次发布。
     await tick();
     assert.equal(busyReads, 1);
     assert.ok(doc.querySelector('[data-turn-pending]').textContent.includes(`林野正在巡视「${preview.camp.name}」`));
+    doc.querySelector('.igs-hub-back[data-camp-action="switch-tab"][data-tab="build"]').click();
     doc.querySelector('[data-camp-walk-surface="1"]').click();
     assert.match(doc.querySelector('[data-camp-toast]').textContent, /待处理完毕后方可离开/);
     turns.push({ ordinal: 2, turnId: 't2', parentTurnId: 't1', input: submitted, body });
