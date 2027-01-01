@@ -889,8 +889,14 @@ const CAMP_PANEL_M3M4_CSS = `
 #${CAMP_PANEL_ROOT_ID} :is([data-camp-director],[data-camp-event-status-bar], [data-camp-pending-event-alert]) {
   border: 0; background: #303133; color: #eceae4; border-radius: 5px; font: inherit; padding: 9px 12px;
 }
+#${CAMP_PANEL_ROOT_ID} .igs-event-heading {
+  display: flex; flex: none; align-items: center; gap: 8px; padding: 4px 8px; background: rgba(10, 14, 20, 0.42);
+}
+#${CAMP_PANEL_ROOT_ID} .igs-camp-event-modal .igs-event-heading .igs-report-file-code {
+  flex: 1; min-width: 0; background: none; border: 0; padding: 0 4px; overflow-wrap: anywhere;
+}
 #${CAMP_PANEL_ROOT_ID} .igs-camp-event-modal .igs-event-dismiss {
-  position: absolute; top: 12px; right: 12px; z-index: 6; width: 36px; height: 36px; font-size: 24px; padding: 0; background: #191a1ce6;
+  flex: none; width: 36px; height: 36px; font-size: 24px; padding: 0; background: #191a1ce6;
 }
 #${CAMP_PANEL_ROOT_ID} [data-camp-event-choices] { display: grid; gap: 6px; margin: 12px 0; }
 #${CAMP_PANEL_ROOT_ID} [data-camp-event-choices] button { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 12px; text-align: left; }
@@ -906,8 +912,25 @@ const CAMP_PANEL_M3M4_CSS = `
 #${CAMP_PANEL_ROOT_ID} [data-camp-event-status-bar] button:first-child { flex: 1; background: none; padding: 0; }
 #${CAMP_PANEL_ROOT_ID} [data-camp-event-status-bar] button { color: #eceae4; background: #191a1c; border: 0; cursor: pointer; padding: 6px; border-radius: 4px; }
 #${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble .igs-iso-event-label { background: #202122; border: 0; color: #eceae4; }
+#${CAMP_PANEL_ROOT_ID} [data-is-lead="1"][data-phase="event-handle"] [data-roamer-bubble]:empty { display: none; }
+#${CAMP_PANEL_ROOT_ID} .igs-iso-event-bubble[data-im-phase]:not([data-edge-valign="top"]) { margin-top: -22px; }
+@media (max-width: 860px), (max-aspect-ratio: 6/5) {
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-shell .igs-camp-body .igs-iso-exp-hud:has(> :is([data-camp-event-status-bar],[data-camp-pending-event-alert],[data-camp-director])) {
+    margin-left: auto; margin-top: 38px; max-width: 55%; width: 55%; align-content: flex-start; justify-content: flex-end;
+  }
+  #${CAMP_PANEL_ROOT_ID} .igs-iso-exp-hud [data-camp-event-status-bar] {
+    width: 100%; box-sizing: border-box; padding: 7px 8px; gap: 4px; font-size: 12px; line-height: 1.45;
+  }
+  #${CAMP_PANEL_ROOT_ID} .igs-iso-exp-hud [data-camp-event-status-bar] button { flex-shrink: 0; white-space: nowrap; }
+  #${CAMP_PANEL_ROOT_ID} .igs-iso-exp-hud [data-camp-event-status-bar] button:first-child {
+    min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: left;
+  }
+  #${CAMP_PANEL_ROOT_ID} .igs-iso-exp-hud [data-camp-event-status-bar] strong { display: block; overflow: hidden; text-overflow: ellipsis; }
+}
+@media (max-width: 860px) and (max-height: 510px) {
+  #${CAMP_PANEL_ROOT_ID} .igs-camp-shell .igs-camp-body .igs-iso-exp-hud:has(> [data-camp-event-status-bar]) { max-width: 38%; }
+}
 @media(max-width: 520px) {
-  #${CAMP_PANEL_ROOT_ID} [data-camp-event-status-bar] { width: min(310px, 80vw); max-width: none; }
   #${CAMP_PANEL_ROOT_ID} .igs-camp-event-modal .igs-camp-event-body { padding: 12px; }
   #${CAMP_PANEL_ROOT_ID} .igs-camp-event-modal .igs-camp-outcome-hero { height: min(19dvh,150px); }
 }
@@ -2839,7 +2862,9 @@ export function createCampPanel({
                         activeEventPinTaskIds.delete(`ev_pin_${lockedEventId}`);
                     }
                     activeLeadEventLockTaskId = lock.taskId;
-                    const arriveBubbles = { lead: `正忙 · ${lock.label}` };
+                    // 沉浸事件的状态由地图事件气泡显示；人物漫步任务跨段保留，不能再挂一份静态文案。
+                    const hasEventPin = lock.kind === 'immersive-event' && linkedEv?.status === 'active';
+                    const arriveBubbles = { lead: hasEventPin ? '' : `正忙 · ${lock.label}` };
                     for (const nid of npcIds) arriveBubbles[nid] = '';
                     roaming.dispatchToTask({
                         taskId: lock.taskId,
@@ -2848,7 +2873,7 @@ export function createCampPanel({
                         targetX: lock.x,
                         targetY: Math.min(82, lock.y + 4),
                         phase: 'event-handle',
-                        walkBubbles: { lead: '过去处理…' },
+                        walkBubbles: { lead: hasEventPin ? '' : '过去处理…' },
                         arriveBubbles,
                         faceX: lock.x,
                     });
@@ -8046,8 +8071,10 @@ export function createCampPanel({
         return `
           <div class="igs-camp-interact-backdrop" data-camp-event-modal="1" data-event-id="${escapeHtml(ev.id)}" data-ai-event="${ev.aiGenerated ? '1' : '0'}">
             <div class="igs-camp-outcome-modal igs-report-frosted igs-camp-event-modal" data-tone="${kindTone}" role="dialog" aria-label="${escapeHtml(ev.title || '营地事件')}">
-              <button type="button" class="igs-event-dismiss" data-camp-action="close-special-event" aria-label="关闭事件">×</button>
-              ${renderReportFileCodeHtml({ day: evCurDay, campName: evCampName, prefix: 'EVENT' })}
+              <div class="igs-event-heading">
+                ${renderReportFileCodeHtml({ day: evCurDay, campName: evCampName, prefix: 'EVENT' })}
+                <button type="button" class="igs-event-dismiss" data-camp-action="close-special-event" aria-label="关闭事件">×</button>
+              </div>
               <div class="igs-camp-outcome-hero"${npcPortraitUrl ? ' data-has-portrait="1"' : ''}>
                 <img class="igs-camp-outcome-hero-img" ${bgImgSrcAttrs(heroUrl)} alt="${escapeHtml(ev.title)}" style="object-position:${escapeHtml(heroPos)};" decoding="async" draggable="false" />
                 <div class="igs-camp-outcome-hero-vignette" aria-hidden="true"></div>
