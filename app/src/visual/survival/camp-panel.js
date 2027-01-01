@@ -2853,7 +2853,7 @@ export function createCampPanel({
             } else if (segLock.phase === 'failed') {
                 message = `「${lbl}」生成中断，请先重试、强制结案或放弃后再行动`;
             } else if (segLock.phase === 'force-resolve-pending') {
-                message = `「${lbl}」已达段数上限，请先强制结案或放弃后再行动`;
+                message = `「${lbl}」待结案，请先强制结案或放弃后再行动`;
             }
             return {
                 kind: 'immersive-event',
