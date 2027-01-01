@@ -208,6 +208,26 @@ test('瞭望塔升级探针读取预览科技，缺科技禁用，研究后点�
     assert.equal(view().preview.camp.lots[lotId].project.targetLevel, 2);
 });
 
+test('二级瞭望塔可点击专精升级并回放为三级 B 分支项目', async t => {
+    const cfg = getConfig();
+    const lotId = 'lot-2a';
+    cfg.lots.find(lot => lot.id === 'lot-1a').initialBuilding = { buildingId: 'wall', level: 2 };
+    cfg.lots.find(lot => lot.id === lotId).initialBuilding = { buildingId: 'watchtower', level: 2 };
+    cfg.resources.push({ id: 'alloy', initial: 5 }, { id: 'component', initial: 5 });
+    const { dom, panel } = makePanelHarness(cfg);
+    t.after(() => { panel.destroy(); dom.window.close(); });
+    await panel.open({ lotId });
+    const button = dom.window.document.querySelector(`[data-camp-action="upgrade-branch"][data-lot-id="${lotId}"][data-branch="B"]`);
+    assert.equal(button.disabled, false);
+    button.click();
+    await new Promise(resolve => setImmediate(resolve));
+    const { pendingOps, preview } = panel.getState().lastView;
+    assert.deepEqual(pendingOps, [{ v: 1, op: 'upgrade-branch', lotId, buildingId: 'watchtower', branch: 'B' }]);
+    const { targetLevel, targetBranch } = preview.camp.lots[lotId].project;
+    assert.equal(targetLevel, 3);
+    assert.equal(targetBranch, 'B');
+});
+
 test('油画建筑抽屉只允许攀谈同伴，撤守实时更新且不关闭抽屉', async t => {
     const cfg = getConfig();
     cfg.lots.find(lot => lot.id === 'lot-1a').initialBuilding = { buildingId: 'well', level: 1 };
