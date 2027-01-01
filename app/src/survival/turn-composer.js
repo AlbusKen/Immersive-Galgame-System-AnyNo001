@@ -495,6 +495,7 @@ export function createTurnComposer({
         return new Promise((resolve) => {
             let timer = null;
             let unsub = null;
+            let checking = false;
 
             const finish = (outcome) => {
                 if (resolved) return;
@@ -507,8 +508,19 @@ export function createTurnComposer({
             };
 
             const checkOnce = async () => {
-                if (resolved) return;
-                const latest = await logicalSource.read({ force: true });
+                // read 自身可能同步通知订阅者（如 busy 正文增长），确认流程只保留一次读取和一个轮询定时器。
+                if (resolved || checking) return;
+                checking = true;
+                if (timer != null) clearTimeout(timer);
+                let latest;
+                try {
+                    latest = await logicalSource.read({ force: true });
+                } catch (error) {
+                    // 与逻辑源返回的读取失败一样按原期限重试，超时保留错误信息。
+                    latest = { ok: false, message: String(error?.message || error) };
+                } finally {
+                    checking = false;
+                }
                 if (resolved) return;
 
                 if (latest && latest.ok === true) {
@@ -573,6 +585,7 @@ export function createTurnComposer({
                     finish({
                         ok: false,
                         reason: sawNonPublished ? 'publish-timeout' : 'submit-no-progress-timeout',
+                        ...(latest?.ok === false && latest.message ? { message: latest.message } : {}),
                         draftPreserved: true,
                     });
                     return;
