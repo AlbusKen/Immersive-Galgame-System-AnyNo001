@@ -318,19 +318,37 @@ ${WASTELAND_PANEL}:has(.igs-fx-battle-encounter) .igs-combat-float.is-buff {
   ${PANEL} .igs-combat-main:has(.igs-ally-orders) .igs-combat-field .igs-combat-unit-info { line-height:1.25; }
   ${PANEL} .igs-combat-main:has(.igs-ally-orders) .igs-combat-field .igs-combat-hp { margin-top:0; }
 }
-${PANEL} .igs-ally-orders {
-  display:flex; flex:none; justify-content:center; align-items:center;
-  background:linear-gradient(90deg,transparent,rgba(7,12,17,.72) 36% 64%,transparent);
-  font:400 clamp(12px,1.6cqw,15px)/1.5 ${IGS_UI_FONT_SERIF}; color:#7f909e;
+/* 策略窗在敌方场地与我方底栏之间独占一行，不覆盖血条或手牌。 */
+${WASTELAND_PANEL} .igs-ally-orders:not([hidden]) {
+  display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:6px;
+  align-self:center; flex:none; box-sizing:border-box; width:min(100%,520px); padding:10px;
+  background:var(--entry-coal); color:var(--entry-ink); border-radius:6px;
+  box-shadow:0 6px 20px #0009; font:400 15px/1.4 ${IGS_UI_FONT_SERIF};
 }
-${PANEL} .igs-ally-orders button {
-  appearance:none; border:none; border-radius:0; background:none; box-shadow:none;
-  font:inherit; color:#c2d0da; letter-spacing:.06em; cursor:pointer;
-  padding:6px clamp(4px,1.2cqw,16px); min-width:0; width:auto; white-space:nowrap;
+${WASTELAND_PANEL}:not([data-igs-combat-reduced]) .igs-ally-orders:not([hidden]) {
+  animation:igs-combat-feat-in .16s ease-out;
 }
-${PANEL} .igs-ally-orders button:is(:hover,:focus-visible) { color:#e0edf6; }
-${PANEL} .igs-ally-orders button[aria-pressed="true"] {
-  color:#edc189; background:linear-gradient(90deg,transparent,currentColor,transparent) center bottom 2px / 90% 1px no-repeat;
+${WASTELAND_PANEL} .igs-ally-orders strong {
+  grid-column:1/-1; text-align:center; font-size:16px; letter-spacing:.1em;
+}
+${WASTELAND_PANEL} .igs-ally-orders button {
+  appearance:none; border:none; border-radius:4px; background:#383a3c; box-shadow:none;
+  font:inherit; color:inherit; cursor:pointer; white-space:nowrap; min-width:0; min-height:44px; padding:0;
+}
+${WASTELAND_PANEL} .igs-ally-orders button:is(:hover,:focus-visible) {
+  outline:2px solid var(--entry-ink); outline-offset:1px;
+}
+${WASTELAND_PANEL} .igs-ally-orders button[aria-pressed="true"] {
+  background:var(--entry-ink); color:var(--entry-coal); font-weight:700;
+}
+@media (max-width:340px) {
+  ${WASTELAND_PANEL} .igs-ally-orders:not([hidden]) { grid-template-columns:repeat(3,minmax(0,1fr)); }
+}
+@media (orientation:landscape) and (max-height:430px) {
+  ${WASTELAND_PANEL} .igs-ally-orders:not([hidden]) {
+    grid-template-columns:auto repeat(6,minmax(0,1fr)); width:min(100%,660px); gap:4px; align-items:center; padding:4px;
+  }
+  ${WASTELAND_PANEL} .igs-ally-orders strong { grid-column:auto; font-size:13px; }
 }
 ${PANEL} .igs-ally-plan {
   color:#c4d6e3; font:400 12px/1.5 ${IGS_UI_FONT_SERIF}; text-shadow:0 1px 5px #06101a;

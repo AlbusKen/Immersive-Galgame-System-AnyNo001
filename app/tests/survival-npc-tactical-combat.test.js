@@ -6,6 +6,7 @@ import { chooseSkillIntent } from '../src/combat/policy.js';
 import { fixedPoolsFor } from '../src/combat/fixed-cards/index.js';
 import { buildSurvivalCombatSetup, createSurvivalCombatSession } from '../src/survival/survival-combat-session.js';
 import { createSurvivalCombatHost } from '../src/visual/survival/survival-combat-host.js';
+import { createCombatPanelController } from '../src/visual/igs-ui/combat-panel.js';
 
 const scores = (n) => ({ str: n, dex: n, con: n, int: n, wis: n, cha: n });
 const mate = { id: 'a', name: '小林', status: 'member', abilities: scores(10) };
@@ -216,27 +217,69 @@ test('非生存技能队友保留原有双动与意图，不能下达战术指�
     assert.equal(result.events.filter((e) => e.type === 'skill' && e.unitId === 'mate').length, 2);
 });
 
-test('真实生存面板点击换令只刷新意图与选中项，无队友不挂指令条', async (t) => {
+test('生存策略每轮只弹一次，演出时隐藏，上轮高亮不改变引擎默认值；无队友不弹', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     const dom = new JSDOM('<!doctype html><html><head></head><body></body></html>', { url: 'http://localhost/' });
     dom.window.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
     const host = createSurvivalCombatHost({ global: dom.window });
     t.after(() => { host.destroy(); dom.window.close(); });
-    const { session } = await host.open({ ...base, autoStart: true });
+    const { session, controller } = await host.open({ ...base, autoStart: true });
     const doc = dom.window.document;
-    const hand = doc.querySelector('.igs-combat-hand');
-    assert.ok(hand);
-    const bar = doc.querySelector('.igs-ally-orders');
+    const dialog = () => doc.querySelector('.igs-ally-orders[role="dialog"]:not([hidden])');
+    assert.equal(dialog().querySelector('strong').textContent, '选择本轮策略');
+    assert.deepEqual([...dialog().querySelectorAll('button')].map(b => b.textContent), ['均衡', '进攻', '防守', '治疗', '投掷', '省弹']);
+    for (const [turn, highlighted] of [[1, 'balanced'], [2, 'offense']]) {
+        assert.equal(session.state().battle.turn, turn);
+        assert.equal(session.state().battle.allyOrder, 'balanced');
+        assert.equal(dialog().querySelector('[aria-pressed="true"]').dataset.combatId, highlighted);
+        const hand = doc.querySelector('.igs-combat-hand');
+        assert.ok(hand);
+        assert.equal(hand.closest('.igs-combat-foot').inert, true);
+        dialog().querySelector('[data-combat-id="offense"]').click();
+        const state = session.state().battle;
+        assert.equal(state.allyOrder, 'offense');
+        assert.deepEqual(session.state().record.actions.at(-1), { type: 'ally-order', order: 'offense' });
+        assert.equal(dialog(), null);
+        const { name } = state.units.surv_a.skills.find(s => s.id === state.intents.surv_a.skillId);
+        assert.equal(doc.querySelector('.igs-ally-plan').textContent, name);
+        assert.equal(doc.querySelector('.igs-combat-hand'), hand);
+        assert.equal(hand.closest('.igs-combat-foot').inert, false);
+        controller.refresh();
+        assert.equal(dialog(), null);
+        if (turn === 1) {
+            const ended = controller.invoke('end-turn');
+            assert.ok(ended.events.some(e => e.type === 'act' && e.side === 'enemy'));
+            assert.ok(doc.querySelector('[data-igs-combat-auto]'));
+            assert.equal(dialog(), null);
+            t.mock.timers.tick(10000);
+            assert.equal(doc.querySelector('[data-igs-combat-auto]'), null);
+        }
+    }
+    await host.open({ ...base, autoStart: true });
+    const balanced = dialog().querySelector('[aria-pressed="true"]');
+    assert.equal(balanced.dataset.combatId, 'balanced');
+    balanced.click();
+    assert.deepEqual(host.getSession().state().record.actions, [{ type: 'ally-order', order: 'balanced' }]);
+    assert.equal(dialog(), null);
+    await host.open({ autoStart: true });
+    assert.equal(doc.querySelector('.igs-ally-orders'), null);
+});
+
+test('普通 IGS 宿主沿用常驻指令条，仍可连续换令', t => {
+    const dom = new JSDOM('<div id="igs-overlay"></div>');
+    const doc = dom.window.document;
+    const session = createSurvivalCombatSession(base);
+    const panel = createCombatPanelController(doc, { getSession: () => session, reducedMotion: () => true });
+    t.after(() => { panel.close(); session.dispose(); dom.window.close(); });
+    assert.ok(session.start().ok);
+    assert.ok(panel.open(doc.querySelector('#igs-overlay')).ok);
+    const bar = doc.querySelector('.igs-ally-orders[role="group"]');
     assert.equal(bar.textContent, '均衡 · 进攻 · 防守 · 治疗 · 投掷 · 省弹');
     for (const command of ['offense', 'defend']) {
         const button = bar.querySelector(`[data-combat-id="${command}"]`);
         button.click();
-        const state = session.state().battle;
-        assert.equal(state.allyOrder, command);
+        assert.equal(session.state().battle.allyOrder, command);
         assert.equal(button.getAttribute('aria-pressed'), 'true');
-        const { name } = state.units.surv_a.skills.find(s => s.id === state.intents.surv_a.skillId);
-        assert.equal(doc.querySelector('.igs-ally-plan').textContent, name);
-        assert.equal(doc.querySelector('.igs-combat-hand'), hand);
+        assert.ok(bar.isConnected);
     }
-    await host.open({ autoStart: true });
-    assert.equal(doc.querySelector('.igs-ally-orders'), null);
 });

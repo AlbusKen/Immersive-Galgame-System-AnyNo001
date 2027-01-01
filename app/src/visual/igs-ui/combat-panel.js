@@ -203,6 +203,9 @@ export function createCombatPanelController(doc, options = {}) {
     // 自动行动（队友与敌人）演出播放中：引擎在结束回合时已一次结算完，面板逐段回放；播完前不接受新的己方动作，免得旧演出接在新出牌之后播。
     // 己方出牌不加锁，不等上一张的演出播完就能出下一张；结束回合时立即加锁。值为该次动作的 hitGen，-1 表示空闲。
     let autoGen = -1;
+    // 仅记本场已确认的回合与高亮；下一轮的实际指令仍由引擎重置为均衡。
+    let lastAllyOrder = null;
+    const isWasteland = () => pageOverlay?.dataset?.combatTheme === 'wasteland';
     // 本次打开后是否已画过战前：只有第一次带入场动画（data-intro），选角色等重绘不重播；开合时重置。
     let lobbyShown = false;
     // 会话订阅（打开时订阅、关闭时退订）：后台准备结束、留档写入等异步变化到达时，状态或留档提示有变才重绘。
@@ -480,6 +483,8 @@ export function createCombatPanelController(doc, options = {}) {
         if ((cur.status === 'battle' || cur.status === 'ended') && cur.battle) view.battle = battleView(cur.battle, cur.legal, { challenge: mechanic || challenge });
         if (cur.survivalMode && cur.status === 'battle' && cur.battle?.allyOrder) {
             view.allyOrder = cur.battle.allyOrder;
+            // 暂存 HUD 会在演出期间回写旧回合数，策略必须按引擎实际回合判定。
+            if (isWasteland()) view.orderTurn = cur.battle.turn;
             view.allyPlans = cur.battle.order.flatMap((id) => {
                 const unit = cur.battle.units[id];
                 if (!unit.alive || unit.side !== 'ally' || unit.kind !== 'skill' || !unit.tacticalPassives) return [];
@@ -731,14 +736,28 @@ export function createCombatPanelController(doc, options = {}) {
         if (!view.allyPlans?.length) return;
         const foot = body.querySelector('.igs-combat-foot');
         if (!foot) return;
+        const dialog = view.orderTurn !== undefined;
         let bar = body.querySelector('.igs-ally-orders');
-        if (!bar) {
+        if (dialog && receipt) lastAllyOrder = { turn: view.orderTurn, order: view.allyOrder };
+        const show = !dialog || (view.battle.phase === 'player' && !view.battle.choice && !pending
+            && lastAllyOrder?.turn !== view.orderTurn);
+        if (!show) {
+            bar?.remove();
+            foot.inert = false;
+        } else if (!bar) {
             bar = doc.createElement('div');
             bar.className = 'igs-ally-orders';
-            bar.setAttribute('role', 'group');
-            bar.setAttribute('aria-label', '本轮队友指令');
+            bar.setAttribute('role', dialog ? 'dialog' : 'group');
+            bar.setAttribute('aria-label', dialog ? '选择本轮策略' : '本轮队友指令');
+            if (dialog) {
+                const title = doc.createElement('strong');
+                title.textContent = '选择本轮策略';
+                bar.appendChild(title);
+                bar.hidden = autoGen >= 0;
+                foot.inert = true;
+            }
             for (const [order, label] of Object.entries(ALLY_ORDER_LABELS)) {
-                if (bar.childNodes.length) bar.append(' · ');
+                if (!dialog && bar.childNodes.length) bar.append(' · ');
                 const button = doc.createElement('button');
                 button.type = 'button';
                 button.dataset.combatAct = 'ally-order';
@@ -748,9 +767,12 @@ export function createCombatPanelController(doc, options = {}) {
             }
             foot.before(bar);
         }
-        for (const button of bar.querySelectorAll('button')) {
-            button.disabled = Boolean(view.battle.choice);
-            button.setAttribute('aria-pressed', String(button.dataset.combatId === view.allyOrder));
+        const highlighted = dialog && lastAllyOrder ? lastAllyOrder.order : view.allyOrder;
+        if (show) {
+            for (const button of bar.querySelectorAll('button')) {
+                button.disabled = Boolean(view.battle.choice);
+                button.setAttribute('aria-pressed', String(button.dataset.combatId === highlighted));
+            }
         }
         for (const plan of view.allyPlans) {
             const el = unitEl(plan.id);
@@ -1637,6 +1659,10 @@ export function createCombatPanelController(doc, options = {}) {
         autoGen = gen;
         if (gen >= 0) root?.setAttribute?.('data-igs-combat-auto', '');
         else root?.removeAttribute?.('data-igs-combat-auto');
+        if (isWasteland()) {
+            const orders = root?.querySelector('.igs-ally-orders[role="dialog"]');
+            if (orders) orders.hidden = gen >= 0;
+        }
     }
 
     // 一条时间轴播完：都播完时清掉出手外发光与招式条颜色（排队的下一条已在交棒时开始，队列放完由 advance 走 drained）。
@@ -2523,6 +2549,8 @@ export function createCombatPanelController(doc, options = {}) {
                 say(r);
                 // 先排开战过场再重画：过场收起时，战斗画面已经在底下画好。
                 const lead = r.ok ? showOpening() : 0;
+                // 有战术同伴时，开场过场及首段演出结束后才开放选择。
+                if (lead && isWasteland() && s.state().battle?.allyOrder) setAuto(hitGen);
                 if (r.ok && r.events.some(e => e.type === 'summon' && e.unitId === s.state().battle?.controlledId)) minion.reserve();
                 const startMotion = r.ok ? planCardMotions(null, s.state().battle, null, r.events, { start: true }) : null;
                 if (startMotion?.drawn?.length && !reduced() && !lowQuality()) {
@@ -3003,6 +3031,7 @@ export function createCombatPanelController(doc, options = {}) {
         notice = ''; pending = ''; selected = null; chosen = []; controlledId = null; settling = false; lobbyShown = false; autoGen = -1; flipShown = null; resultShown = null;
         token += 1;
         pageOverlay = overlay;
+        lastAllyOrder = null;
         // 招式名与「觉醒·类型」的庞门正道字体按字切片：开面板时先请求固定的「觉醒·」，播特写时再按实际文字补请求。
         preloadCutinFonts(doc, '觉醒·');
         previousFocus = doc.activeElement || null;
