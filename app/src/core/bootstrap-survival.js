@@ -1095,15 +1095,11 @@ export function bootstrapIGS(options = {}) {
     }
 
     function prepareMainMemoryRecallBeforeSubmit({
-        playerText = '',
         snap = null,
         allOps = [],
-        turnPrompts = [],
         stateOverride = null,
         configOverride = null,
     } = {}) {
-        const cleanPlayer = String(playerText || '').trim();
-        const callerTurnPrompts = Array.isArray(turnPrompts) ? turnPrompts : [];
         const loaded = configOverride ? { ok: true, config: configOverride } : resolveActiveSurvivalConfig();
         const effectiveConfig = (loaded && loaded.ok === true && loaded.config) ? loaded.config : null;
         const effectiveSnap = snap || logicalSource.getCached();
@@ -1191,7 +1187,7 @@ export function bootstrapIGS(options = {}) {
         },
         recoverZeroLayer: recoverZeroLayerSafe,
         getBrief: typeof options.getTurnBrief === 'function' ? options.getTurnBrief : buildAutoSurvivalBrief,
-        onBeforeSubmit: prepareMainMemoryRecallBeforeSubmit,
+        onBeforeSubmit: ({ snap, allOps }) => prepareMainMemoryRecallBeforeSubmit({ snap, allOps }),
     });
     const turnInputBar = options.turnInputBar || createTurnInputBar({
         global: globalObject,
