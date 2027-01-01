@@ -1,6 +1,6 @@
 // 生存版 2.0 确定性点数预算天平 + 防作弊自动核价编译器 + 自定义蓝图 Registry 状态机（纯函数，0ms）：
 // - 严禁导入 visual / host / core；
-// - 支持一鱼五吃编译：custom_building / custom_mod / custom_recipe / custom_tech / custom_tactical_card；
+// - 支持建筑、改装、配方和战术卡四类自定义对象；
 // - 防作弊铁律：完全忽略 AI/用户输入中的伪造低价，按 netScore 与资源域确定性核价、钳位、强制补齐现实制约并校验纪元强度帽；
 // - 输出纯 JSON 可冻结写入 Turn Journal，并提供 camp-engine.js 兼容的 toBuildingDef() 适配器与日结评估器。
 
@@ -20,7 +20,6 @@ export const VALID_BLUEPRINT_KINDS = Object.freeze([
     'custom_building',
     'custom_mod',
     'custom_recipe',
-    'custom_tech',
     'custom_tactical_card',
 ]);
 
@@ -44,7 +43,6 @@ const KIND_ID_PREFIX = Object.freeze({
     custom_building: 'cb',
     custom_mod: 'cm',
     custom_recipe: 'cr',
-    custom_tech: 'ct',
     custom_tactical_card: 'cc',
 });
 
@@ -358,7 +356,6 @@ function computeDeterministicPricing(atoms, kind, era, scoreSummary) {
         custom_building: 1.0,
         custom_mod: 0.52,
         custom_recipe: 0.42,
-        custom_tech: 0.55,
         custom_tactical_card: 0.48,
     }[kind] ?? 1.0;
 
@@ -409,7 +406,7 @@ function computeDeterministicPricing(atoms, kind, era, scoreSummary) {
         || a.id === 'craft_speed_bonus'
         || a.id === 'require_skill'
     ));
-    const workSlots = kind === 'custom_mod' || kind === 'custom_tactical_card' || kind === 'custom_tech'
+    const workSlots = kind === 'custom_mod' || kind === 'custom_tactical_card'
         ? 0
         : (kind === 'custom_recipe'
             ? 1
@@ -459,18 +456,6 @@ function buildKindSpecificPayload(kind, rawDraft, atoms, pricing, scoreSummary, 
                 inputs,
                 outputs,
                 workDays: 1,
-            },
-        };
-    }
-
-    if (kind === 'custom_tech') {
-        const researchPoints = Math.max(30, Math.round(scoreSummary.netScore * 4 + era * 20));
-        return {
-            techSpec: {
-                parentTechId: cleanText(rawDraft.parentTechId || 'core_engineering', 40) || 'core_engineering',
-                era,
-                researchPoints,
-                passiveEffects: atoms.map((a) => describeAtomEntry(a)).filter(Boolean),
             },
         };
     }
@@ -613,12 +598,10 @@ export function compileCustomBlueprint(
 
     const warnings = [];
     const resolvedEra = normalizeEra(era);
-    const rawKind = String(rawDraft.kind || 'custom_building').trim().toLowerCase();
-    const kind = VALID_BLUEPRINT_KIND_SET.has(rawKind) ? rawKind : 'custom_building';
-    if (rawDraft.kind && !VALID_BLUEPRINT_KIND_SET.has(rawKind)) {
-        warnings.push(`invalid_kind_fallback:${rawKind}->custom_building`);
+    const kind = rawDraft.kind === undefined ? 'custom_building' : String(rawDraft.kind).trim().toLowerCase();
+    if (!VALID_BLUEPRINT_KIND_SET.has(kind)) {
+        return { ok: false, error: 'invalid_kind', blueprint: null, balanceReport: null, warnings: [] };
     }
-
     const name = cleanText(rawDraft.name || rawDraft.title || '未命名废土设施', 24) || '未命名废土设施';
     const description = cleanText(rawDraft.description || rawDraft.summary || `${name}（工程组自研设计方案）`, 180);
     const proposerName = cleanText(rawDraft.proposerName || rawDraft.author || '营地工程组', 24) || '营地工程组';
@@ -668,8 +651,6 @@ export function compileCustomBlueprint(
             atoms.push({ id: 'insulation', amount: 10 });
         } else if (kind === 'custom_recipe') {
             atoms.push({ id: 'recipe_convert', inputResource: 'food_raw', inputAmount: 2, outputResource: 'ration', outputAmount: 2 });
-        } else if (kind === 'custom_tech') {
-            atoms.push({ id: 'craft_speed_bonus', amount: 10 });
         } else if (kind === 'custom_tactical_card') {
             atoms.push({ id: 'battle_card_inject', copies: 1, cardName: name, effectText: description.slice(0, 50) });
         } else {
@@ -836,7 +817,11 @@ export function applyCustomBlueprintRegisterOp(state, op) {
 
     // 无论是原始草案还是外部传入蓝图，统一经点数天平复核（若已含合法 id 则保留 id 保证重放确定性）
     const existingIds = registry.order.filter((existingId) => existingId !== bp?.id);
-    const sourceDraft = bp || op.draft;
+    const draft = bp || op.draft;
+    if (op.kind !== undefined && draft?.kind !== undefined && op.kind !== draft.kind) {
+        return { ok: false, reason: 'compile_failed', message: '蓝图类型不一致' };
+    }
+    const sourceDraft = draft && op.kind !== undefined ? { ...draft, kind: op.kind } : draft;
     const compiled = compileCustomBlueprint(sourceDraft, {
         era,
         existingIds,

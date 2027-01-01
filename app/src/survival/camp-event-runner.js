@@ -332,6 +332,8 @@ const EVENT_CHECK_RULE = [
     '不得指定骰值、修改数值或宣告检定结果。收到程序裁定后必须遵循，不得翻案，只用情节自然呈现，禁止在剧情中提到检定、判定、骰子、难度或数字。',
 ].join('\n');
 
+const BLUEPRINT_RULE = '若确实找回图纸，可在结案的 event-resolve 简短结果后追加 |蓝图，或把 settle 的末栏数值变动替换为蓝图。可写蓝图:建筑、蓝图:配方、蓝图:战术卡或蓝图:科技。只提议一次，不指定目标、数值或数量，不宣告已获得。';
+
 export function buildEventCheckOutcomePrompt(check, result) {
     return [
         `【事件检定·程序裁定】${result.passed ? '成功' : '失败'}。仅供内部续写，必须照写，不得翻案、再次检定或复述本块。`,
@@ -339,6 +341,7 @@ export function buildEventCheckOutcomePrompt(check, result) {
         '承接上一幕，用标准 IGS 舞台标签自然写出人物反应和后果。正文不得出现数字、骰子、DC、判定、检定成功或失败等游戏化措辞。不得发奖、修改数值、输出结算标签。',
         `事态落定时只在文末附加 [surv:event-resolve|${result.eventId}|简短结果]。失败只写叙事受挫；如有冲突可改给迎战和退避选择，不得直接开战。`,
         ...(result.passed === true ? [
+            BLUEPRINT_RULE,
             '若现场确有愿意同行的新面孔，最多提议两人，每人写 [surv:event-recruit|名字|性别|描述]，姓名不超过32字，性别男或女，描述不超过160字。只能提议，不得宣布已经入营或加入队伍。此时给出收尾选项而非结案标签。',
             `来源明确时才可在描述后追加 |势力id，仅限 ${SETTLEMENT_IDS.join('、')}。`,
         ] : []),
@@ -401,6 +404,7 @@ export function buildImmersiveEventOpeningPrompt({ state, config = null, linkedE
         '2. 严禁虚构不在名单中的营地成员。',
         EVENT_COMBAT_RULE,
         EVENT_CHECK_RULE,
+        BLUEPRINT_RULE,
         '3. 未提议检定时，务必在正文最末尾另起一行输出严格格式化的选择标签（2~3个选项，每项必须显式声明类型前缀 `advance::` 推进下一幕、`combat::` 迎战或 `settle::` 当场本地结案，且至少包含 1 个 `settle::` 选项；`settle::` 项必须附带 50~100 字生动预制结果文案与简短数值变动，使用 `::` 分隔）：',
         `[surv:event-choices|${linkedEvent?.title ? String(linkedEvent.title).slice(0, 18) : '12字内事件标题'}|${linkedEvent?.badgeLabel ? String(linkedEvent.badgeLabel).slice(0, 8) : '6字内地图标'}|advance::推进选项标题::简短说明与风险::营长进一步行动的描述句|settle::结案选项标题::简短说明与风险::选择后50~100字生动结果画面::资源或士气变动如口粮-2,士气+2]`,
     ].filter(Boolean).join('\n');
@@ -484,6 +488,7 @@ export function buildImmersiveEventSegmentPrompt({
         readiness ? `当前据点备战态势参考：${readiness.label}（${readiness.summary}）。若玩家方案善用了已有布防或情报应给予明显优势回报；若盲目硬干则承担真实代价。` : '',
         cluePrompt,
         ...rules,
+        action?.reportId ? '' : BLUEPRINT_RULE,
         action?.reportId ? '' : EVENT_CHECK_RULE,
     ].filter(Boolean).join('\n');
 }

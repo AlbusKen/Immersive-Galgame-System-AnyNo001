@@ -221,12 +221,13 @@ test('industry gates and backbone frontier agree with tech progress and reject m
         ['eng_manual_salvage', 'eng_dc_microgrid']);
 });
 
-test('opening DOM explains current recipes but hides locked gear, future tech, pending derivatives and era-one routes', async (t) => {
+test('opening DOM explains current recipes but hides locked gear, future tech, pending blueprints and era-one routes', async (t) => {
     const state = start();
-    state.tech.derivedNodes.pending = { id: 'pending', name: '待挂载科技', pendingParent: true };
     state.customRegistry = {
-        byId: { bp_stim_shot: { id: 'bp_stim_shot', name: '未开放蓝图', lockedByResearch: true } },
-        techs: { waiting: { id: 'waiting', name: '前置未达成' } },
+        byId: {
+            bp_stim_shot: { id: 'bp_stim_shot', name: '未开放蓝图', lockedByResearch: true },
+            bp_flashbang: { id: 'bp_flashbang', name: '前置未达成', lockedByResearch: true },
+        },
     };
     state.camp.productionBills = [{ id: 'hidden_bill', recipeId: 'assemble_core_cell' }];
     const { root } = await mount(t, state);

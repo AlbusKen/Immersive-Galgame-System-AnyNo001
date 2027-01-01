@@ -134,6 +134,7 @@ import {
     listCustomBlueprints,
     VALID_BLUEPRINT_KINDS,
 } from '../../survival/blueprint-compiler.js';
+import { storyBlueprintChoices } from '../../survival/story-blueprints.js';
 import {
     detectStoryProposalHints,
     requestBlueprintDraft,
@@ -1454,6 +1455,8 @@ export function formatPendingOpLabel(op, config) {
             return `${op.enabled === false ? '拉闸停电' : '恢复通电'} · ${op.lotId}`;
         case 'clock-speed':
             return op.advanceToMilestone ? '推进至下一关键节点' : `调整时钟流速 · ${op.speed}x`;
+        case 'event-blueprint-pick':
+            return '领取剧情蓝图';
         case 'custom-blueprint-register':
             return `立项自创蓝图 · ${op.blueprint?.name || op.draft?.name || op.blueprint?.id || '新蓝图'}`;
         case 'custom-blueprint-remove':
@@ -3786,6 +3789,11 @@ export function createCampPanel({
             const billId = target.getAttribute('data-bill-id');
             if (!billId) return;
             await enqueueCampOp({ v: 1, op: 'bill-set', billId, remove: true }, '已移除自动化工单');
+            return;
+        }
+        if (action === 'event-blueprint-pick') {
+            const { eventId, candidateId } = target.dataset;
+            await enqueueCampOp({ v: 1, op: 'event-blueprint-pick', eventId, candidateId }, '已领取蓝图');
             return;
         }
         if (action === 'bp-select-kind') {
@@ -7260,7 +7268,7 @@ export function createCampPanel({
         const recipes = [];
         const builtins = RECIPES.filter(r => getRecipe(r.id, registry) === r);
         for (const recipe of [...Object.values(registry?.recipes || {}), ...builtins]) {
-            if (recipe?.era > era) continue;
+            if (recipe?.era > era && !context.blueprintIds.has(recipe.requiredBlueprintId)) continue;
             const bill = recipe?.destination === 'resources';
             const check = checkRecipe(recipe, context, bill ? 'bill-set' : 'camp-craft');
             if (check.unlocked == null || (!check.unlocked && Object.hasOwn(registry?.recipes || {}, recipe.id))) continue;
@@ -8197,7 +8205,31 @@ export function createCampPanel({
         `;
     }
 
-    function renderSpecialEventModalHtml(view) {
+    function renderStoryBlueprint(event, preview, ids) {
+        const offer = event?.blueprintOffer;
+        if (!offer) return '';
+        const picked = offer.candidates.find(row => row.id === offer.pickedId);
+        if (picked) {
+            const result = picked.kind === 'tech'
+                ? `研究进度 +${offer.boostPoints} · ${preview.tech.progressById[picked.targetId]}/${BACKBONE_TECH_MAP[picked.targetId].cost}`
+                : picked.kind === 'card' ? '已加入开战卡组' : '图纸已解锁';
+            return `<div class="igs-story-blueprint" data-story-picked="${escapeHtml(picked.id)}"><strong>已领取 · ${escapeHtml(picked.name)}</strong><div>${result}</div></div>`;
+        }
+        const choices = storyBlueprintChoices(preview, event, ids);
+        if (!choices.length) return '<div class="igs-story-blueprint">蓝图均已掌握，本次选择已结束。</div>';
+        const labels = { tech: '科技', recipe: '配方', building: '建筑', card: '战术卡' };
+        const eras = ['', '残火', '工业', '联防', '奇迹'];
+        return `<details class="igs-story-blueprint" data-story-offer="${escapeHtml(event.id)}">
+          <summary>找回蓝图 · ${choices.length === 1 ? '领取剩余图纸' : `${choices.length} 选 1`}</summary>
+          <div class="igs-story-blueprint-list">${choices.map(row => `
+            <button type="button" data-camp-action="event-blueprint-pick" data-event-id="${escapeHtml(event.id)}" data-candidate-id="${escapeHtml(row.id)}">
+              <small>${eras[row.era]} · ${labels[row.kind]}</small><strong>${escapeHtml(row.name)}</strong>
+              <span>${escapeHtml(row.detail)}</span>
+            </button>`).join('')}</div>
+        </details>`;
+    }
+
+    function renderSpecialEventModalHtml(view, blueprintIds) {
         if (resolvedEventOutcome && !activeEventModalId) {
             const out = resolvedEventOutcome;
             const tone = out.badgeTone || 'good';
@@ -8238,6 +8270,7 @@ export function createCampPanel({
                         ${chips.map((c) => `<span class="igs-camp-tag" data-tone="${escapeHtml(c.tone || 'accent')}">${escapeHtml(c.label)}</span>`).join('')}
                       </div>
                     ` : ''}
+                    ${renderStoryBlueprint(view.preview.events?.byId?.[out.eventId], view.preview, blueprintIds)}
                     <div class="igs-camp-outcome-foot" style="gap:8px;align-items:center;">
                       ${Number.isInteger(out.storyOutcomeOrdinal) && out.storyOutcomeOrdinal >= 1
                           ? `<button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="open-outcome-story" data-turn-ordinal="${out.storyOutcomeOrdinal}" data-immersive-event-id="${escapeHtml(out.immersiveEventId || '')}">查看完整剧情 →</button>`
@@ -10044,7 +10077,6 @@ export function createCampPanel({
         custom_building: '建筑',
         custom_mod: '插件',
         custom_recipe: '配方',
-        custom_tech: '科技',
         custom_tactical_card: '战术牌',
     });
 
@@ -10236,11 +10268,10 @@ export function createCampPanel({
     }
 
     function visibleCustomBlueprints(preview, unlocked) {
-        return listCustomBlueprints(preview).filter((bp) => unlocked.has(bp.id)
-            && (bp.kind !== 'custom_tech' || (preview.tech?.derivedNodes?.[bp.id] && !preview.tech.derivedNodes[bp.id].pendingParent)));
+        return listCustomBlueprints(preview).filter(bp => unlocked.has(bp.id));
     }
 
-    function renderBlueprintsDrawerHtml(view, registered) {
+    function renderBlueprintsDrawerHtml(view, registered, offers, blueprintIds) {
         const preview = view?.preview;
         if (!preview) return '<div class="igs-camp-section"><div class="igs-camp-muted-note">蓝图未就绪</div></div>';
         const slotLimit = getBlueprintSlotLimit(preview);
@@ -10303,6 +10334,7 @@ export function createCampPanel({
 
         return `
           <div class="igs-bp-drawer" data-camp-blueprints-drawer="1">
+            ${offers.map(event => `<div class="igs-camp-section"><strong>${escapeHtml(event.title)}</strong>${renderStoryBlueprint(event, preview, blueprintIds)}</div>`).join('')}
             <div class="igs-camp-section">
               <div class="igs-camp-section-head">
                 <span class="igs-camp-section-title">蓝图拟定</span>
@@ -10375,19 +10407,17 @@ export function createCampPanel({
     function renderTechDrawerHtml(view, catalog) {
         const preview = view?.preview;
         if (!preview) return '<div class="igs-camp-section"><div class="igs-camp-muted-note">科技树未就绪</div></div>';
-        const tech = preview.tech || { unlockedIds: [], activeTechId: null, progressById: {}, derivedNodes: {}, zeitgeist: null, relicInventory: [] };
+        const tech = preview.tech || { unlockedIds: [], activeTechId: null, progressById: {}, zeitgeist: null, relicInventory: [] };
         const unlockedSet = new Set(Array.isArray(tech.unlockedIds) ? tech.unlockedIds : []);
         const activeTechId = tech.activeTechId || null;
         const curEra = catalog.era;
         const zeitMod = getZeitgeistModifiers(preview);
         const visibleTechs = listVisibleBackboneTechs(tech);
         const trackNodes = visibleTechs.filter((n) => n.track === activeTechTrack);
-        const derivedList = Object.values(tech.derivedNodes || {}).filter((node) => node && !node.pendingParent
-            && (unlockedSet.has(node.id) || activeTechId === node.id || canStartTech(tech, node.id).ok));
-        const activeNode = [...visibleTechs, ...derivedList].find((node) => node.id === activeTechId);
+        const activeNode = visibleTechs.find(node => node.id === activeTechId);
         const { blueprintIds } = catalog.context;
-        const blueprints = [...catalog.craft.map(row => row.recipe), ...ARMORY_FORGE_RECIPES]
-            .filter(r => blueprintIds.has(r.requiredBlueprintId) && BACKBONE_TECH_MAP[r.requiredTechId].era <= curEra);
+        const blueprints = [...catalog.buildings.values(), ...catalog.recipes, ...ARMORY_FORGE_RECIPES]
+            .filter(r => r.requiredBlueprintId && blueprintIds.has(r.requiredBlueprintId));
         const relics = (tech.relicInventory || []).filter((relic) => {
             const id = typeof relic === 'string' ? relic : relic?.id;
             return id && !relic?.lockedByResearch && !relic?.pendingParent && !relic?.blueprintId && !blueprintIds.has(id);
@@ -10418,12 +10448,13 @@ export function createCampPanel({
             const done = unlockedSet.has(node.id);
             const researching = activeTechId === node.id;
             const check = canStartTech(tech, node.id);
+            const progress = tech.progressById?.[node.id];
             return `
               <div class="igs-tech-node-card" data-tech-id="${escapeHtml(node.id)}" data-state="${done ? 'done' : (researching ? 'active' : 'ready')}">
                 <div class="igs-tech-node-main">
                   <div class="igs-camp-craft-head">
                     <strong>${eraNames[node.era]} · ${escapeHtml(node.name)}</strong>
-                    <span class="igs-camp-tag" data-tone="${done ? 'good' : (researching ? 'accent' : '')}">${done ? '已掌握' : (researching ? '研发中' : `${node.cost} 点`)}</span>
+                    <span class="igs-camp-tag" data-tone="${done ? 'good' : (researching ? 'accent' : '')}">${done ? '已掌握' : `${researching ? '研发中 ' : ''}${progress ? `${progress}/` : ''}${node.cost} 点`}</span>
                   </div>
                   <div class="igs-camp-craft-tag">${escapeHtml(node.description || '')}</div>
                   <div class="igs-camp-order-desc" data-tech-benefits="${escapeHtml(node.id)}">
@@ -10445,35 +10476,6 @@ export function createCampPanel({
               </div>
             `;
         }).join('');
-
-        const derivedHtml = derivedList.length
-            ? derivedList.map((dn) => {
-                const done = unlockedSet.has(dn.id);
-                const researching = activeTechId === dn.id;
-                const check = canStartTech(tech, dn.id);
-                return `
-                  <div class="igs-tech-node-card" data-derived-tech-id="${escapeHtml(dn.id)}">
-                    <div class="igs-tech-node-main">
-                      <div class="igs-camp-craft-head">
-                        <strong>${escapeHtml(dn.name || dn.id)}</strong>
-                        <span class="igs-camp-tag" data-tone="${done ? 'good' : 'accent'}">${done ? '已掌握' : (researching ? '研发中' : `${dn.cost || 45} 点`)}</span>
-                      </div>
-                      ${dn.description ? `<div class="igs-camp-craft-tag">${escapeHtml(dn.description)}</div>` : ''}
-                    </div>
-                    <button
-                      type="button"
-                      class="igs-camp-btn"
-                      data-size="sm"
-                      data-variant="${check.ok ? 'primary' : ''}"
-                      data-camp-action="tech-start"
-                      data-tech-id="${escapeHtml(dn.id)}"
-                      data-tech-name="${escapeHtml(dn.name || dn.id)}"
-                      ${check.ok ? '' : 'disabled'}
-                    >${done ? '已掌握' : (researching ? '研发中' : '立项')}</button>
-                  </div>
-                `;
-            }).join('')
-            : '';
 
         const zeitgeistCardsHtml = Object.values(ZEITGEIST_ROUTES).map((route) => {
             const picked = tech.zeitgeist === route.id;
@@ -10515,13 +10517,6 @@ export function createCampPanel({
               </div>
               <div class="igs-tech-list">${nodeCardsHtml}</div>
             </div>
-            ${derivedHtml ? `<div class="igs-camp-section" data-camp-derived-tech="1">
-              <div class="igs-camp-section-head">
-                <span class="igs-camp-section-title">衍生科技</span>
-                <span class="igs-camp-tag">${derivedList.length} 项</span>
-              </div>
-              <div class="igs-tech-list">${derivedHtml}</div>
-            </div>` : ''}
             ${blueprints.length ? `<div class="igs-camp-section" data-camp-blueprint-section="1">
               <span class="igs-camp-section-title">已获得图纸</span>
               ${blueprints.map((r) => `<span class="igs-camp-tag" data-blueprint-id="${escapeHtml(r.requiredBlueprintId)}">${escapeHtml(r.name)}</span>`).join('')}
@@ -11018,7 +11013,9 @@ export function createCampPanel({
         const noiseReport = evaluateCampNoise(camp, config, customRegistry);
         const catalog = recipeView(preview, config, powerGridReport.ratio);
         const registered = visibleCustomBlueprints(preview, catalog.context.blueprintIds);
-        const registeredBpCount = registered.length;
+        const offers = Object.values(preview.events?.byId || {}).filter(event => event.blueprintOffer && !event.blueprintOffer.pickedId
+            && storyBlueprintChoices(preview, event, catalog.context.blueprintIds).length);
+        const registeredBpCount = registered.length + offers.length;
         const forgedGear = listForgedGear(camp);
         const gearJobs = (camp.workQueue || []).filter(job => job.kind === 'gear-repair' && job.status === 'running');
         const billsCount = catalog.bills.length + gearJobs.length;
@@ -11332,7 +11329,7 @@ export function createCampPanel({
                           ${renderIndustryDrawerHtml(lastView, catalog)}
                         </div>
                         <div class="igs-camp-drawer-pane" data-drawer-pane="blueprints" data-active="${drawerTab === 'blueprints' ? '1' : '0'}">
-                          ${renderBlueprintsDrawerHtml(lastView, registered)}
+                          ${renderBlueprintsDrawerHtml(lastView, registered, offers, catalog.context.blueprintIds)}
                         </div>
                         <div class="igs-camp-drawer-pane" data-drawer-pane="tech" data-active="${drawerTab === 'tech' ? '1' : '0'}">
                           ${renderTechDrawerHtml(lastView, catalog)}
@@ -11420,7 +11417,7 @@ export function createCampPanel({
             || (!outcomePending && (higherPriorityModalActive || threatArrivalModalHtml))
         )
             ? ''
-            : renderSpecialEventModalHtml(lastView);
+            : renderSpecialEventModalHtml(lastView, catalog.context.blueprintIds);
         const cornerstoneModalHtml = renderCornerstoneModalHtml(lastView);
         const fullMoonModalHtml = renderFullMoonModalHtml(lastView);
         const clueNoticeModalHtml = renderClueNoticeModalHtml(lastView);

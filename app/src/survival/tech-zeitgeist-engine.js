@@ -1,7 +1,6 @@
-// 生存版 2.0 混合动态科技树 + AI 衍生分支节点 + 三大互斥营地思潮引擎（纯函数，0ms）：
+// 生存版：四轨骨干科技、研究进度与三大互斥营地思潮。
 // - 严禁导入 visual / host / core；
 // - 4 轨 24 项固定时代骨干科技（工程能源 / 生存生态 / 军工反制 / 社会通讯），保障长局核心进度骨架；
-// - 支持挂载 Phase 2A 编译出的 custom_tech 作为 AI 衍生分支节点并纳入研发队列；
 // - 纪元 II+ 支持从 3 条互斥思潮路线（重工铁幕派 / 绿洲共生派 / 流浪战团派）中三选一并永久锁定。
 
 export const TECH_TRACKS = Object.freeze(['engineering', 'ecology', 'military', 'society']);
@@ -403,7 +402,6 @@ export function createInitialTechState() {
         activeTechId: null,
         progressById: {},
         queue: [],
-        derivedNodes: {},
         zeitgeist: null,
         zeitgeistLocked: false,
         relicInventory: [],
@@ -420,7 +418,6 @@ function ensureTechState(target) {
         if (!Array.isArray(target.unlockedBlueprints)) target.unlockedBlueprints = [];
         if (!target.progressById || typeof target.progressById !== 'object') target.progressById = {};
         if (!Array.isArray(target.queue)) target.queue = [];
-        if (!target.derivedNodes || typeof target.derivedNodes !== 'object') target.derivedNodes = {};
         if (!Array.isArray(target.relicInventory)) target.relicInventory = [];
         if (!Array.isArray(target.reverseHistory)) target.reverseHistory = [];
         if (!Number.isFinite(Number(target.era)) || target.era < 1) target.era = 1;
@@ -434,14 +431,10 @@ function ensureTechState(target) {
 }
 
 export function getTechNode(techStateOrRoot, techId) {
-    const tech = ensureTechState(techStateOrRoot);
     const id = String(techId || '').trim();
     if (!id) return null;
     if (Object.prototype.hasOwnProperty.call(BACKBONE_TECH_MAP, id)) {
         return BACKBONE_TECH_MAP[id];
-    }
-    if (tech && tech.derivedNodes && Object.prototype.hasOwnProperty.call(tech.derivedNodes, id)) {
-        return tech.derivedNodes[id];
     }
     return null;
 }
@@ -498,64 +491,6 @@ export function listVisibleBackboneTechs(techStateOrRoot) {
     if (!tech) return [];
     return BACKBONE_TECH_TREE.filter(({ id }) => tech.unlockedIds.includes(id)
         || tech.activeTechId === id || canStartTech(tech, id).ok);
-}
-
-// 挂载 Phase 2A 编译器产出的 custom_tech 蓝图作为 AI 衍生分支节点
-export function registerDerivedTechNode(techStateOrRoot, customTechBlueprint, parentBackboneId) {
-    const tech = ensureTechState(techStateOrRoot);
-    if (!tech) return { ok: false, reason: 'invalid_state', message: '缺少科技状态对象' };
-    if (!customTechBlueprint || typeof customTechBlueprint !== 'object') {
-        return { ok: false, reason: 'invalid_blueprint', message: '缺少自定义科技蓝图' };
-    }
-    if (customTechBlueprint.kind && customTechBlueprint.kind !== 'custom_tech') {
-        return { ok: false, reason: 'wrong_blueprint_kind', message: '仅支持挂载 custom_tech 类型蓝图' };
-    }
-
-    const parentId = String(parentBackboneId || customTechBlueprint.techSpec?.parentTechId || '').trim();
-    const parentNode = BACKBONE_TECH_MAP[parentId];
-    if (!parentNode) {
-        return { ok: false, reason: 'invalid_parent_backbone', message: `未知骨干节点 ${parentId}` };
-    }
-    if (!tech.unlockedIds.includes(parentId)) {
-        return {
-            ok: false,
-            reason: 'parent_not_unlocked',
-            message: `必须先解锁骨干科技「${parentNode.name}」才能挂载其衍生分支`,
-        };
-    }
-
-    const nodeId = cleanText(customTechBlueprint.id || `dt_${parentId}_${Object.keys(tech.derivedNodes).length + 1}`, 48);
-    if (BACKBONE_TECH_MAP[nodeId]) {
-        return { ok: false, reason: 'id_collision', message: '衍生科技 ID 与骨干科技冲突' };
-    }
-
-    const cost = Math.max(
-        20,
-        Math.round(Number(customTechBlueprint.techSpec?.researchPoints ?? customTechBlueprint.requiredResearchPoints ?? 45)),
-    );
-
-    const derivedNode = {
-        id: nodeId,
-        isDerived: true,
-        track: parentNode.track,
-        tier: parentNode.tier + 1,
-        era: Math.max(parentNode.era, Number(customTechBlueprint.compiledEra || parentNode.era)),
-        parentId,
-        prereqs: [parentId],
-        name: cleanText(customTechBlueprint.name || 'AI 衍生科技', 28),
-        description: cleanText(customTechBlueprint.description || '基于残骸逆向或创意立项诞生的衍生科技分支', 180),
-        cost,
-        blueprintId: customTechBlueprint.id || nodeId,
-        atoms: Array.isArray(customTechBlueprint.atoms)
-            ? customTechBlueprint.atoms.map((a) => ({ ...a }))
-            : [],
-        passiveEffects: Array.isArray(customTechBlueprint.techSpec?.passiveEffects)
-            ? [...customTechBlueprint.techSpec.passiveEffects]
-            : (Array.isArray(customTechBlueprint.atomDescriptions) ? [...customTechBlueprint.atomDescriptions] : []),
-    };
-
-    tech.derivedNodes[nodeId] = derivedNode;
-    return { ok: true, node: derivedNode };
 }
 
 export function applyTechStartOp(techStateOrRoot, op) {
@@ -643,7 +578,31 @@ export function getZeitgeistModifiers(techStateOrRoot) {
     };
 }
 
-// 遗物逆向工程：消耗探索带回的旧世遗物，加速当前/指定科技研发，或直接挂载 AI 衍生科技并注入初始进度
+// 研究注入只改变目标节点；不立项，也不将多余点数转给下一项。
+export function researchBoostPoints(node) {
+    return Math.max(12, Math.ceil(node.cost * 0.45));
+}
+
+export function injectResearchProgress(techStateOrRoot, targetTechId, points) {
+    const tech = ensureTechState(techStateOrRoot);
+    const check = canStartTech(tech, targetTechId);
+    if (!check.ok) return check;
+    const { node } = check;
+    const current = tech.progressById[node.id] || 0;
+    const amount = Number.isFinite(points) ? Math.max(12, Math.round(points)) : researchBoostPoints(node);
+    const progress = Math.min(node.cost, round2(current + amount));
+    tech.progressById[node.id] = progress;
+    const completed = progress === node.cost;
+    if (completed) {
+        tech.unlockedIds.push(node.id);
+        tech.queue = tech.queue.filter(id => id !== node.id);
+        if (tech.activeTechId === node.id) tech.activeTechId = tech.queue.shift() || null;
+        tech.era = computeCurrentEra(tech);
+    }
+    return { ok: true, targetTechId: node.id, boostPoints: round2(progress - current), completed, era: tech.era };
+}
+
+// 遗物只在目标成功获得研究进度后消耗。
 export function applyRelicReverseEngineerOp(techStateOrRoot, op) {
     const tech = ensureTechState(techStateOrRoot);
     if (!tech || !op || typeof op !== 'object') {
@@ -652,59 +611,15 @@ export function applyRelicReverseEngineerOp(techStateOrRoot, op) {
 
     const relicId = cleanText(op.relicId || `relic_${tech.reverseHistory.length + 1}`, 48);
     const relicName = cleanText(op.relicName || '旧世奇特残骸', 32);
-    const mode = String(op.mode || (op.customTechBlueprint ? 'derived_tech' : 'research_boost'));
-
-    // 若背包内存在该 relicId 则移除（也允许直接传参逆向）
+    const result = injectResearchProgress(tech, op.targetTechId || tech.activeTechId, op.boostPoints);
+    if (!result.ok) return result;
     const invIdx = tech.relicInventory.findIndex((r) => (typeof r === 'string' ? r === relicId : r?.id === relicId));
     if (invIdx >= 0) {
         tech.relicInventory.splice(invIdx, 1);
     }
-
-    if (mode === 'derived_tech' && op.customTechBlueprint) {
-        const reg = registerDerivedTechNode(tech, op.customTechBlueprint, op.parentBackboneId);
-        if (!reg.ok) return reg;
-        const seedProgress = Math.max(10, Math.round(reg.node.cost * 0.35));
-        tech.progressById[reg.node.id] = seedProgress;
-        if (!tech.activeTechId) {
-            tech.activeTechId = reg.node.id;
-        }
-        tech.reverseHistory.push({ relicId, relicName, mode: 'derived_tech', derivedNodeId: reg.node.id, day: Number(op.day) || 1 });
-        return {
-            ok: true,
-            mode: 'derived_tech',
-            node: reg.node,
-            seedProgress,
-        };
-    }
-
-    const targetId = String(op.targetTechId || tech.activeTechId || '').trim();
-    const node = getTechNode(tech, targetId);
-    if (!node || tech.unlockedIds.includes(node.id)) {
-        return { ok: false, reason: 'no_valid_target_tech', message: '未指定可逆向加速的在研科技' };
-    }
-    const boostPoints = Math.max(12, Math.round(Number(op.boostPoints) || Math.ceil(node.cost * 0.45)));
-    tech.progressById[node.id] = round2((tech.progressById[node.id] || 0) + boostPoints);
-
-    let completed = false;
-    if (tech.progressById[node.id] >= node.cost) {
-        tech.unlockedIds.push(node.id);
-        tech.progressById[node.id] = node.cost;
-        completed = true;
-        if (tech.activeTechId === node.id) {
-            tech.activeTechId = tech.queue.shift() || null;
-        }
-        tech.era = computeCurrentEra(tech);
-    }
-
-    tech.reverseHistory.push({ relicId, relicName, mode: 'research_boost', targetTechId: node.id, boostPoints, completed, day: Number(op.day) || 1 });
-    return {
-        ok: true,
-        mode: 'research_boost',
-        targetTechId: node.id,
-        boostPoints,
-        completed,
-        era: tech.era,
-    };
+    const { targetTechId, boostPoints, completed } = result;
+    tech.reverseHistory.push({ relicId, relicName, mode: 'research_boost', targetTechId, boostPoints, completed, day: Number(op.day) || 1 });
+    return { ...result, mode: 'research_boost' };
 }
 
 // 每日科研进度结算（纯函数，确定性推进队列并自动晋升纪元）

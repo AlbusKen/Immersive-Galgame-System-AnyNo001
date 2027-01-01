@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { compileCustomBlueprint } from '../src/survival/blueprint-compiler.js';
 import {
     BACKBONE_TECH_MAP,
     BACKBONE_TECH_TREE,
@@ -13,7 +12,6 @@ import {
     canStartTech,
     createInitialTechState,
     getZeitgeistModifiers,
-    registerDerivedTechNode,
     settleTechDailyProgress,
 } from '../src/survival/tech-zeitgeist-engine.js';
 import {
@@ -75,48 +73,30 @@ test('1. 混合科技树：4 轨 24 项固定骨干完备、前置链路严守�
     assert.equal(d2.eraAdvanced, true);
 });
 
-test('2. AI 衍生科技挂载与遗物逆向：父骨干未解锁拒挂，解锁后可挂载并经遗物逆向完成研发', () => {
+test('2. 遗物逆向注入骨干进度：缺前置不吞遗物，成功后沿正常队列完成', () => {
     const tech = createInitialTechState();
-    const customTechBp = compileCustomBlueprint({
-        kind: 'custom_tech',
-        name: '废土脉冲焊装工艺',
-        description: '从旧世焊机残骸逆向提炼的低耗焊装技术。',
-        atoms: [
-            { id: 'craft_speed_bonus', amount: 18 },
-            { id: 'upkeep_reduce', amount: 12 },
-        ],
-    }, { era: 2 }).blueprint;
-
-    // 父骨干未解锁前严禁挂载
-    const earlyMount = registerDerivedTechNode(tech, customTechBp, 'eng_manual_salvage');
-    assert.equal(earlyMount.ok, false);
-    assert.equal(earlyMount.reason, 'parent_not_unlocked');
-
-    // 先解锁父骨干
+    const relic = { id: 'relic_welder_01', name: '旧世脉冲焊机残骸' };
+    tech.relicInventory.push(relic);
+    const op = { relicId: relic.id, relicName: relic.name, mode: 'research_boost', targetTechId: 'eng_dc_microgrid', day: 6 };
+    const early = applyRelicReverseEngineerOp(tech, op);
+    assert.equal(early.ok, false);
+    assert.equal(early.reason, 'missing_prereqs');
+    assert.deepEqual(tech.relicInventory, [relic]);
+    assert.deepEqual(tech.reverseHistory, []);
     applyTechStartOp(tech, { techId: 'eng_manual_salvage' });
     settleTechDailyProgress(tech, { researchPower: 30 });
     assert.ok(tech.unlockedIds.includes('eng_manual_salvage'));
-
-    // 遗物逆向直接挂载衍生科技并注入初始进度
-    tech.relicInventory.push({ id: 'relic_welder_01', name: '旧世脉冲焊机残骸' });
-    const rev = applyRelicReverseEngineerOp(tech, {
-        relicId: 'relic_welder_01',
-        relicName: '旧世脉冲焊机残骸',
-        mode: 'derived_tech',
-        customTechBlueprint: customTechBp,
-        parentBackboneId: 'eng_manual_salvage',
-        day: 6,
-    });
+    const rev = applyRelicReverseEngineerOp(tech, op);
     assert.equal(rev.ok, true);
-    assert.equal(rev.node.isDerived, true);
-    assert.equal(rev.node.parentId, 'eng_manual_salvage');
-    assert.ok(rev.seedProgress >= 10);
+    assert.equal(rev.mode, 'research_boost');
+    assert.equal(rev.targetTechId, 'eng_dc_microgrid');
+    assert.equal(rev.boostPoints, 18);
+    assert.equal(tech.progressById.eng_dc_microgrid, 18);
     assert.equal(tech.relicInventory.length, 0, '逆向消耗对应遗物');
-
-    // 日结完成该 AI 衍生科技
+    assert.ok(applyTechStartOp(tech, { techId: rev.targetTechId }).ok);
     const done = settleTechDailyProgress(tech, { researchPower: 200, hasLab: true });
-    assert.ok(done.completedIds.includes(rev.node.id), 'AI 衍生科技应能正常在队列中研发解锁');
-    assert.ok(tech.unlockedIds.includes(rev.node.id));
+    assert.deepEqual(done.completedIds, ['eng_dc_microgrid']);
+    assert.deepEqual(tech.unlockedIds, ['eng_manual_salvage', 'eng_dc_microgrid']);
 });
 
 test('3. 三大互斥营地思潮路线：Era 1 禁选，Era 2 确立后永久互斥锁定并输出全局修正', () => {

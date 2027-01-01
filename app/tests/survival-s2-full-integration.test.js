@@ -7,7 +7,6 @@ import { JSDOM } from 'jsdom';
 import { validateOp } from '../src/survival/turn-journal/ops-schema.js';
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
 import { replayJournal, replayWithPendingDrafts } from '../src/survival/turn-journal/replay.js';
-import { compileCustomBlueprint } from '../src/survival/blueprint-compiler.js';
 import { buildCombatBridgePayload } from '../src/survival/camp-arsenal.js';
 import { getVehicleExpeditionBonuses } from '../src/survival/outpost-vehicle-engine.js';
 import { rollCouncilIssue } from '../src/survival/social-mastery-engine.js';
@@ -86,21 +85,15 @@ test('Phase 3-4: ops-schema strictly validates all 17 new strategic/social/megap
     assert.equal(validateOp({ v: 1, op: 'settlement-trade', settlementId: 'rust_caravan', action: 'bad', resource: 'wood', quantity: 1 }).ok, false);
 });
 
-test('Phase 1-4 Full Turn Journal E2E: tech research, custom_tech auto-mount, vehicle+outpost, diplomacy, armory forge -> combat bridge, megaproject & day-settle', () => {
-    const cfg = loadConfig();
+const scienceOps = [
+    { v: 1, op: 'event-spawn', eventId: 'heat', kind: 'anomaly', title: '余热回收', day: 1,
+        badgeLabel: '余热', summary: '找回旧厂手册。', choices: [{ id: 'take', label: '拿走手册' }] },
+    { v: 1, op: 'event-resolve', eventId: 'heat', choiceId: 'take', remember: true, presetEffectsSpec: '蓝图:科技' },
+    { v: 1, op: 'event-blueprint-pick', eventId: 'heat', candidateId: 'tech:eng_manual_salvage' },
+];
 
-    const customTechRes = compileCustomBlueprint({
-        kind: 'custom_tech',
-        name: '废土热电回收协议',
-        proposerName: '老陶',
-        description: '利用窑炉余热反哺直流微网，降低每日燃料消耗。',
-        atoms: [
-            { id: 'research_speed_pct', amount: 15 },
-            { id: 'power_draw', amount: 2 },
-        ],
-    }, { era: 1 });
-    assert.equal(customTechRes.ok, true);
-    const customTechBp = customTechRes.blueprint;
+test('Phase 1-4 Full Turn Journal E2E: tech research, story progress, vehicle+outpost, diplomacy, armory forge -> combat bridge, megaproject & day-settle', () => {
+    const cfg = loadConfig();
 
     const supplyBody = [
         '[surv:res|wood|+15|补给1][surv:res|wood|+15|补给2][surv:res|wood|+15|补给3]',
@@ -122,7 +115,7 @@ test('Phase 1-4 Full Turn Journal E2E: tech research, custom_tech auto-mount, ve
         makeTurn('t1b', 't1', 2, [], `建营物资第二批到位。${supplyBody}`),
         makeTurn('t2', 't1b', 3, [
             { v: 1, op: 'tech-start', techId: 'eng_manual_salvage' },
-            { v: 1, op: 'custom-blueprint-register', blueprint: customTechBp },
+            ...scienceOps,
             { v: 1, op: 'vehicle-repair' },
             { v: 1, op: 'vehicle-mod-install', modId: 'cargo_bed' },
             { v: 1, op: 'outpost-establish', nodeId: 'node_abandoned_farm', kind: 'farm' },
@@ -142,9 +135,13 @@ test('Phase 1-4 Full Turn Journal E2E: tech research, custom_tech auto-mount, ve
     const st = replayJournal(turns, cfg, { sessionId: 'p34-e2e' });
     const reports = st.dayReports || [];
 
-    // 1. Tech + custom_tech auto-mount + research completion
+    // 1. 剧情找回图纸，注入进度后由日结完成研究
+    const before = replayJournal(turns.slice(0, 3), cfg, { sessionId: 'p34-e2e' });
+    assert.equal(before.events.byId.heat.blueprintOffer.pickedId, 'tech:eng_manual_salvage');
+    assert.equal(before.tech.progressById.eng_manual_salvage, 12);
     assert.ok(st.tech.unlockedIds.includes('eng_manual_salvage'), 'eng_manual_salvage should complete after 3 days of settlement');
-    assert.ok(st.tech.derivedNodes[customTechBp.id], 'custom_tech blueprint must auto-mount into state.tech.derivedNodes after parent unlocks');
+    assert.equal(st.tech.progressById.eng_manual_salvage, 25);
+    assert.equal(Object.hasOwn(st.tech, 'derivedNodes'), false);
 
     // 2. Vehicle + mod + outpost + daily outpost settlement
     assert.equal(st.strategic.vehicle.repaired, true, 'vehicle must be repaired');
@@ -187,19 +184,11 @@ test('Phase 3-4 Camp 2.0 UI: Era pill, Tech drawer, Strategy (Outposts/Diplomacy
     const draftsStore = createMemoryDraftsStore();
     const scope = { key: 's2-p34-ui', sessionId: 's2-p34-ui' };
 
-    const customTechRes = compileCustomBlueprint({
-        kind: 'custom_tech',
-        name: '废土热电回收协议',
-        proposerName: '老陶',
-        description: '回收废热供电。',
-        atoms: [{ id: 'research_speed_pct', amount: 15 }],
-    }, { era: 1 });
-
     const supplyBody = '[surv:res|food|+80|补给][surv:res|water|+80|补给][surv:res|wood|+60|补给][surv:res|scrap|+60|补给][surv:res|alloy|+40|补给][surv:res|component|+30|补给][surv:res|fuel|+30|补给][surv:res|scrip|+100|补给][surv:res|medicine|+10|补给][surv:res|chemical|+10|补给]';
     const turns = [
         makeTurn('t1', null, 1, [
             { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'p34-ui-seed', protagonist: { name: '林野', occupation: '工兵' } },
-            { v: 1, op: 'custom-blueprint-register', blueprint: customTechRes.blueprint },
+            ...scienceOps,
             { v: 1, op: 'survivor-meet', survivorId: 'm2', name: '陈工', recipe: { kitId: 'survival_v1', picks: { hair: 'short' } } },
             { v: 1, op: 'recruit', survivorId: 'm2' },
             { v: 1, op: 'survivor-meet', survivorId: 'm3', name: '苏医', recipe: { kitId: 'survival_v1', picks: { hair: 'bun' } } },
@@ -238,11 +227,12 @@ test('Phase 3-4 Camp 2.0 UI: Era pill, Tech drawer, Strategy (Outposts/Diplomacy
     assert.ok(root, 'camp panel root must mount');
     assert.ok(root.querySelector('[data-camp-era]'), 'header Era pill must render');
 
-    // 1. Tech drawer: track switch + AI derived tech + tech-start
+    // 1. Tech drawer: track switch + story research progress + tech-start
     root.querySelector('[data-camp-action="toggle-drawer"][data-drawer="tech"]').click();
     const techDrawer = root.querySelector('[data-camp-tech-drawer="1"]');
     assert.ok(techDrawer, 'tech drawer must render');
-    assert.ok(techDrawer.querySelector(`[data-derived-tech-id="${customTechRes.blueprint.id}"]`), 'AI derived tech must appear in tech drawer');
+    assert.match(techDrawer.querySelector('.igs-tech-node-card[data-tech-id="eng_manual_salvage"]').textContent, /12\/25/);
+    assert.equal(techDrawer.querySelectorAll('[data-derived-tech-id]').length, 0);
     techDrawer.querySelector('[data-camp-action="tech-start"][data-tech-id="eng_manual_salvage"]').click();
     await new Promise((r) => setTimeout(r, 20));
     assert.ok(draftsStore.getOps(scope).some((o) => o.op === 'tech-start' && o.techId === 'eng_manual_salvage'), 'tech-start op must enqueue');

@@ -149,17 +149,25 @@ function journal(config) {
 const start = { op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'p1' };
 const days = n => Array.from({ length: n }, () => ({ op: 'clock', advance: 4 }));
 
-test('衍生科技挂载拒收有诊断，跨日重试不刷屏，研究后挂载成功', () => {
+test('非法自创科技在编译时拒收，不落桶、不跨日挂载；剧情奖励注入已有科技', () => {
     const replay = journal(buildSampleSurvivalConfig());
     const draft = { kind: 'custom_tech', name: '余热回收', atoms: [{ id: 'research_speed_pct', amount: 15 }, { id: 'power_draw', amount: 2 }] };
     const state = replay([start, { op: 'custom-blueprint-register', draft }, ...days(1)]);
-    const [id] = state.customRegistry.order;
-    assert.ok(id, JSON.stringify(state.rejectedOps));
-    assert.equal(state.customRegistry.techs[id].registrationError, 'parent_not_unlocked');
-    assert.equal(state.diagnostics.filter(d => d.blueprintId === id && d.code === 'parent_not_unlocked').length, 1);
-    const next = replay([{ op: 'tech-start', techId: 'eng_manual_salvage' }, ...days(3)]);
-    assert.equal(next.tech.derivedNodes[id].parentId, 'eng_manual_salvage');
-    assert.equal(next.customRegistry.techs[id].registrationError, undefined);
+    assert.equal(state.customRegistry.order.length, 0);
+    assert.deepEqual(state.rejectedOps.map(r => r.reason), ['compile_failed']);
+    assert.equal(state.diagnostics.filter(d => d.code === 'parent_not_unlocked').length, 0);
+    const next = replay([
+        { op: 'event-spawn', eventId: 'old-plant', kind: 'anomaly', day: 2, title: '旧厂', badgeLabel: '旧厂',
+            summary: '拆解机械', choices: [{ id: 'take', label: '回收' }] },
+        { op: 'event-resolve', eventId: 'old-plant', choiceId: 'take', remember: true, presetEffectsSpec: '蓝图:科技' },
+        { op: 'event-blueprint-pick', eventId: 'old-plant', candidateId: 'tech:eng_manual_salvage' },
+    ]);
+    assert.deepEqual(next.rejectedOps.map(r => r.reason), ['compile_failed']);
+    assert.equal(next.tech.progressById.eng_manual_salvage, 12);
+    const completed = replay([{ op: 'tech-start', techId: 'eng_manual_salvage' }, ...days(2)]);
+    assert.deepEqual(completed.tech.unlockedIds, ['eng_manual_salvage']);
+    assert.equal(Object.hasOwn(completed.tech, 'derivedNodes'), false);
+    assert.equal(Object.hasOwn(completed.customRegistry, 'techs'), false);
 });
 
 test('真实卡新档冷回放：科研放行、围墙逐环、探照哨塔和工坊升级', () => {

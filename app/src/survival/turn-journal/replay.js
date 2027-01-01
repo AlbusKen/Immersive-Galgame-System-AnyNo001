@@ -172,13 +172,12 @@ import {
     blueprintToBuildingDef,
     createInitialCustomRegistryState as createCompilerCustomRegistryState,
 } from '../blueprint-compiler.js';
+import { applyStoryBlueprintPick } from '../story-blueprints.js';
 import {
     applyRelicReverseEngineerOp,
     applyTechStartOp,
     applyZeitgeistPickOp,
-    BACKBONE_TECH_MAP,
     createInitialTechState,
-    registerDerivedTechNode,
 } from '../tech-zeitgeist-engine.js';
 import {
     applyOutpostConvoyConfigOp,
@@ -671,8 +670,6 @@ const V2_EXTENDED_OPS = new Set([
     'bill-set',
     'power-toggle',
     'clock-speed',
-    'custom-blueprint-register',
-    'custom-blueprint-remove',
 ]);
 
 function isPlainObj(v) {
@@ -725,16 +722,6 @@ export function validatePhase1V2Op(raw) {
         }
         return { ok: true, value: structuredClone(raw) };
     }
-    if (op === 'custom-blueprint-register') {
-        if (!isPlainObj(raw.blueprint) || !isStrId(raw.blueprint.id, 64)) {
-            return { ok: false, reason: 'invalid-field-value', field: 'blueprint' };
-        }
-        return { ok: true, value: structuredClone(raw) };
-    }
-    if (op === 'custom-blueprint-remove') {
-        if (!isStrId(raw.blueprintId, 64)) return { ok: false, reason: 'invalid-field-value', field: 'blueprintId' };
-        return { ok: true, value: structuredClone(raw) };
-    }
     return { ok: false, reason: 'unknown-op' };
 }
 
@@ -745,7 +732,6 @@ function createInitialCustomRegistryState() {
         buildings: {},
         mods: {},
         recipes: {},
-        techs: {},
         cards: {},
         ops: [],
     };
@@ -890,7 +876,6 @@ function ensureCustomRegistryShape(state) {
     if (!reg.buildings || typeof reg.buildings !== 'object') reg.buildings = {};
     if (!reg.mods || typeof reg.mods !== 'object') reg.mods = {};
     if (!reg.recipes || typeof reg.recipes !== 'object') reg.recipes = {};
-    if (!reg.techs || typeof reg.techs !== 'object') reg.techs = {};
     if (!reg.cards || typeof reg.cards !== 'object') reg.cards = {};
     if (!Array.isArray(reg.ops)) reg.ops = [];
     return reg;
@@ -910,29 +895,6 @@ function syncCustomRegistryBucketsFromById(state) {
             reg.mods[bp.id] = buildCustomModDefFromBlueprint(bp);
         } else if (kind === 'custom_recipe') {
             reg.recipes[bp.id] = buildCustomRecipeDefFromBlueprint(bp);
-        } else if (kind === 'custom_tech') {
-            if (!state.tech?.derivedNodes?.[bp.id]) {
-                const rawParent = String(bp.techSpec?.parentTechId || '').trim();
-                const unlocked = state.tech?.unlockedIds;
-                const parentHint = (rawParent && BACKBONE_TECH_MAP[rawParent] && unlocked?.includes(rawParent))
-                    ? rawParent
-                    : (Array.isArray(unlocked) && unlocked.length > 0
-                        ? unlocked[unlocked.length - 1]
-                        : (rawParent && BACKBONE_TECH_MAP[rawParent] ? rawParent : 'eng_manual_salvage'));
-                const result = registerDerivedTechNode(state.tech, bp, parentHint);
-                if (!result.ok) {
-                    // 每次跨日都会重试挂载；同一拒收原因只记录一次。
-                    if (reg.techs[bp.id]?.registrationError !== result.reason) {
-                        state.diagnostics.push({
-                            code: result.reason, op: 'custom-blueprint-register', blueprintId: bp.id,
-                            message: `自定义科技「${bp.name}」挂载失败：${result.message}`,
-                        });
-                    }
-                    reg.techs[bp.id] = { ...bp, registrationError: result.reason };
-                    continue;
-                }
-            }
-            reg.techs[bp.id] = bp;
         } else if (kind === 'custom_tactical_card') {
             reg.cards[bp.id] = bp;
         }
@@ -942,80 +904,26 @@ function syncCustomRegistryBucketsFromById(state) {
 
 function applyCustomBlueprintRegisterDefault(state, op, ctx = {}) {
     const reg = ensureCustomRegistryShape(state);
-    const hasAtomBlueprint = Boolean(
-        (op.blueprint && Array.isArray(op.blueprint.atoms))
-        || (op.draft && typeof op.draft === 'object'),
-    );
-    if (hasAtomBlueprint) {
-        const res = applyCustomBlueprintRegisterOp(state, op);
-        if (!res.ok) return res;
-        syncCustomRegistryBucketsFromById(state);
-        reg.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
-        return res;
-    }
-    return applyCustomBlueprintRegisterFallback(state, op, ctx);
+    const result = applyCustomBlueprintRegisterOp(state, op);
+    if (!result.ok) return result;
+    syncCustomRegistryBucketsFromById(state);
+    reg.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
+    return result;
 }
 
 function applyCustomBlueprintRemoveDefault(state, op, ctx = {}) {
     const reg = ensureCustomRegistryShape(state);
-    const targetId = String(op.blueprintId || op.id || '').trim();
-    if (targetId && reg.byId[targetId]) {
-        const res = applyCustomBlueprintRemoveOp(state, { ...op, blueprintId: targetId });
-        for (const bucket of ['buildings', 'mods', 'recipes', 'techs', 'cards']) {
-            if (reg[bucket] && Object.prototype.hasOwnProperty.call(reg[bucket], targetId)) {
-                delete reg[bucket][targetId];
-            }
-        }
-        reg.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
-        return res;
-    }
-    return applyCustomBlueprintRemoveFallback(state, { ...op, blueprintId: targetId }, ctx);
+    const result = applyCustomBlueprintRemoveOp(state, op);
+    if (!result.ok) return result;
+    for (const bucket of ['buildings', 'mods', 'recipes', 'cards']) delete reg[bucket][result.removedId];
+    reg.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
+    return result;
 }
 
 const DEFAULT_CUSTOM_REGISTRY_HANDLERS = Object.freeze({
     register: applyCustomBlueprintRegisterDefault,
     remove: applyCustomBlueprintRemoveDefault,
 });
-
-function applyCustomBlueprintRegisterFallback(state, op, ctx = {}) {
-    const reg = ensureCustomRegistryShape(state);
-    const bp = structuredClone(op.blueprint);
-    const kind = String(op.kind || bp.kind || 'custom_building').trim();
-    const bucketMap = {
-        custom_building: 'buildings',
-        building: 'buildings',
-        custom_mod: 'mods',
-        mod: 'mods',
-        custom_recipe: 'recipes',
-        recipe: 'recipes',
-        custom_tech: 'techs',
-        tech: 'techs',
-        custom_tactical_card: 'cards',
-        card: 'cards',
-    };
-    const bucket = bucketMap[kind] || 'buildings';
-    reg[bucket][bp.id] = bp;
-    reg.byId[bp.id] = bp;
-    if (!reg.order.includes(bp.id)) reg.order.push(bp.id);
-    reg.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
-    return { ok: true, bucket, id: bp.id };
-}
-
-function applyCustomBlueprintRemoveFallback(state, op, ctx = {}) {
-    const reg = ensureCustomRegistryShape(state);
-    const id = String(op.blueprintId || op.id || '').trim();
-    let removed = false;
-    for (const bucket of ['buildings', 'mods', 'recipes', 'techs', 'cards', 'byId']) {
-        if (reg[bucket] && Object.prototype.hasOwnProperty.call(reg[bucket], id)) {
-            delete reg[bucket][id];
-            removed = true;
-        }
-    }
-    reg.order = reg.order.filter((x) => x !== id);
-    if (removed && !reg.removedIds.includes(id)) reg.removedIds.push(id);
-    reg.ops.push({ ...op, turnId: ctx.turnId, ordinal: ctx.ordinal });
-    return { ok: true, removed, id };
-}
 
 // ---------------------------------------------------------------------------
 // Phase 1A：每 10 天确定性 Turn Journal 快照缓存（防止 100 天重放卡顿）
@@ -1220,17 +1128,18 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             getAbilityScore,
             customRegistry: state.customRegistry,
         };
+        if (op.op === 'event-blueprint-pick') return applyStoryBlueprintPick(state, op);
         if (op.op === 'custom-blueprint-register') {
             const res = typeof customRegistryHandlers?.register === 'function'
                 ? customRegistryHandlers.register(state, op, ctx)
-                : applyCustomBlueprintRegisterFallback(state, op, ctx);
+                : applyCustomBlueprintRegisterDefault(state, op, ctx);
             if (res && res.ok !== false) refreshCampTopologyAndDerived(state, config, campCtx);
             return res || { ok: true };
         }
         if (op.op === 'custom-blueprint-remove') {
             const res = typeof customRegistryHandlers?.remove === 'function'
                 ? customRegistryHandlers.remove(state, op, ctx)
-                : applyCustomBlueprintRemoveFallback(state, op, ctx);
+                : applyCustomBlueprintRemoveDefault(state, op, ctx);
             if (res && res.ok !== false) refreshCampTopologyAndDerived(state, config, campCtx);
             return res || { ok: true };
         }
@@ -2234,6 +2143,7 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
             if (turnEventResolveTags.length) {
                 const afterwords = new Set(effectiveValidOps.filter(o => o.op === 'event-afterword').map(o => o.eventId));
                 const evResolveOutcome = applyBodyEventResolveTags(state, turnEventResolveTags, {
+                    combatReport: effectiveValidOps.find(o => o.op === 'combat-report'),
                     afterwords, chronicleId: turnChronicleTags.length ? `chr_tag_${entry.turnId}_${turnChronicleTags[0].index}` : `chr_turn_${entry.turnId}`,
                 });
                 resolvedEventIds = Array.isArray(evResolveOutcome?.resolved) ? evResolveOutcome.resolved : [];
@@ -2508,6 +2418,7 @@ export function replayWithPendingDrafts(lineageOrTurns, pendingOps = [], config 
         const op = raw && raw.op ? raw : (raw?.op?.op ? raw.op : null);
         if (!op) continue;
         if (op.op === 'camp-deputy' || op.op === 'camp-intrigue-action'
+            || op.op === 'event-blueprint-pick' || op.op === 'relic-reverse'
             || op.op === 'event-afterword' || (op.op === 'event-resolve' && op.remember !== undefined)
             || (op.op === 'event-spawn' && op.continuation !== undefined)
             || (op.op === 'chronicle-add' && op.eventCheck)

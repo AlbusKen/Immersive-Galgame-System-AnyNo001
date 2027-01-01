@@ -1579,7 +1579,10 @@ export function bootstrapIGS(options = {}) {
             let commitScope = null;
             const spire = id.startsWith('spire_') ? segmentRunner.getState(id)?.meta?.spire : null;
             const originScope = resolveSyncScopeKey();
-            if (kind === 'expedition' || reportId || checkId) {
+            // 普通结案也要先发布派发草稿，否则正文回放时还没有对应的地图事件。
+            const hasProposal = kind === 'camp-event' && parseBodySurvivalTags(body)
+                .some(tag => tag.kind === 'event-resolve' && tag.parts.length > 2);
+            if (kind === 'expedition' || reportId || checkId || hasProposal) {
                 const snap = await logicalSource.read({ force: true });
                 if (!snap.ok) return { ok: false, reason: 'expedition-snapshot-unavailable' };
                 pending = await collectPendingDraftsForSnapshot(draftsStore, snap);
@@ -1594,7 +1597,7 @@ export function bootstrapIGS(options = {}) {
                     }
                 }
                 const composed = composeTurnInput({ playerText: input, ops,
-                    brief: checkId ? '' : segmentBrief(kind, reportId && pending.items.find(item => item.op.reportId === reportId)?.op), batchId: pending.batchId });
+                    brief: checkId || (hasProposal && !reportId) ? '' : segmentBrief(kind, reportId && pending.items.find(item => item.op.reportId === reportId)?.op), batchId: pending.batchId });
                 if (!composed.ok) return composed;
                 input = composed.input;
             }
@@ -2646,6 +2649,7 @@ export function bootstrapIGS(options = {}) {
                     remember: true,
                     eventId: linkedEv.id,
                     choiceId: preset.choiceId,
+                    ...(matchedChoice?.presetEffectsSpec ? { presetEffectsSpec: matchedChoice.presetEffectsSpec } : {}),
                     ...(preset.presetChoice ? { presetChoice: preset.presetChoice } : {}),
                     ...(preset.outcomeTextOverride ? { outcomeTextOverride: preset.outcomeTextOverride } : {}),
                 };
@@ -2717,6 +2721,7 @@ export function bootstrapIGS(options = {}) {
             const badgeLabel = preset.intelAdvantage ? '先手破局' : '处置落定';
             const badgeTone = chips.some((c) => c.tone === 'bad') && !chips.some((c) => c.tone === 'good') ? 'accent' : 'good';
             const outcomeModal = {
+                eventId: resolvedEv?.id,
                 kind: linkedEv?.kind || rec.meta?.kind || 'event',
                 title: rec.title || linkedEv?.title || '营地事件',
                 badgeLabel,
@@ -2963,6 +2968,7 @@ export function bootstrapIGS(options = {}) {
             title: `${rec.title || ''} ${narrative}`,
         });
         const outcomeModal = {
+            eventId: linkedEv?.id,
             kind: linkedEv?.kind || rec.meta?.kind || 'event',
             title: rec.title || linkedEv?.title || '营地事件',
             badgeLabel: '处置落定',
