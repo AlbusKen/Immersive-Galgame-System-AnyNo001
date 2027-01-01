@@ -17,6 +17,7 @@ import {
 export { inferChronicleSalience, pruneChroniclesBySalience, recallCampMemories };
 
 export const MEMORY_RECALL_COUNT = 30;
+export const MEMORY_RECALL_RECENT_TURNS = 2;
 
 export function formatLedgerLine({ day, title, overview, summary }) {
     return `第${day}天｜${title}：${overview || summary}`.replace(/\s+/g, ' ');

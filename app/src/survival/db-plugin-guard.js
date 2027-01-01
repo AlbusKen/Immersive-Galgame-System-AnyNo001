@@ -2,7 +2,7 @@
 
 import { buildGithubRepoMirrorUrls } from './cdn-mirrors.js';
 
-export const REQUIRED_DB_PLUGIN_VERSION = '2.2.2';
+export const REQUIRED_DB_PLUGIN_VERSION = '3.1.2';
 export const BOUND_DB_PLUGIN_UPSTREAM_URL = 'https://github.com/AlbusKen/shujuku';
 export const BOUND_DB_PLUGIN_REPO_URL = 'https://ghproxy.vip/https://github.com/AlbusKen/shujuku';
 export const BOUND_DB_PLUGIN_MIRROR_URLS = Object.freeze(buildGithubRepoMirrorUrls(BOUND_DB_PLUGIN_UPSTREAM_URL));
@@ -211,6 +211,8 @@ function hasRequiredRuntimeCapabilities(api) {
     if (!api || typeof api !== 'object') return false;
     return typeof api.submitZeroLayerInput === 'function'
         && typeof api.submitZeroLayerConcurrent === 'function'
+        && typeof api.recallZeroLayerChronicles === 'function'
+        && typeof api.appendZeroLayerChronicle === 'function'
         && typeof api.registerZeroLayerPromptInputTransform === 'function';
 }
 

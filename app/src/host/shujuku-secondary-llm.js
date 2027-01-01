@@ -10,6 +10,7 @@
 
 import { secondaryLlmMessages } from './secondary-llm-messages.js';
 import { SecondaryLlmError, secondaryLlmText } from './secondary-llm-result.js';
+import { buildUnsummarizedLedgerBlock, MEMORY_RECALL_COUNT, MEMORY_RECALL_RECENT_TURNS } from '../survival/camp-chronicles.js';
 
 const DEFAULT_LOG_MAX_ENTRIES = 50;
 
@@ -36,6 +37,29 @@ function describeRequest(req) {
 
 function staleError() {
     return Object.assign(new Error('副 API 请求已过期或被取消，迟到结果已丢弃。'), { reason: 'request-stale' });
+}
+
+async function recallChronicles(api, { query, entities, participants }) {
+    let result;
+    try {
+        result = await api.recallZeroLayerChronicles({
+            query, entities: entities.filter(name => typeof name === 'string' && name.trim()),
+            ...(participants && { participants }),
+            count: MEMORY_RECALL_COUNT, recentTurns: MEMORY_RECALL_RECENT_TURNS,
+        });
+    } catch {
+        throw new SecondaryLlmError('secondary-recall-failed', '数据库纪要召回接口不可用或调用异常。');
+    }
+    const { text, rows } = result?.value || {};
+    if (result?.ok !== true || typeof text !== 'string' || !Array.isArray(rows)
+        || Boolean(text.trim()) !== Boolean(rows.length)
+        || !Array.from(rows).every(row => typeof row?.indexCode === 'string' && Array.isArray(row.participants)
+            && Array.from(row.participants).every(name => typeof name === 'string'))) {
+        throw new SecondaryLlmError('secondary-recall-failed', '数据库纪要召回失败或响应无效。', {
+            zeroLayerError: result?.error?.code || 'invalid-response',
+        });
+    }
+    return result.value;
 }
 
 export function buildCallAiOptions(presetName, llm = {}) {
@@ -129,7 +153,7 @@ export function createShujukuSecondaryLlm(globalObject = globalThis, deps = {}) 
             opts.signal?.aborted || (typeof opts.shouldStart === 'function' && opts.shouldStart() === false),
         );
         const leaseKey = String(opts.leaseKey || opts.taskKey || defaultLeaseKey);
-        const { purpose, chars } = describeRequest(req);
+        const { purpose } = describeRequest(req);
         const startedAt = Date.now();
 
         if (shouldStop()) {
@@ -173,12 +197,24 @@ export function createShujukuSecondaryLlm(globalObject = globalThis, deps = {}) 
 
         let api;
         try {
+            const scope = deps.getScopeKey?.();
             api = getApi();
             if (!api || typeof api.callAI !== 'function') {
                 throw new SecondaryLlmError('shujuku-api-unavailable', '数据库插件 AutoCardUpdaterAPI.callAI 不可用。');
             }
             await assertZeroLayerPublished(api);
             if (shouldStop()) throw staleError();
+            // 只有独立生存任务携带召回素材；通用宿主请求不改变消息协议。
+            if (req.recall) {
+                const { state, participantId, ambient, batch } = req.recall;
+                const { text, rows } = await recallChronicles(api, req.recall);
+                if (shouldStop() || scope !== deps.getScopeKey?.() || getApi() !== api) throw staleError();
+                const ledger = buildUnsummarizedLedgerBlock(state, { participantId, ambient, batch });
+                const last = messages.at(-1);
+                // 共享台词不能把带个人经历的整块纪要转述给所有人。没有逐行正文，不能按换行猜测行界。
+                const visible = !ambient || rows.every(row => !row.participants.length);
+                last.content = [visible && text && `【召回纪要】\n${text}`, ledger, last.content].filter(Boolean).join('\n\n');
+            }
         } catch (error) {
             finishLease();
             const isStale = error?.reason === 'request-stale';
@@ -189,6 +225,7 @@ export function createShujukuSecondaryLlm(globalObject = globalThis, deps = {}) 
         }
 
         // 5. 发起不可取消的 callAI 请求；租约保留到底层 Promise 真正 settle
+        const chars = messages.reduce((total, item) => total + String(item.content ?? '').length, 0);
         addLog('info', `${head} · 已发出 · 发送${chars}字`, { presetName: presetLabel, chars, leaseKey });
 
         let rawPromise;

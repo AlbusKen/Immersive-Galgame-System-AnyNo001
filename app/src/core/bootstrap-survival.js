@@ -722,6 +722,7 @@ export function bootstrapIGS(options = {}) {
     const llmCallLog = options.llmCallLog || createSecondaryLlmCallLog();
     const secondaryLlm = options.secondaryLlm || createShujukuSecondaryLlm(globalObject, {
         getPresetName: readSecondaryPresetName,
+        getScopeKey: () => resolveSyncScopeKey(),
         log: llmCallLog,
     });
     const draftsStore = options.draftsStore || createDraftsStore({
