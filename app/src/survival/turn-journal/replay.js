@@ -36,6 +36,7 @@ import {
     createInitialPrologueState,
     formatCampBrief,
     getCampUnlockStatus,
+    getResourceDefsMap,
     recomputeCampDerived,
     settleCampDay,
     tryCompletePendingCampEstablishment,
@@ -1100,7 +1101,52 @@ function advanceThreatClock(state, slots, sessionId) {
     if (watch.detected) applyThreatClueOp(state, watch.clueOp);
 }
 
-function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, getAbilityScore, onOp, customRegistryHandlers = null }) {
+// 只投影已结算战报，不再发放物资。程序记录的主提示词只读取 title 和 overview。
+function appendCombatChronicle(state, config, op, expedition, packed) {
+    const result = { victory: '胜利', defeat: '战败', flee: '撤离', draw: '平局' }[op.outcome];
+    if (!result) return;
+    const node = expedition?.nodes.find(n => n.combatId === op.combatId);
+    const enemy = packed?.enemyName || node?.enemyName;
+    const location = expedition?.destName || '';
+    const fighters = new Set(op.partyVitals?.map(v => v.survivorId) || expedition?.squad);
+    const injuries = [];
+    const wounds = Array.isArray(op.wounds) ? op.wounds : Object.entries(op.wounds || {}).map(([survivorId, info]) =>
+        ({ survivorId, labels: Array.isArray(info) ? info : info?.labels, label: info?.label, dead: info?.dead }));
+    for (const wound of wounds) {
+        const id = wound?.survivorId;
+        if (!id) continue;
+        fighters.add(id);
+        const member = state.survivors.byId[id];
+        const label = wound.labels?.[0]?.label || wound.labels?.[0] || wound.label || wound.kind || '战伤';
+        injuries.push(`${member?.name || id}${member?.status === 'dead' || wound.dead ? '阵亡' : label}`);
+    }
+    const defs = getResourceDefsMap(config);
+    const supplies = { ammo: '弹药', grenade: '手雷', bandage: '绷带', stim: '止痛针', meds: '药品', medicine: '药品' };
+    const name = key => Object.hasOwn(supplies, key) ? supplies[key]
+        : defs.get(key)?.name || UNIFIED_TACTICAL_ITEM_DEFS[normalizeTacticalItemId(key)]?.name || key;
+    const loot = [];
+    if (op.outcome === 'victory') {
+        const totals = new Map();
+        for (const rewards of [packed?.resources ?? op.spoils, node?.rewardLoot]) {
+            for (const [key, amount] of Object.entries(rewards || {})) {
+                const label = name(key);
+                if (amount > 0) totals.set(label, (totals.get(label) || 0) + amount);
+            }
+        }
+        for (const [label, amount] of totals) loot.push(`${label}+${amount}`);
+        if (packed?.item?.name) loot.push(packed.item.name);
+    }
+    const used = (op.used || []).filter(i => i?.amount > 0 && (i.resource || i.itemId))
+        .map(i => `${name(i.resource || i.itemId)}×${i.amount}`);
+    appendChronicleEntry(state, {
+        id: `chr_combat_${op.reportId}`, source: 'combat-report', kind: 'combat', outcome: op.outcome,
+        title: `${location}战斗${enemy ? `·${enemy}` : ''}`,
+        overview: `${result}；伤亡：${injuries.join('、') || '无'}；战利品：${loot.join('、') || '无'}；消耗：${used.join('、') || '无'}。`,
+        location, participants: [...fighters].map(id => state.survivors.byId[id]?.name || id), tags: ['战斗', result],
+    });
+}
+
+function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, getAbilityScore, onOp, customRegistryHandlers = null, nextOp }) {
     const { turnId, ordinal, batchId, opIndex } = ctx;
     if (state.gameOver?.gameOver) return { ok: false, reason: 'game-over' };
 
@@ -1679,10 +1725,12 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             const spire = activeSpire(state);
             const isSpireCombat = spire && (spire.pendingEncounter?.combatId === op.combatId
                 || (spire.pendingStory && op.combatId.startsWith('story_')));
+            const duplicate = state.combatLedger.reports.some(report => report.reportId === op.reportId);
             if ((op.combatId.startsWith('spire_') && !isSpireCombat)
-                || (isSpireCombat && state.combatLedger.reports.some(report => report.reportId === op.reportId))) {
+                || (isSpireCombat && duplicate)) {
                 return { ok: false, reason: 'spire-combat-mismatch' };
             }
+            if (duplicate) return { ok: true, duplicate: true };
             state.combatLedger.reports.push({ ...op, turnId, ordinal, batchId });
             // 战后统一消耗战前热餐 Buff、战术包消耗品与战斗中用掉的急救药品
             consumeCampCombatPrep(state.camp, op.used);
@@ -1719,8 +1767,17 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
                 applyResourceChange(state.camp, config, 'food', 3);
             }
             if (isSpireCombat) {
+                // 只记负重允许装入的战利品。撤离或终层会把原行囊转交营地并换成空对象。
+                const { pendingEncounter, bagLoot, bagItems } = spire;
+                const before = { ...bagLoot };
+                const itemIndex = bagItems.length;
                 const res = applySpireCombatReport(state, config, spire, op);
-                if (res.ok) finishExpeditionRadio(state, config, spire);
+                if (res.ok) {
+                    const resources = {};
+                    for (const key of Object.keys(op.spoils || {})) resources[key] = (bagLoot[key] || 0) - (before[key] || 0);
+                    appendCombatChronicle(state, config, op, spire, { enemyName: pendingEncounter?.enemyName, resources, item: bagItems[itemIndex] });
+                    finishExpeditionRadio(state, config, spire);
+                }
                 evaluatePersonalQuests(state);
                 recomputeCampDerived(state.camp, config, campCtx);
                 return res;
@@ -1732,6 +1789,13 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
                 return { ok: true };
             }
             const res = applyCombatReportOp(state, config, op, ctx);
+            // 普通节点战败已有受挫纪要；威胁胜败由紧随战报的 threat-resolve 写危机纪要。
+            const threatResolution = !res.matchedExpedition && nextOp?.op === 'threat-resolve'
+                && nextOp.mode === `combat-${op.outcome}`
+                && state.threat.active && (!nextOp.threatId || nextOp.threatId === state.threat.active.id);
+            if (res.ok && res.matchedExpedition?.status !== 'failed' && !threatResolution) {
+                appendCombatChronicle(state, config, op, res.matchedExpedition);
+            }
             evaluatePersonalQuests(state);
             recomputeCampDerived(state.camp, config, campCtx);
             return res;
@@ -2018,6 +2082,7 @@ function replayJournalFacts(lineageOrTurns, config, handlers) {
         for (let opIndex = 0; opIndex < effectiveValidOps.length; opIndex += 1) {
             const op = effectiveValidOps[opIndex];
             const res = applySingleOpToState(state, op, { ...ctx, opIndex }, {
+                nextOp: effectiveValidOps[opIndex + 1],
                 config,
                 fullConfig,
                 sessionId,
@@ -2039,7 +2104,7 @@ function replayJournalFacts(lineageOrTurns, config, handlers) {
                 continue;
             }
 
-            if (res?.duplicate && op.eventCheck) continue;
+            if (res?.duplicate && (op.eventCheck || op.op === 'combat-report')) continue;
             state.acceptedOps.push({
                 turnId: entry.turnId,
                 ordinal: entry.ordinal,
@@ -2450,7 +2515,7 @@ export function replayWithPendingDrafts(lineageOrTurns, pendingOps = [], config 
             preview,
             op,
             { turnId: 'pending-draft', ordinal: nextOrdinal, batchId: 'pending', opIndex: i, config },
-            { config, fullConfig, sessionId, getAbilityScore, onOp, customRegistryHandlers },
+            { config, fullConfig, sessionId, getAbilityScore, onOp, customRegistryHandlers, nextOp: pendingOps[i + 1] },
         );
         if (res && res.ok === false) {
             pendingRejected.push({ index: i, op, reason: res.reason || 'op-rejected', message: res.message || '' });
