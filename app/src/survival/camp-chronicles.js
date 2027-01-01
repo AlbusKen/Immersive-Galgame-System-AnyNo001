@@ -179,10 +179,22 @@ export function appendChronicleEntry(state, entry) {
     };
     record.salience = inferChronicleSalience({ ...record, ...(entry?.salience ? { salience: entry.salience } : {}) });
     state.chronicles.push(record);
-    if (state.chronicles.length > 140) {
-        state.chronicles = pruneChroniclesBySalience(state.chronicles, { maxTotal: 140, maxProtected: 64 });
-    }
     return record;
+}
+
+// 只裁剪营地时间线的已归档部分。历史重放和草稿运算均需先看到完整的程序事实。
+export function trimLedgerTimeline(state) {
+    if (state.chronicles.length <= 140 || !state.ledgerCursor?.through) return;
+    const archived = [];
+    const pending = [];
+    for (const entry of state.chronicles) {
+        (isLedgerCovered(state.ledgerCursor, entry) ? archived : pending).push(entry);
+    }
+    const slots = 140 - pending.length;
+    const kept = slots > 0
+        ? pruneChroniclesBySalience(archived, { maxTotal: slots, maxProtected: Math.min(64, slots) })
+        : [];
+    state.chronicles = [...kept, ...pending];
 }
 
 // 为非主角外派小队编写包含「概要 + 经过详情 + 结果变动」的完整探险纪要

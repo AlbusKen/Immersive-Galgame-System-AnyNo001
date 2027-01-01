@@ -7,7 +7,7 @@ import {
 } from '../src/survival/camp-ledger-compression.js';
 import { projectSurvivalPromptInput } from '../src/survival/turn-composer.js';
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
-import { replayJournal, replayWithPendingDrafts } from '../src/survival/turn-journal/replay.js';
+import { createReplayCheckpointCache, replayJournal, replayWithPendingDrafts } from '../src/survival/turn-journal/replay.js';
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
 
 const config = validateSurvivalConfig(buildSampleSurvivalConfig()).value;
@@ -129,4 +129,42 @@ test('编号按最大值续号，最近三行只放末条消息，禁止程序�
     assert.doesNotMatch(messages[0].content, /交接|记1/);
     assert.match(messages[1].content, /近：记8/);
     assert.doesNotMatch(messages[1].content, /batch_|t[1-4]|AM0020|row_id|writeSeq/);
+});
+
+test('验收8：混合账本按剩余容量保留，零余量也不漏裁；草稿和已发布事实不互相影响', () => {
+    const ops = Array.from({ length: 180 }, (_, i) => ({ ...op(`r${i}`), title: i < 65 ? '里程碑' : '交接' }));
+    for (const n of [30, 40, 100, 180]) {
+        const history = [floor(1, [start, ...ops.slice(0, n)]), floor(2, ops.slice(n))];
+        const raw = replayJournal(history, config);
+        assert.equal(raw.chronicles.length, 180);
+        const boundary = { ...ledgerBatchBoundary(raw.chronicles.slice(0, n), 't1'), anchorTurnId: 't1' };
+        const ledger = { confirmed: [boundary] };
+        const { authoritative, preview } = replayWithPendingDrafts(history, [op('draft')], config, { ledger });
+        assert.equal(authoritative.chronicles.length, Math.max(140, 180 - n));
+        assert.equal(preview.chronicles.length, Math.max(140, 181 - n));
+        assert.deepEqual(ledgerItems(authoritative).map(i => i.entry.id), ops.slice(n).map(item => item.chronicleId));
+        assert.equal(preview.chronicles.at(-1).writeSeq, 181);
+        assert.deepEqual(authoritative.orders, raw.orders);
+        assert.deepEqual(authoritative.camp, raw.camp);
+    }
+});
+
+test('检查点不持有游标或计数；同一血统全量重放与命中缓存结果完全一致', () => {
+    const cfg = structuredClone(config);
+    cfg.scenarios.shelter.startingDay = 10;
+    const checkpointCache = createReplayCheckpointCache();
+    replayJournal(turns.slice(0, 1), cfg, { checkpointCache });
+    const ledger = { confirmed: [first], tokenCounts: { [ledgerItems(full)[2].key]: 123 } };
+    const hit = replayJournal(turns, cfg, { checkpointCache, ledger });
+    assert.equal(hit._replayedFromCheckpointDay, 10);
+    delete hit._replayedFromCheckpointDay;
+    assert.equal(hit.chronicles.at(-1).tokenCount, 123);
+    assert.deepEqual(hit, replayJournal(turns, cfg, { ledger }));
+    assert.equal(replayJournal(turns, cfg, { checkpointCache }).ledgerCursor.through, 0);
+});
+
+test('无业务编号的入账序号不能随时间线裁剪回退', () => {
+    const state = { chronicles: [], _chronicleWriteSeq: 165 };
+    const entry = appendChronicleEntry(state, { day: 7, title: '竣工' });
+    assert.deepEqual([entry.id, entry.writeSeq], ['chr_7_166', 166]);
 });

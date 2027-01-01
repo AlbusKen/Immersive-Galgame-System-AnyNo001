@@ -294,7 +294,7 @@ export function pruneChroniclesBySalience(list, { maxTotal = 140, maxProtected =
 
     const remainingSlots = Math.max(0, maxTotal - keptProtected.length);
     // 其余配额优先给近期 normal，若还有空再给近期 low
-    const keptNormals = normals.slice(-remainingSlots);
+    const keptNormals = remainingSlots > 0 ? normals.slice(-remainingSlots) : [];
     const leftForLow = Math.max(0, remainingSlots - keptNormals.length);
     const keptLows = leftForLow > 0 ? lows.slice(-leftForLow) : [];
 

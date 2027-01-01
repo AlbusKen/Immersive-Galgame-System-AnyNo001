@@ -111,6 +111,7 @@ import {
     enrichReturnedExpedition,
     applyChronicleAddOp,
     createInitialChroniclesState,
+    trimLedgerTimeline,
 } from '../camp-chronicles.js';
 import { applyLedgerProgress } from '../camp-ledger-compression.js';
 import {
@@ -1785,7 +1786,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
     return { ok: true, opIndex };
 }
 
-export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
+function replayJournalFacts(lineageOrTurns, config, handlers) {
     const lineage = lineageOrTurns && !Array.isArray(lineageOrTurns) && Array.isArray(lineageOrTurns.entries)
         ? lineageOrTurns
         : extractJournalLineage(lineageOrTurns);
@@ -2326,15 +2327,22 @@ export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
         state._replayedFromCheckpointDay = resumedCheckpointDay;
     }
 
+    return state;
+}
+
+export function replayJournal(lineageOrTurns, config = {}, handlers = {}) {
+    const state = replayJournalFacts(lineageOrTurns, config, handlers);
     // 进度只影响重放结束后的视图，绝不写回确定性检查点。
     applyLedgerProgress(state, handlers.ledger);
+    trimLedgerTimeline(state);
     return state;
 }
 
 // 2026-11-25 助手裁决：建设页面纯程序即时演算部署（权威血统 + 本地待提交草稿叠加），
 // 不修改 authoritative，返回即时生效的 preview 态及每条草稿的接纳/拒收结果。
 export function replayWithPendingDrafts(lineageOrTurns, pendingOps = [], config = {}, handlers = {}) {
-    const authoritative = replayJournal(lineageOrTurns, config, handlers);
+    const authoritative = replayJournalFacts(lineageOrTurns, config, handlers);
+    applyLedgerProgress(authoritative, handlers.ledger);
     const preview = structuredClone(authoritative);
     const fullConfig = hasFullSurvivalConfig(config);
     const sessionId = String(handlers.sessionId || config?.sessionId || 'default-session');
@@ -2384,6 +2392,8 @@ export function replayWithPendingDrafts(lineageOrTurns, pendingOps = [], config 
         preview.brief = formatCampBrief(preview, config);
     }
 
+    trimLedgerTimeline(authoritative);
+    trimLedgerTimeline(preview);
     return {
         authoritative,
         preview,
