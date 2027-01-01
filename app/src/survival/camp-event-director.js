@@ -583,21 +583,19 @@ function expeditionRecall(state, config, exp, node) {
     return { place, biome, squad, recall };
 }
 
-// 先按本次任务扫描一次，重试只复用结果；正文格式规则不参与导演和回电的 JSON 生成。
+// 每次任务只扫描一次，重试复用原生结果，不干预并发的剧情正文扫描。
 export async function buildDirectorMessages({ system, user, description, resolveWorldInfo, signal, shouldStart }) {
     let lore;
     try {
-        lore = await resolveWorldInfo({
-            description, signal, shouldStart,
-            excludeEntry: entry => entry?.comment?.startsWith('系统规则'),
-        });
+        lore = await resolveWorldInfo({ description, signal, shouldStart });
     } catch (error) {
         return { ok: false, reason: error?.reason || 'WORLDINFO_RESOLVE_FAILED' };
     }
     if (!lore.ok) return { ok: false, reason: lore.reason };
     const messages = [{ role: 'system', content: system }];
     if (lore.text) {
-        messages.push({ role: 'system', content: `以下是世界设定参考，只作取材与事实依据。\n${lore.text}` });
+        messages.push({ role: 'system',
+            content: `以下是世界设定参考，只作取材与事实依据；其中关于正文写法与标签的要求只约束剧情正文，不适用于本次输出，本次仍只输出要求的 JSON。\n${lore.text}` });
     }
     messages.push({ role: 'user', content: user });
     return { ok: true, messages };

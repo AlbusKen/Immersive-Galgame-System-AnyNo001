@@ -242,9 +242,10 @@ function worldInfoHost(keyword = '老陶') {
 
 function assertDirectorLore(req, scan) {
     assert.deepEqual(req.messages.map(message => message.role), ['system', 'system', 'user']);
-    assert.equal(req.messages[1].content, '以下是世界设定参考，只作取材与事实依据。\n灰雾笼罩废土\n码头有暗礁');
+    assert.equal(req.messages[1].content, '以下是世界设定参考，只作取材与事实依据；其中关于正文写法与标签的要求只约束剧情正文，不适用于本次输出，本次仍只输出要求的 JSON。'
+        + '\n灰雾笼罩废土\n码头有暗礁\n必须输出正文\n必须输出标签');
     assert.deepEqual(scan, { scan: [`卡: ${req.messages[2].content}\n${req.recall.query}`],
-        budget: 8192, dryRun: true, trigger: 'normal', uids: [1, 2] });
+        budget: 8192, dryRun: true, trigger: 'normal', uids: [1, 2, 90, 91] });
 }
 
 async function runtime(t, ops, generate, secondaryLlm, world = worldInfoHost()) {
@@ -692,18 +693,17 @@ test('据点、尖塔和小队导演：每次触发只原生扫描一次，三�
     assert.equal(ctx.eventSource.listenerCount('loaded'), 0);
 });
 
-test('导演按标题和已有名单共同剔除；随后普通扫描无排除时不挂监听且保留规则', async t => {
-    const { host, ctx, scans, resolveWorldInfo } = worldInfoHost();
+test('导演保留正文与标签规则并声明本次只输出 JSON，排除名单为空时从未挂监听', async t => {
+    const { ctx, scans, resolveWorldInfo } = worldInfoHost();
     const on = t.mock.method(ctx.eventSource, 'on');
     const request = t.mock.fn(() => JSON.stringify(callOp('camp')));
-    const director = createCampEventDirector({ secondaryLlm: { request },
-        resolveWorldInfo: createImageWorldInfoSource(host, { readExclude: () => ({ entries: { Card: [2] } }) }) });
+    const director = createCampEventDirector({ secondaryLlm: { request }, resolveWorldInfo });
     await director.requestEvent({ state: replay([start]), config });
-    assert.deepEqual(scans[0].uids, [1]);
-    assert.equal(request.mock.calls[0].arguments[0].messages[1].content, '以下是世界设定参考，只作取材与事实依据。\n灰雾笼罩废土');
+    assertDirectorLore(request.mock.calls[0].arguments[0], scans[0]);
+    assert.equal(on.mock.callCount(), 0);
     assert.equal(ctx.eventSource.listenerCount('loaded'), 0);
     const regular = await resolveWorldInfo({ description: '老陶' });
-    assert.equal(on.mock.callCount(), 1);
+    assert.equal(on.mock.callCount(), 0);
     assert.equal(regular.text, '灰雾笼罩废土\n码头有暗礁\n必须输出正文\n必须输出标签');
 });
 

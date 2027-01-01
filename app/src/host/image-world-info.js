@@ -25,7 +25,7 @@ function detachEvent(source, name, handler) {
     try { if (typeof off === 'function') off.call(source, name, handler); } catch { /* 已解绑 */ }
 }
 
-function acquireScanGuard(ctx, rawExclude, excludeEntry) {
+function acquireScanGuard(ctx, rawExclude) {
     const key = ctx.extensionPrompts || ctx.getWorldInfoPrompt;
     let state = activeScans.get(key);
     if (!state) {
@@ -47,11 +47,11 @@ function acquireScanGuard(ctx, rawExclude, excludeEntry) {
 
     let excludeToken = null;
     const exclude = normalizeWorldInfoExclude(rawExclude);
-    if (countWorldInfoExclude(exclude) > 0 || excludeEntry) {
+    if (countWorldInfoExclude(exclude) > 0) {
         const source = ctx.eventSource;
         const eventName = ctx.eventTypes?.WORLDINFO_ENTRIES_LOADED;
         if (source && typeof source.on === 'function' && eventName) {
-            excludeToken = { exclude, excludeEntry };
+            excludeToken = exclude;
             state.excludes.add(excludeToken);
             if (!state.handler) {
                 state.source = source;
@@ -63,9 +63,9 @@ function acquireScanGuard(ctx, rawExclude, excludeEntry) {
                         const list = lore[bucket];
                         if (!Array.isArray(list)) continue;
                         for (let i = list.length - 1; i >= 0; i -= 1) {
-                            const entry = list[i];
-                            if (active.some(spec => spec.excludeEntry?.(entry)
-                                || isWorldInfoExcluded(spec.exclude, entry?.world, entry?.uid))) list.splice(i, 1);
+                            const world = list[i] && list[i].world;
+                            const uid = list[i] && list[i].uid;
+                            if (active.some(spec => isWorldInfoExcluded(spec, world, uid))) list.splice(i, 1);
                         }
                     }
                 };
@@ -116,7 +116,7 @@ export function createImageWorldInfoSource(globalObject = globalThis, deps = {})
             .filter(value => typeof value === 'string' && value.trim())
             .map(value => stripIllustrationMarkers(value))
             .map(value => includeNames ? `${ctx.name2 || ''}: ${value}` : value);
-        const release = acquireScanGuard(ctx, typeof deps.readExclude === 'function' ? deps.readExclude() : null, input.excludeEntry);
+        const release = acquireScanGuard(ctx, typeof deps.readExclude === 'function' ? deps.readExclude() : null);
         try {
             const timeoutMs = Number.isFinite(Number(deps.timeoutMs)) ? Number(deps.timeoutMs) : WORLDINFO_TIMEOUT_MS;
             const result = await withWorldInfoTimeout(ctx.getWorldInfoPrompt(scan, scanBudget(ctx), true, scanFields(ctx)), timeoutMs);
