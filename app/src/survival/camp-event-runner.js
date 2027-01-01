@@ -351,6 +351,30 @@ export function buildEventCheckOutcomePrompt(check, result) {
     ].join('\n');
 }
 
+const OUTCOME_SYSTEM = '根据提供的剧情和程序结算行撰写事件结局。只输出 JSON：{"narrative":"不超过280字的结局叙述","impacts":["影响说明","影响说明"]}。影响说明共2至4条，只写文字，不决定或增改数值，不输出标签。';
+
+export async function generateOutcomeCopy({ title, segments }, request) {
+    const ending = segments.at(-1).body;
+    const user = JSON.stringify({
+        title,
+        summaries: segments.map(segment => extractOutcomeNarrativeExcerpt(segment.body, 120)),
+        ending: extractOutcomeNarrativeExcerpt(ending, Infinity),
+        settlement: extractOutcomeSettlementLines(ending),
+    });
+    for (let attempt = 0; attempt < 2; attempt++) {
+        const text = await request({ system: OUTCOME_SYSTEM, user });
+        let result;
+        try { result = JSON.parse(text); } catch { continue; }
+        const { narrative, impacts } = result || {};
+        if (typeof narrative === 'string' && narrative.trim() && [...narrative].length <= 280
+            && Array.isArray(impacts) && impacts.length >= 2 && impacts.length <= 4
+            && impacts.every(line => typeof line === 'string' && line.trim()) && Object.keys(result).length === 2) {
+            return { narrative: narrative.trim(), impacts: impacts.map(line => line.trim()) };
+        }
+    }
+    throw new Error('结算文案格式不合法');
+}
+
 const SEGMENT_SOFT_BUDGET = Object.freeze({ 'camp-event': 6, spire: 4 });
 
 export function segmentPacingGuide(scene, index, action) {

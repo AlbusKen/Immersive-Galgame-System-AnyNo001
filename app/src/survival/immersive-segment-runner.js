@@ -14,7 +14,7 @@ import { parseBodySurvivalTags, parseEventChoicesTag, prepareCompanionsForCommit
 import { recruitCampGate, visitorRecruitOp } from './survivor-engine.js';
 import { eventCheckId } from './turn-journal/ops-schema.js';
 import { runEventCheck } from './camp-skill-check.js';
-import { buildEventCheckOutcomePrompt } from './camp-event-runner.js';
+import { buildEventCheckOutcomePrompt, generateOutcomeCopy } from './camp-event-runner.js';
 import { extractCombatStart } from '../scene/combat-directives.js';
 
 export const SEGMENT_RUNNER_STORAGE_PREFIX = 'igs.survival.segmentRunner.v1:';
@@ -237,6 +237,7 @@ export function parseSegmentOutcome(bodyText, { kind = null, id = '', title = ''
 export function createImmersiveSegmentRunner({
     submitSegment = null,
     commitSegment = null,
+    requestOutcomeCopy = null,
     getEventCheckContext = null,
     saveEventCheck = null,
     storage = null,
@@ -1117,6 +1118,35 @@ export function createImmersiveSegmentRunner({
         });
     }
 
+    // 结算文案随待结案记录持久化，Promise 只在当前运行器内复用，不参与落账。
+    const outcomeFlights = new WeakMap();
+    function prepareOutcomeCopy(id) {
+        const { scopeKey } = ensureLoaded();
+        const rec = records[id];
+        const pending = rec?.pendingResolution;
+        const seg = rec?.segments.at(-1);
+        if (!pending?.rawTag || !rec.isConclusionSegment || !seg?.committed
+            || rec.diagnostics.some(d => d.segmentIndex === seg.segmentIndex && d.code === 'resolution-target-mismatch')
+            || seg.action?.kind === 'conclude'
+            || (rec.kind === 'expedition' && !rec.meta?.spire) || !requestOutcomeCopy) return null;
+        if (pending.copy) return Promise.resolve(pending.copy);
+        if (outcomeFlights.has(pending)) return outcomeFlights.get(pending);
+        const current = () => scopeKey === resolveScope().scopeKey && records[id]?.pendingResolution === pending;
+        const flight = generateOutcomeCopy(rec, prompt => requestOutcomeCopy(prompt, current))
+            .catch(() => {
+                if (current()) rec.diagnostics.push({ code: 'outcome-copy-failed', segmentIndex: seg.segmentIndex, at: nowMs() });
+                return { narrative: pending.summary, impacts: [] };
+            }).then(copy => {
+                if (current()) {
+                    pending.copy = copy;
+                    persistCurrent(scopeKey);
+                }
+                return copy;
+            });
+        outcomeFlights.set(pending, flight);
+        return flight;
+    }
+
     async function openSegment(id, opts = {}) {
         const scope = ensureLoaded();
         const rec = records[String(id || '').trim()];
@@ -1293,6 +1323,7 @@ export function createImmersiveSegmentRunner({
         rec.updatedAt = nowMs();
         persistMapToScope(scope.scopeKey, originRecords, true);
         if (resolveScope().scopeKey === scope.scopeKey) {
+            if (rec.isConclusionSegment) void prepareOutcomeCopy(rec.id);
             notify(rec.phase, rec, scope.scopeKey);
         }
 
@@ -1946,6 +1977,7 @@ export function createImmersiveSegmentRunner({
         chooseOption,
         submitCustomAction,
         requestConclusion,
+        prepareOutcomeCopy,
         confirmResolution,
         forceResolve,
         retry,

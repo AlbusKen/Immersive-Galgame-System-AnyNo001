@@ -1072,3 +1072,68 @@ for (const [kind, tag] of [['camp-event', 'event-resolve'], ['expedition', 'exp-
         assert.equal(calls, 2);
     });
 }
+
+
+test('结案文案：提交后单次请求、在途共享、跨事件固定 system、重载不重发、账本仍只取正文', async () => {
+    const storage = createMemStorage();
+    const calls = [];
+    const copy = { narrative: '村民都回去了。', impacts: ['警戒解除', '士气+999'] };
+    const opts = { storage, getScopeKey: () => 'ac|main',
+        submitSegment: async ({ id, segmentIndex }) => ({ ok: true, body: segmentIndex === 1 ? '门外有人。'
+            : `门外安静了。[surv:morale|+1|安全][surv:event-resolve|${id}|归家]` }),
+        commitSegment: async ({ segmentIndex }) => ({ ok: true, ordinal: segmentIndex }),
+        requestOutcomeCopy: prompt => new Promise(resolve => calls.push({ prompt, resolve })) };
+    const runner = createImmersiveSegmentRunner(opts);
+    for (const id of ['east', 'west']) {
+        await runner.start('camp-event', id, { title: id });
+        await runner.openSegment(id);
+        await runner.submitCustomAction(id, '上前');
+        const before = calls.length;
+        await runner.openSegment(id);
+        assert.equal(calls.length, before + 1);
+        const ready = runner.prepareOutcomeCopy(id);
+        assert.equal(ready, runner.prepareOutcomeCopy(id));
+        const { prompt, resolve } = calls.at(-1);
+        assert.equal(prompt.system, calls[0].prompt.system);
+        assert.deepEqual(JSON.parse(prompt.user), { title: id, summaries: ['门外有人。', '门外安静了。'], ending: '门外安静了。',
+            settlement: [{ kind: 'morale', text: '营地士气 +1' }] });
+        resolve(JSON.stringify(copy));
+        assert.deepEqual(await ready, copy);
+        const restored = createImmersiveSegmentRunner(opts);
+        const { pendingResolution, segments } = restored.getState(id);
+        assert.deepEqual(pendingResolution.copy, copy);
+        assert.equal(pendingResolution.settlementTags[0].parts[0], '+1');
+        assert.doesNotMatch(segments.at(-1).body, /999/);
+        assert.deepEqual(await restored.prepareOutcomeCopy(id), copy);
+        assert.equal(runner.confirmResolution(id).ok, true);
+    }
+    assert.equal(calls.length, 2);
+});
+
+test('结案文案：JSON 和字段校验失败只重试一次，持久化标签摘要及单条诊断', async () => {
+    for (const result of ['{', { narrative: '字'.repeat(281), impacts: ['甲', '乙'] },
+        { narrative: '文', impacts: ['甲'] }, { narrative: '文', impacts: ['甲', '乙'], morale: 4 },
+        { narrative: '文', impacts: ['甲', '乙', '丙', '丁', '戊'] }, { narrative: '文', impacts: [1, 2] }]) {
+        let calls = 0;
+        const opts = { storage: createMemStorage(), submitSegment: async () => ({ ok: true, body: '终章。[surv:event-resolve|gate|平安]' }),
+            commitSegment: async () => ({ ok: true, ordinal: 1 }), requestOutcomeCopy: async () => {
+                calls++;
+                return typeof result === 'string' ? result : JSON.stringify(result);
+            } };
+        const runner = createImmersiveSegmentRunner(opts);
+        await runner.start('camp-event', 'gate');
+        assert.equal(calls, 0);
+        await runner.openSegment('gate');
+        assert.deepEqual(await runner.prepareOutcomeCopy('gate'), { narrative: '平安', impacts: [] });
+        assert.equal(calls, 2);
+        assert.equal(createImmersiveSegmentRunner(opts).getState('gate').diagnostics.filter(d => d.code === 'outcome-copy-failed').length, 1);
+        assert.equal(runner.confirmResolution('gate').ok, true);
+    }
+    const wrong = createImmersiveSegmentRunner({ storage: createMemStorage(),
+        submitSegment: async () => ({ ok: true, body: '误报。[surv:event-resolve|elsewhere|平安]' }),
+        commitSegment: async () => ({ ok: true, ordinal: 1 }), requestOutcomeCopy: () => assert.fail('错误目标不能预生成') });
+    await wrong.start('camp-event', 'gate');
+    await wrong.openSegment('gate');
+    assert.equal(wrong.prepareOutcomeCopy('gate'), null);
+    assert.equal(wrong.getState('gate').diagnostics[0].code, 'resolution-target-mismatch');
+});

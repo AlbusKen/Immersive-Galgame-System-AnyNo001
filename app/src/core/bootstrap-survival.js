@@ -1452,6 +1452,9 @@ export function bootstrapIGS(options = {}) {
     const segmentRunner = options.segmentRunner || createImmersiveSegmentRunner({
         storage: safeLocalStorage,
         getScopeKey: resolveSyncScopeKey,
+        requestOutcomeCopy: (prompt, current) => secondaryLlm.request(prompt, {
+            leaseKey: 'event-outcome-copy', shouldStart: () => !state.destroyed && current(),
+        }),
         getEventCheckContext: async () => {
             const view = await publicApi.replayCampWithDrafts();
             return { ...view, getAbilityScore: readSurvivalAbilityScore };
@@ -2896,7 +2899,8 @@ export function bootstrapIGS(options = {}) {
             const outcomeModal = {
                 kind: 'expedition', title: rec.title, subtitle: settlement.label,
                 badgeLabel: exp.status === 'active' ? exp.destName : '探险归来', badgeTone: 'good',
-                outcomeText: settlement.summary, chips,
+                outcomeText: rec.pendingResolution?.copy?.narrative || settlement.summary, chips,
+                detailLines: rec.pendingResolution?.copy?.impacts,
             };
             survivalIgsHud.showOutcomeModal(outcomeModal);
             return { ok: true, mode, outcomeModal };
@@ -2983,8 +2987,8 @@ export function bootstrapIGS(options = {}) {
             subtitle: `事件结案 · 共 ${rec.segmentIndex} 段`,
             imageUrl: art.url,
             imagePosition: art.focalPos,
-            outcomeText: narrative,
-            detailLines,
+            outcomeText: pendingRes.copy?.narrative || narrative,
+            detailLines: [...detailLines, ...(pendingRes.copy?.impacts || [])],
             chips: chips.length ? chips : [{ label: '事态已落定', tone: 'good' }],
             ...(Number.isInteger(lastSeg?.ordinal) ? { storyOutcomeOrdinal: lastSeg.ordinal } : {}),
         };
