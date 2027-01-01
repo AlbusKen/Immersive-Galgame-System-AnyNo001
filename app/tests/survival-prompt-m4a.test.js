@@ -58,16 +58,22 @@ test('M4a：营地深入互动、事件三阶段、亲征出发及指挥只写�
 test('营地开篇至超期：节奏只进系统引导，战报和检定续写除外', async () => {
     const { buildImmersiveEventOpeningTurnPayload, buildImmersiveEventSegmentTurnPayload } = await import('../src/core/bootstrap-survival.js');
     const { segmentPacingGuide } = await import('../src/survival/camp-event-runner.js');
+    const { buildImmersiveEventOpeningPrompt: opening } = await import('../src/survival/camp-event-runner.js');
+    const fixed = opening().match(/预设选项全部为当场结案.*\n只有自定义输入.*开篇段禁止输出结案标签.*本段写完结局并输出当前目标的结案标签.*$/m)[0];
     for (let k = 1; k <= 8; k++) {
         const turn = k === 1 ? buildImmersiveEventOpeningTurnPayload({ linkedEvent: event })
             : buildImmersiveEventSegmentTurnPayload({ event, action: { kind: 'custom', text: '再追问' }, segmentIndex: k });
         const guide = turn.turnPrompts.find(p => p.position === 'system').content;
         assert.ok(guide.includes(k < 4 ? `本事件预计约 6 段内收束（当前第 ${k} 段）。本段就把矛盾推到需要营长表态的节点，不要只写铺垫` : k < 6 ? '已接近预期篇幅' : '已超出预期篇幅'));
-        assert.doesNotMatch(turn.playerText, /本事件预计|预期篇幅/);
-        assert.doesNotMatch(guide.split('\n').filter(line => line.startsWith('[surv:event-choices')).join(''), /本事件预计|预期篇幅/);
+        assert.ok(guide.includes(fixed));
+        assert.doesNotMatch(guide, /advance::/);
+        assert.match(guide, /\[surv:event-choices\|[^\n]+\|settle::.*\|settle::/);
+        if (k === 1) assert.doesNotMatch(guide, /\[surv:(event-resolve|exp-return)\|/);
+        assert.doesNotMatch(turn.playerText, /本事件预计|预期篇幅|推荐|建议|最佳/);
+        assert.doesNotMatch(guide.split('\n').filter(line => line.startsWith('[surv:event-choices')).join(''), /本事件预计|预期篇幅|推荐|建议|最佳/);
     }
     for (const action of [{ checkId: 'check' }, { reportId: 'report' }]) {
-        assert.doesNotMatch(buildImmersiveEventSegmentPrompt({ event, action }), /本事件预计|预期篇幅/);
+        assert.doesNotMatch(buildImmersiveEventSegmentPrompt({ event, action }), /本事件预计|预期篇幅|推荐|建议|最佳/);
         assert.equal(segmentPacingGuide('spire', 4, action), '');
     }
 });

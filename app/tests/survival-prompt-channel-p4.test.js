@@ -586,7 +586,11 @@ test('P4-3: camp event opening & outcome prompts split playerText from system gu
     assert.ok(midSys.content.includes('【当前权威实时状态'), 'mid segment system guide carries authoritative state');
     assert.ok(midSys.content.includes('【演出硬性要求】'), 'mid segment system guide carries rules');
     assert.ok(midSys.content.includes(`[surv:event-resolve|${ev.id}|`), 'mid segment system guide carries resolve protocol');
-    assert.ok(midSys.content.includes('advance::') && midSys.content.includes('settle::'), 'mid segment system guide teaches advance/settle choices');
+    for (const guide of [openSys.content, midSys.content]) {
+        assert.doesNotMatch(guide, /advance::/);
+        assert.match(guide, /\[surv:event-choices\|[^\n]+\|settle::.*\|settle::/);
+        assert.match(guide, /开篇段禁止输出结案标签.*本段写完结局并输出当前目标的结案标签/);
+    }
     assert.doesNotMatch(midSys.content, /^营长没有采用预设选项/m, 'player action is moved out of system guide into playerText');
     assert.ok(midD0, 'mid segment has depth-0 reminder');
     assert.match(midD0.content, /【极速精炼约束】/);

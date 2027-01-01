@@ -2638,3 +2638,54 @@ test('M4b：带队探险主动收束一次返营，不重演出发或混入推�
         assert.match(doc.querySelector('[data-camp-event-outcome-modal]').textContent, /探险结果/);
     } finally { await h.close(); }
 });
+
+async function openGateStory(t) {
+    const { dom, win } = createFakeReaderDom();
+    const api = createMockHost();
+    const reader = createFakeIgsUi();
+    win.AutoCardUpdaterAPI = api;
+    const logicalSource = createLogicalChatSource(() => api);
+    await logicalSource.read();
+    const igs = bootstrapIGS({ global: win, igsUi: reader, indexedDB: null, logicalSource, survivalConfig: getConfig(),
+        autoAttachExplorationPill: false, autoAttachCampLauncher: false, autoEnterSurvivalUi: false,
+        startupDelayMs: 60000, eventPregenDelayMs: 60000 });
+    t.after(async () => { await igs.shutdown(); dom.window.close(); });
+    const id = 'ev_p6_gate';
+    const copy = createDeferred();
+    const request = t.mock.fn(() => copy.promise);
+    t.mock.method(igs.secondaryLlm, 'request', (prompt, opts) => opts.leaseKey === 'event-outcome-copy' ? request(prompt) : '');
+    const opening = igs.pregenerateImmersiveCampEvent({ linkedEvent: { id, title: '东门铁网异响' } });
+    await waitForGate(() => api.concurrentCalls[0]);
+    api.concurrentCalls[0].resolve('风里传来铁网撞击声。[surv:event-choices|东门铁网异响|东门|settle::加派哨兵::轮流驻守::守住东门。::士气+1|settle::加固铁网::取来铁丝::修好了东门。::废铁-1]');
+    await opening;
+    await igs.openImmersiveCampEvent('opening', id);
+    igs.survivalIgsHud.setReaderLastPage(true, { messageId: 2 });
+    return { igs, api, id, doc: win.document, reader, copy, request };
+}
+
+async function waitForGate(fn) {
+    for (let i = 0; i < 200; i++) {
+        if (fn()) return;
+        await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.fail(`未等到 ${fn}`);
+}
+
+test('全结案预设：重放与 HUD 正常，只有自定义输入推进，本地处置不发新请求', async t => {
+    const { igs, api, doc, id, request } = await openGateStory(t);
+    const dock = () => doc.querySelector('[data-sh-event-dock="segment"]');
+    assert.equal(dock().querySelectorAll('[data-choice-type="settle"]').length, 2);
+    assert.doesNotMatch(dock().textContent + api.turns.at(-1).body + igs.segmentRunner.getState(id).title, /推荐|建议|最佳|本事件预计/);
+    const next = igs.submitReaderInput('走近查看');
+    await waitForGate(() => api.concurrentCalls[1]);
+    api.concurrentCalls[1].resolve('门外露出一截断锁。[surv:event-choices|东门|断锁|settle::换锁::换上新锁::新锁拴好了。::废铁-1|settle::插销::装上插销::插销固定了。::士气+1]');
+    await next;
+    igs.survivalIgsHud.setReaderLastPage(true, { messageId: 3 });
+    assert.deepEqual(igs.segmentRunner.getState(id).choices.map(c => c.type), ['settle', 'settle']);
+    assert.equal(dock().querySelectorAll('[data-choice-type="settle"]').length, 2);
+    dock().querySelector('[data-choice-type="settle"]').click();
+    await waitForGate(() => doc.querySelector('[data-camp-event-outcome-modal]'));
+    assert.equal(api.concurrentCalls.length, 2);
+    assert.equal(request.mock.callCount(), 0);
+    assert.equal((await igs.replayCampWithDrafts({ force: true })).preview.events.byId[id].status, 'resolved');
+});

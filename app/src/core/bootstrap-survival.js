@@ -1489,7 +1489,10 @@ export function bootstrapIGS(options = {}) {
                         '真实获得才写 [igs-fx:item|获得|名称|描述|类别|稀有度]，结伴写 [surv:companion|姓名|职业身份|外貌简述]。',
                         segmentPacingGuide('spire', segmentIndex, action),
                         concluding ? `本段必须结束此处剧情，文末用 [surv:exp-return|${id}|此处事件的结果] 收束，不再给选项。`
-                            : `自然结案时文末输出 [surv:exp-return|${id}|此处事件的结果]，不再给选项；否则文末输出 [surv:event-choices|地名|探险|settle::抉择::做法::预写结果::废铁+1，物品:旧钥匙|advance::追问::做法::追问内容]。按情境改写，至少一项 settle。${EVENT_COMBAT_RULE}`,
+                            : [
+                                segmentIndex > 1 ? `结案时文末输出 [surv:exp-return|${id}|此处事件的结果]，不再给选项。` : '',
+                                `需要选择时文末输出 [surv:event-choices|地名|探险|settle::抉择::做法::预写结果::废铁+1，物品:旧钥匙|settle::绕行::做法::预写结果]。按情境改写。${EVENT_COMBAT_RULE}`,
+                            ].filter(Boolean).join('\n'),
                     ].join('\n'),
                 }];
             } else if (kind === 'expedition') {

@@ -798,12 +798,19 @@ test('尖塔剧情房从开篇起仅后台引导节奏，超出四段仍可继�
     const ctx = runtime(t, beforeThirdFloor());
     await walkToStory(ctx);
     await until(() => ctx.reader.length);
+    const { buildImmersiveEventOpeningPrompt: opening } = await import('../src/survival/camp-event-runner.js');
+    const fixed = opening().match(/预设选项全部为当场结案.*\n只有自定义输入.*开篇段禁止输出结案标签.*本段写完结局并输出当前目标的结案标签.*$/m)[0];
     for (let k = 1; k <= 5; k++) {
         if (k > 1) assert.equal((await ctx.api.submitReaderInput('继续探路')).ok, true);
         const { input, opts } = ctx.requests[k - 1];
         const prompt = opts.turnPrompts.find(p => p.id === 'igs-survival-spire');
         assert.equal(prompt.position, 'system');
         assert.ok(prompt.content.includes(k === 1 ? '本事件预计约 4 段内收束（当前第 1 段）。本段就把矛盾推到需要营长表态的节点，不要只写铺垫' : k < 4 ? '已接近预期篇幅' : '已超出预期篇幅'));
-        assert.doesNotMatch(input + ctx.turns.at(-1).body + renderEventStageDockHtml(ctx.getOverlay()) + ctx.getOverlay().title, /本事件预计|预期篇幅/);
+        const guide = prompt.content;
+        assert.ok(guide.includes(fixed));
+        assert.doesNotMatch(guide, /advance::/);
+        assert.match(guide, /\[surv:event-choices\|[^\n]+\|settle::.*\|settle::/);
+        if (k === 1) assert.doesNotMatch(guide, /\[surv:(event-resolve|exp-return)\|/);
+        assert.doesNotMatch(input + ctx.turns.at(-1).body + renderEventStageDockHtml(ctx.getOverlay()) + ctx.getOverlay().title, /本事件预计|预期篇幅|推荐|建议|最佳/);
     }
 });

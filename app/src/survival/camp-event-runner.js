@@ -356,9 +356,14 @@ const SEGMENT_SOFT_BUDGET = Object.freeze({ 'camp-event': 6, spire: 4 });
 export function segmentPacingGuide(scene, index, action) {
     if (action?.checkId || action?.reportId || action?.kind === 'conclude') return '';
     const budget = SEGMENT_SOFT_BUDGET[scene];
-    if (index >= budget) return '已超出预期篇幅，本段应写完结局并结案，除非正处于战斗或检定的悬念中';
-    if (index >= budget - 2) return '已接近预期篇幅：没有新悬念时本段直接写完结局并结案；仍需营长决断时，选项里至少一项是收尾';
-    return `本事件预计约 ${budget} 段内收束（当前第 ${index} 段）。本段就把矛盾推到需要营长表态的节点，不要只写铺垫`;
+    const pace = index < budget - 2
+        ? `本事件预计约 ${budget} 段内收束（当前第 ${index} 段）。本段就把矛盾推到需要营长表态的节点，不要只写铺垫`
+        : action?.kind === 'custom' ? `已${index >= budget ? '超出' : '接近'}预期篇幅，没有新悬念时本段按营长行动写完结局并结案` : '';
+    return [
+        '预设选项全部为当场结案的处置：给出 2–3 个 settle::，每项完整合理、有代价或收获，现场有冲突时可含 combat::。选项标题和说明不得出现推荐、建议、最佳等字样。',
+        '只有自定义输入才能推进下一段。开篇段禁止输出结案标签，只把矛盾推到需要营长表态的节点并给出选项。续写时，若营长行动本身是收尾（撤走、交出、处决、谈妥、放行等），本段写完结局并输出当前目标的结案标签；否则继续发展，再给一组当场结案选项。',
+        pace,
+    ].filter(Boolean).join('\n');
 }
 
 export function buildImmersiveEventOpeningPrompt({ state, config = null, linkedEvent = null } = {}) {
@@ -417,8 +422,8 @@ export function buildImmersiveEventOpeningPrompt({ state, config = null, linkedE
         EVENT_COMBAT_RULE,
         EVENT_CHECK_RULE,
         BLUEPRINT_RULE,
-        '3. 未提议检定时，务必在正文最末尾另起一行输出严格格式化的选择标签（2~3个选项，每项必须显式声明类型前缀 `advance::` 推进下一幕、`combat::` 迎战或 `settle::` 当场本地结案，且至少包含 1 个 `settle::` 选项；`settle::` 项必须附带 50~100 字生动预制结果文案与简短数值变动，使用 `::` 分隔）：',
-        `[surv:event-choices|${linkedEvent?.title ? String(linkedEvent.title).slice(0, 18) : '12字内事件标题'}|${linkedEvent?.badgeLabel ? String(linkedEvent.badgeLabel).slice(0, 8) : '6字内地图标'}|advance::推进选项标题::简短说明与风险::营长进一步行动的描述句|settle::结案选项标题::简短说明与风险::选择后50~100字生动结果画面::资源或士气变动如口粮-2,士气+2]`,
+        '3. 未提议检定时，务必在正文最末尾另起一行输出严格格式化的选择标签（`settle::` 项必须附带 50~100 字生动预制结果文案与简短数值变动，使用 `::` 分隔）：',
+        `[surv:event-choices|${linkedEvent?.title ? String(linkedEvent.title).slice(0, 18) : '12字内事件标题'}|${linkedEvent?.badgeLabel ? String(linkedEvent.badgeLabel).slice(0, 8) : '6字内地图标'}|settle::处置标题::做法::预制结果::士气+1|settle::结案选项标题::简短说明与风险::选择后50~100字生动结果画面::资源或士气变动如口粮-2,士气+2]`,
     ].filter(Boolean).join('\n');
 }
 
@@ -482,8 +487,8 @@ export function buildImmersiveEventSegmentPrompt({
             '【演出硬性要求】',
             EVENT_COMBAT_RULE,
             `1. 请承接当前营地事件现场，写出主角按此方案推进后的现场演变与人物反应（当前第 ${segIdx} 段）。`,
-            `2. 若事态自然尘埃落定，请在文末输出合法数值结算标签并附带 ${resolveTagSpec} 完成结案（结案时不要输出 [surv:event-choices]）；若局势仍有后续转折需要营长继续决断，请在文末另起一行输出选择标签（同时包含 \`advance::\` 推进项与至少 1 个 \`settle::\` 结案项）：`,
-            `[surv:event-choices|${String(evTitle).slice(0, 18)}|${String(evBadge).slice(0, 8)}|advance::继续追查::说明::推进动作句|settle::当场收尾::说明::50~100字预制结果::士气+2]`,
+            `2. 若事态自然尘埃落定，请在文末输出合法数值结算标签并附带 ${resolveTagSpec} 完成结案（结案时不要输出 [surv:event-choices]）；若局势仍有后续转折需要营长继续决断，请在文末另起一行输出选择标签：`,
+            `[surv:event-choices|${String(evTitle).slice(0, 18)}|${String(evBadge).slice(0, 8)}|settle::撤离::说明::50~100字预制结果::士气-1|settle::当场收尾::说明::50~100字预制结果::士气+2]`,
             '3. 【极速精炼约束】请将内部思考压缩在 120 字以内，不要反复核对历史楼层，立刻输出 180~320 字紧凑正文与文末标签。',
         ];
 
