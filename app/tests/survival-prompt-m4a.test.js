@@ -54,3 +54,20 @@ test('M4a：营地深入互动、事件三阶段、亲征出发及指挥只写�
         assert.doesNotMatch(text, /\[igs-(?:scene|char|thought):/);
     }
 });
+
+test('营地开篇至超期：节奏只进系统引导，战报和检定续写除外', async () => {
+    const { buildImmersiveEventOpeningTurnPayload, buildImmersiveEventSegmentTurnPayload } = await import('../src/core/bootstrap-survival.js');
+    const { segmentPacingGuide } = await import('../src/survival/camp-event-runner.js');
+    for (let k = 1; k <= 8; k++) {
+        const turn = k === 1 ? buildImmersiveEventOpeningTurnPayload({ linkedEvent: event })
+            : buildImmersiveEventSegmentTurnPayload({ event, action: { kind: 'custom', text: '再追问' }, segmentIndex: k });
+        const guide = turn.turnPrompts.find(p => p.position === 'system').content;
+        assert.ok(guide.includes(k < 4 ? `本事件预计约 6 段内收束（当前第 ${k} 段）。本段就把矛盾推到需要营长表态的节点，不要只写铺垫` : k < 6 ? '已接近预期篇幅' : '已超出预期篇幅'));
+        assert.doesNotMatch(turn.playerText, /本事件预计|预期篇幅/);
+        assert.doesNotMatch(guide.split('\n').filter(line => line.startsWith('[surv:event-choices')).join(''), /本事件预计|预期篇幅/);
+    }
+    for (const action of [{ checkId: 'check' }, { reportId: 'report' }]) {
+        assert.doesNotMatch(buildImmersiveEventSegmentPrompt({ event, action }), /本事件预计|预期篇幅/);
+        assert.equal(segmentPacingGuide('spire', 4, action), '');
+    }
+});

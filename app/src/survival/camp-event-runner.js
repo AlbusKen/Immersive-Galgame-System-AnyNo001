@@ -351,6 +351,16 @@ export function buildEventCheckOutcomePrompt(check, result) {
     ].join('\n');
 }
 
+const SEGMENT_SOFT_BUDGET = Object.freeze({ 'camp-event': 6, spire: 4 });
+
+export function segmentPacingGuide(scene, index, action) {
+    if (action?.checkId || action?.reportId || action?.kind === 'conclude') return '';
+    const budget = SEGMENT_SOFT_BUDGET[scene];
+    if (index >= budget) return '已超出预期篇幅，本段应写完结局并结案，除非正处于战斗或检定的悬念中';
+    if (index >= budget - 2) return '已接近预期篇幅：没有新悬念时本段直接写完结局并结案；仍需营长决断时，选项里至少一项是收尾';
+    return `本事件预计约 ${budget} 段内收束（当前第 ${index} 段）。本段就把矛盾推到需要营长表态的节点，不要只写铺垫`;
+}
+
 export function buildImmersiveEventOpeningPrompt({ state, config = null, linkedEvent = null } = {}) {
     const day = Number(state?.clock?.day) || 1;
     const slotName = state?.clock?.slotName || '白天';
@@ -401,6 +411,7 @@ export function buildImmersiveEventOpeningPrompt({ state, config = null, linkedE
         clueHook,
         advantageHint,
         '【演出硬性要求】',
+        segmentPacingGuide('camp-event', 1),
         '1. 这是一场即将弹在据点地图上的完整沉浸式事件开篇：请生动细腻地描写环境和冲突，把矛盾冲突推到需要营长立刻决断的悬念高潮处停下——**本轮绝不要替营长做决定，也不要提前写出结局！**',
         '2. 严禁虚构不在名单中的营地成员。',
         EVENT_COMBAT_RULE,
@@ -483,6 +494,7 @@ export function buildImmersiveEventSegmentPrompt({
         actionLine,
         readiness ? `当前据点备战态势参考：${readiness.label}（${readiness.summary}）。若玩家方案善用了已有布防或情报应给予明显优势回报；若盲目硬干则承担真实代价。` : '',
         cluePrompt,
+        segmentPacingGuide('camp-event', segIdx, action),
         ...rules,
         ...(!action?.reportId && !concluding ? [BLUEPRINT_RULE, EVENT_CHECK_RULE] : []),
     ].filter(Boolean).join('\n');

@@ -793,3 +793,17 @@ test('M4b：尖塔第五层收束仅结算剧情房间，远征保持 active 并
     assert.equal(outcomes.length, 1);
     assert.equal(outcomes[0].outcomeText, '小队离开木屋');
 });
+
+test('尖塔剧情房从开篇起仅后台引导节奏，超出四段仍可继续行动', async t => {
+    const ctx = runtime(t, beforeThirdFloor());
+    await walkToStory(ctx);
+    await until(() => ctx.reader.length);
+    for (let k = 1; k <= 5; k++) {
+        if (k > 1) assert.equal((await ctx.api.submitReaderInput('继续探路')).ok, true);
+        const { input, opts } = ctx.requests[k - 1];
+        const prompt = opts.turnPrompts.find(p => p.id === 'igs-survival-spire');
+        assert.equal(prompt.position, 'system');
+        assert.ok(prompt.content.includes(k === 1 ? '本事件预计约 4 段内收束（当前第 1 段）。本段就把矛盾推到需要营长表态的节点，不要只写铺垫' : k < 4 ? '已接近预期篇幅' : '已超出预期篇幅'));
+        assert.doesNotMatch(input + ctx.turns.at(-1).body + renderEventStageDockHtml(ctx.getOverlay()) + ctx.getOverlay().title, /本事件预计|预期篇幅/);
+    }
+});
