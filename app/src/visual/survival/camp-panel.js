@@ -7257,11 +7257,14 @@ export function createCampPanel({
         const production = [];
         const craft = [];
         const byId = new Map();
-        const recipes = [...Object.values(registry?.recipes || {}), ...RECIPES.filter(r => getRecipe(r.id, registry) === r)];
-        for (const recipe of recipes) {
-            if (recipe.era > era) continue;
-            const bill = recipe.destination === 'resources';
+        const recipes = [];
+        const builtins = RECIPES.filter(r => getRecipe(r.id, registry) === r);
+        for (const recipe of [...Object.values(registry?.recipes || {}), ...builtins]) {
+            if (recipe?.era > era) continue;
+            const bill = recipe?.destination === 'resources';
             const check = checkRecipe(recipe, context, bill ? 'bill-set' : 'camp-craft');
+            if (check.unlocked == null || (!check.unlocked && Object.hasOwn(registry?.recipes || {}, recipe.id))) continue;
+            recipes.push(recipe);
             const row = { recipe, check, hints: recipeHints(recipe, check, buildings, resDefs) };
             (bill ? production : craft).push(row);
             byId.set(recipe.id, row);
@@ -10103,7 +10106,10 @@ export function createCampPanel({
 
         const billRowsHtml = bills.length
             ? bills.map((b) => {
-                const { recipe: rec, hints } = catalog.byId.get(b.recipeId);
+                const row = catalog.byId.get(b.recipeId);
+                const rec = row.recipe;
+                const hints = b.lotId ? recipeHints(rec, checkRecipe(rec, catalog.context, 'bill-set', b.lotId),
+                    catalog.buildings, resDefs) : row.hints;
                 const enabled = b.enabled !== false;
                 const modeTxt = modeLabels[b.mode] || b.mode;
                 const targetTxt = b.mode === 'continuous'

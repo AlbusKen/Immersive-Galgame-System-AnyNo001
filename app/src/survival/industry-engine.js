@@ -1422,7 +1422,10 @@ function missingInputs(resources, inputs) {
 export function checkRecipe(recipe, context, op, lotId) {
     const { state, registry, stations, config, power } = context;
     const camp = state?.camp;
-    if (!recipe) return { ok: false, reason: 'unknown-recipe' };
+    if (!recipe?.id || !recipe.name || !Array.isArray(recipe.buildings) || !recipe.buildings.length
+        || !recipe.inputs || !recipe.outputs || !(recipe.minLevel >= 1)) {
+        return { ok: false, reason: 'unknown-recipe' };
+    }
     const production = recipe.destination === 'resources';
     if (production ? op !== 'bill-set' : op !== 'camp-craft'
         || !['tacticalBag', 'battleBuff'].includes(recipe.destination)) {
