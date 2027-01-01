@@ -11,12 +11,12 @@ import {
 } from '../src/core/bootstrap-survival.js';
 import { createLogicalChatSource } from '../src/survival/logical-chat-source.js';
 import { createDraftsStore } from '../src/survival/turn-journal/drafts-store.js';
-import { createTurnComposer, normalizeTurnPrompts } from '../src/survival/turn-composer.js';
+import { normalizeTurnPrompts } from '../src/survival/turn-composer.js';
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
 import { isLedExpeditionStoryEntry, replayJournal } from '../src/survival/turn-journal/replay.js';
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
 import { buildLedExpeditionCommandPrompt, formatExpeditionScopedBrief } from '../src/survival/expedition-planner.js';
-import { appendChronicleEntry, buildUnsummarizedLedgerBlock, MEMORY_RECALL_COUNT } from '../src/survival/camp-chronicles.js';
+import { buildUnsummarizedLedgerBlock, MEMORY_RECALL_COUNT } from '../src/survival/camp-chronicles.js';
 import { rollDailySpecialEvent } from '../src/survival/camp-events.js';
 
 function getConfig() {
@@ -211,7 +211,7 @@ test('调用方的 input 段保留位置和内容，不携带 depth、role，也
 
 const expectedDbAssist = { plot: false, hybridRecall: true, hybridRecallCount: MEMORY_RECALL_COUNT };
 
-function assertLedger(prompts) {
+function assertLedger(prompts, ...additionalLines) {
     const regionIndex = prompts.findIndex(p => p.id === 'igs-survival-region-prologue-ctx');
     assert.notEqual(regionIndex, -1);
     const ledger = prompts[regionIndex + 1];
@@ -221,6 +221,7 @@ function assertLedger(prompts) {
             '【未总结程序记录】',
             '第1天｜第1天·净水井滤网检修：老陶在北侧净水井换下锈穿的滤网并记下水源读数。',
             '第1天｜库房交接：交还钥匙。',
+            ...additionalLines,
         ].join('\n'),
     });
     assert.equal(prompts.filter(p => p.id === ledger.id).length, 1);
@@ -424,10 +425,16 @@ test('P4-2: zero-layer mode keeps recall and region/prologue out of setExtension
 
         const bgRes = await igs.submitBackgroundExpeditionTurn({
             expId: 'exp_p4_check',
+            departure: true,
             playerText: '检查营地周边旧管网',
             title: '探险 · 周边',
         });
         assert.equal(bgRes.ok, true);
+        assert.equal(env.concurrentCalls.length, 1);
+        assert.match(env.concurrentCalls[0].input, /主角带队探险 · 出发/);
+        assert.deepEqual(env.concurrentCalls[0].opts.dbAssist, expectedDbAssist);
+        assertLedger(env.concurrentCalls[0].opts.turnPrompts);
+        assert.equal(igs.getLastMemoryRecall(), null);
 
         // setExtensionPrompt 中绝不出现记忆召回与区域/序章常驻段，但舞台格式常驻段不受影响
         const injectedIds = env.setExtensionPromptCalls.map((c) => c.id);
@@ -548,18 +555,26 @@ test('P4-3: camp event opening & outcome prompts split playerText from system gu
     assert.match(finalD0.content, /必须输出 \[surv:event-resolve/);
 });
 
-test('P4-4: buildLedExpeditionCommandPrompt splits player command from system guide, depth-1 recall, and depth-0 reminder without duplicating recall', async () => {
+test('P4-4: 探险指令与引导分离，后台预生成使用混合召回并在区域后注入完整账本', async t => {
     const cfg = getConfig();
-    const state = replayJournal([makeStartTurn()], cfg, { sessionId: 'sess-p4-exp' });
-    appendChronicleEntry(state, {
-        id: 'chr_exp_old',
-        kind: 'expedition',
-        day: 1,
-        title: '旧诊所勘察',
-        overview: '曾发现配电室后门被锁死。',
-        participants: ['林野'],
-        location: '旧诊所',
+    const env = createFakeZeroLayerEnv();
+    const draftsStore = createDraftsStore({ indexedDB: null });
+    const igs = bootstrapIGS({
+        global: env.win, indexedDB: null, draftsStore, survivalConfig: cfg,
+        autoAttachExplorationPill: false, autoAttachCampLauncher: false, startupDelayMs: 60000,
     });
+    t.after(async () => { await igs.shutdown(); env.dom.window.close(); });
+    await igs.logicalSource.read();
+    const { scope, preview: state } = await igs.replayCampWithDrafts();
+    const op = await draftsStore.enqueueOp(scope, {
+        v: 1, op: 'chronicle-add', chronicleId: 'chr_exp_old', kind: 'expedition',
+        title: '旧诊所勘察', summary: '曾发现配电室后门被锁死。', participants: ['林野'], location: '旧诊所',
+    });
+    assert.equal(op.ok, true);
+    const departure = await draftsStore.enqueueOp(scope, {
+        v: 1, op: 'expedition-depart', expId: 'exp_9', leader: 'lead', squad: ['lead'], destId: cfg.destinations[0].id,
+    });
+    assert.equal(departure.ok, true);
 
     const payload = buildLedExpeditionCommandPrompt({
         expedition: { expId: 'exp_9', destId: 'clinic', destName: '旧诊所', squad: ['lead'], elapsedSlots: 2 },
@@ -569,14 +584,12 @@ test('P4-4: buildLedExpeditionCommandPrompt splits player command from system gu
         clock: state.clock,
         state,
         dest: { id: 'clinic', name: '旧诊所', description: '废弃社区诊所', danger: 'medium' },
-        recalledChroniclesPrompt: '[探险相关过往记忆]\n- 旧诊所配电室后门曾被铁链锁死。',
     });
 
     assert.equal(payload.playerText, '撬开配电室后门，用手电检查地下室入口。');
     assert.doesNotMatch(payload.playerText, /\[主角带队探险|强空间锁定|输出规则|\[探险相关过往记忆/);
 
     const sysPrompt = payload.turnPrompts.find((p) => p.position === 'system');
-    const recallPrompt = payload.turnPrompts.find((p) => p.id === 'igs-survival-memory-recall');
     const d0Prompt = payload.turnPrompts.find((p) => p.position === 'depth' && p.depth === 0);
 
     assert.ok(sysPrompt, 'expedition command has system guide');
@@ -586,48 +599,26 @@ test('P4-4: buildLedExpeditionCommandPrompt splits player command from system gu
     assert.ok(sysPrompt.content.includes('输出规则：'));
     assert.ok(sysPrompt.content.includes('[surv:exp-return|exp_9|'));
 
-    assert.ok(recallPrompt, 'expedition recalled chronicles move into depth-1 turnPrompts');
-    assert.equal(recallPrompt.position, 'depth');
-    assert.equal(recallPrompt.depth, 1);
-    assert.ok(recallPrompt.content.includes('[探险相关过往记忆]'));
-
+    assert.equal(payload.turnPrompts.some(p => p.id === 'igs-survival-memory-recall'), false);
     assert.ok(d0Prompt, 'expedition command has depth-0 short reminder');
     assert.match(d0Prompt.content, /请在下一处节点停下等待新指令/);
 
-    // 通过 turnComposer 提交时，不重复注入第二条 igs-survival-memory-recall，且仍附带 depth-1 区域段
-    const submitted = [];
-    const composer = createTurnComposer({
-        logicalSource: {
-            read: async () => ({ ok: true, status: 'published', sessionId: 's1', branchId: 'main', headTurnId: 't1', turns: [] }),
-        },
-        draftsStore: {
-            listScopes: async () => [],
-            load: async () => ({ ok: true, draft: { items: [], batchId: null } }),
-            clear: async () => ({ ok: true }),
-        },
-        onBeforeSubmit: ({ turnPrompts }) => ({
-            turnPrompts: [
-                { id: 'igs-survival-region-prologue-ctx', position: 'depth', depth: 1, role: 'system', content: '区域段' },
-                { id: 'igs-survival-memory-recall', position: 'depth', depth: 1, role: 'system', content: '不应覆盖调用方召回' },
-            ],
-        }),
-        submitZeroLayerConcurrent: async (input, opts) => {
-            submitted.push({ input, opts });
-            return { ok: true, turnId: 't2', headTurnId: 't2' };
-        },
-    });
-    const res = await composer.submitTurnQueued({
+    // 真实后台段落走 segmentRunner 而非 turnComposer，账本还应包括本次尚未发布的草稿。
+    const res = await igs.submitBackgroundExpeditionTurn({
+        expId: 'exp_9',
         playerText: payload.playerText,
-        turnPrompts: payload.turnPrompts,
-        concurrent: true,
-        markerId: 'exp_9_cmd',
     });
     assert.equal(res.ok, true);
-    assertFormatInput(submitted[0]);
-    const recalls = submitted[0].opts.turnPrompts.filter((p) => p.id === 'igs-survival-memory-recall');
-    assert.equal(recalls.length, 1, 'caller expedition recall must not be duplicated');
-    assert.ok(recalls[0].content.includes('[探险相关过往记忆]'));
-    assert.ok(submitted[0].opts.turnPrompts.some((p) => p.id === 'igs-survival-region-prologue-ctx'));
+    assert.equal(env.concurrentCalls.length, 1);
+    const call = env.concurrentCalls[0];
+    assertFormatInput(call);
+    assert.equal(call.input, payload.playerText);
+    assert.equal(call.opts.previewOnly, true);
+    assert.deepEqual(call.opts.dbAssist, expectedDbAssist);
+    assertLedger(call.opts.turnPrompts, '第1天｜旧诊所勘察：曾发现配电室后门被锁死。');
+    assert.ok(call.opts.turnPrompts.some(p => p.id === sysPrompt.id && p.content.includes('指挥推进')));
+    assert.ok(call.opts.turnPrompts.some(p => p.id === d0Prompt.id && p.content === d0Prompt.content));
+    assert.equal(igs.getLastMemoryRecall(), null);
 });
 
 test('P4-5: pregenerateImmersiveCampEvent previewOnly path sends clean playerText + ledger + hybrid recall', async () => {
@@ -823,6 +814,8 @@ test('P4-7: replayJournal identifies led expedition turns via persisted <surv-tu
         assert.equal(env.concurrentCalls.length, 1);
         assertFormatInput(env.concurrentCalls[0]);
         assert.equal(env.concurrentCalls[0].opts.previewOnly, true);
+        assert.deepEqual(env.concurrentCalls[0].opts.dbAssist, expectedDbAssist);
+        assertLedger(env.concurrentCalls[0].opts.turnPrompts);
         assert.doesNotMatch(env.concurrentCalls[0].input, /\[主角带队探险/);
         const segment = env.concurrentCalls[0].opts.turnPrompts.find((p) => p.id === 'igs-survival-expedition-segment');
         assert.match(segment.content, /【外部探险独立上下文】/);

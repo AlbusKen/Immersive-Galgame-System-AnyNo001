@@ -24,7 +24,7 @@ import { createPointsFloorRecord } from '../survival/points-floor-record-surviva
 import { createDraftsStore, createPendingFloorNoteQueue, draftScopeKey } from '../survival/turn-journal/drafts-store.js';
 import { replayJournal, replayWithPendingDrafts, extractVisibleStoryExcerpt, parseBodySurvivalTags, prepareCompanionsForCommit, takeEventRecruits } from '../survival/turn-journal/replay.js';
 import { getCampUnlockStatus, getPrologueHungerStatus } from '../survival/camp-engine.js';
-import { buildUnsummarizedLedgerBlock, MEMORY_RECALL_COUNT, recallChroniclesForNpc } from '../survival/camp-chronicles.js';
+import { buildUnsummarizedLedgerBlock, MEMORY_RECALL_COUNT } from '../survival/camp-chronicles.js';
 import { generateBatchId, parseTurnBlock, stripSurvTurnTags } from '../survival/turn-journal/block.js';
 import { hasBatchInTurns } from '../survival/turn-journal/lineage.js';
 import { loadSurvivalConfig } from '../survival/config/load.js';
@@ -1124,9 +1124,13 @@ export function bootstrapIGS(options = {}) {
             liveState = readCachedSurvivalPreview();
         }
 
+        return buildSurvivalTurnContext(liveState, effectiveConfig);
+    }
+
+    function buildSurvivalTurnContext(liveState, config) {
         const perTurnPrompts = [];
         const identity = tavernExclusion();
-        const survivalWorldSegment = buildSurvivalZeroLayerContextSegment(liveState, { ...effectiveConfig, tavernUserName: identity.tavernUserName });
+        const survivalWorldSegment = buildSurvivalZeroLayerContextSegment(liveState, { ...config, tavernUserName: identity.tavernUserName });
         if (survivalWorldSegment) perTurnPrompts.push(survivalWorldSegment);
         // 正文标签也会写入账本。沿用身份隔离，不能把模型复述的宿主人设当成程序事实重新发出。
         const leadName = liveState?.survivors?.byId?.lead?.name || liveState?.protagonist?.name;
@@ -1501,10 +1505,6 @@ export function bootstrapIGS(options = {}) {
                     ? { playerText: buildLedExpeditionDepartPrompt({ expedition: exp, squadMembers, dest, camp: view.preview.camp, clock: view.preview.clock, state: view.preview, combatRule: EVENT_COMBAT_RULE }), turnPrompts: [] }
                     : buildLedExpeditionCommandPrompt({ expedition: exp, squadMembers, dest, commandText: playerText, camp: view.preview.camp, clock: view.preview.clock, state: view.preview, combatRule: EVENT_COMBAT_RULE });
                 playerText = payload.playerText;
-                if (segmentIndex === 1 && record.meta.departure === true) {
-                    recordMemoryRecallSnapshot({ at: Date.now(), mode: 'expedition', source: 'expedition-depart',
-                        queryText: exp.destName, entries: [], promptBlock: playerText, diagnostics: [] });
-                }
                 turnPrompts = [...payload.turnPrompts, ...(turnPrompts || []), {
                     id: 'igs-survival-expedition-segment', position: 'system', role: 'system',
                     content: `${formatExpeditionScopedBrief(view.preview, exp, view.config)}\n当前第 ${segmentIndex}/${maxSegments} 段。${isFinalSegment
@@ -1512,12 +1512,14 @@ export function bootstrapIGS(options = {}) {
                         : '未返营时文末输出 [surv:event-choices|探险决断|探险|advance::继续探索::行动说明|settle::撤离返营::带队撤回::小队返营]。'}`,
                 }];
             }
-            const perTurnCtx = kind !== 'expedition' && snap && snap.ok === true
-                ? prepareMainMemoryRecallBeforeSubmit({
-                    playerText,
+            // 亲征沿用同一份区域和完整账本，但不把营地幕后暗线带到外部现场。
+            const perTurnCtx = kind === 'expedition'
+                ? buildSurvivalTurnContext({
+                    ...view.preview,
+                    camp: { ...view.preview.camp, intrigue: null },
+                }, view.config)
+                : snap?.ok === true ? prepareMainMemoryRecallBeforeSubmit({
                     snap,
-                    allOps: [],
-                    turnPrompts,
                     stateOverride: view?.ok ? view.preview : null,
                     configOverride: view?.ok ? view.config : null,
                 })
@@ -4271,30 +4273,7 @@ export function bootstrapIGS(options = {}) {
             const byId = auth?.survivors?.byId || {};
             const squadIds = Array.from(new Set((Array.isArray(activeLedExp.squad) && activeLedExp.squad.length ? activeLedExp.squad : ['lead']).filter(Boolean)));
             const squadMembers = squadIds.map((id) => byId[id] || { id, name: id === 'lead' ? '主角' : id, roleTitle: id === 'lead' ? '营长' : '队员' });
-            const squadNames = squadMembers.map((s) => s.name || s.id).filter(Boolean);
             const expConfig = view?.config || resolveActiveSurvivalConfig().config || {};
-            const expRecalled = recallChroniclesForNpc({
-                mode: 'expedition',
-                queryText: text,
-                recentTurns: readRecentMainTurnsForRecall(null, 2),
-                locationHint: activeLedExp.destName || '',
-                state: auth,
-                config: expConfig,
-                stateChronicles: auth?.chronicles || [],
-                acuTableData: readSafeAcuTablesForRecall(view?.snapshot),
-                identity: tavernExclusion(),
-                allowedEntityNames: [...squadNames, activeLedExp.destName || ''],
-                limit: 4,
-            });
-            recordMemoryRecallSnapshot({
-                at: Date.now(),
-                mode: 'expedition',
-                queryText: text.slice(0, 160),
-                source: 'expedition-command',
-                entries: expRecalled.entries,
-                promptBlock: expRecalled.promptBlock,
-                diagnostics: expRecalled.diagnostics,
-            });
             const expDest = (expConfig?.destinations || []).find((d) => d.id === activeLedExp.destId)
                 || listUnlockedQuestDestinations(auth).find((d) => d.id === activeLedExp.destId)
                 || null;
@@ -4306,7 +4285,6 @@ export function bootstrapIGS(options = {}) {
                 clock: auth?.clock || {},
                 state: auth,
                 dest: expDest,
-                recalledChroniclesPrompt: expRecalled.promptBlock,
             });
             const scopedBrief = formatExpeditionScopedBrief(auth, { ...activeLedExp, squad: squadIds }, expConfig);
             await campPanel.open({ primaryMode: true, tab: 'build' });

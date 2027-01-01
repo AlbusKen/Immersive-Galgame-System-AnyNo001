@@ -2526,7 +2526,6 @@ export function buildLedExpeditionDepartPrompt({
     camp = {},
     clock = {},
     state = null,
-    recalledChroniclesPrompt = '',
     combatRule = '若现场明确爆发敌对冲突需要交战，请在文末附 [igs-combat:start|遭遇名|敌人名×数量|无|normal]（玩家看完本轮剧情后会弹窗确认进入战斗）',
 } = {}) {
     const campName = camp?.name || '据点';
@@ -2592,7 +2591,6 @@ export function buildLedExpeditionDepartPrompt({
         `任务编号：${expedition?.expId || ''}｜目的地：${destName}（危险度：${dest?.danger || 'low'}）`,
         ...missionBlockLines,
         `${rosterHeader}\n${memberLines}`,
-        String(recalledChroniclesPrompt || '').trim(),
         `上下文隔离规则：本轮只聚焦本次「${destName}」外部探险本身与上述 ${count} 名实际参与人员的行动；不要带入或混写据点内其他突发事件、其他小队探险或留守营地人员的无关剧情。`,
         `输出规则：本轮只写小队抵达并展开初步搜寻/探索时遇到的局面，在关键抉择处收尾等待营长下一步指令；**除非小队已经决定返回且成功抵达据点，否则不要输出 [surv:exp-return|...]**。凡同伴开口均用 [igs-char:角色全名|表情|对白]。请按本次赶路与探查实际耗时在文末附 [surv:time|+1段|赶路与初步勘查]（每段=6小时，长途或鏖战可写 +2段）。若中途获得/消耗物资按实际附 [surv:res|资源|±数量|原因]；${combatRule}；仅当最终成功返回据点时才附 [surv:exp-return|${expedition?.expId || 'exp'}|返营简述] 与 [surv:chronicle|第${day}天·${destName}探险纪要|一句话核心概要|经过详情（2~3句）|物资与人员变动]。`,
     ].filter(Boolean).join('\n');
@@ -2606,7 +2604,6 @@ export function buildLedExpeditionCommandPrompt({
     clock = {},
     state = null,
     dest = null,
-    recalledChroniclesPrompt = '',
     combatRule = '若现场爆发需要进入战斗的敌对冲突，请附 [igs-combat:start|遭遇名|敌人名×数量|无|normal]',
 } = {}) {
     const campName = camp?.name || '据点';
@@ -2663,16 +2660,6 @@ export function buildLedExpeditionCommandPrompt({
             content: systemGuide,
         },
     ];
-    const recalledText = String(recalledChroniclesPrompt || '').trim();
-    if (recalledText) {
-        turnPrompts.push({
-            id: 'igs-survival-memory-recall',
-            position: 'depth',
-            depth: 1,
-            role: 'system',
-            content: recalledText,
-        });
-    }
     turnPrompts.push({
         id: 'igs-survival-expedition-command-reminder',
         position: 'depth',
