@@ -4,6 +4,8 @@ import { JSDOM } from 'jsdom';
 import { bootstrapSurvivalIGS } from '../src/core/bootstrap-survival.js';
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
 import { applyRadioRespondOp, listPendingRadioCalls } from '../src/survival/radio-engine.js';
+import { createCampEventDirector } from '../src/survival/camp-event-director.js';
+import { requestSquadEvent } from '../src/survival/radio-director.js';
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
 import { validateOp } from '../src/survival/turn-journal/ops-schema.js';
 import { replayJournal, replayWithPendingDrafts } from '../src/survival/turn-journal/replay.js';
@@ -112,7 +114,7 @@ test('外派：真实领队弱信号、跨时段结算一次、提前归队无�
     const done = after.radioCalls.byId[call.id];
     assert.equal(done.status, 'auto-resolved');
     assert.ok(after.pendingBriefLines.some(line => line.includes(done.resolutionText)));
-    assert.ok(Object.keys(after.expeditions.byId.away.collectedLoot).length || after.survivors.byId.m1.injury >= 22);
+    assert.equal(after.expeditions.byId.away.collectedLoot.wood, 2);
     assert.deepEqual(after.radioCalls, replay([...field, clock(1), clock(1)]).radioCalls);
     assert.equal(listPendingRadioCalls(replay([...field, { v: 1, op: 'expedition-return', expId: 'away', outcome: 'auto' }])).length, 0);
 });
@@ -145,22 +147,31 @@ test('预设扣费、库存不足拒绝、重复结案拒绝、自定义指令�
     assert.deepEqual(replayJournal([turn([...field, custom])], config, scope).radioCalls, after.radioCalls);
 });
 
-test('外派行动需要判定，失败只结伤、成功只入库一次', () => {
-    for (const roll of [1, 100]) {
-        const state = replay(field);
-        const [call] = listPendingRadioCalls(state);
-        call.roll = roll;
-        const first = call.choices[0];
-        first.risk = 50; // 旧来电选项仍按既有风险字段结算。
-        const inventory = { ...state.camp.resources };
-        assert.ok(applyRadioRespondOp(state, config, respond({ choiceId: first.id })).ok);
-        if (roll === 1) {
-            assert.deepEqual(state.camp.resources, inventory);
-            assert.equal(state.survivors.byId.m1.injury, 22);
-        } else {
-            assert.deepEqual(state.expeditions.byId.away.collectedLoot, first.resources);
-            for (const [key, n] of Object.entries(first.resources)) assert.equal(state.camp.resources[key], inventory[key] + n);
-        }
+test('radio-spawn 的手动与超时结算均按代码给伤势、收益及道具，草稿与正式重放一致', () => {
+    const spawn = callOp('camp');
+    Object.assign(spawn.choices[0].effects, { injury: { target: 'm1', level: '轻伤' }, item: 'smoke_bomb',
+        favorDelta: 2, raidWeaken: 2 });
+    const ops = [...field.slice(0, -1), spawn];
+    const before = replay(ops);
+    assert.equal(Object.hasOwn(before.radioCalls.byId.radio_1, 'roll'), false);
+    for (const automatic of [false, true]) {
+        const complete = [...ops, automatic ? clock(2) : respond({ choiceId: 'clear' })];
+        const state = replay(complete);
+        const live = replayJournal([turn(complete)], config, scope);
+        assert.deepEqual(live.radioCalls, state.radioCalls);
+        assert.deepEqual(live.camp.resources, state.camp.resources);
+        assert.deepEqual(live.survivors.byId.m1.wounds, state.survivors.byId.m1.wounds);
+        const call = state.radioCalls.byId.radio_1;
+        assert.equal(call.status, automatic ? 'auto-resolved' : 'resolved');
+        assert.equal(call.resolutionText, '道路畅通。');
+        assert.equal(state.survivors.byId.m1.injury, 22);
+        assert.equal(state.survivors.byId.m1.wounds.length, 1);
+        assert.equal(state.survivors.byId.m1.dims.好感, before.survivors.byId.m1.dims.好感 + 2);
+        assert.equal(state.camp.tacticalBag.smoke_bomb, 1);
+        assert.equal(state.camp.nextRaidWeaken, 2);
+        assert.deepEqual(state.expeditions.byId.away.collectedLoot, { wood: 2 });
+        const inventory = automatic ? replay([...field.slice(0, -1), clock(2)]).camp.resources : before.camp.resources;
+        assert.deepEqual(state.camp.resources, { ...inventory, wood: inventory.wood + 2 });
     }
 });
 
@@ -175,6 +186,8 @@ test('两种链路的 DOM：纯姓名、无刻度或注释、双轨与实耗、�
         panel.openCall(call.id);
         const root = doc.querySelector('[data-radio-open="1"]');
         assert.equal(root.querySelector('figure').textContent.trim(), '老陶');
+        assert.ok(root.querySelector('.dialogue').textContent.includes(call.message));
+        assert.equal(root.querySelectorAll('[data-radio-choice]').length, 3);
         assert.equal(root.querySelectorAll('figure img').length, 3);
         assert.doesNotMatch(root.textContent, /留守负责|营地负责|外派领队|负责人|短波呼入|短波接入|稳妥避险|逾期|系统提示|剩余|士气可能波动/);
         assert.doesNotMatch(root.querySelector('header').textContent, /剩余|层|时段/);
@@ -249,11 +262,15 @@ test('尖塔界面时段推进：据点导演只请求一次，草稿订阅自�
 for (const mode of ['choice', 'custom', 'timeout']) {
     test(`装配 ${mode}：开关、草稿和预览调用次数`, async t => {
         const requests = [];
+        const encodings = [];
         const { api, doc } = await runtime(t, mode === 'choice' ? field : climb(2), async (input, opts) => {
             requests.push({ input, opts });
             if (mode === 'timeout') return new Promise(() => {});
-            return { ok: true, body: JSON.stringify({ outcomeText: '听清了。', resources: { scrap: 1 } }) };
-        });
+            return { ok: true, body: JSON.stringify({ reply: '听清了。', ending: '门口找到一份废铁。' }) };
+        }, { request(req, opts) {
+            encodings.push({ req, opts });
+            return JSON.stringify([{ effects: { resources: { scrap: 1 } } }]);
+        } });
         const panel = mode === 'choice' ? api.campPanel : api.spirePanel;
         await panel.open();
         assert.ok(doc.querySelector('[data-radio-alert]'));
@@ -266,18 +283,211 @@ for (const mode of ['choice', 'custom', 'timeout']) {
         else {
             doc.querySelector('[data-radio-open] input').value = '守好门';
             doc.querySelector('[data-radio-action="reply"]').click();
+            assert.ok(doc.querySelector('[data-radio-waiting]'));
         }
-        for (let n = 0; n < 100 && api.radioPanel.isOpen(); n++) await new Promise(r => setTimeout(r, 10));
+        for (let n = 0; n < 100 && !doc.querySelector('[data-radio-result],[data-radio-failed]'); n++) await new Promise(r => setTimeout(r, 10));
         const view = await api.replayCampWithDrafts();
-        assert.equal(view.pendingOps.filter(op => op.op === 'radio-respond').length, 1);
+        const responses = view.pendingOps.filter(op => op.op === 'radio-respond');
+        assert.equal(responses.length, mode === 'timeout' ? 0 : 1);
         const call = view.preview.radioCalls.byId.radio_1;
-        assert.equal(call.status, 'resolved');
+        assert.equal(call.status, mode === 'timeout' ? 'pending' : 'resolved');
         assert.equal(requests.length, mode === 'choice' ? 0 : 1);
+        assert.equal(encodings.length, mode === 'custom' ? 1 : 0);
+        if (mode !== 'timeout') {
+            const result = doc.querySelector('[data-radio-result]');
+            assert.equal(result.dataset.radioContext, mode === 'choice' ? 'camp' : 'spire');
+            assert.equal(result.querySelector('[role=status]').textContent, call.resolutionText);
+            assert.match(result.querySelector('.impact').textContent, mode === 'choice' ? /\+2/ : /\+1/);
+            result.querySelector('button').click();
+            assert.equal(api.radioPanel.isOpen(), false);
+        }
         if (mode !== 'choice') {
             assert.ok(requests[0].opts.previewOnly);
-            assert.equal(call.customReply, '守好门');
-            if (mode === 'custom') assert.equal(call.resolutionText, '听清了。');
-            else assert.ok(requests[0].opts.signal.aborted);
+            if (mode === 'custom') {
+                assert.equal(call.customReply, '守好门');
+                assert.equal(call.resolutionText, '听清了。\n门口找到一份废铁。');
+                assert.equal(encodings[0].opts.leaseKey, 'event-settlement');
+                assert.doesNotMatch(JSON.stringify(encodings[0].req), /听清了|守好门|倒木|recall/);
+                assert.equal(JSON.parse(encodings[0].req.user).ending, '门口找到一份废铁。');
+                assert.deepEqual(responses[0].settlement, { cost: {}, effects: { resources: { scrap: 1 } } });
+                assert.equal('resources' in responses[0] || 'morale' in responses[0], false);
+            } else {
+                assert.ok(requests[0].opts.signal.aborted);
+                assert.equal(call.customReply, undefined);
+                assert.ok(doc.querySelector('[data-radio-failed]'));
+            }
         }
     });
 }
+
+test('委派小队时段命中：只用本队与目的地，队长来电，三选项经过统一规则后落盘', async () => {
+    const state = replay(field.slice(0, -1));
+    const exp = state.expeditions.byId.away;
+    state.chronicles = [
+        { day: 1, title: '寻找绷带', participants: ['老陶'] },
+        { day: 1, title: '留守人员值班', participants: ['林野'] },
+        { day: 1, title: '内鬼身份', participants: ['老陶'] },
+    ];
+    const requests = [], ops = [];
+    const dice = [0.9, 0.1];
+    const director = createCampEventDirector({
+        random: () => dice.shift(),
+        requestSquadEvent: input => requestSquadEvent({ request(req, opts) {
+            requests.push({ req, opts });
+            const raw = callOp('camp');
+            raw.npcName = '老陶';
+            raw.speakerId = 'lead';
+            if (requests.length === 1) raw.choices.pop();
+            if (requests.length === 2) raw.choices[0].outcomeText = '长'.repeat(101);
+            Object.assign(raw.choices[0].effects, { injury: { target: 'lead', level: '重伤' }, morale: 100 });
+            return JSON.stringify(raw);
+        } }, input, '副请求'),
+        publish(op) { ops.push(op); return { ok: true }; },
+    });
+    const advance = totalSlots => director.advance({ preview: { ...state, clock: { ...state.clock, totalSlots } }, config });
+    await advance(state.clock.totalSlots);
+    await advance(state.clock.totalSlots + 1);
+    assert.equal(requests.length, 3, director.getStatus().lastError);
+    for (const { req, opts } of requests) {
+        assert.equal(opts.leaseKey, 'radio-director');
+        assert.deepEqual(req.recall.participants, ['老陶']);
+        assert.deepEqual(req.recall.entities, ['老陶', exp.destName]);
+        assert.deepEqual(req.recall.state.chronicles, [state.chronicles[0]]);
+        assert.doesNotMatch(JSON.stringify(req), /内鬼|暗线|留守人员|林野/);
+    }
+    assert.equal(ops.length, 1);
+    const [op] = ops;
+    assert.equal(op.op, 'radio-spawn');
+    assert.equal(op.speakerId, exp.leader);
+    assert.equal(op.context, 'camp');
+    assert.equal(op.choices.length, 3);
+    assert.equal(op.choices[0].effects.injury, undefined);
+    assert.equal(op.choices[0].effects.morale, 8);
+    assert.ok(validateOp(op).ok);
+    assert.equal(replay([...field.slice(0, -1), op]).radioCalls.byId[op.eventId].message, op.message);
+});
+
+test('小队导演连续三次缺少对话则放弃，不发布来电', async () => {
+    const state = replay(field.slice(0, -1));
+    const dice = [0.9, 0.1];
+    let attempts = 0, published = 0;
+    const director = createCampEventDirector({ random: () => dice.shift(),
+        requestSquadEvent: input => requestSquadEvent({ request() {
+            attempts++;
+            return JSON.stringify({ ...callOp('camp'), message: '' });
+        } }, input),
+        publish() { published++; },
+    });
+    await director.advance({ preview: state, config });
+    await director.advance({ preview: { ...state, clock: { ...state.clock, totalSlots: state.clock.totalSlots + 1 } }, config });
+    assert.equal(attempts, 3);
+    assert.equal(published, 0);
+    assert.match(director.getStatus().lastError, /对话/);
+});
+
+test('radio-respond 结构与重放：新结算代码按参与人落账，旧日志净变化不重裁', () => {
+    const custom = respond({ customReply: '找条小路', outcomeText: '队员回报。', settlement: {
+        cost: { food: 1 }, effects: { favorTarget: 'm1', favorDelta: 2, item: 'frag_grenade', injury: { target: 'lead', level: '重伤' } },
+    } });
+    assert.ok(validateOp(custom).ok);
+    for (const bad of [null, [], { cost: 1 }, { effects: 'x' }, { check: [] }]) {
+        assert.equal(validateOp({ ...custom, settlement: bad }).ok, false);
+    }
+    assert.equal(validateOp({ ...custom, morale: 1 }).ok, false);
+    assert.equal(validateOp(respond({ choiceId: 'clear', settlement: custom.settlement })).ok, false);
+    const before = replay(field);
+    const after = replay([...field, custom]);
+    assert.equal(after.camp.resources.food, before.camp.resources.food - 1);
+    assert.equal(after.survivors.byId.m1.dims.好感, before.survivors.byId.m1.dims.好感 + 2);
+    assert.equal(after.camp.tacticalBag.frag_grenade, 1);
+    assert.equal(after.survivors.byId.lead.injury, before.survivors.byId.lead.injury);
+    assert.deepEqual(replayJournal([turn([...field, custom])], config, scope).radioCalls, after.radioCalls);
+    const legacy = respond({ customReply: '记号', outcomeText: '已记好。', resources: { wood: 10 }, morale: 10 });
+    const historic = replayJournal([turn([...field, legacy])], config, scope);
+    assert.equal(historic.camp.resources.wood, before.camp.resources.wood + 10);
+    assert.equal(historic.camp.morale, before.camp.morale + 10);
+    assert.deepEqual(historic.radioCalls, replay([...field, legacy]).radioCalls);
+});
+
+test('编码三次失败不加草稿、不落账；放弃回到来电，重试成功仅写一条回复', async t => {
+    const calls = [];
+    let valid = false;
+    const { api, doc } = await runtime(t, field, async (input, opts) => {
+        calls.push({ input, opts });
+        return { ok: true, body: JSON.stringify({ reply: '刚搬开一根。', ending: '队员拿到废铁。' }) };
+    }, { request(req, opts) {
+        calls.push({ req, opts });
+        return valid ? '[{"effects":{"resources":{"scrap":1}}}]' : '[{"effects":{"resources":{"scrap":999}}}]';
+    } });
+    await api.campPanel.open();
+    const before = await api.replayCampWithDrafts();
+    assert.ok(api.openRadioCall('radio_1').ok);
+    for (const action of ['abandon', 'retry']) {
+        doc.querySelector('[data-radio-open] input').value = '搬开倒木';
+        doc.querySelector('[data-radio-action="reply"]').click();
+        for (let i = 0; i < 100 && !doc.querySelector('[data-radio-failed]'); i++) await tick();
+        const failed = doc.querySelector('[data-radio-failed]');
+        assert.match(failed.textContent, /推演中断/);
+        assert.deepEqual(calls.map(c => c.opts.leaseKey || '正文'), ['正文', 'event-settlement', 'event-settlement', 'event-settlement']);
+        assert.equal(calls[0].opts.dbAssist.hybridRecall, false);
+        for (const { req } of calls.slice(1)) assert.doesNotMatch(JSON.stringify(req), /搬开|刚搬|recall/);
+        const after = await api.replayCampWithDrafts();
+        assert.deepEqual(after.pendingOps, before.pendingOps);
+        assert.deepEqual(after.preview.radioCalls, before.preview.radioCalls);
+        assert.deepEqual(after.preview.camp.resources, before.preview.camp.resources);
+        calls.length = 0;
+        valid = action === 'retry';
+        failed.querySelector(`[data-radio-action="${action}"]`).click();
+    }
+    for (let i = 0; i < 100 && !doc.querySelector('[data-radio-result]'); i++) await tick();
+    assert.equal(doc.querySelector('[data-radio-result]').dataset.radioContext, 'camp');
+    assert.deepEqual(calls.map(c => c.opts.leaseKey || '正文'), ['正文', 'event-settlement']);
+    const final = await api.replayCampWithDrafts();
+    assert.equal(final.pendingOps.filter(op => op.op === 'radio-respond').length, 1);
+    assert.equal(final.preview.camp.resources.scrap, before.preview.camp.resources.scrap + 1);
+});
+
+test('装配委派导演：时段命中后小队来电写入草稿并在据点接听', async t => {
+    const requests = [];
+    const dice = t.mock.method(Math, 'random', () => 0.1);
+    const { api, doc } = await runtime(t, field.slice(0, 2), null, { request(req, opts) {
+        requests.push(opts.leaseKey);
+        return JSON.stringify(callOp('camp'));
+    } });
+    dice.mock.restore();
+    await api.campPanel.open();
+    const view = await api.replayCampWithDrafts();
+    assert.ok((await api.draftsStore.enqueueOp(view.scope, clock(1))).ok);
+    for (let i = 0; i < 100 && !doc.querySelector('[data-radio-alert]'); i++) await tick();
+    assert.ok(doc.querySelector('[data-radio-alert]'), api.eventDirector.getStatus().lastError);
+    const after = await api.replayCampWithDrafts();
+    assert.equal(requests.filter(k => k === 'radio-director').length, 1);
+    assert.deepEqual(after.pendingRejected, []);
+    const [call] = listPendingRadioCalls(after.preview, 'camp');
+    assert.ok(api.openRadioCall(call.id).ok);
+    assert.equal(doc.querySelector('[data-radio-name]').textContent, '老陶');
+    assert.equal(doc.querySelectorAll('[data-radio-choice]').length, 3);
+});
+
+test('支付不能借用尚未到手的资源；有 check 的预设与自定义按相同代码确定性重放', () => {
+    const op = callOp('camp');
+    op.choices[0].cost = { wood: 1 };
+    const ops = [...field.slice(0, -1), op];
+    const state = replay(ops);
+    state.camp.resources.wood = 0;
+    assert.equal(applyRadioRespondOp(state, config, respond({ choiceId: 'clear' })).reason, 'radio-insufficient-resources');
+    const check = { stat: 'dex', dc: 13, failOutcomeText: '没能搬开。', failEffects: { morale: -2 } };
+    op.choices[0].check = check;
+    for (const choice of [respond({ choiceId: 'clear' }), respond({ customReply: '搬开。', outcomeText: '道路畅通。',
+        settlement: { cost: { wood: 1 }, effects: op.choices[0].effects, check } })]) {
+        const before = replay(ops);
+        const after = replay([...ops, choice]);
+        const call = after.radioCalls.byId.radio_1;
+        assert.equal(typeof call.checkOutcome.passed, 'boolean');
+        const passed = call.checkOutcome.passed;
+        assert.equal(call.resolutionText, passed ? '道路畅通。' : '没能搬开。');
+        assert.equal(after.camp.resources.wood, before.camp.resources.wood + (passed ? 1 : -1));
+        assert.equal(after.camp.morale, before.camp.morale + (passed ? 1 : -2));
+        assert.deepEqual(replayJournal([turn([...ops, choice])], config, scope).radioCalls, after.radioCalls);
+    }
+});
