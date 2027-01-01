@@ -649,7 +649,7 @@ test('生存主生成原地去除独立/合并人设，仅改宿主系统提示�
     const view = await igs.replayCampWithDrafts({ force: true });
     assert.equal(view.authoritative.survivors.byId.lead.name, '苏晚');
     const history = [{ role: 'user', content: '陈默说过这句话。' }, { role: 'assistant', content: '陈默走了过来。' },
-        ...['【序章随身口粮', '【当前已解锁废土探索区域', '[相关纪要召回', '[营地记忆召回', '[探险相关过往记忆', '重要角色表', '[surv:', '[igs-']
+        ...['【序章随身口粮', '【当前已解锁废土探索区域', '【召回纪要】', '【未总结程序记录】', '纪要表', '重要角色表', '[surv:', '[igs-']
             .map(marker => ({ role: 'system', content: `${marker} 陈默` }))];
     const chat = [ ...['system', 'assistant', 'user'].map(role => ({ role, content: ` ${persona} ` })),
         { role: 'system', content: `Write between NPC and 陈默.\n${persona}\n保留。` },
@@ -728,7 +728,7 @@ test('stats runtime：实际建档请求拦截宿主身份及污染的补充信�
 
 
 test('合并 system：预设与召回逐段隔离，同名机械师的表格、纪要和台词不改名', () => {
-    const history = '重要角色表\n|npc|陈默|机械师|\n[相关纪要召回]\n1. 陈默修好了机车。\n[igs-char:陈默|微笑|别担心]';
+    const history = '重要角色表\n|npc|陈默|机械师|\n【召回纪要】\n1. 陈默修好了机车。\n[igs-char:陈默|微笑|别担心]';
     for (const intro of ['', `[Persona: ${persona}]\n`]) {
         const clean = sanitizeSurvivalPromptChat([{ role: 'system', content: `主角：陈默\n${intro}${history}\n玩家：陈默` }], identity);
         assert.equal(clean[0].content, `主角：林野\n${history}\n玩家：林野`);
@@ -764,7 +764,7 @@ test('宿主切聊立刻隔离旧快照、召回和在途提交；空开局不�
     await send();
     // 数据库持有本分支纪要，主回合不再自行拼接表行或记录召回快照。
     assert.match(JSON.stringify(igs.logicalSource.getCachedTable()), /北门修好/);
-    assert.equal(igs.getLastMemoryRecall(), null);
+    assert.equal('getLastMemoryRecall' in igs, false);
     assert.equal(submissions[0].dbAssist.hybridRecall, true);
     const ledger = submissions[0].turnPrompts.filter(p => p.id === 'igs-survival-unsummarized-ledger');
     assert.deepEqual(ledger.map(p => p.content), ['【未总结程序记录】\n第1天｜检修：南侧泵站已加固。']);
@@ -783,7 +783,7 @@ test('宿主切聊立刻隔离旧快照、召回和在途提交；空开局不�
     window.AutoCardUpdaterAPI = fresh;
     eventSource.emit('switch');
     assert.equal(igs.logicalSource.getCached(), null);
-    assert.equal(igs.getLastMemoryRecall(), null);
+    assert.equal('getLastMemoryRecall' in igs, false);
     const chat = [{ role: 'system', content: '主角：陈默' }];
     eventSource.emit('ready', { chat });
     assert.equal(chat[0].content, '主角：陈默');

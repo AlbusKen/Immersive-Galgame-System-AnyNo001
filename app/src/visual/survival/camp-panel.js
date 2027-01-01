@@ -26,7 +26,7 @@ import {
     buildDeepInteractionPrompt,
     buildQuickGreeting,
 } from '../../survival/camp-interaction.js';
-import { recallChroniclesForNpc, sortChroniclesChronologically } from '../../survival/camp-chronicles.js';
+import { sortChroniclesChronologically } from '../../survival/camp-chronicles.js';
 import { listActiveSpecialEvents, settleCampEventIgnore } from '../../survival/camp-events.js';
 import { eventDisplayText } from '../../survival/camp-event-runner.js';
 import { isLedExpeditionStoryEntry } from '../../survival/turn-journal/replay.js';
@@ -1570,10 +1570,6 @@ export function createCampPanel({
     onAbandonImmersiveEvent = null,
     eventPregenDelayMs = 1800,
     turnComposer = null,
-    readAcuTables = null,
-    getRecallIdentity = null,
-    getRecentMainTurns = null,
-    onRecordMemoryRecall = null,
     delegatedSlotMs = null,
     departureAnimMs = null,
     onOpenReader = null,
@@ -2088,14 +2084,6 @@ export function createCampPanel({
         return hit ? { x: hit.xPct, y: hit.yPct } : null;
     }
 
-    function readSafeAcuTables() {
-        try {
-            return readAcuTables?.(lastView?.snapshot) ?? null;
-        } catch {
-            return null;
-        }
-    }
-
     function triggerSilentEventPrefetch(view, { force = false } = {}) {
         if (!eventDirector || typeof eventDirector.maybePrefetch !== 'function') return;
         if (destroyed || storyTurnInFlight) return;
@@ -2104,7 +2092,6 @@ export function createCampPanel({
         void eventDirector.maybePrefetch({
             state: preview,
             config: view?.config || null,
-            acuTableData: readSafeAcuTables(),
             force,
         }).catch(() => {});
     }
@@ -3678,6 +3665,7 @@ export function createCampPanel({
                 const existingIds = Object.keys(prev?.customRegistry?.byId || {});
                 const era = Number(prev?.era ?? prev?.tech?.era ?? prev?.camp?.era ?? 1) || 1;
                 const res = await requestBlueprintDraft({
+                    state: prev,
                     proposalText: proposal,
                     kind: blueprintProposalKind || blueprintDraftState?.blueprint?.kind || 'custom_building',
                     era,
@@ -3855,6 +3843,7 @@ export function createCampPanel({
             const existingIds = Object.keys(prev?.customRegistry?.byId || {});
             const era = Number(prev?.era ?? prev?.tech?.era ?? prev?.camp?.era ?? 1) || 1;
             const res = await requestBlueprintDraft({
+                state: prev,
                 proposalText: proposal,
                 kind: blueprintProposalKind || 'custom_building',
                 era,
@@ -4837,8 +4826,6 @@ export function createCampPanel({
             wait();
             const planRes = await eventDirector.generateDynamicThreatPlan({
                 state: lastView?.preview,
-                config: lastView?.config,
-                acuTableData: readSafeAcuTables(),
             });
             if (planRes?.ok && planRes.op) {
                 await enqueueCampOp(planRes.op, '外围风向异动已更新');
@@ -5226,32 +5213,6 @@ export function createCampPanel({
                 })
                 .filter(Boolean);
             const recentChat = survivorNpcChat?.getRecentDialogueSnippets?.(targetSurv.id, 4) || [];
-            const recentMain = typeof getRecentMainTurns === 'function' ? (getRecentMainTurns() || []) : [];
-            const recalled = recallChroniclesForNpc({
-                mode: 'npc',
-                identity: getRecallIdentity?.(),
-                queryText: String(interactState.customTopic || '').trim(),
-                recentTurns: [...recentMain.slice(-1), ...recentChat].slice(-2),
-                target: targetSurv,
-                nearby: nearbyObjs,
-                locationHint: interactState.locationLabel || '',
-                state: preview,
-                config: lastView?.config || null,
-                stateChronicles: preview.chronicles || [],
-                acuTableData: readSafeAcuTables(),
-                limit: 6,
-            });
-            try {
-                onRecordMemoryRecall?.({
-                    at: Date.now(),
-                    mode: 'npc',
-                    queryText: String(interactState.customTopic || targetSurv.name || '').slice(0, 160),
-                    source: 'camp-deep-interact',
-                    entries: recalled.entries,
-                    promptBlock: recalled.promptBlock,
-                    diagnostics: recalled.diagnostics,
-                });
-            } catch { /* ignore */ }
             const pendingMilestone = Number(interactState.pendingBondMilestone) || 0;
             if (pendingMilestone > 0) {
                 const meeting = interactState;
@@ -6045,34 +6006,6 @@ export function createCampPanel({
             const { config, scope } = lastView;
             const sameScope = () => !destroyed && scope?.sessionId === lastView?.scope?.sessionId
                 && scope?.branchId === lastView?.scope?.branchId && scope?.headTurnId === lastView?.scope?.headTurnId;
-            const acuTableData = readSafeAcuTables();
-            const recentChat = survivorNpcChat?.getRecentDialogueSnippets?.(survivorId, 2) || [];
-            const recentMain = typeof getRecentMainTurns === 'function' ? (getRecentMainTurns() || []) : [];
-            const recalled = recallChroniclesForNpc({
-                mode: 'npc',
-                identity: getRecallIdentity?.(),
-                queryText: text,
-                recentTurns: [...recentMain.slice(-1), ...recentChat].slice(-2),
-                target: surv,
-                locationHint: meeting.locationLabel,
-                state: preview,
-                config: lastView?.config || null,
-                stateChronicles: preview?.chronicles || [],
-                acuTableData,
-                limit: 6,
-            });
-            try {
-                onRecordMemoryRecall?.({
-                    at: Date.now(),
-                    mode: 'npc',
-                    queryText: text.slice(0, 160),
-                    source: 'npc-private-chat',
-                    targetName: surv?.name || survivorId,
-                    entries: recalled.entries,
-                    promptBlock: recalled.promptBlock,
-                    diagnostics: recalled.diagnostics,
-                });
-            } catch { /* ignore */ }
             pendingChats.add(survivorId);
             meeting.customTopic = '';
             const field = root.querySelector('[data-camp-interact-topic]');
@@ -6086,8 +6019,7 @@ export function createCampPanel({
                 // send 在首次 await 前写入玩家消息，立即重绘可同时显示发言和等待状态。
                 const response = survivorNpcChat.send({
                     survivorId, survivorName: surv.name, playerText: text,
-                    state: preview, config, locationLabel: meeting.locationLabel, acuTableData,
-                    recalledChroniclesPrompt: recalled.promptBlock,
+                    state: preview, config, locationLabel: meeting.locationLabel,
                     abilityScore, seed: sessionId,
                     onDialogueCheckTriggered: async result => {
                         if (sameScope() && result.passed && result.op) await enqueueDraftOp(result.op);

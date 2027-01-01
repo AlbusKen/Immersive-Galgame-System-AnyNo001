@@ -1,3 +1,4 @@
+import { createShujukuSecondaryLlm } from '../src/host/shujuku-secondary-llm.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
@@ -537,14 +538,22 @@ test('导演复用召回原文，不接纳模型改向；预取不兑现、不�
     assert.equal(s.clock.day, 5);
     const notes = [];
     const director = createCampEventDirector({ getScopeKey: () => 'a', storage: { getItem: () => null, setItem: (_, value) => notes.push(value) },
-        secondaryLlm: { request({ messages }) {
-            const text = messages.map(m => m.content).join('\n');
-            assert.match(text, /只写报复（对方已被激怒）/);
-            assert.match(text, /老陶埋下那枚铜哨/);
-            assert.ok(text.includes(s.chronicles.find(c => c.id === h.chronicleId).overview));
-            assert.doesNotMatch(text, silent);
-            return JSON.stringify({ events: [story] });
-        } } });
+        secondaryLlm: createShujukuSecondaryLlm({ AutoCardUpdaterAPI: {
+            zeroLayer: { getSnapshot: () => ({ ok: true, value: { status: 'published' } }) },
+            recallZeroLayerChronicles({ query }) {
+                assert.match(query, /老陶埋下那枚铜哨/);
+                return { ok: true, value: { text: '', rows: [] } };
+            },
+            callAI(messages) {
+                const text = messages.map(m => m.content).join('\n');
+                assert.match(text, /只写报复（对方已被激怒）/);
+                assert.match(text, /老陶埋下那枚铜哨/);
+                assert.ok(text.includes(s.chronicles.find(c => c.id === h.chronicleId).overview));
+                assert.doesNotMatch(text, silent);
+                return JSON.stringify({ events: [story] });
+            },
+        } }),
+    });
     const result = await director.maybePrefetch({ state: s, config });
     assert.ok(result.ok, result.message);
     assert.equal(h.count, 0);
@@ -675,7 +684,8 @@ test('入营访客只在仍有隐藏身份时低概率提供口供素材', () =>
         if (hits === 1) {
             const prompt = buildDirectorPromptMessages({ state: sample, config })[1].content;
             assert.match(prompt, /阿星的口供/);
-            assert.doesNotMatch(prompt, silent);
+            assert.equal(prompt.split('细节伏笔自然演绎').length, 2);
+            assert.doesNotMatch(prompt.replace('细节伏笔自然演绎', ''), silent);
             delete sample.camp.intrigue.hiddenRoles[survivorId];
             assert.equal(planEventCallback(sample)?.visitorName, undefined);
             sample.camp.intrigue.hiddenRoles[survivorId] = 'spy';

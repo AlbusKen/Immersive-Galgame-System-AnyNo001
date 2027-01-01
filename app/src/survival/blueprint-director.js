@@ -138,7 +138,7 @@ export function buildBlueprintDirectorPrompts({
         '你是末日废土避难所的「总工程师蓝图编译器」，负责把玩家的自然语言创意编译为严格合法的机制原子 JSON 草案。',
         '必须只输出单个 JSON 对象，严禁输出任何解释性文字、Markdown 围栏或多余字段。',
         '重要平衡规则：造价与工期由底层引擎点数天平自动核定，禁止在 JSON 中填写 cost/buildCost；凡高收益设施必须附带贴合现实的功耗、维护或噪音制约。',
-        `合法 kind：custom_building | custom_mod | custom_recipe | custom_tactical_card（本次推荐：${resolvedKind}）。`,
+        '合法 kind：custom_building | custom_mod | custom_recipe | custom_tactical_card。',
         `合法原子 ID 白名单（30个）：${atomIds}`,
         `合法 visualSpec.shell（15种）：${VALID_VISUAL_SHELLS.join(', ')}`,
         `合法 visualSpec.props（28种，最多选4个）：${VALID_VISUAL_PROPS.join(', ')}`,
@@ -147,6 +147,7 @@ export function buildBlueprintDirectorPrompts({
     ].join('\n');
 
     const userPrompt = [
+        `本次推荐：${resolvedKind}`,
         `【当前纪元】Era ${era}`,
         `【提案人】${cleanText(proposerName, 24) || '营地工程组'}`,
         `【创意提案】${cleanText(proposalText, 240) || '新建实用营地设施'}`,
@@ -361,6 +362,7 @@ export function buildDeterministicFallbackDraft(
 
 // 发起副 API 蓝图编译请求（离线/异常自动降级至确定性语义编译器，所有输出必经点数天平强校验）
 export async function requestBlueprintDraft({
+    state,
     proposalText = '',
     kind = 'auto',
     era = 1,
@@ -420,14 +422,15 @@ export async function requestBlueprintDraft({
 
     try {
         const res = await llm.request({
-            leaseKey: BLUEPRINT_DIRECTOR_LEASE_KEY,
+            recall: {
+                state, query: [cleanProposal, resolvedKind, proposerName, state?.camp?.name].filter(Boolean).join(' '),
+                entities: [proposerName, state?.camp?.name],
+            },
             messages: [
                 { role: 'system', content: systemPrompt },
                 { role: 'user', content: userPrompt },
             ],
-            maxTokens: 900,
-            temperature: 0.45,
-        });
+        }, { leaseKey: BLUEPRINT_DIRECTOR_LEASE_KEY });
 
         const rawText = typeof res === 'string' ? res : (res?.text || res?.content || '');
         if (!res?.ok && !rawText) {

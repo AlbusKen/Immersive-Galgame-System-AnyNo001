@@ -1,3 +1,4 @@
+import { createShujukuSecondaryLlm } from '../src/host/shujuku-secondary-llm.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -178,46 +179,45 @@ test('3. 静默预生成节流、作用域持久化、切分支隔离与一键�
     };
     let scope = 'sess_1|main';
     let callCount = 0;
-    const mockLlm = {
-        request: async ({ messages }, opts) => {
+    const mockLlm = createShujukuSecondaryLlm({ AutoCardUpdaterAPI: {
+        zeroLayer: { getSnapshot: () => ({ ok: true, value: { status: 'published' } }) },
+        recallZeroLayerChronicles: () => ({ ok: true, value: { text: '', rows: [] } }),
+        callAI(messages) {
             callCount += 1;
-            assert.equal(opts.leaseKey, 'camp-event-director');
-            assert.ok(messages[1].content.includes('七三零三七二'), '导演提示词应注入混合记忆召回的过往伏笔');
-            return {
-                ok: true,
-                text: JSON.stringify({
-                    events: [
-                        {
-                            kind: 'npc_visit',
-                            badgeLabel: '阿九调频',
-                            title: `短波复现#${callCount}`,
-                            memoryHook: '第3天收音机呼号',
-                            storyLead: '阿九拧紧电池盖跑过来，说短波机里刚刚又闪过熟悉的七三零三七二节奏。',
-                            summary: '阿九监听到熟悉短波脉冲。',
-                            npcName: '阿九',
-                            choices: [
-                                { id: 'c1', label: '接电回呼', desc: '耗电力+1', outcomeText: '对方回应了半句坐标。', cost: { power: 1 }, effects: { raidWeaken: 2, favorDelta: 5 } },
-                                { id: 'c2', label: '静默记录', desc: '零消耗', outcomeText: '记下频段变化以备不时之需。', cost: {}, effects: { morale: 2 } },
-                            ],
-                        },
-                        {
-                            kind: 'urgent',
-                            badgeLabel: '西墙渗灰',
-                            title: `风沙压棚#${callCount}`,
-                            memoryHook: '近期风沙',
-                            storyLead: '老陶在工棚边大喊风沙把棚顶压弯了半寸，不立刻补撑恐怕要砸坏刚收好的干柴。',
-                            summary: '强风沙压弯工棚铁皮顶。',
-                            npcName: '老陶',
-                            choices: [
-                                { id: 'c1', label: '加固横梁', desc: '耗木材+2保住工棚', outcomeText: '两人合力顶起木梁，工棚纹丝不动。', cost: { wood: 2 }, effects: { morale: 3, favorDelta: 4 } },
-                                { id: 'c2', label: '紧急抢搬干柴', desc: '零消耗先挪物资', outcomeText: '虽然顶棚塌了角，但干柴和工具全保住了。', cost: {}, effects: { scrap: 1 } },
-                            ],
-                        },
-                    ],
-                }),
-            };
+            assert.ok(mockLlm.hasInFlight('camp-event-director'));
+            assert.ok(messages[1].content.includes('七三零三七二'), '导演最终消息必须包含账本里的过往伏笔');
+            return JSON.stringify({
+                events: [
+                    {
+                        kind: 'npc_visit',
+                        badgeLabel: '阿九调频',
+                        title: `短波复现#${callCount}`,
+                        memoryHook: '第3天收音机呼号',
+                        storyLead: '阿九拧紧电池盖跑过来，说短波机里刚刚又闪过熟悉的七三零三七二节奏。',
+                        summary: '阿九监听到熟悉短波脉冲。',
+                        npcName: '阿九',
+                        choices: [
+                            { id: 'c1', label: '接电回呼', desc: '耗电力+1', outcomeText: '对方回应了半句坐标。', cost: { power: 1 }, effects: { raidWeaken: 2, favorDelta: 5 } },
+                            { id: 'c2', label: '静默记录', desc: '零消耗', outcomeText: '记下频段变化以备不时之需。', cost: {}, effects: { morale: 2 } },
+                        ],
+                    },
+                    {
+                        kind: 'urgent',
+                        badgeLabel: '西墙渗灰',
+                        title: `风沙压棚#${callCount}`,
+                        memoryHook: '近期风沙',
+                        storyLead: '老陶在工棚边大喊风沙把棚顶压弯了半寸，不立刻补撑恐怕要砸坏刚收好的干柴。',
+                        summary: '强风沙压弯工棚铁皮顶。',
+                        npcName: '老陶',
+                        choices: [
+                            { id: 'c1', label: '加固横梁', desc: '耗木材+2保住工棚', outcomeText: '两人合力顶起木梁，工棚纹丝不动。', cost: { wood: 2 }, effects: { morale: 3, favorDelta: 4 } },
+                            { id: 'c2', label: '紧急抢搬干柴', desc: '零消耗先挪物资', outcomeText: '虽然顶棚塌了角，但干柴和工具全保住了。', cost: {}, effects: { scrap: 1 } },
+                        ],
+                    },
+                ],
+            });
         },
-    };
+    } });
 
     const state = makeBaseState(6);
     const director = createCampEventDirector({

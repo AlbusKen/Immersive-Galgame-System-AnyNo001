@@ -196,33 +196,34 @@ export function createCampNpcInteraction({
         return getThread(t.survivorId);
     }
 
-    function buildPrompt(thread, { playerText, state, config, locationLabel, acuTableData, threatCluePrompt }) {
+    function buildPrompt(thread, { playerText, state, config, locationLabel, threatCluePrompt }) {
         // 当前输入已压入线程；旧调用方传来的全营简报、自由档案和预召回块都没有在场证明。
         const previous = thread.messages.slice(-7, -1);
-        const p = buildNpcPerspectivePacket(state, thread.survivorId, {
-            config, locationLabel, acuTableData, queryText: playerText, recentThreads: previous.map(m => m.text),
-        });
+        const p = buildNpcPerspectivePacket(state, thread.survivorId, { config, locationLabel });
         const content = [
-            '【你是谁与当下心境】',
-            `你是末日避难所的${p.name}，${p.roleTitle}。正在和营长单独交谈。`, p.appearance, p.mood,
-            '【你确实知道的事】', ...p.whereabouts, ...p.publicFacts, ...p.memories,
-            p.secretSelf && `仅供你自己把握，绝不能直接说出口：${p.secretSelf}`,
-            '【你绝不知道的事】', ...p.blindSpots,
             '被问到时可以说不清楚、没在场，或反问一句。别把营长的猜测当作事实，严禁编造。',
             '【活人感演绎与静默事件协议】',
             '冷峻写实，直白生活化口语。让情感驱动回应，别背职业说明书。平淡克制，把情绪藏在停顿、语速或一个具体小动作里。',
             '禁用「眼里闪过一丝不易察觉的……」「语气带着不容置疑的……」「空气仿佛凝固」等套话。',
             '不讨好玩家。你有自己的立场、顾虑和脾气，信任低、挨累或受冤时可以敷衍、冷淡、反呛。',
             '只写自己的话与动作，约60–180字。不抢话，绝不代写玩家的任何一句话、动作或解说玩家内心。不推进探索、不改资源，不输出 XML。',
-            p.secretSelf && '绝不无故自爆，不演眼神慌乱。冷静圆谎、转移话题或反问试探；只有营长精准戳中实质矛盾并步步紧逼时才露出言辞破绽或情绪裂隙。',
             '仅在实际发生时于末尾静默附相应标记，每类最多一条，只能填自己的姓名，不解释规则，也不点明任何幕后身份。',
             `情绪变化 [surv:favor|姓名|${SURVIVAL_FAVOR_LEVELS}|原因]；是否信得过对方发生变化 [surv:trust|姓名|微涨/上升/大涨/微降/下降/骤降|原因]。`,
-            threatCluePrompt && '只有自然谈及并透露了下面的具体征兆才附 [clue:unlock]。', threatCluePrompt,
             '只有当场戳穿实质矛盾才附 [surv:intrigue-clue|strong/proof|姓名|破绽摘要]，只记可核实细节，确有实证才能用 proof。',
             '只有彻底撕破脸或被逼入绝境并实际爆发危机才附 [surv:incident|rebellion/assassination/sabotage|主谋名|简述]。',
+        ].join('\n');
+        const current = [
+            '【你是谁与当下心境】',
+            `你是末日避难所的${p.name}，${p.roleTitle}。正在和营长单独交谈。`, p.appearance, p.mood,
+            '【你确实知道的事】', ...p.whereabouts, ...p.publicFacts,
+            p.secretSelf && `仅供你自己把握，绝不能直接说出口：${p.secretSelf}`,
+            p.secretSelf && '绝不无故自爆，不演眼神慌乱。冷静圆谎、转移话题或反问试探；只有营长精准戳中实质矛盾并步步紧逼时才露出言辞破绽或情绪裂隙。',
+            '【你绝不知道的事】', ...p.blindSpots,
+            threatCluePrompt && '只有自然谈及并透露了下面的具体征兆才附 [clue:unlock]。', threatCluePrompt,
             privateCasePrompt(p.privateCases),
+            `【营长本句】${playerText}`,
         ].filter(Boolean).join('\n');
-        const messages = [{ role: 'system', content }, ...previous.map(m => ({ role: m.role, content: m.text })), { role: 'user', content: playerText }];
+        const messages = [{ role: 'system', content }, ...previous.map(m => ({ role: m.role, content: m.text })), { role: 'user', content: current }];
         return { messages, checks: p.privateCases?.checks || [] };
     }
 
@@ -234,7 +235,6 @@ export function createCampNpcInteraction({
         state = null,
         config = null,
         locationLabel = '',
-        acuTableData = null,
 
         onTrustChanged = null,
         onDialogueCheckTriggered = null,
@@ -281,9 +281,11 @@ export function createCampNpcInteraction({
 
         let res, prompt;
         try {
-            prompt = buildPrompt(thread, { playerText: text, state: view, config, locationLabel, acuTableData,
+            prompt = buildPrompt(thread, { playerText: text, state: view, config, locationLabel,
                 threatCluePrompt: hint ? `你留意到：${hint}` : '' });
-            res = await secondaryLlm.request({ messages: prompt.messages }, {
+            const recall = { state: view, participantId: id, participants: [name], entities: [name, locationLabel],
+                query: [name, locationLabel, text].filter(Boolean).join(' ') };
+            res = await secondaryLlm.request({ messages: prompt.messages, recall }, {
                 presetName,
                 leaseKey: `camp-npc:${id}`,
                 max_tokens,

@@ -172,6 +172,7 @@ function databaseHost(manifests, { disabled = [], bound = true, globalScript = f
     const host = {
         AutoCardUpdaterAPI: capable ? {
             submitZeroLayerInput() {}, submitZeroLayerConcurrent() {}, registerZeroLayerPromptInputTransform() {},
+            recallZeroLayerChronicles() {}, appendZeroLayerChronicle() {},
         } : { submitZeroLayerInput() {} },
         extension_settings: { disabledExtensions: disabled },
         saveSettings() { writes.push('settings'); },
@@ -196,16 +197,16 @@ test('db-plugin-guard: 两段版本补零，保留三段版本', () => {
 });
 
 test('db-plugin-guard: 禁用目录不干扰可用的非绑定扩展或无版本号全局脚本', async () => {
-    for (const version of ['3.0', '3.1.0', '', null]) {
+    for (const version of ['4.0', '3.1.2', '', null]) {
         const manifests = { 'third-party/shujuku': { version: '1.9.0' } };
-        if (version !== null) manifests['third-party/custom'] = { display_name: `龙血玄黄·数据库 ${version || '3.0'}`, version };
+        if (version !== null) manifests['third-party/custom'] = { display_name: `龙血玄黄·数据库 ${version || '4.0'}`, version };
         const { host, writes, disabled, trees } = databaseHost(manifests, {
             disabled: ['third-party/shujuku'], globalScript: version === null,
         });
         const info = await inspectDatabasePlugin(host);
         assert.equal(info.status, 'ok');
         assert.equal(info.ok, true);
-        assert.equal(info.detectedVersion, version === null ? '' : version || '3.0.0');
+        assert.equal(info.detectedVersion, version === null ? '' : version || '4.0.0');
         const res = await ensureLatestDatabasePlugin(host);
         assert.equal(res.ok, true);
         assert.equal(res.needsReload, false);
@@ -219,9 +220,9 @@ test('db-plugin-guard: 禁用目录不干扰可用的非绑定扩展或无版本
 
 test('db-plugin-guard: 有无绑定脚本均只清理重复扩展，版本相同才优先绑定目录', async () => {
     for (const bound of [true, false]) {
-        for (const version of ['1.9.0', '3.0.0']) {
+        for (const version of ['1.9.0', '4.0.0']) {
             const { host, writes, disabled } = databaseHost({
-                'third-party/custom': { display_name: '龙血玄黄·数据库 3.0' },
+                'third-party/custom': { display_name: '龙血玄黄·数据库 4.0' },
                 'third-party/shujuku': { version },
             }, { bound });
             const res = await ensureLatestDatabasePlugin(host);
@@ -235,7 +236,7 @@ test('db-plugin-guard: 有无绑定脚本均只清理重复扩展，版本相同
 });
 
 test('db-plugin-guard: 缺少零层支持的高版本与真正旧版分别提示', async () => {
-    for (const version of ['1.9.0', '3.0']) {
+    for (const version of ['1.9.0', '4.0']) {
         const display_name = `龙血玄黄·数据库 ${version}`;
         const { host, disabled, trees } = databaseHost({ 'third-party/custom': { display_name, version } }, { capable: false });
         const res = await ensureLatestDatabasePlugin(host);
@@ -244,7 +245,7 @@ test('db-plugin-guard: 缺少零层支持的高版本与真正旧版分别提示
         assert.deepEqual(disabled, ['third-party/custom']);
         assert.equal(trees.character[0].enabled, true);
         assert.deepEqual(res.disabledOldNames, version === '1.9.0' ? [display_name] : []);
-        assert.deepEqual(res.disabledIncompatibleNames, version === '3.0' ? [display_name] : []);
+        assert.deepEqual(res.disabledIncompatibleNames, version === '4.0' ? [display_name] : []);
     }
 });
 

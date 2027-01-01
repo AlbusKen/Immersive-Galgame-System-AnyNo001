@@ -304,7 +304,8 @@ test('统一启动：CHAT_CHANGED 卸载不取消 DB 和 Tier 1 单飞，首次�
     win.SillyTavern = { getContext: () => context };
     win.__IGS_SURVIVAL_LOADER__ = { loading: true };
     win.AutoCardUpdaterAPI = {
-        version: '2.2.2', submitZeroLayerInput() {}, submitZeroLayerConcurrent() {}, registerZeroLayerPromptInputTransform() {},
+        version: '3.1.2', submitZeroLayerInput() {}, submitZeroLayerConcurrent() {}, registerZeroLayerPromptInputTransform() {},
+        recallZeroLayerChronicles() {}, appendZeroLayerChronicle() {},
     };
     const snap = { ok: true, sessionId: 'boot', branchId: 'main', turns: [] };
     const igs = bootstrapSurvivalIGS({

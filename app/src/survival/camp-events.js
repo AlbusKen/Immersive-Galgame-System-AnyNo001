@@ -3,7 +3,6 @@
 // - 同伴日常闲聊气泡（npc_visit）忽略/跳过零惩罚，杜绝逼玩家反复等副模型；
 // - 严禁导入 visual / host / core。
 
-import { SURVIVAL_FAVOR_LEVELS } from './format-input-prompt.js';
 import { applyResourceChange, getResourceDefsMap } from './camp-engine.js';
 import { assignPersonalQuest, evaluateRecruitPersuasionCheck, resolveCampResourceId } from './survivor-engine.js';
 import { spawnWastelandVisitor } from './expedition-planner.js';
@@ -2023,36 +2022,4 @@ export function applyBodyEventResolveTags(state, tags, { afterwords, chronicleId
         resolved.push(ev.id);
     }
     return { resolved, diagnostics };
-}
-
-export function buildSpecialEventPrompt({
-    event,
-    camp = {},
-    clock = {},
-    targetNpc = null,
-    nearbyNpcs = [],
-    recalledChroniclesPrompt = '',
-} = {}) {
-    const campName = camp?.name || '据点';
-    const day = clock?.day || 1;
-    const slotName = clock?.slotName || '白天';
-    const kindName = { urgent: '营地紧急事件', npc_visit: '同伴主动来访', anomaly: '营地突发奇遇' }[event?.kind] || '营地特殊事件';
-    const nearbyList = (Array.isArray(nearbyNpcs) ? nearbyNpcs : []).filter((s) => s && s.id !== targetNpc?.id && s.id !== 'lead');
-
-    const lines = [
-        `我在「${campName}」注意到一处突发状况——${event?.title || '营地事件'}，立刻走上前查看并处理。`,
-        '',
-        `[营地特殊事件 · 第 ${day} 天 ${slotName} · ${kindName}]`,
-        `事件编号：${event?.id || ''}`,
-        `事件摘要：${event?.summary || event?.title || ''}`,
-        event?.storyLead && event.storyLead !== event.summary ? `现场起势（承接展开）：${event.storyLead}` : '',
-        event?.memoryHook && !event.continuationType ? `关联前文：${event.memoryHook}` : '',
-        `营地士气：${camp?.morale ?? 60}/100`,
-        targetNpc ? `关联角色：${targetNpc.name}（${targetNpc.roleTitle || '幸存者'}，好感 ${targetNpc.dims?.好感 ?? 0}${targetNpc.appearance ? `；外貌着装：${targetNpc.appearance}` : ''}）` : '',
-        nearbyList.length ? `周围不远处还有其他人在场：${nearbyList.map((s) => `${s.name}（${s.roleTitle || '幸存者'}${s.appearance ? `，${s.appearance.slice(0, 42)}` : ''}）`).join('、')}，若有动静可能自然凑过来搭话或帮忙。` : '',
-        recalledChroniclesPrompt || '',
-        `请以 IGS 舞台剧本格式展开该特殊事件的交互经过，并在文末附带实际发生的结果标签：[surv:event-resolve|${event?.id || 'event'}|简短结果]、[surv:chronicle|简短纪要标题|一句话核心概要|经过详情（2~3句）|物资与关系变动]，如有数值变动按需附 [surv:favor|角色名|${SURVIVAL_FAVOR_LEVELS}|原因]、[surv:res|资源|±数量|原因]、[surv:morale|±数值|原因]。`,
-    ].filter(Boolean);
-
-    return lines.join('\n');
 }

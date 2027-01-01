@@ -1,7 +1,7 @@
-// 角色的事实投影：先按来源与在场资格筛选，再做相关性召回。不能从文本里的姓名推断参加过。
+// 角色的事实投影：先按来源与在场资格筛选，只提供可直接确认的事实。不能从文本里的姓名推断参加过。
 import { getBuildingDefsMap } from './camp-engine.js';
 import { activeSquadIds, isDetained, privateCaseDialogue, privateRoleMotive, readCampOrder, revealsPrivateRole } from './camp-intrigue-engine.js';
-import { recallCampMemories } from './camp-memory-recall.js';
+import { personalLedgerExperience } from './camp-chronicles.js';
 import { readMorale } from './morale.js';
 import { computeGameClock24h } from './realtime-clock-engine.js';
 import { classifyCouncilFactions } from './social-mastery-engine.js';
@@ -81,35 +81,25 @@ function visibleDisturbance(c) {
     return '';
 }
 
-function personalHistory(state, s, { config, queryText, recentThreads, acuTableData, locationLabel }) {
-    const day = today(state);
-    // 普通 ACU 摘要表没有结构化参与人，不可用关键词反推权限。仅接受附带明确时间和参与人的结构化记录。
-    const rows = [...(state.chronicles || []), ...(Array.isArray(acuTableData?.chronicles) ? acuTableData.chronicles : [])];
-    const known = [];
+function personalHistory(state, s) {
+    const memories = [];
     const missed = [];
     let returned = false;
-    for (const c of rows) {
-        if (!(c.day >= joined(s) && c.day <= day) || c.source === 'chat-clue') continue;
-        const trip = c.kind === 'expedition' && state.expeditions?.byId?.[String(c.id || '').replace(/^chr_exp_/, '')];
-        const attended = trip && Array.isArray(trip.squad) ? trip.squad.includes(s.id) || trip.leader === s.id : presentIn(c, s);
-        if (c.kind === 'expedition' && !attended) {
+    for (const c of state.chronicles || []) {
+        const experience = personalLedgerExperience(state, c, s.id);
+        if (!experience) continue;
+        if (c.kind === 'expedition' && !experience.attended) {
             missed.push(c.location && !revealsPrivateRole(c.location) ? c.location : '营外');
-            continue;
         }
-        if (!attended) continue;
-        if (c.kind === 'expedition' && c.day >= day - 1 && c.outcome !== 'active') returned = true;
-        const text = unique([c.title, c.overview, c.details, !c.overview && c.summary]).join('；');
-        if (text && !revealsPrivateRole(text)) known.push({ ...c, overview: c.overview || c.summary || text, text });
+        if (!experience.attended) continue;
+        if (c.kind === 'expedition' && c.day >= today(state) - 1 && c.outcome !== 'active') returned = true;
+        if (experience.text) memories.push(`第${c.day}天：${experience.text.slice(0, 240)}`);
     }
-    const selected = known.length <= 6 ? known : recallCampMemories({
-        mode: 'npc', state: { clock: state.clock }, config, target: { name: s.name, id: s.id },
-        queryText, recentTurns: recentThreads, locationHint: locationLabel, stateChronicles: known, limit: 6, bypassCache: true,
-    }).entries;
-    return { returned, missed: unique(missed), memories: selected.map(c => `第${c.day}天：${c.text.slice(0, 240)}`) };
+    return { returned, missed: unique(missed), memories: memories.slice(-6) };
 }
 
 export function buildNpcPerspectivePacket(state, survivorId, {
-    config, queryText = '', recentThreads = [], acuTableData, locationLabel = '', ambient = false,
+    config, locationLabel = '', ambient = false,
 } = {}) {
     const s = state?.survivors?.byId?.[survivorId];
     if (!s) return null;
@@ -121,7 +111,7 @@ export function buildNpcPerspectivePacket(state, survivorId, {
     const sites = unique(Object.entries(camp.lots || {}).filter(([, lot]) => lot?.building).map(([id]) => postName(state, defs, id)));
     const outposts = Object.values(state.strategic?.outpostsById || state.outposts?.byId || {}).filter(o => o.status !== 'abandoned').map(o => o.name);
     const { memories, missed, returned } = ambient ? { memories: [], missed: [], returned: false }
-        : personalHistory(state, s, { config, queryText, recentThreads, acuTableData, locationLabel });
+        : personalHistory(state, s);
     const away = activeSquadIds(state);
     const post = postName(state, defs, camp.assignments?.[s.id]);
     const previous = (state.survivors.ops || []).findLast(op => op.op === 'assign' && op.survivorId === s.id && op.post !== camp.assignments?.[s.id] && recent(op));
@@ -168,7 +158,7 @@ export function buildNpcPerspectivePacket(state, survivorId, {
     };
 }
 
-// 只给私聊 system，绝不进入场景、闲聊池或历史对白。
+// 只给私聊末条消息，绝不进入场景、闲聊池或历史对白。
 export function privateCasePrompt({ facts, checks } = {}) {
     if (!facts?.length) return '';
     return [

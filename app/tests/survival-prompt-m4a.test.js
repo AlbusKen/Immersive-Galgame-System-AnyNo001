@@ -4,7 +4,6 @@ import { SURVIVAL_FAVOR_LEVELS } from '../src/survival/format-input-prompt.js';
 import { parseFavorDelta } from '../src/survival/survivor-engine.js';
 import { buildDeepInteractionPrompt } from '../src/survival/camp-interaction.js';
 import { createCampNpcInteraction } from '../src/survival/camp-npc-interaction.js';
-import { buildSpecialEventPrompt } from '../src/survival/camp-events.js';
 import { buildImmersiveEventOpeningPrompt, buildImmersiveEventSegmentPrompt } from '../src/survival/camp-event-runner.js';
 import { buildLedExpeditionDepartPrompt, buildLedExpeditionCommandPrompt } from '../src/survival/expedition-planner.js';
 
@@ -28,8 +27,11 @@ test('M4a：五个入口共用六档好感，独立私聊保留自己的输出�
     assert.equal(parseFavorDelta('明显上升'), 5);
     assert.equal(parseFavorDelta('明显下降'), -8);
     assertFavor(buildDeepInteractionPrompt({ target, nearby: [nearby] }));
-    assertFavor(buildSpecialEventPrompt({ event }));
-    assertFavor(buildImmersiveEventSegmentPrompt({ event, action: { kind: 'custom', text: '谈妥后放行' } }));
+    const action = { kind: 'custom', text: '谈妥后放行' };
+    const linked = buildImmersiveEventSegmentPrompt({ event, linkedEvent: event, action });
+    assertFavor(linked);
+    assert.match(linked, /surv:res.*surv:favor.*surv:morale.*surv:chronicle.*surv:event-resolve\|gate\|/);
+    assertFavor(buildImmersiveEventSegmentPrompt({ event, action }));
     assertFavor(buildLedExpeditionCommandPrompt(trip).turnPrompts.find(p => p.position === 'system').content);
     let system;
     const chat = createCampNpcInteraction({ secondaryLlm: { request({ messages }) {

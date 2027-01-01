@@ -236,7 +236,7 @@ test('M1: 未总结程序记录按天稳定排序，排除元数据，保留同�
         { day: 1, title: '入营', overview: '新成员\n到达。', slotIndex: 3, writeSeq: 9, turnId: 'turn_a3f2', participants: ['老陶'] },
         { day: 1, title: '建造', overview: '修好棚屋。', slotIndex: 0, writeSeq: 2, participants: ['b'] },
     ];
-    const state = { chronicles, survivors: { byId: { a: { name: '老陶' } } } };
+    const state = { clock: { day: 3 }, chronicles, survivors: { byId: { a: { name: '老陶' } } } };
     const original = structuredClone(state);
     const block = buildUnsummarizedLedgerBlock(state);
     assert.equal(block, `【未总结程序记录】\n第1天｜入营：新成员 到达。\n第1天｜建造：修好棚屋。\n第3天｜巡查：${summary}`);
@@ -471,7 +471,7 @@ test('P4-2: zero-layer mode keeps recall and region/prologue out of setExtension
         });
         assert.equal(preview.ok, true);
         assertLedger(env.serialCalls.at(-1).opts.turnPrompts);
-        assert.equal(igs.getLastMemoryRecall(), null);
+        assert.equal('getLastMemoryRecall' in igs, false);
 
         const bgRes = await igs.submitBackgroundExpeditionTurn({
             expId: 'exp_p4_check',
@@ -484,7 +484,7 @@ test('P4-2: zero-layer mode keeps recall and region/prologue out of setExtension
         assert.match(env.concurrentCalls[0].input, /主角带队探险 · 出发/);
         assert.deepEqual(env.concurrentCalls[0].opts.dbAssist, expectedDbAssist);
         assertLedger(env.concurrentCalls[0].opts.turnPrompts);
-        assert.equal(igs.getLastMemoryRecall(), null);
+        assert.equal('getLastMemoryRecall' in igs, false);
 
         // setExtensionPrompt 中绝不出现记忆召回与区域/序章常驻段，但舞台格式常驻段不受影响
         const injectedIds = env.setExtensionPromptCalls.map((c) => c.id);
@@ -676,7 +676,7 @@ test('P4-4: 探险指令与引导分离，后台预生成使用混合召回并�
     assertLedger(call.opts.turnPrompts, '第1天｜旧诊所勘察：曾发现配电室后门被锁死。');
     assert.ok(call.opts.turnPrompts.some(p => p.id === sysPrompt.id && p.content.includes('指挥推进')));
     assert.ok(call.opts.turnPrompts.some(p => p.id === d0Prompt.id && p.content === d0Prompt.content));
-    assert.equal(igs.getLastMemoryRecall(), null);
+    assert.equal('getLastMemoryRecall' in igs, false);
 });
 
 test('M2：真实启动订阅异步写纪要，确认前保留两处程序记录，确认后主回合、事件和亲征均剥离', async t => {
@@ -712,7 +712,18 @@ test('M2：真实启动订阅异步写纪要，确认前保留两处程序记录
         writes.push(input);
         return { ok: true, value: { duplicate: false, revision: 2, indexCode: 'AM0001' } };
     };
-    env.api.callAI = async () => { generating.resolve(); return permit.promise; };
+    const recalls = [];
+    env.api.recallZeroLayerChronicles = async input => {
+        recalls.push(input);
+        return { ok: true, value: { text: '', rows: [] } };
+    };
+    const systems = [];
+    env.api.callAI = async messages => {
+        systems.push(messages[0].content);
+        if (!messages[0].content.includes('程序账本压成一行')) return '{}';
+        generating.resolve();
+        return permit.promise;
+    };
     const draftsStore = createDraftsStore({ indexedDB: null });
     const igs = bootstrapIGS({ global: env.win, indexedDB: null, draftsStore, survivalConfig: cfg,
         autoAttachExplorationPill: false, autoAttachCampLauncher: false, startupDelayMs: 60000 });
@@ -741,6 +752,15 @@ test('M2：真实启动订阅异步写纪要，确认前保留两处程序记录
         assert.equal(history(), '开局');
     }
     assert.equal(counts, 2);
+    // 营地启动也会独立预取事件和台词；不能把这两个后台任务算成主回合或沉浸段落重复召回。
+    assert.equal(recalls.length, systems.length);
+    assert.equal(systems.filter(text => text.includes('程序账本压成一行')).length, 1);
+    for (const system of systems) assert.match(system, /程序账本压成一行|事件导演|环境台词导演/);
+    assert.equal(recalls.filter(input => /净水井滤网检修.*库房交接/.test(input.query)).length, 1);
+    for (const input of recalls) {
+        assert.equal(input.count, MEMORY_RECALL_COUNT);
+        assert.equal(input.recentTurns, 2);
+    }
 });
 
 test('P4-5: pregenerateImmersiveCampEvent previewOnly path sends clean playerText + ledger + hybrid recall', async () => {
