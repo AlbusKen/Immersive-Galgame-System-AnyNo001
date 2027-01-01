@@ -12,16 +12,12 @@
 import { getWeatherForDay } from './grid-thermal-engine.js';
 import { activeSquadIds, formatPrivateIntrigue, isDetained } from './camp-intrigue-engine.js';
 import { buildCallbackEvent, planEventCallback } from './camp-events.js';
+import { settlementRules, validateEventSettlements } from './event-settlement-rules.js';
 
 const DIRECTOR_STORAGE_PREFIX = 'igs_surv_event_director_v1:';
 const DIRECTOR_ENABLED_KEY = 'igs_surv_event_director_enabled_v1';
 const MAX_PERSISTED_BYTES = 48000;
-export const ALLOWED_DIRECTOR_RESOURCES = Object.freeze([
-    'food', 'water', 'wood', 'scrap', 'medicine', 'power',
-    'fuel', 'ration', 'alloy', 'component', 'chemical', 'core_cell', 'scrip',
-]);
-const ALLOWED_RESOURCES = new Set(ALLOWED_DIRECTOR_RESOURCES);
-const ALLOWED_CRAFT_ITEMS = new Set(['frag_grenade', 'caltrops', 'stim_shot', 'smoke_bomb']);
+export const ALLOWED_DIRECTOR_RESOURCES = settlementRules().resources;
 const ALLOWED_KINDS = new Set(['urgent', 'anomaly', 'npc_visit']);
 
 const ZEITGEIST_LABELS = Object.freeze({
@@ -90,23 +86,7 @@ export function extractDirectorJson(rawText) {
     }
 }
 
-function sanitizeResourceMap(raw, { min = -5, max = 8, maxKeys = 3, positiveOnly = false } = {}) {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
-    const out = {};
-    let count = 0;
-    for (const [rawKey, rawVal] of Object.entries(raw)) {
-        if (count >= maxKeys) break;
-        const key = rawKey === 'meds' ? 'medicine' : String(rawKey || '').trim().toLowerCase();
-        if (!ALLOWED_RESOURCES.has(key)) continue;
-        const val = clampInt(rawVal, positiveOnly ? 0 : min, max, 0);
-        if (val === 0) continue;
-        out[key] = val;
-        count += 1;
-    }
-    return out;
-}
-
-function sanitizeChoice(rawChoice, idx, { hasNpc = false } = {}) {
+function sanitizeChoice(rawChoice, idx) {
     if (!rawChoice || typeof rawChoice !== 'object') return null;
     const label = cleanText(rawChoice.label, 24);
     if (!label) return null;
@@ -115,54 +95,7 @@ function sanitizeChoice(rawChoice, idx, { hasNpc = false } = {}) {
     const rawOutcome = cleanText(rawChoice.outcomeText || rawChoice.resultText || rawChoice.desc, 180);
     // 剥离模型偶发附带的尾部数值括号（如“（药品+2、士气+4）”），保持纯叙事文案，数值由结算标签统一展示
     const outcomeText = rawOutcome.replace(/[（(][^）)]*[+\-＋－]\d+[^）)]*[）)]\s*$/g, '').trim() || rawOutcome;
-    const cost = sanitizeResourceMap(rawChoice.cost, { min: 0, max: 6, maxKeys: 2, positiveOnly: true });
-
-    const rawEff = rawChoice.effects && typeof rawChoice.effects === 'object' ? rawChoice.effects : {};
-    const resources = sanitizeResourceMap(rawEff.resources, { min: -5, max: 8, maxKeys: 3 });
-    const morale = clampInt(rawEff.morale, -6, 8, 0);
-    const favorDelta = hasNpc ? clampInt(rawEff.favorDelta, -10, 12, 0) : 0;
-    const allMemberFavorDelta = clampInt(rawEff.allMemberFavorDelta, -4, 6, 0);
-    const raidWeaken = clampInt(rawEff.raidWeaken, 0, 5, 0);
-    const rawCraft = String(rawEff.craftItem || '').trim().toLowerCase();
-    const craftItem = ALLOWED_CRAFT_ITEMS.has(rawCraft) ? rawCraft : '';
-
-    const effects = {};
-    if (Object.keys(resources).length) effects.resources = resources;
-    if (morale !== 0) effects.morale = morale;
-    if (favorDelta !== 0) effects.favorDelta = favorDelta;
-    if (allMemberFavorDelta !== 0) effects.allMemberFavorDelta = allMemberFavorDelta;
-    if (raidWeaken > 0) effects.raidWeaken = raidWeaken;
-    if (craftItem) effects.craftItem = craftItem;
-
-    // 支持属性过判定抉择（部分线索/高回报选项需过属性判定）
-    let check = null;
-    if (rawChoice.check && typeof rawChoice.check === 'object') {
-        const rawStat = String(rawChoice.check.stat || '').trim().toLowerCase();
-        const validStat = ['str', 'dex', 'con', 'int', 'wis', 'cha'].includes(rawStat) ? rawStat : 'wis';
-        const failRes = sanitizeResourceMap(rawChoice.check.failEffects?.resources, { min: -4, max: 2, maxKeys: 2 });
-        const failMorale = clampInt(rawChoice.check.failEffects?.morale, -4, 2, -1);
-        const failEffects = {};
-        if (Object.keys(failRes).length) failEffects.resources = failRes;
-        if (failMorale !== 0) failEffects.morale = failMorale;
-        check = {
-            stat: validStat,
-            dc: clampInt(rawChoice.check.dc, 10, 15, 12),
-            grantsThreatClue: Boolean(rawChoice.check.grantsThreatClue),
-            ...(cleanText(rawChoice.check.clueText, 96) ? { clueText: cleanText(rawChoice.check.clueText, 96) } : {}),
-            failOutcomeText: cleanText(rawChoice.check.failOutcomeText || '一时没能拿捏准火候，这次试探无功而返。', 160),
-            failEffects,
-        };
-    }
-
-    return {
-        id,
-        label,
-        desc,
-        outcomeText,
-        cost,
-        effects,
-        ...(check ? { check } : {}),
-    };
+    return { id, label, desc, outcomeText };
 }
 
 // 严格清洗并钳位单条 AI 预生成事件，绑定真实在营 NPC 与前置防穿帮条件
@@ -211,25 +144,23 @@ export function sanitizeDirectorEvent(raw, state, { generatedDay = 1, index = 0 
 
     const rawChoices = Array.isArray(raw.choices) ? raw.choices : [];
     const choices = [];
+    const proposals = [];
     const seenChoiceIds = new Set();
     for (let i = 0; i < rawChoices.length && choices.length < 3; i += 1) {
-        const sanitized = sanitizeChoice(rawChoices[i], i, { hasNpc });
+        const sanitized = sanitizeChoice(rawChoices[i], i);
         if (!sanitized) continue;
         let cid = sanitized.id;
         if (seenChoiceIds.has(cid)) cid = `c${choices.length + 1}`;
         seenChoiceIds.add(cid);
         choices.push({ ...sanitized, id: cid });
+        proposals.push(rawChoices[i]);
     }
     if (choices.length < 2) return null;
 
-    // 强制保底至少 1 个零资源消耗选项，绝不把玩家卡死在“全点不动”
-    const hasFreeChoice = choices.some((c) => !c.cost || Object.keys(c.cost).length === 0);
-    if (!hasFreeChoice) {
-        choices[choices.length - 1] = {
-            ...choices[choices.length - 1],
-            cost: {},
-        };
-    }
+    const codes = validateEventSettlements(proposals, {
+        source: 'director', participants: hasNpc ? [npcId] : [],
+    });
+    if (!codes) return null;
 
     const validSpan = clampInt(raw.validDays, 2, 7, 5);
     const badgeLabel = cleanText(raw.badgeLabel || title, 18);
@@ -263,7 +194,7 @@ export function sanitizeDirectorEvent(raw, state, { generatedDay = 1, index = 0 
         npcName,
         xPct,
         yPct,
-        choices,
+        choices: choices.map((choice, i) => ({ ...choice, ...codes[i] })),
         onIgnore,
         generatedDay,
         preconditions: {
