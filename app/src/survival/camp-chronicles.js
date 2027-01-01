@@ -17,6 +17,10 @@ export { inferChronicleSalience, pruneChroniclesBySalience, recallCampMemories }
 
 export const MEMORY_RECALL_COUNT = 30;
 
+export function formatLedgerLine({ day, title, overview, summary }) {
+    return `第${day}天｜${title}：${overview || summary}`.replace(/\s+/g, ' ');
+}
+
 // 程序记录整段投影，不参与召回。只按天稳定排序，同日沿用账本顺序，不按时段重排。
 export function buildUnsummarizedLedgerBlock(state, { participantId } = {}) {
     if (!Array.isArray(state?.chronicles) || !state.chronicles.length) return '';
@@ -29,10 +33,7 @@ export function buildUnsummarizedLedgerBlock(state, { participantId } = {}) {
     if (!entries.length) return '';
 
     entries.sort((a, b) => a.day - b.day);
-    const lines = entries.map(({ day, title, overview, summary }) =>
-        `第${day}天｜${title}：${overview || summary}`.replace(/\s+/g, ' '),
-    );
-    return ['【未总结程序记录】', ...lines].join('\n');
+    return ['【未总结程序记录】', ...entries.map(formatLedgerLine)].join('\n');
 }
 
 function cleanText(text, maxLen = 320) {
@@ -118,8 +119,9 @@ export function appendChronicleEntry(state, entry) {
     const impact = rawImpact || '';
     const summary = rawSummary || [overview, details, impact ? `变动：${impact}` : ''].filter(Boolean).join(' ');
 
+    const nextWriteSeq = (Number(state._chronicleWriteSeq) || 0) + 1;
     const id = cleanText(entry?.id || entry?.chronicleId, 96)
-        || `chr_${entry?.day || state.clock?.day || 1}_${state.chronicles.length + 1}`;
+        || `chr_${entry?.day || state.clock?.day || 1}_${nextWriteSeq}`;
     const existing = state.chronicles.find((c) => c.id === id);
     if (existing) {
         if (title) existing.title = title;
@@ -133,7 +135,6 @@ export function appendChronicleEntry(state, entry) {
         return existing;
     }
 
-    const nextWriteSeq = (Number(state._chronicleWriteSeq) || 0) + 1;
     state._chronicleWriteSeq = nextWriteSeq;
     const resolvedSlotName = cleanText(entry?.slotName || state.clock?.slotName || '', 16);
     const resolvedSlotIndex = Number.isInteger(entry?.slotIndex)
@@ -150,7 +151,7 @@ export function appendChronicleEntry(state, entry) {
         day: Number(entry?.day) || state.clock?.day || 1,
         slotName: resolvedSlotName,
         slotIndex: resolvedSlotIndex,
-        writeSeq: Number.isFinite(Number(entry?.writeSeq)) ? Number(entry.writeSeq) : nextWriteSeq,
+        writeSeq: nextWriteSeq,
         title: title || '营地纪要',
         overview,
         details,
