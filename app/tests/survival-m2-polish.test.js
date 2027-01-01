@@ -1536,9 +1536,10 @@ test('Preset choices resolve immediately with pre-authored outcomes + modal, and
         assert.ok(String(ch.outcomeText || '').trim().length >= 16, `director choice ${ch.id} must have rich pre-authored outcomeText`);
     }
 
-    // 1. 开篇预生提示词携带既有预选项，parseEventChoicesTag 完整解析 4 段预制结果且不截断 >96 字说明
+    // 自定义首段提示交代现场；旧档仍能解析四段预制结果。
     const openingPrompt = buildImmersiveEventOpeningPrompt({ state, config: cfg, linkedEvent: ev });
-    assert.match(openingPrompt, /本事件既有预选项/, 'opening prompt forwards linkedEvent preset choices');
+    assert.match(openingPrompt, /【当前营地事件】/);
+    assert.doesNotMatch(openingPrompt, /本事件既有预选项/);
     const longDesc = '凭已确认的踩点情报，断掉旧铁丝网的锈口做反打工工事，把废铁磨成尖桩埋进网外枯草（耗废铁3），趁对方站在闸口注意力全在谈判时先废掉他们的观察位，再回头谈价；这是唯一能真正削弱这趟踩点的机会，绝不能半途而废。';
     assert.ok(longDesc.length > 100, 'fixture itself exceeds old 96-char limit');
     const parsed = parseEventChoicesTag(
@@ -1657,7 +1658,7 @@ test('Preset choices resolve immediately with pre-authored outcomes + modal, and
     await new Promise((r) => setTimeout(r, 10));
     assert.equal(openedStoryOrdinal, 9, 'clicking open-outcome-story opens the generated AI outcome turn');
 
-    // 在据点事件弹窗仅展示事件简介与「前往」/「准备中」，不渲染选项与自定义输入（P6 新契约）
+    // 据点事件窗直接处置，或填写自定义输入。
     dom.window.document.querySelector('[data-camp-action="close-event-outcome"]')?.click();
     const bubbleBtn = dom.window.document.querySelector(`[data-camp-action="open-special-event"][data-event-id="${activeEv.id}"]`);
     assert.ok(bubbleBtn, 'active special event bubble exists on camp map');
@@ -1665,12 +1666,12 @@ test('Preset choices resolve immediately with pre-authored outcomes + modal, and
     const evModalEl = dom.window.document.querySelector('[data-camp-event-modal="1"]');
     assert.ok(evModalEl, 'camp special event modal opens cleanly');
     assert.equal(/(?:AI|秒进|推演|预选项|弹窗)/.test(evModalEl.textContent || ''), false, 'camp special event modal stays free of meta/explanatory copy');
-    assert.equal(dom.window.document.querySelector('[data-camp-event-choices="1"]'), null, 'camp special event modal no longer renders choice list');
-    assert.equal(dom.window.document.querySelector('[data-camp-event-custom-input="1"]'), null, 'camp special event modal no longer renders custom action input');
-    const goBtn = dom.window.document.querySelector('[data-camp-action="trigger-special-event"]');
-    assert.ok(goBtn, 'camp special event modal renders 前往/准备中 button');
-    assert.equal(goBtn.disabled, true, 'button is disabled while segment 1 is not ready');
-    assert.equal(goBtn.textContent.trim(), '准备中');
+    assert.equal(evModalEl.querySelectorAll('[data-camp-event-choices] button').length, activeEv.choices.length);
+    assert.ok(evModalEl.querySelector('[data-camp-event-custom-input]'));
+    const goBtn = evModalEl.querySelector('[data-camp-action="resolve-special-event-custom"]');
+    assert.ok(goBtn);
+    assert.equal(goBtn.disabled, false);
+    assert.equal(goBtn.textContent.trim(), '行动 →');
     panel.destroy();
 
     // SurvivalIgsHud 也支持在玩家切离据点时直接弹出 AI 动态结果插图弹窗

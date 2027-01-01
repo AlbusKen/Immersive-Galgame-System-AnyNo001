@@ -146,7 +146,7 @@ function createFakeZeroLayerEnv({ initialTurns = [makeStartTurn()] } = {}) {
             if (opts?.previewOnly === true) {
                 return {
                     ok: true,
-                    body: '[igs-scene:北侧闸口|黄昏|阴]\n铁桶敲响。\n[surv:event-choices|闸口异动|闸口|上前交涉::稳住局面::双方暂且退让::士气+1|先手警戒::戒备试探::对方见防备严密撤离::士气+2]',
+                    body: '[igs-scene:北侧闸口|黄昏|阴]\n铁桶敲响。\n[surv:event-choices|闸口异动|闸口|settle::上前交涉::稳住局面::双方暂且退让|settle::先手警戒::戒备试探::对方撤离|settle::退守::关门::风波平息]',
                     sessionId: 'sess-p4',
                     branchId: 'main',
                 };
@@ -554,17 +554,18 @@ test('P4-3: camp event opening & outcome prompts split playerText from system gu
     assert.ok(ev, 'director event exists');
 
     // 1. 开篇拆分
-    const opening = buildImmersiveEventOpeningTurnPayload({ state, config: cfg, linkedEvent: ev });
+    const opening = buildImmersiveEventOpeningTurnPayload({ state, config: cfg, linkedEvent: ev, playerText: '向门外喊话' });
     assert.ok(opening.playerText.length > 0 && opening.playerText.length <= 60, 'opening playerText is a short entry description');
     assert.doesNotMatch(opening.playerText, /【演出硬性要求】|\[surv:event-choices|\[营地沉浸事件|本事件既有预选项/);
 
     const openSys = opening.turnPrompts.find((p) => p.position === 'system');
     const openD0 = opening.turnPrompts.find((p) => p.position === 'depth' && p.depth === 0);
     assert.ok(openSys, 'opening has system guide');
-    assert.ok(openSys.content.includes('[营地沉浸事件·开篇预生成'), 'system guide carries event header');
+    assert.ok(openSys.content.includes('[营地沉浸事件·自定义行动首段'), 'system guide carries event header');
     assert.ok(openSys.content.includes('【演出硬性要求】'), 'system guide carries performance rules');
     assert.ok(openSys.content.includes('[surv:event-choices|'), 'system guide carries choice tag protocol');
-    assert.ok(openSys.content.includes('本事件既有预选项'), 'system guide carries preset choices');
+    assert.ok(openSys.content.includes('【当前营地事件】'));
+    assert.doesNotMatch(openSys.content, /本事件既有预选项/);
     assert.ok(openD0, 'opening has depth-0 reminder');
     assert.match(openD0.content, /本轮绝不要替营长做决定/);
     assert.match(openD0.content, /输出严格格式化的选择标签/);
@@ -590,7 +591,7 @@ test('P4-3: camp event opening & outcome prompts split playerText from system gu
     for (const guide of [openSys.content, midSys.content]) {
         assert.doesNotMatch(guide, /advance::/);
         assert.match(guide, /\[surv:event-choices\|[^\n]+\|settle::.*\|settle::/);
-        assert.match(guide, /开篇段禁止输出结案标签.*本段写完结局并输出当前目标的结案标签/);
+        assert.match(guide, /包括首段在内.*本段写完结局并输出当前目标的结案标签/);
     }
     assert.doesNotMatch(midSys.content, /^营长没有采用预设选项/m, 'player action is moved out of system guide into playerText');
     assert.ok(midD0, 'mid segment has depth-0 reminder');
@@ -743,7 +744,8 @@ test('M2：真实启动订阅异步写纪要，确认前保留两处程序记录
     assert.equal((await submit()).ok, true);
     const linkedEvent = { id: 'ev_m2', title: '北门异响', status: 'active', summary: '有人敲门。', storyLead: '门外传来敲击声。',
         choices: [{ id: 'c1', label: '交谈' }, { id: 'c2', label: '警戒' }] };
-    assert.equal((await igs.pregenerateImmersiveCampEvent({ linkedEvent, stageOnly: true, force: true })).ok, true);
+    setEncoder(igs);
+    assert.equal((await igs.startCampEventAction({ linkedEvent, text: '去北门' })).ok, true);
     const { scope } = await igs.replayCampWithDrafts();
     await draftsStore.enqueueOp(scope, { v: 1, op: 'expedition-depart', expId: 'exp_9', leader: 'lead', squad: ['lead'], destId: cfg.destinations[0].id });
     assert.equal((await igs.submitBackgroundExpeditionTurn({ expId: 'exp_9', playerText: '查看四周' })).ok, true);
@@ -764,7 +766,14 @@ test('M2：真实启动订阅异步写纪要，确认前保留两处程序记录
     }
 });
 
-test('P4-5: pregenerateImmersiveCampEvent previewOnly path sends clean playerText + ledger + hybrid recall', async () => {
+function setEncoder(igs) {
+    const original = igs.secondaryLlm.request;
+    igs.secondaryLlm.request = (req, opts) => opts.leaseKey === 'event-settlement'
+        ? JSON.stringify([1, 2, 3].map(morale => ({ effects: { morale } })))
+        : original.call(igs.secondaryLlm, req, opts);
+}
+
+test('P4-5: startCampEventAction previewOnly path sends clean playerText + ledger + hybrid recall', async () => {
     const env = createFakeZeroLayerEnv();
     const cfg = getConfig();
     const draftsStore = createDraftsStore({ indexedDB: null });
@@ -795,13 +804,12 @@ test('P4-5: pregenerateImmersiveCampEvent previewOnly path sends clean playerTex
                 { id: 'c2', label: '拉响警戒', desc: '让同伴占领高点' },
             ],
         };
-        const pregenRes = await igs.pregenerateImmersiveCampEvent({
-            linkedEvent: linkedEv,
-            stageOnly: true,
-            force: true,
-        });
-        assert.equal(pregenRes.ok, true);
-        assert.equal(pregenRes.staged, true);
+        setEncoder(igs);
+        const result = await igs.startCampEventAction({ linkedEvent: linkedEv, text: '调查北侧闸口敲桶试探' });
+        assert.equal(result.ok, true);
+        const rec = igs.segmentRunner.getState(linkedEv.id);
+        assert.equal(rec.phase, 'segment-ready');
+        assert.equal(rec.segments[0].committed, false);
         assert.equal(env.concurrentCalls.length, 1);
 
         const call = env.concurrentCalls[0];

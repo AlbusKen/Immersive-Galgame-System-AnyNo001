@@ -838,14 +838,14 @@ test('R3-UI-5: 特殊事件弹窗改「提交行动」且去右上关闭，威�
     await panel.open({ allowLocked: true });
     const root = globalObj.document.getElementById(CAMP_PANEL_ROOT_ID);
 
-    // 1. 打开特殊事件弹窗（P6 契约）：移除选项与自定义输入，仅保留「前往」/「准备中」、无右上「× 关闭」
+    // 事件卡在据点可直接处置或关闭。
     await root.dispatchClick(makeActionBtn(globalObj.document, 'open-special-event', { 'data-event-id': 'ev_test_clean' }));
     assert.match(root.innerHTML, /data-camp-event-modal="1"/);
-    assert.ok(!root.innerHTML.includes('data-camp-action="resolve-special-event-custom"'), 'event modal must not render custom submit button');
-    assert.ok(!root.innerHTML.includes('data-camp-event-choices="1"'), 'event modal must not render choice buttons');
-    assert.match(root.innerHTML, /data-camp-action="trigger-special-event"[^>]*disabled[^>]*>准备中</);
+    assert.match(root.innerHTML, /data-camp-action="resolve-special-event-custom"/);
+    assert.match(root.innerHTML, /data-camp-event-choices="1"/);
+    assert.doesNotMatch(root.innerHTML, /data-camp-action="trigger-special-event"/);
     assert.ok(!root.innerHTML.includes('data-camp-action="close-special-event">× 关闭<'), 'event modal must not render duplicate top-right × 关闭 button');
-    assert.match(root.innerHTML, /data-camp-action="close-special-event">稍后</);
+    assert.match(root.innerHTML, /data-camp-action="close-special-event" aria-label="关闭事件">×</);
     await root.dispatchClick(makeActionBtn(globalObj.document, 'close-special-event'));
 
     // 2. 触发未知威胁抵近大弹窗：磨砂暗岩玻璃 + 顶部战事氛围 WebP 大图 + 无红盒预警/无 5 药丸/无右上关闭/无括号说明
@@ -948,7 +948,7 @@ test('R3-UI-6: 英文资源名彻底中文化(无 fuel1 裸露)，特殊事件�
     await panel.open({ allowLocked: true });
     const root = globalObj.document.getElementById(CAMP_PANEL_ROOT_ID);
 
-    // 1. 特殊事件弹窗（P6 契约）：磨砂玻璃 + 羽化氛围头图 + 人物侧影 + 仅保留「准备中/前往」（无选项与自定义输入框）+ 无右上关闭
+    // 特殊事件弹窗：头图、人物侧影、选择、自定义、右上关闭。
     await root.dispatchClick(makeActionBtn(globalObj.document, 'open-special-event', { 'data-event-id': 'ev_linlan_burn' }));
     assert.match(root.innerHTML, /data-camp-event-modal="1"/);
     assert.match(root.innerHTML, /igs-camp-outcome-modal igs-report-frosted igs-camp-event-modal/);
@@ -956,9 +956,9 @@ test('R3-UI-6: 英文资源名彻底中文化(无 fuel1 裸露)，特殊事件�
     assert.match(root.innerHTML, /igs-camp-outcome-hero" data-has-portrait="1"/);
     assert.match(root.innerHTML, /igs-camp-outcome-hero-img/);
     assert.match(root.innerHTML, /igs-camp-event-hero-portrait[\s\S]*?linlan\.webp/);
-    assert.ok(!root.innerHTML.includes('data-camp-event-choices="1"'), 'event modal must not render choices under P6');
-    assert.ok(!root.innerHTML.includes('data-camp-event-custom-input'), 'event modal must not render custom input under P6');
-    assert.match(root.innerHTML, /data-camp-action="trigger-special-event"[^>]*disabled[^>]*>准备中</);
+    assert.match(root.innerHTML, /data-camp-event-choices="1"/);
+    assert.match(root.innerHTML, /data-camp-event-custom-input/);
+    assert.match(root.innerHTML, /data-camp-action="close-special-event" aria-label="关闭事件">×</);
     const eventModalHtml = root.innerHTML.slice(root.innerHTML.indexOf('data-camp-event-modal="1"'));
     assert.ok(!eventModalHtml.includes('× 关闭'), 'event modal must not render top-right × 关闭');
     await root.dispatchClick(makeActionBtn(globalObj.document, 'close-special-event'));

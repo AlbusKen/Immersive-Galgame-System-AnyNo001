@@ -22,7 +22,7 @@ import { createCombatChatRecord } from '../survival/combat-outbox-adapter.js';
 import { createCombatOutbox } from '../survival/combat-outbox.js';
 import { createPointsFloorRecord } from '../survival/points-floor-record-survival.js';
 import { createDraftsStore, createPendingFloorNoteQueue, draftScopeKey } from '../survival/turn-journal/drafts-store.js';
-import { replayJournal, replayWithPendingDrafts, extractVisibleStoryExcerpt, parseBodySurvivalTags, prepareCompanionsForCommit, takeEventRecruits } from '../survival/turn-journal/replay.js';
+import { replayJournal, replayWithPendingDrafts, extractVisibleStoryExcerpt, parseBodySurvivalTags, separateEndingSettlement, prepareCompanionsForCommit, takeEventRecruits } from '../survival/turn-journal/replay.js';
 import { getCampUnlockStatus, getPrologueHungerStatus } from '../survival/camp-engine.js';
 import { buildUnsummarizedLedgerBlock, MEMORY_RECALL_COUNT } from '../survival/camp-chronicles.js';
 import { createLedgerCompressionRunner } from '../survival/camp-ledger-compression-runner.js';
@@ -50,6 +50,7 @@ import {
     parsePresetEffectsSpec,
     resolvePresetChoicePayload,
 } from '../survival/camp-event-runner.js';
+import { encodeEventSettlements } from '../survival/event-settlement-encoder.js';
 import { createImmersiveSegmentRunner, SEGMENT_PHASES } from '../survival/immersive-segment-runner.js';
 import { settleCampEventIgnore } from '../survival/camp-events.js';
 import { getOutcomeIllustrationSpec } from '../visual/survival/camp-panel-icons.js';
@@ -458,59 +459,13 @@ export function buildZeroLayerSubmitOptions(submitOpts = null, { includeConcurre
     return out;
 }
 
-const EVENT_OPENING_STOP_CLAUSE = '把矛盾冲突推到需要营长立刻决断的悬念高潮处停下——**本轮绝不要替营长做决定，也不要提前写出结局！**';
-const EVENT_OPENING_CHOICE_TAG_LEAD = '未提议检定时，务必在正文最末尾另起一行输出严格格式化的选择标签';
-
-export function splitImmersiveEventOpeningPrompt(rawPrompt, { state = null, linkedEvent = null } = {}) {
-    const raw = String(rawPrompt || '').trim();
-    const title = String(linkedEvent?.title || linkedEvent?.badgeLabel || '').trim();
-    const campName = String(state?.camp?.name || '据点').trim();
-    const playerText = title
-        ? `我前往查看「${campName}」发生的「${title}」。`
-        : `我前往查看「${campName}」刚发生的营地突发状况。`;
-
-    let systemGuide = raw;
-    const reminderLines = [];
-
-    if (systemGuide.includes(`，${EVENT_OPENING_STOP_CLAUSE}`)) {
-        systemGuide = systemGuide.replace(`，${EVENT_OPENING_STOP_CLAUSE}`, '。');
-        reminderLines.push(EVENT_OPENING_STOP_CLAUSE);
-    } else if (systemGuide.includes(EVENT_OPENING_STOP_CLAUSE)) {
-        systemGuide = systemGuide.replace(EVENT_OPENING_STOP_CLAUSE, '');
-        reminderLines.push(EVENT_OPENING_STOP_CLAUSE);
-    }
-
-    if (systemGuide.includes(`3. ${EVENT_OPENING_CHOICE_TAG_LEAD}（`)) {
-        systemGuide = systemGuide.replace(`3. ${EVENT_OPENING_CHOICE_TAG_LEAD}（`, '3. 选择标签格式（');
-        reminderLines.push(`${EVENT_OPENING_CHOICE_TAG_LEAD}。`);
-    } else if (systemGuide.includes(EVENT_OPENING_CHOICE_TAG_LEAD)) {
-        reminderLines.push(`${EVENT_OPENING_CHOICE_TAG_LEAD}。`);
-    }
-
-    const turnPrompts = [];
-    if (systemGuide.trim()) {
-        turnPrompts.push({
-            id: 'igs-survival-event-opening-guide',
-            position: 'system',
-            role: 'system',
-            content: systemGuide.trim(),
-        });
-    }
-    if (reminderLines.length > 0) {
-        turnPrompts.push({
-            id: 'igs-survival-event-opening-reminder',
-            position: 'depth',
-            depth: 0,
-            role: 'system',
-            content: reminderLines.join('\n'),
-        });
-    }
-    return { playerText, turnPrompts };
-}
-
-export function buildImmersiveEventOpeningTurnPayload({ state, config = null, linkedEvent = null } = {}) {
-    const rawPrompt = buildImmersiveEventOpeningPrompt({ state, config, linkedEvent });
-    return splitImmersiveEventOpeningPrompt(rawPrompt, { state, linkedEvent });
+export function buildImmersiveEventOpeningTurnPayload({ state, config = null, linkedEvent = null, playerText = '' } = {}) {
+    const content = buildImmersiveEventOpeningPrompt({ state, config, linkedEvent });
+    return { playerText: playerText.trim(), turnPrompts: [
+        { id: 'igs-survival-event-opening-guide', position: 'system', role: 'system', content },
+        { id: 'igs-survival-event-opening-reminder', position: 'depth', depth: 0, role: 'system',
+            content: '本轮绝不要替营长做决定。收尾行动写完结局并附结果栏，否则在抉择点输出严格格式化的选择标签；检定悬念除外。' },
+    ] };
 }
 
 export function splitImmersiveEventSegmentPrompt(rawPrompt, { action = null } = {}) {
@@ -828,7 +783,7 @@ export function bootstrapIGS(options = {}) {
     }
 
     let persistUnknownRecoverPromise = null;
-    async function recoverPersistUnknownOnce(sourceLabel = 'pregenerate') {
+    async function recoverPersistUnknownOnce() {
         if (persistUnknownRecoverPromise) {
             return persistUnknownRecoverPromise;
         }
@@ -844,10 +799,9 @@ export function bootstrapIGS(options = {}) {
                 && snap.status !== 'recovery-required',
             );
             if (recovered) {
-                resetPregenFailureGuard();
-                return { ok: true, recovered: true, result: rec, snapshot: snap, source: sourceLabel };
+                return { ok: true, recovered: true, result: rec, snapshot: snap };
             }
-            return { ok: false, recovered: false, result: rec, snapshot: snap, source: sourceLabel };
+            return { ok: false, recovered: false, result: rec, snapshot: snap };
         })();
         persistUnknownRecoverPromise = run;
         run.finally(() => {
@@ -1389,35 +1343,6 @@ export function bootstrapIGS(options = {}) {
         storage: safeLocalStorage,
     });
     void worldClockSync.sync().catch(() => {});
-    const pregenFailureGuard = new Map(); // key -> { paused, retryCount, turnId, lastError, updatedAt }
-    function resetPregenFailureGuard(key = null) {
-        if (key != null && String(key).trim()) {
-            pregenFailureGuard.delete(String(key).trim());
-        } else {
-            pregenFailureGuard.clear();
-        }
-    }
-    function checkPregenFailureGuard(key, { force = false, turnId = null } = {}) {
-        const fKey = String(key || '__generic__').trim() || '__generic__';
-        const rec = pregenFailureGuard.get(fKey);
-        if (!rec) return { ok: true };
-        const normTurnId = turnId != null && String(turnId).trim() ? String(turnId).trim() : null;
-        if (force || (normTurnId && rec.turnId && rec.turnId !== normTurnId)) {
-            pregenFailureGuard.delete(fKey);
-            return { ok: true };
-        }
-        if (rec.paused || rec.retryCount >= 3) {
-            return {
-                ok: false,
-                reason: 'pregen-retry-exhausted',
-                retryCount: rec.retryCount,
-                maxRetries: 3,
-                lastError: rec.lastError || '',
-            };
-        }
-        return { ok: true };
-    }
-
     // 零层投影会剥离机器 ops，战况必须同时写入用户可读的程序摘要。
     function segmentBrief(kind, report) {
         const title = kind === 'expedition' ? '【外部探险独立上下文】' : '【营地事件战报】';
@@ -1433,6 +1358,7 @@ export function bootstrapIGS(options = {}) {
             return { ...view, getAbilityScore: readSurvivalAbilityScore };
         },
         saveEventCheck: (scope, op) => draftsStore.enqueueOp(scope, op, { source: 'event-outcome' }),
+        encodeSettlements: input => encodeEventSettlements(secondaryLlm, input),
         submitSegment: async ({ kind, id, segmentIndex, playerText, turnPrompts, markerId, signal, record, action, checkOp }) => {
             try { syncSceneAssetsInjection('normal'); } catch { /* ignore */ }
             const api = globalObject && globalObject.AutoCardUpdaterAPI;
@@ -1537,13 +1463,19 @@ export function bootstrapIGS(options = {}) {
             return {
                 ok: true,
                 body: String(previewRes.body),
-
+                ...(kind === 'camp-event' && action?.kind === 'custom' && !action.reportId && {
+                    separateEnding: code => separateEndingSettlement(code, previewRes.body, view.preview, view.config),
+                    settlementLists: {
+                        resources: view.config.resources,
+                        participants: [view.preview.events?.byId?.[id]?.npcId].filter(Boolean),
+                    },
+                }),
                 input: playerText,
                 sessionId: previewRes.sessionId || snap?.sessionId || 'default',
                 branchId: previewRes.branchId || snap?.branchId || 'default',
             };
         },
-        commitSegment: async ({ kind, id, segmentIndex, input, body, markerId, expectedSessionId, expectedBranchId, reportId, checkId }) => {
+        commitSegment: async ({ kind, id, segmentIndex, input, body, markerId, expectedSessionId, expectedBranchId, reportId, checkId, ending }) => {
             const api = globalObject && globalObject.AutoCardUpdaterAPI;
             if (!api || typeof api.commitZeroLayerPreparedTurn !== 'function') {
                 return { ok: false, code: 'commit-api-unavailable', message: '零层回写接口不可用' };
@@ -1555,7 +1487,8 @@ export function bootstrapIGS(options = {}) {
             // 普通结案也要先发布派发草稿，否则正文回放时还没有对应的地图事件。
             const hasProposal = kind === 'camp-event' && parseBodySurvivalTags(body)
                 .some(tag => tag.kind === 'event-resolve' && tag.parts.length > 2);
-            if (kind === 'expedition' || reportId || checkId || hasProposal) {
+            const firstCustom = kind === 'camp-event' && segmentIndex === 1 && input && segmentRunner.getState(id)?.meta?.linkedEventId === id;
+            if (kind === 'expedition' || reportId || checkId || hasProposal || ending?.settlement || firstCustom) {
                 const snap = await logicalSource.read({ force: true });
                 if (!snap.ok) return { ok: false, reason: 'expedition-snapshot-unavailable' };
                 pending = await collectPendingDraftsForSnapshot(draftsStore, snap);
@@ -1569,12 +1502,20 @@ export function bootstrapIGS(options = {}) {
                         return { ok: false, reason: 'event-outcome-missing', message: '未找到对应的剧情记录' };
                     }
                 }
+                // 结局与当段正文一次发布，不再为同一结局排第二条草稿。
+                if (ending?.settlement) {
+                    const choiceId = `ending_${segmentIndex}`;
+                    ops.push({ v: 1, op: 'event-resolve', eventId: id, choiceId, remember: true,
+                        presetChoice: { id: choiceId, label: '剧情结案', outcomeText: ending.summary, ...ending.settlement },
+                        ...(ending.extraParts.length && { presetEffectsSpec: ending.extraParts.join('|').slice(0, 120) }),
+                    });
+                }
                 const composed = composeTurnInput({ playerText: input, ops,
-                    brief: checkId || (hasProposal && !reportId) ? '' : segmentBrief(kind, reportId && pending.items.find(item => item.op.reportId === reportId)?.op), batchId: pending.batchId });
+                    brief: checkId || (kind === 'camp-event' && !reportId) ? '' : segmentBrief(kind, reportId && pending.items.find(item => item.op.reportId === reportId)?.op), batchId: pending.batchId });
                 if (!composed.ok) return composed;
                 input = composed.input;
             }
-            if (kind === 'camp-event') input = withEventAfterword(input, body);
+            if (kind === 'camp-event' && !ending?.settlement) input = withEventAfterword(input, body);
             const prepared = {
                 input: input || `[营地沉浸事件·第${segmentIndex}段｜${id}]`,
                 body,
@@ -2202,172 +2143,32 @@ export function bootstrapIGS(options = {}) {
         return after;
     }
 
-    const pregenPromises = new Map(); // eventKey -> Promise（单飞去重，杜绝并发重复提交主库）
     function readLatestTurnFromSnapshot(snap) {
         const turns = Array.isArray(snap?.turns) ? snap.turns : [];
         if (!turns.length) return null;
         return turns[turns.length - 1] || null;
     }
 
-    async function pregenerateImmersiveCampEvent({ force = false, linkedEvent = null, stageOnly = false } = {}) {
-        const linkId = linkedEvent?.id ? String(linkedEvent.id).trim() : null;
-        const entityId = linkId || `camp_ev_${Date.now().toString(36).slice(-5)}`;
-        const flightKey = linkId || '__generic__';
-        if (pregenPromises.has(flightKey)) {
-            return pregenPromises.get(flightKey);
-        }
-        const cachedSnapForGate = logicalSource.getCached();
-        const gateBeforeCheck = checkPregenFailureGuard(linkId, {
-            force,
-            turnId: cachedSnapForGate?.headTurnId || null,
+    async function startCampEventAction({ linkedEvent, text, view } = {}) {
+        const playerText = String(text || '').trim();
+        if (!linkedEvent?.id || !playerText) return { ok: false, reason: 'empty-custom-action' };
+        const current = view || await publicApi.replayCampWithDrafts();
+        if (!current?.ok) return current;
+        const event = current.preview.events?.byId?.[linkedEvent.id] || linkedEvent;
+        const payload = buildImmersiveEventOpeningTurnPayload({
+            state: current.preview, config: current.config, linkedEvent: event, playerText,
         });
-        if (!gateBeforeCheck.ok) {
-            return {
-                ok: false,
-                reason: gateBeforeCheck.reason,
-                retryCount: gateBeforeCheck.retryCount,
-                maxRetries: gateBeforeCheck.maxRetries,
-                lastError: gateBeforeCheck.lastError || '',
-            };
-        }
-        const existing = linkId ? segmentRunner.getState(linkId) : null;
-        if (existing && !force) {
-            if (existing.phase === SEGMENT_PHASES.SEGMENT_READY) {
-                return { ok: true, alreadyReady: true, staged: true, record: existing, event: existing };
-            }
-            if (existing.phase === SEGMENT_PHASES.FAILED) {
-                return {
-                    ok: false,
-                    reason: 'event-pregen-failed',
-                    error: existing.lastError || null,
-                    record: existing,
-                };
-            }
-            if (existing.phase !== SEGMENT_PHASES.IDLE && existing.phase !== SEGMENT_PHASES.RESOLVED) {
-                return { ok: false, reason: 'immersive-event-already-active', state: existing };
-            }
-        }
-
-        const run = (async () => {
-            const snap = logicalSource.getCached() || await logicalSource.read({ force: false }).catch(() => null);
-            if (!snap || snap.ok !== true) {
-                return { ok: false, reason: 'zero-layer-unavailable' };
-            }
-            const currentTurnId = snap.headTurnId || null;
-            const retryGate = checkPregenFailureGuard(linkId, { force, turnId: currentTurnId });
-            if (!retryGate.ok) {
-                return {
-                    ok: false,
-                    reason: retryGate.reason,
-                    retryCount: retryGate.retryCount,
-                    maxRetries: retryGate.maxRetries,
-                    lastError: retryGate.lastError || '',
-                };
-            }
-            const originScope = `${snap.sessionId}|${snap.branchId}`;
-            const view = publicApi && typeof publicApi.replayCampWithDrafts === 'function'
-                ? await publicApi.replayCampWithDrafts()
-                : null;
-            if (!view?.ok || !view.preview?.camp) return { ok: false, reason: 'camp-unavailable' };
-            const preview = view.preview;
-            if (!getCampUnlockStatus(preview).unlocked) return { ok: false, reason: 'camp-locked' };
-            const targetEv = linkId ? (preview.events?.byId?.[linkId] || linkedEvent) : null;
-            if (linkId && !stageOnly && targetEv && targetEv.status && targetEv.status !== 'active') {
-                return { ok: false, reason: 'linked-event-not-active' };
-            }
-
-            if (force && existing && existing.phase === SEGMENT_PHASES.FAILED && !existing.engaged) {
-                const cleared = segmentRunner.clearRecord(linkId);
-                if (!cleared.ok) return reportImmersiveResolutionFailure(existing, cleared);
-            }
-
-            const openingPayload = buildImmersiveEventOpeningTurnPayload({
-                state: preview,
-                config: view.config,
-                linkedEvent: targetEv,
-            });
-            const presentNpcs = Object.values(preview.survivors?.byId || {}).filter((s) => s && s.id !== 'lead' && (s.status === 'member' || s.status === 'wild'));
-            const anchorNpc = (targetEv?.npcId && preview.survivors?.byId?.[targetEv.npcId]) || presentNpcs[0] || null;
-            const startRes = await segmentRunner.start('camp-event', entityId, {
-                pregenerate: true,
-                title: targetEv?.title || '营地事件',
-                badgeLabel: targetEv?.badgeLabel || String(targetEv?.title || '营地事件').slice(0, 8),
-                playerText: openingPayload.playerText,
-                input: openingPayload.playerText,
-                turnPrompts: openingPayload.turnPrompts,
-                markerId: `pregen_${entityId}`,
-                meta: {
-                    linkedEventId: linkId,
-                    day: preview.clock?.day || 1,
-                    npcName: targetEv?.npcName || anchorNpc?.name || '',
-                    anchorId: targetEv?.anchorId || 'lot-core',
-                    xPct: Number.isFinite(Number(targetEv?.xPct)) ? Number(targetEv.xPct) : 50,
-                    yPct: Number.isFinite(Number(targetEv?.yPct)) ? Number(targetEv.yPct) : 45,
-                    kind: targetEv?.kind || 'event',
-                },
-            });
-
-            if (!startRes || startRes.ok === false) {
-                if (startRes?.abandoned || startRes?.discarded || startRes?.reason === 'record-cleared') {
-                    return { ok: false, abandoned: true, discarded: true, reason: 'record-cleared' };
-                }
-                const errObj = startRes?.error || startRes;
-                if (isPersistUnknownError(errObj)) {
-                    const rec = await recoverPersistUnknownOnce('pregenerate');
-                    if (rec.ok && rec.recovered) {
-                        const cleared = segmentRunner.clearRecord(entityId);
-                        if (!cleared.ok) return reportImmersiveResolutionFailure(startRes.record, cleared);
-                        resetPregenFailureGuard(linkId);
-                        return { ok: false, reason: 'persist-unknown-recovered', recovered: true, message: '零层只读回读恢复成功，事件预生成已重置。' };
-                    }
-                    pregenFailureGuard.set(flightKey, {
-                        paused: true,
-                        retryCount: 3,
-                        turnId: currentTurnId,
-                        lastError: '零层保存结果未知，已暂停后台事件预生成，请稍后手动恢复。',
-                        updatedAt: Date.now(),
-                    });
-                    const tip = '零层保存结果未知，已暂停后台事件预生成，请稍后在数据库面板核对状态。';
-                    try { campPanel?.showToast?.(tip, 'bad'); } catch { /* ignore */ }
-                    try { globalObject?.toastr?.warning?.(tip, '事件预生成已暂停'); } catch { /* ignore */ }
-                    return { ok: false, reason: 'persist-unknown', recovered: false, paused: true, message: tip };
-                }
-                const prevFail = pregenFailureGuard.get(flightKey) || { retryCount: 0 };
-                pregenFailureGuard.set(flightKey, {
-                    paused: false,
-                    retryCount: (Number(prevFail.retryCount) || 0) + 1,
-                    turnId: currentTurnId,
-                    lastError: String(errObj?.message || startRes?.reason || 'pregen-failed'),
-                    updatedAt: Date.now(),
-                });
-                return {
-                    ok: false,
-                    reason: String(errObj?.code || startRes?.reason || 'pregen-failed'),
-                    message: String(errObj?.message || startRes?.message || '事件预生成失败'),
-                    record: startRes?.record || null,
-                };
-            }
-
-            const curSnapAfter = logicalSource.getCached();
-            if (curSnapAfter && curSnapAfter.ok === true && `${curSnapAfter.sessionId}|${curSnapAfter.branchId}` !== originScope) {
-                const cleared = segmentRunner.clearRecord(entityId);
-                if (!cleared.ok) return reportImmersiveResolutionFailure(startRes.record, cleared);
-                return { ok: false, reason: 'scope-changed' };
-            }
-
-            resetPregenFailureGuard(linkId);
-            console.info('[IGS Survival] event opening pre-generated & staged:', entityId, targetEv?.title || startRes.record?.title);
-            try { await campPanel?.refresh?.(); } catch { /* ignore */ }
-            return { ok: true, staged: true, record: startRes.record, event: startRes.record };
-        })();
-
-        pregenPromises.set(flightKey, run);
-        run.finally(() => {
-            if (pregenPromises.get(flightKey) === run) {
-                pregenPromises.delete(flightKey);
-            }
+        const result = await segmentRunner.start('camp-event', event.id, {
+            ...payload, title: event.title, badgeLabel: event.badgeLabel,
+            action: { kind: 'custom', text: playerText },
+            meta: { linkedEventId: event.id, day: current.preview.clock.day, npcName: event.npcName,
+                anchorId: event.anchorId, xPct: event.xPct, yPct: event.yPct, kind: event.kind },
         });
-        return run;
+        if (!result.ok && isPersistUnknownError(result)) {
+            const recovery = await recoverPersistUnknownOnce();
+            return { ...result, paused: !recovery.recovered };
+        }
+        return result;
     }
 
     function formatPresetEffectsChips(effects = {}, cost = {}) {
@@ -2475,7 +2276,7 @@ export function bootstrapIGS(options = {}) {
     function enrichSegmentChoicesWithLiveEvent(choices, linkedEv) {
         const liveLinkedChoices = Array.isArray(linkedEv?.choices) ? linkedEv.choices : [];
         return (Array.isArray(choices) ? choices : []).map((ch) => {
-            if (ch?.type === 'combat' || ch?.type === 'advance') return ch;
+            if (ch?.settlement || ch?.type === 'combat' || ch?.type === 'advance') return ch;
             const matched = (ch?.linkedChoiceId && liveLinkedChoices.find((lc) => lc && lc.id === ch.linkedChoiceId))
                 || liveLinkedChoices.find((lc) => lc && lc.label && ch?.label && lc.label === ch.label)
                 || null;
@@ -2608,7 +2409,7 @@ export function bootstrapIGS(options = {}) {
                     day: rec.meta?.day || preview?.clock?.day || 1,
                     npcName: rec.meta?.npcName || linkedEv?.npcName || '',
                 },
-                action: { ...(matchedChoice || {}), ...action },
+                action: matchedChoice?.settlement ? matchedChoice : { ...(matchedChoice || {}), ...action },
                 linkedEvent: linkedEv,
                 campResources: preview?.camp?.resources || null,
             });
@@ -2623,7 +2424,7 @@ export function bootstrapIGS(options = {}) {
                     remember: true,
                     eventId: linkedEv.id,
                     choiceId: preset.choiceId,
-                    ...(matchedChoice?.presetEffectsSpec ? { presetEffectsSpec: matchedChoice.presetEffectsSpec } : {}),
+                    ...(!matchedChoice?.settlement && matchedChoice?.presetEffectsSpec ? { presetEffectsSpec: matchedChoice.presetEffectsSpec } : {}),
                     ...(preset.presetChoice ? { presetChoice: preset.presetChoice } : {}),
                     ...(preset.outcomeTextOverride ? { outcomeTextOverride: preset.outcomeTextOverride } : {}),
                 };
@@ -2738,6 +2539,13 @@ export function bootstrapIGS(options = {}) {
         const flight = isCustom
             ? segmentRunner.submitCustomAction(rec.id, String(action.text || action.label || '').trim(), opts)
             : segmentRunner.chooseOption(rec.id, matchedChoice || { ...action, type: 'advance' }, opts);
+        if (rec.kind === 'camp-event' && !rec.meta?.spire && isCustom && !action.reportId) {
+            readerEvent = null;
+            survivalIgsHud.setEventStageOverlay(null);
+            app.igsUi.closeReader?.();
+            await campPanel.open({ primaryMode: true, tab: 'build' });
+            return flight;
+        }
         return followSegment(rec.id, flight);
     }
 
@@ -2937,6 +2745,7 @@ export function bootstrapIGS(options = {}) {
 
         const settleLines = bodyText.trim() ? extractOutcomeSettlementLines(bodyText) : (rec.meta?.legacySettlementLines || []);
         const { chips, detailLines } = buildOutcomeChipsFromSettlementLines(settleLines);
+        if (pendingRes.settlement) chips.push(...formatPresetEffectsChips(pendingRes.settlement.effects, pendingRes.settlement.cost));
         const hasBadOnly = chips.some((c) => c.tone === 'bad') && !chips.some((c) => c.tone === 'good');
         const art = getOutcomeIllustrationSpec({
             kind: linkedEv?.kind || rec.meta?.kind || 'event',
@@ -3320,6 +3129,7 @@ export function bootstrapIGS(options = {}) {
         const originScope = resolveSyncScopeKey();
         const invalidated = () => state.destroyed || signal?.aborted || originScope !== resolveSyncScopeKey()
             || (mode === 'next' && readerEvent?.id !== targetId);
+        if (cur.phase === SEGMENT_PHASES.ENCODING) return { ok: false, reason: 'event-not-ready', message: '正在推演处置结果' };
         if ([SEGMENT_PHASES.PROCESSING, SEGMENT_PHASES.GENERATING, SEGMENT_PHASES.FAILED].includes(cur.phase)) {
             const previous = cur.segments.at(-1);
             if (!previous?.committed || !previous.ordinal) {
@@ -3613,12 +3423,11 @@ export function bootstrapIGS(options = {}) {
         regionDirector,
         worldClockSync,
         segmentRunner,
-        onPregenerateImmersiveEvent: pregenerateImmersiveCampEvent,
+        onStartCampEventAction: startCampEventAction,
         onOpenImmersiveEvent: openImmersiveCampEvent,
         onRetryImmersiveEvent: retryImmersiveCampEvent,
         onForceResolveImmersiveEvent: forceResolveImmersiveCampEvent,
         onAbandonImmersiveEvent: abandonImmersiveCampEvent,
-        ...(Number.isFinite(options.eventPregenDelayMs) ? { eventPregenDelayMs: options.eventPregenDelayMs } : {}),
         turnComposer,
         ...(Number.isFinite(options.delegatedSlotMs) ? { delegatedSlotMs: options.delegatedSlotMs } : {}),
         ...(options.departureAnimMs ? { departureAnimMs: options.departureAnimMs } : {}),
@@ -3978,9 +3787,6 @@ export function bootstrapIGS(options = {}) {
         },
         onRecoverZeroLayer: async ({ abandonUnpublished = false } = {}) => {
             const res = await recoverZeroLayerSafe({ abandonUnpublished: abandonUnpublished === true });
-            if (res && res.ok !== false) {
-                resetPregenFailureGuard();
-            }
             try { await campPanel.refresh({ force: true }); } catch { /* ignore */ }
             return res;
         },
@@ -4871,7 +4677,7 @@ export function bootstrapIGS(options = {}) {
         return expeditionPanel.open(opts);
     };
     publicApi.segmentRunner = segmentRunner;
-    publicApi.pregenerateImmersiveCampEvent = pregenerateImmersiveCampEvent;
+    publicApi.startCampEventAction = startCampEventAction;
     publicApi.openImmersiveCampEvent = openImmersiveCampEvent;
     publicApi.retryImmersiveCampEvent = retryImmersiveCampEvent;
     publicApi.forceResolveImmersiveCampEvent = forceResolveImmersiveCampEvent;
@@ -5214,7 +5020,6 @@ export function bootstrapIGS(options = {}) {
             .catch(() => {})
             .finally(() => { autoHealInFlight = false; });
     };
-    let lastObservedHeadTurnId = null;
     const processedRegionClueTurnKeys = new Set();
 
     async function ingestPublishedRegionClueTags(snap) {
@@ -5266,10 +5071,6 @@ export function bootstrapIGS(options = {}) {
                 if (isPublished) {
                     void ledgerRunner.notify(snap);
                     const count = snap.turns.length;
-                    if (snap.headTurnId && snap.headTurnId !== lastObservedHeadTurnId) {
-                        lastObservedHeadTurnId = snap.headTurnId;
-                        resetPregenFailureGuard();
-                    }
                     void reconcileNativePackedBatches(snap).catch(() => {});
                     void combatOutbox.acknowledgePublishedReports?.(snap.turns).catch(() => {});
                     void ingestPublishedRegionClueTags(snap).catch(() => {});
@@ -6212,8 +6013,6 @@ export function bootstrapIGS(options = {}) {
             pendingProtagonist = null;
             lastPrologueRetry = null;
             survivalIgsHud?.setProloguePending?.(null);
-            lastObservedHeadTurnId = null;
-            resetPregenFailureGuard();
             welcomeChecked = false;
             welcomePanel.unmount();
             clearAutoEnterRetry();

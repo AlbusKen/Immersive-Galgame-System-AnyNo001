@@ -60,7 +60,7 @@ test('M4a：营地深入互动、事件开篇与推进、亲征出发及指挥�
 test('营地开篇至超期：节奏只进系统引导，战报和检定续写除外', async () => {
     const { buildImmersiveEventOpeningTurnPayload, buildImmersiveEventSegmentTurnPayload } = await import('../src/core/bootstrap-survival.js');
     const { segmentPacingGuide } = await import('../src/survival/camp-event-runner.js');
-    const fixed = buildImmersiveEventOpeningPrompt().match(/预设选项全部为当场结案.*\n只有自定义输入.*开篇段禁止输出结案标签.*本段写完结局并输出当前目标的结案标签.*$/m)[0];
+    const fixed = buildImmersiveEventOpeningPrompt().match(/预设选项全部为当场结案.*\n只有自定义输入.*包括首段在内.*本段写完结局并输出当前目标的结案标签.*$/m)[0];
     for (let k = 1; k <= 8; k++) {
         const turn = k === 1 ? buildImmersiveEventOpeningTurnPayload({ linkedEvent: event })
             : buildImmersiveEventSegmentTurnPayload({ event, action: { kind: 'custom', text: '再追问' }, segmentIndex: k });
@@ -71,9 +71,9 @@ test('营地开篇至超期：节奏只进系统引导，战报和检定续写�
         assert.match(guide, /固定给出 3 个 settle::.*预写结果不超过 100 字.*其中一项可替换为 combat::/);
         const example = guide.match(/\[surv:event-choices\|[^\]]+\]/)[0];
         assert.equal(example.match(/\|settle::/g).length, 3);
+        assert.match(guide, /正文照常写出完整结局.*供结局弹窗使用的 60–120 字结局叙述/);
+        assert.doesNotMatch(guide, /\[surv:exp-return\||开篇段禁止输出结案标签/);
         assert.doesNotMatch(guide, /50~100/);
-        if (k > 1) assert.match(guide, /正文照常写出完整结局.*供结局弹窗使用的 60–120 字结局叙述/);
-        if (k === 1) assert.doesNotMatch(guide, /\[surv:(event-resolve|exp-return)\|/);
         assert.doesNotMatch(turn.playerText, /本事件预计|预期篇幅|推荐|建议|最佳/);
         assert.doesNotMatch(guide.split('\n').filter(line => line.startsWith('[surv:event-choices')).join(''), /本事件预计|预期篇幅|推荐|建议|最佳/);
     }

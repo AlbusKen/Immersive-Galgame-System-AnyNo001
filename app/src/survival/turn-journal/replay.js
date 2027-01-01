@@ -536,7 +536,9 @@ function survivalBodyText(body) {
     if (contentMatch) {
         text = contentMatch[1];
     }
-    return text;
+    // 选项和结果栏不是现场所得。清掉栏内误写的嵌套标签，避免其截断选择列表或被物品解析器拾取。
+    return text.replace(/[\[【]surv:event-(?:choices|resolve)[|｜](?:[^\[【\]】]|[\[【][^\[【\]】]*[\]】])*[\]】]/gi,
+        field => field[0] + field.slice(1).replace(/[\[【](?:surv:[\w-]+|igs-fx:item)[|｜][^\]】]*[\]】]/gi, ''));
 }
 
 // 正文物品协议允许现场命名，目录键是分类/装备槽，不是模型写的物品名称。
@@ -564,7 +566,7 @@ function eventBodyContext(state, entry, tags, ops) {
 }
 
 // 仅转换正文已发生的标签；不读选项里的预写结果。保留原始标签供回放展示。
-function settlementTag(tag, state, config, context) {
+function readSettlementTag(tag, state, config) {
     const [ref, value, third] = tag.parts;
     let effects;
     if (tag.kind === 'res') {
@@ -584,7 +586,6 @@ function settlementTag(tag, state, config, context) {
         if (!member) return null;
         if (tag.kind === 'injury') {
             effects = { injury: { target: member.id, level: value } };
-            context ??= { participants: [member.id] };
             tag = { ...tag, parts: [member.id, value, third] };
         } else {
             const index = ['好感', '信任'].includes(value) ? 2 : 1;
@@ -592,8 +593,37 @@ function settlementTag(tag, state, config, context) {
             effects = { favorTarget: member.id, favorDelta: delta };
             tag = { ...tag, parts: [member.id, String(delta), tag.parts[index + 1]] };
         }
-    } else return tag;
-    return validateEventSettlements([{ effects }], context) ? tag : null;
+    } else return { tag };
+    return { tag, effects };
+}
+
+function settlementTag(tag, state, config, context) {
+    const parsed = readSettlementTag(tag, state, config);
+    if (!parsed) return null;
+    if (!parsed.effects) return parsed.tag;
+    if (!context && parsed.effects.injury) context = { participants: [parsed.effects.injury.target] };
+    return validateEventSettlements([{ effects: parsed.effects }], context) ? parsed.tag : null;
+}
+
+// 同段同值以正文为准。只消去结局编码里的重叠项，不动选择结果，也不跨楼去重。
+export function separateEndingSettlement(code, body, state, config) {
+    const { effects, cost } = code;
+    for (const tag of parseBodySurvivalTags(body)) {
+        const actual = readSettlementTag(tag, state, config)?.effects;
+        if (!actual) continue;
+        if (actual.resources) {
+            const [[key, n]] = Object.entries(actual.resources);
+            if (effects.resources?.[key] === n) delete effects.resources[key];
+            if (cost[key] === -n) delete cost[key];
+        } else if (actual.morale !== undefined && effects.morale === actual.morale) delete effects.morale;
+        else if (actual.favorTarget && effects.favorTarget === actual.favorTarget && effects.favorDelta === actual.favorDelta) {
+            delete effects.favorTarget;
+            delete effects.favorDelta;
+        } else if (actual.injury && effects.injury?.target === actual.injury.target && effects.injury.level === actual.injury.level) {
+            delete effects.injury;
+        }
+    }
+    return code;
 }
 
 function applyInjuryTag(state, [id, level, reason]) {
@@ -2079,7 +2109,12 @@ function replayJournalFacts(lineageOrTurns, config, handlers) {
                 else if (tag.kind === 'camp-establish') turnEstablishTags.push(record);
                 else if (tag.kind === 'exp-return') turnExpReturnTags.push(record);
                 else if (tag.kind === 'chronicle' && !revealsPrivateRole(tag.parts.join(' '))) turnChronicleTags.push(record);
-                else if (tag.kind === 'event-resolve') turnEventResolveTags.push(record);
+                else if (tag.kind === 'event-resolve') {
+                    // 自定义结局的同一份结果栏已随本楼操作结算；不再对这条标签重复结案。
+                    const ending = effectiveValidOps.some(op => op.op === 'event-resolve' && op.eventId === tag.parts[0]
+                        && op.remember && op.presetChoice?.outcomeText === tag.parts[1]);
+                    if (!ending) turnEventResolveTags.push(record);
+                }
                 else if (tag.kind === 'clue') turnClueTags.push(record);
             }
             state.bodyTags.push(record);

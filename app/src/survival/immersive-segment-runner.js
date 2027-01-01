@@ -25,6 +25,7 @@ export const SEGMENT_RUNNER_KINDS = Object.freeze(['camp-event', 'expedition']);
 export const SEGMENT_PHASES = Object.freeze({
     IDLE: 'idle',
     GENERATING: 'generating',
+    ENCODING: 'encoding',
     SEGMENT_READY: 'segment-ready',
     VIEWING: 'viewing',
     PROCESSING: 'processing',
@@ -236,6 +237,7 @@ export function parseSegmentOutcome(bodyText, { kind = null, id = '', title = ''
 
 export function createImmersiveSegmentRunner({
     submitSegment = null,
+    encodeSettlements = null,
     commitSegment = null,
     getEventCheckContext = null,
     saveEventCheck = null,
@@ -397,7 +399,7 @@ export function createImmersiveSegmentRunner({
                 rec.choices = withLegacyCombat(rec.choices, currentSeg.body);
             }
 
-            if (rec.phase === SEGMENT_PHASES.GENERATING || rec.phase === SEGMENT_PHASES.PROCESSING) {
+            if ([SEGMENT_PHASES.GENERATING, SEGMENT_PHASES.PROCESSING, SEGMENT_PHASES.ENCODING].includes(rec.phase)) {
                 if (!hasCurrentBody) {
                     const prevPhase = rec.phase;
                     rec.phase = SEGMENT_PHASES.FAILED;
@@ -832,6 +834,30 @@ export function createImmersiveSegmentRunner({
                 allowCheck: !checkOp && !requestSpec.action?.reportId,
             });
             const body = outcome.check ? eventStoryBody(story) : story;
+            // 检定悬念、裁定回执、战报有自己的结算入口。普通自定义段先编码，失败不发布正文。
+            if (res?.ok && body.trim() && rec.kind === 'camp-event' && !rec.meta?.spire && requestSpec.action?.kind === 'custom'
+                && !requestSpec.action.reportId && !outcome.check && encodeSettlements) {
+                const choices = outcome.choices.filter(choice => choice.type === 'settle');
+                const ending = outcome.pendingResolution?.summary;
+                const valid = outcome.concluded ? Boolean(ending) : outcome.choices.length === 3 && choices.length
+                    && outcome.choices.every(c => c.type === 'combat' || (c.type === 'settle' && c.presetOutcome && c.presetOutcome.length <= 100));
+                if (!valid) {
+                    res = { ok: false, code: 'event-settlement-input', message: '缺少结局结果栏或三项完整处置，请重试。' };
+                } else {
+                    rec.phase = SEGMENT_PHASES.ENCODING;
+                    notify('encoding', rec, scope.scopeKey);
+                    const encoded = await encodeSettlements({
+                        ...res.settlementLists, ending,
+                        choices: choices.map(c => ({ label: c.label, outcomeText: c.presetOutcome })),
+                        signal: controller.signal, shouldStart: () => !isInvalidated() && resolveScope().scopeKey === scope.scopeKey,
+                    });
+                    if (isInvalidated()) return discardedResult();
+                    if (!encoded.ok || controller.signal.aborted) {
+                        res = { ok: false, code: encoded.reason || 'generation-aborted', message: '结算编码未完成，请重试或放弃。' };
+                    } else if (ending) outcome.pendingResolution.settlement = res.separateEnding(encoded.codes[0]);
+                    else choices.forEach((choice, index) => { choice.settlement = encoded.codes[index]; });
+                }
+            }
             if (!res || res.ok === false || !body.trim()) {
                 const code = String(res?.code || res?.reason || (body.trim() ? 'segment-generation-failed' : 'segment-body-empty'));
                 const message = normalizeText(res?.message || (body.trim() ? '段落生成失败' : '模型返回正文为空'), 240);
@@ -981,7 +1007,7 @@ export function createImmersiveSegmentRunner({
             segmentIndex,
             segments: [],
             choices: [],
-            pendingAction: null,
+            pendingAction: opts.action || null,
             isConclusionSegment: false,
             pendingResolution: null,
             resolution: null,
@@ -1069,7 +1095,7 @@ export function createImmersiveSegmentRunner({
             input: input || playerText,
             turnPrompts,
             markerId,
-            action: null,
+            action: rec.pendingAction,
             retryCount: 0,
         };
         rec.retrySnapshot = structuredClone(requestSpec);
@@ -1197,6 +1223,7 @@ export function createImmersiveSegmentRunner({
                 segmentIndex: seg.segmentIndex,
                 reportId: seg.reportId,
                 checkId: seg.checkId,
+                ending: rec.pendingResolution,
                 input: opts.input != null ? String(opts.input) : seg.input,
                 body,
                 markerId: opts.markerId || seg.markerId,

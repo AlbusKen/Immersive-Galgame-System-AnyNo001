@@ -776,8 +776,8 @@ test('尖塔剧情房从开篇起仅后台引导节奏，超出四段仍可继�
     const ctx = runtime(t, beforeThirdFloor());
     await walkToStory(ctx);
     await until(() => ctx.reader.length);
-    const { buildImmersiveEventOpeningPrompt: opening } = await import('../src/survival/camp-event-runner.js');
-    const fixed = opening().match(/预设选项全部为当场结案.*\n只有自定义输入.*开篇段禁止输出结案标签.*本段写完结局并输出当前目标的结案标签.*$/m)[0];
+    const { segmentPacingGuide } = await import('../src/survival/camp-event-runner.js');
+    const fixed = segmentPacingGuide('spire', 1).match(/预设选项全部为当场结案.*\n只有自定义输入.*开篇段禁止输出结案标签.*本段写完结局并输出当前目标的结案标签.*$/m)[0];
     for (let k = 1; k <= 5; k++) {
         if (k > 1) assert.equal((await ctx.api.submitReaderInput('继续探路')).ok, true);
         const { input, opts } = ctx.requests[k - 1];
