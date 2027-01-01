@@ -426,8 +426,9 @@ function lobbyHtml(v) {
     const foes = l.enemies.flatMap((e) => Array.from({ length: Math.max(1, Math.min(LOBBY_FOE_MAX, Number(e.count) || 1)) }, () => e)).slice(0, LOBBY_FOE_MAX);
     const foeHtml = (e) => {
         const tier = e.tier || l.tier;
+        const label = e.origin === 'common' ? '常见' : e.origin === 'variant' ? '变种' : e.templated ? '模板' : '';
         return `<figure class="igs-combat-lobby-figure" data-side="enemy" data-tier="${esc(tier)}">${portraitHtml(e.name, 'enemy', pics[e.name] || '', arts[e.name] || null)}`
-            + `<figcaption class="igs-combat-plate"><b>${esc(e.name)}</b>${e.templated ? '<small>模板</small>' : ''}${tier === 'boss' ? '<em data-tag="boss">首领</em>' : ''}</figcaption></figure>`;
+            + `<figcaption class="igs-combat-plate"><b>${esc(e.name)}</b>${label ? `<small>${label}</small>` : ''}${tier === 'boss' ? '<em data-tag="boss">首领</em>' : ''}</figcaption></figure>`;
     };
     const absent = [...l.absent, ...l.skipped];
     const n = foes.length || 1;
