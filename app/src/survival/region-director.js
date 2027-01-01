@@ -155,10 +155,10 @@ export function buildRegionPromptMessages({
     const systemPrompt = [
         '你是硬核废土生存策略游戏的「探索区域导演」。请设计一个尚未探索的新废土区域 JSON 提案。',
         '强硬规则：',
-        `1. ring 固定为 ${targetRing}（${cfg.label}）；danger 必须取自：${cfg.allowedDangers.join(' / ')}；travelSlots 取 ${cfg.travelSlotsMin}~${cfg.travelSlotsMax}。`,
+        '1. ring、danger 与 travelSlots 必须遵守本次目标环约束。',
         `2. biome 必须取自白名单：${VALID_REGION_BIOMES.join(' / ')}。`,
         `3. traitIds 选 1~2 个玩法特质（严禁同时选 ambush_chokepoint 与 quiet_scavenge）：${traitListText}。`,
-        `4. focusResources 选 2~3 个本环允许的资源倾向：${cfg.allowedResources.join(' / ')}（不要虚构 lootTable 数值，数值由引擎确定性核价）。`,
+        '4. focusResources 选 2~3 个本环允许的资源倾向（不要虚构 lootTable 数值，数值由引擎确定性核价）。',
         '5. 严禁与已有区域重名，严禁夹带 XML 标签或数值括号，直接输出紧凑合法的 JSON 对象，不要解释文字。',
         '输出 JSON 模板：',
         '{"name":"12字内具象地名","biome":"urban_ruin","danger":"low","travelSlots":1,"description":"60~120字废土现场感描写","rumor":"30~70字拾荒传闻或线索","landmarks":["地标1","地标2","地标3"],"factionPresence":"盘踞势力或危险源","traitIds":["quiet_scavenge"],"focusResources":["scrap","food","water"]}',
@@ -166,6 +166,8 @@ export function buildRegionPromptMessages({
 
     const userPrompt = [
         `当前进度：第 ${day} 天｜据点「${campName}」｜目标探索环：Ring ${targetRing}（${cfg.label}）`,
+        `ring 固定为 ${targetRing}；danger 必须取自：${cfg.allowedDangers.join(' / ')}；travelSlots 取 ${cfg.travelSlotsMin}~${cfg.travelSlotsMax}。`,
+        `本环允许的资源倾向：${cfg.allowedResources.join(' / ')}。`,
         `营地当前缺料倾向：${shortageLine}`,
         clueText ? `本次触发线索/剧情背景：${cleanText(clueText, 200)}` : '本次触发背景：外围侦察队发现了新的未探索信号与废墟坐标。',
         existingNames.length ? `已发现区域（严禁重名或高度雷同）：${existingNames.slice(-16).join('、')}` : '',
@@ -213,8 +215,10 @@ export function buildInitialTerrainPromptMessages({
     ];
 }
 
-async function requestSecondaryWithTimeout(secondaryLlm, messages, { presetName = '', leaseKey = 'region-director', timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
-    const reqPromise = Promise.resolve().then(() => secondaryLlm.request({ messages }, {
+async function requestSecondaryWithTimeout(secondaryLlm, messages, { recall, presetName = '', leaseKey = 'region-director', timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+    const controller = new AbortController();
+    const reqPromise = Promise.resolve().then(() => secondaryLlm.request({ messages, recall }, {
+        signal: controller.signal,
         presetName,
         leaseKey,
     }));
@@ -228,6 +232,7 @@ async function requestSecondaryWithTimeout(secondaryLlm, messages, { presetName 
         return await Promise.race([reqPromise, timeoutPromise]);
     } finally {
         if (timer !== null) clearTimeout(timer);
+        controller.abort();
     }
 }
 
@@ -321,6 +326,10 @@ export function createRegionDirector({
                 });
                 const res = await requestSecondaryWithTimeout(secondaryLlm, messages, {
                     presetName: resolvePresetName(),
+                    recall: {
+                        state, entities: [state?.camp?.name, ...shortageResources.map(id => RESOURCE_LABELS[id] || id)],
+                        query: [state?.camp?.name, `第${targetRing}环`, clueText, ...shortageResources].filter(Boolean).join(' '),
+                    },
                     leaseKey: 'survival-region-director',
                     timeoutMs,
                 });
@@ -401,6 +410,7 @@ export function createRegionDirector({
      * 离线或任何副 API 异常均静默降级至 compileInitialCampTerrain，永不抛错。
      */
     async function generateInitialTerrain({
+        state,
         campName = '',
         terrainDesc = '',
         storyExcerpt = '',
@@ -414,6 +424,8 @@ export function createRegionDirector({
                 const messages = buildInitialTerrainPromptMessages(baseInput);
                 const res = await requestSecondaryWithTimeout(secondaryLlm, messages, {
                     presetName: resolvePresetName(),
+                    recall: { state, entities: [campName],
+                        query: [campName || '未命名初始避难所', terrainDesc, storyExcerpt].filter(Boolean).join(' ') },
                     leaseKey: 'survival-initial-terrain-director',
                     timeoutMs,
                 });

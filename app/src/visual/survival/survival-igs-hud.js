@@ -1801,6 +1801,7 @@ export function createSurvivalIgsHud({
             try {
                 if (regionDirector && typeof regionDirector.generateInitialTerrain === 'function') {
                     const gen = await regionDirector.generateInitialTerrain({
+                        state: auth,
                         campName,
                         terrainDesc: terrainNote,
                         storyExcerpt,

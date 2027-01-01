@@ -324,14 +324,13 @@ export function buildContextualFallbackChatterPool(state, config = null) {
     };
 }
 
-export function buildChatterPromptMessages({ state, config = null } = {}) {
+export function buildChatterPromptMessages({ state, config = null, threatHud = getThreatHudView(state) } = {}) {
     const day = Number(state?.clock?.day) || 1;
     const clock24 = computeGameClock24h(state?.clock || {}, 0);
     const camp = state?.camp || {};
     const res = camp.resources || {};
     const present = listPresentSurvivors(state);
-    const threatHud = getThreatHudView(state);
-    // 共用一次请求，只投影可公开的片段；不传个人记忆、口供、身份或全局纪要。
+    // 共用一次请求，只投影可公开的片段；不传个人记忆、口供或身份。
     const rosterLines = present.map((s) => {
         const p = buildNpcPerspectivePacket(state, s.id, { config, ambient: true });
         const bonds = present.filter(b => b !== s && npcRelationship(s, b)).map(b => `${b.name}是${npcRelationship(s, b)}`);
@@ -537,13 +536,20 @@ export function createCampChatterDirector({
             }
         }
 
-        const messages = buildChatterPromptMessages({ state, config });
+        const threatHud = getThreatHudView(state);
+        const messages = buildChatterPromptMessages({ state, config, threatHud });
+        const { camp, clock } = state;
+        const recall = {
+            state, ambient: true, entities: [camp.name],
+            query: [camp.name, `第${clock?.day || 1}天`, clock?.slotName, `士气${camp.morale ?? 60}`,
+                threatHud?.intelStage === 0 ? threatHud.omen : threatHud?.displayTitle].filter(Boolean).join(' '),
+        };
         const presetName = typeof getPresetName === 'function' ? String(getPresetName() || '').trim() : '';
         inFlight = true;
         lastAttemptAt = now;
         lastError = '';
         try {
-            const res = await secondaryLlm.request({ messages }, {
+            const res = await secondaryLlm.request({ messages, recall }, {
                 presetName,
                 leaseKey: 'camp-chatter-director',
             });

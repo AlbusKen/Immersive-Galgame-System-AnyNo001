@@ -120,7 +120,7 @@ function survivorFor(name, survivors) {
     return survivors.find(s => s?.name && (s.name === name || name?.startsWith(`${s.name}（`)));
 }
 
-export async function requestSurvivalEnemies({ llm, plan, encounterTitle, signal, timeoutMs = 6000 }) {
+export async function requestSurvivalEnemies({ llm, state: survivalState, plan, encounterTitle, signal, timeoutMs = 6000 }) {
     if (!llm || signal?.aborted) return null;
     const controller = new AbortController();
     const cancel = () => controller.abort();
@@ -131,6 +131,8 @@ export async function requestSurvivalEnemies({ llm, plan, encounterTitle, signal
         const templates = Object.fromEntries(Object.entries(pools).map(([tier, items]) =>
             [tier, items.map(({ code, text }) => [code, text])]));
         const prompt = {
+            recall: { state: survivalState, entities: [biome, encounterTitle, ...slots.map(slot => slot.name)],
+                query: [`第${ring}环`, biome, encounterTitle, ...slots.map(slot => slot.name)].filter(Boolean).join(' ') },
             system: '按槽位顺序编组硬核诡异废土敌人，结合地貌、事件和本环名册，人数不变、名称不重复。只输出严格JSON：'
                 + '{"enemies":[{"name":"兵种名","templateCode":"同tier编码","portraitId":"专属ID"}]}。'
                 + '从 portraits 中按中文标签为每个敌人选择最贴切的 portraitId，同队不得重复。',
@@ -742,7 +744,7 @@ export function createSurvivalCombatHost({
         enemyName = '废土暴徒',
         enemyThreat = 18,
         enemyList = null,
-        llm, ring, biome, resolveRewardCards,
+        llm, ring, biome, resolveRewardCards, survivalState,
         defenseBonus = 0,
         campDefense = null,
         battleBuff = null,
@@ -810,7 +812,7 @@ export function createSurvivalCombatHost({
         const enemyPlan = planSurvivalEnemies({ kind, combatId, enemyName, enemyThreat, enemyList, tacticalPackage,
             ring, biome, fixedSurvivor, generate });
         for (const [i, slot] of enemyPlan.slots.entries()) if (registered[i]) slot.survivor = registered[i];
-        const llmEnemies = generate ? await requestSurvivalEnemies({ llm, plan: enemyPlan, encounterTitle, signal }) : null;
+        const llmEnemies = generate ? await requestSurvivalEnemies({ llm, state: survivalState, plan: enemyPlan, encounterTitle, signal }) : null;
         if (signal.aborted) return { ok: false, reason: 'request-stale' };
         const session = createSurvivalCombatSession({
             enemyPlan, llmEnemies, biome, resolveRewardCards,

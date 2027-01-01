@@ -2006,11 +2006,12 @@ export function bootstrapIGS(options = {}) {
         const result = await survivalCombatHost.open({
             eventSegment: encounter?.eventSegment,
             kind: effectiveKind,
+            survivalState: preview,
             llm: secondaryLlm,
             ring: [1, 2, 3].includes(ring) ? ring : 1,
             biome,
             resolveRewardCards: ({ offer, archetype, biome: region = biome, encounterTitle, signal }) =>
-                hydrateOfferWithLlmCards(offer, { archetype, biome: region, encounterTitle, llm: secondaryLlm, signal }),
+                hydrateOfferWithLlmCards(offer, { state: preview, archetype, biome: region, encounterTitle, llm: secondaryLlm, signal }),
             difficulty: preview?.startConfig?.difficulty || state?.startConfig?.difficulty || 'standard',
             combatId: encounter?.combatId || `cbt_${Date.now()}`,
             encounterTitle: encounter?.encounterTitle || encounter?.title || '',
@@ -3608,9 +3609,9 @@ export function bootstrapIGS(options = {}) {
                 const carriedSupplies = op.carriedSupplies || expeditionSupplies(preview.camp, op.squad);
                 const naming = dest && planSpireLlmCardNames({
                     ...planDepartureSpire(preview, dest, `${scope.sessionId}|${op.expId}`),
-                    biome: dest.biome, destName: dest.name, llm: secondaryLlm,
+                    state: preview, biome: dest.biome, destName: dest.name, llm: secondaryLlm,
                 });
-                const spireStories = dest && await planSpireStories(secondaryLlm, dest, current);
+                const spireStories = dest && await planSpireStories(secondaryLlm, dest, current, undefined, preview);
                 if (!current()) return { ok: false, reason: 'scope-changed' };
                 op = { ...op, spire: true, carriedSupplies, ...(spireStories ? { spireStories } : {}) };
                 const result = await draftsStore.enqueueOp(scope, op, meta);

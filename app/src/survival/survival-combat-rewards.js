@@ -229,7 +229,7 @@ export function buildSurvivalTemplateCard(options = {}) {
 }
 
 // 同一白名单、一次副模型请求；未选中、超时、取消或坏 JSON 都不触碰本地牌。
-async function requestCardNames(entries, { archetype, biome, title, llm, signal, timeoutMs }) {
+async function requestCardNames(entries, { state, archetype, biome, title, llm, signal, timeoutMs }) {
     if (!entries.length || !llm?.request || signal?.aborted) return null;
     const controller = new AbortController();
     const abort = () => controller.abort();
@@ -242,6 +242,7 @@ async function requestCardNames(entries, { archetype, biome, title, llm, signal,
             templates: tacticKeys(archetype).filter(k => solveCardTemplate(k, card.cost, card.rarity)?.upgraded),
         }));
         const prompt = {
+            recall: { state, entities: [title, biome, occupation], query: [title, biome, occupation].filter(Boolean).join(' ') },
             system: '按废土地标与遭遇命名战术牌，禁止玄幻。仅JSON：{"cards":[{"key":"原key","name":"2-6字中文卡名","template":"可省略，仅选该牌templates","origin":"24字内废土来历"}]}',
             user: JSON.stringify({ occupation, biome, title, cards }),
         };
@@ -288,20 +289,20 @@ export function namedTemplateSlot(slot, data) {
     return { ...slot, card, name, origin, choices: [card], templateKey: change ? data.template : slot.templateKey };
 }
 
-export async function hydrateOfferWithLlmCards(offer, { archetype, biome, encounterTitle, llm, signal, timeoutMs = 5500 } = {}) {
+export async function hydrateOfferWithLlmCards(offer, { state, archetype, biome, encounterTitle, llm, signal, timeoutMs = 5500 } = {}) {
     const entries = [];
     for (const [set, slots] of [['main', offer?.slots], ['reserve', offer?.reserve]]) {
         slots?.forEach((slot, i) => {
             if (slot?.templateRandom && slot.card?.archetype === archetype) entries.push({ key: `${set}:${i}`, slot });
         });
     }
-    const named = await requestCardNames(entries, { archetype, biome, title: encounterTitle, llm, signal, timeoutMs });
+    const named = await requestCardNames(entries, { state, archetype, biome, title: encounterTitle, llm, signal, timeoutMs });
     if (!named || signal?.aborted) return offer;
     const update = (slots, set) => slots.map((slot, i) => namedTemplateSlot(slot, named[`${set}:${i}`]));
     return { ...offer, slots: update(offer.slots, 'main'), ...(offer.reserve ? { reserve: update(offer.reserve, 'reserve') } : {}) };
 }
 
-export async function planSpireLlmCardNames({ archetype, biome, destName, spireMap, llm, signal, timeoutMs = 5500 } = {}) {
+export async function planSpireLlmCardNames({ state, archetype, biome, destName, spireMap, llm, signal, timeoutMs = 5500 } = {}) {
     const entries = [];
     for (const node of spireMap?.floors?.flat() || []) {
         if (node.kind !== 'merchant') continue;
@@ -309,7 +310,7 @@ export async function planSpireLlmCardNames({ archetype, biome, destName, spireM
             if (!sold && slot.templateRandom && slot.card.archetype === archetype) entries.push({ key: slot.card.id, slot });
         }
     }
-    return requestCardNames(entries, { archetype, biome, title: `${destName}的游商车队`, llm, signal, timeoutMs });
+    return requestCardNames(entries, { state, archetype, biome, title: `${destName}的游商车队`, llm, signal, timeoutMs });
 }
 
 // 1A 单层明牌卡牌槽：每槽仅直出 1 张确定明牌（彻底取消二层 3 选 1 展开），附带可分解积分 dismantlePoints。

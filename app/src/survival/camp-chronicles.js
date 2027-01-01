@@ -6,7 +6,8 @@
 // - 严禁导入 visual / host / core。
 
 import { isSurvivalGhostRecord } from '../data/shujuku/record-model.js';
-import { isLedgerCovered } from './camp-ledger-compression.js';
+import { isLedgerCovered, participantNames } from './camp-ledger-compression.js';
+import { revealsPrivateRole } from './camp-intrigue-engine.js';
 import {
     inferChronicleSalience,
     parseDayFromText,
@@ -23,20 +24,41 @@ export function formatLedgerLine({ day, title, overview, summary }) {
     return `第${day}天｜${title}：${overview || summary}`.replace(/\s+/g, ' ');
 }
 
-// 程序记录整段投影，不参与召回。只按天稳定排序，同日沿用账本顺序，不按时段重排。
-export function buildUnsummarizedLedgerBlock(state, { participantId } = {}) {
-    if (!Array.isArray(state?.chronicles) || !state.chronicles.length) return '';
-    const name = state.survivors?.byId?.[participantId]?.name;
-    const entries = state.chronicles.filter(entry => {
-        if (isLedgerCovered(state.ledgerCursor, entry)) return false;
-        if (participantId == null) return true;
-        const people = entry.participants;
-        return Array.isArray(people) && (people.includes(participantId) || (name && people.includes(name)));
-    });
-    if (!entries.length) return '';
+// 探险以真实出队名单为准，不能把正文提到的姓名当成在场证明。
+export function personalLedgerExperience(state, entry, id) {
+    const npc = state.survivors?.byId?.[id];
+    if (!npc || entry.source === 'chat-clue' || !(entry.day >= (Number(npc.recruitedDay) || 1)
+        && entry.day <= (Number(state.clock?.day) || 1))) return null;
+    const trip = entry.kind === 'expedition' && state.expeditions?.byId?.[String(entry.id || '').replace(/^chr_exp_/, '')];
+    const attended = Array.isArray(trip?.squad) ? trip.squad.includes(id) || trip.leader === id
+        : Array.isArray(entry.participants) && (entry.participants.includes(id) || (npc.name && entry.participants.includes(npc.name)));
+    if (!attended) return { attended: false };
+    const text = uniqueStrings([entry.title, entry.overview, entry.details, !entry.overview && entry.summary]).join('；');
+    return { attended: true, text: revealsPrivateRole(text) ? '' : text };
+}
 
-    entries.sort((a, b) => a.day - b.day);
-    return ['【未总结程序记录】', ...entries.map(formatLedgerLine)].join('\n');
+// 只按天稳定排序，同日沿用账本顺序。压缩批次只投一次，保留参与人、经过与影响。
+export function buildUnsummarizedLedgerBlock(state, { participantId, ambient, batch } = {}) {
+    const source = batch || state?.chronicles;
+    if (!Array.isArray(source) || !source.length) return '';
+    const lines = [];
+    for (const entry of source.filter(e => !isLedgerCovered(state.ledgerCursor, e)).sort((a, b) => a.day - b.day)) {
+        if (batch) {
+            const who = participantNames(state, entry).join('、');
+            const fields = [entry.title, who, entry.overview || entry.summary, entry.details, entry.impact];
+            lines.push(`第${entry.day}天｜${[...new Set(fields.filter(Boolean))].join('；')}`);
+        } else if (participantId != null) {
+            const experience = personalLedgerExperience(state, entry, participantId);
+            if (!experience?.text) continue;
+            lines.push(entry.details || !entry.title || !(entry.overview || entry.summary) ? `第${entry.day}天｜${experience.text}` : formatLedgerLine(entry));
+        } else if (ambient) {
+            // 环境台词只共享眼下可见的设施，不转述私聊、证词、外出经历和威胁情报。
+            if (entry.source === 'survival' && entry.tags?.includes('设施竣工')) lines.push(formatLedgerLine(entry));
+        } else {
+            lines.push(formatLedgerLine(entry));
+        }
+    }
+    return lines.length ? ['【未总结程序记录】', ...lines].join('\n') : '';
 }
 
 function cleanText(text, maxLen = 320) {

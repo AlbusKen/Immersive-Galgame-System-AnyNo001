@@ -9,7 +9,6 @@
 //   4. 节流冷却 + 单在途防重入 + 可随时开关，解析失败静默降级回原生静态模板。
 // - 严禁导入 visual / host / core。
 
-import { extractAcuChroniclesFromTables, recallCampMemories } from './camp-chronicles.js';
 import { getWeatherForDay } from './grid-thermal-engine.js';
 import { activeSquadIds, formatPrivateIntrigue, isDetained } from './camp-intrigue-engine.js';
 import { buildCallbackEvent, planEventCallback } from './camp-events.js';
@@ -450,18 +449,13 @@ function callbackMaterial(plan) {
     ].filter(Boolean).join('\n'));
 }
 
-// 静态气泡和未命中预取的续篇也由主导演展开；仅在生成开篇时召回，不进重放或每回合提示。
-export function buildCallbackOpeningContext(state, event, config) {
+// 静态气泡和未命中预取的续篇也由主导演展开；仅在生成开篇时提供续篇素材，不进重放或每回合提示。
+export function buildCallbackOpeningContext(state, event) {
     if (!event?.continuationType) return '';
     const source = state?.eventCallbacks?.find(h => h.id === event.memoryHook);
     if (!source) return '';
     const plan = { ...source, type: event.continuationType, visitorName: event.visitorName };
-    const material = callbackMaterial(plan);
-    const recalled = recallCampMemories({
-        mode: 'event', state, config, limit: 6, queryText: `当初 ${material}`,
-        ...callbackQuery(plan),
-    });
-    return narrativeText([material, recalled.promptBlock].filter(Boolean).join('\n'));
+    return callbackMaterial(plan);
 }
 
 function currentPlan(state) {
@@ -474,20 +468,24 @@ function prefetchPlan(state) {
     return currentPlan(state) || planEventCallback(state, day + 1) || planEventCallback(state, day + 2);
 }
 
-function callbackQuery(plan) {
-    if (!plan) return {};
-    return {
-        sourceChronicleId: plan.chronicleId,
-        target: { name: plan.visitorName || plan.participants[0] },
-        nearby: plan.participants.map(name => ({ name })),
-    };
+// 续篇的事实由程序锁定，普通事件按当下营地局势召回，不从模板或隐情提取关键词。
+function directorRecall(state, config, plan) {
+    const camp = state.camp;
+    const present = listPresentNpcs(state).map(s => s.name);
+    const names = plan ? [...plan.participants, plan.visitorName, plan.factionName] : present;
+    const raid = Object.values(state.raids?.byId || {}).find(r => ['scheduled', 'pending', 'in-combat'].includes(r?.status));
+    const shortages = (config?.resources || []).filter(r => camp.resources?.[r.id] <= 0).map(r => r.name);
+    const completion = state.chronicles?.findLast(c => c.tags?.includes('设施竣工'));
+    const facts = plan ? [plan.title, plan.summary, plan.disposition, plan.type]
+        : [`第${state.clock?.day || 1}天${state.clock?.slotName || '清晨'}`, raid?.title, ...shortages, completion?.title];
+    return { state, entities: [camp.name, ...names],
+        query: [camp.name || '避难所', ...facts, ...names].filter(Boolean).join(' ') };
 }
 
 // 构造后台静默预生成提示词（结合当前营地态 + 混合记忆召回高显著度纪要）
 export function buildDirectorPromptMessages({
     state,
     config = null,
-    acuTableData = null,
     recentTitles = [],
     count = 2,
     plan = currentPlan(state),
@@ -528,20 +526,8 @@ export function buildDirectorPromptMessages({
     const v2ContextLines = buildDirectorV2ContextLines(state, day);
 
     const material = callbackMaterial(plan);
-    const recalled = recallCampMemories({
-        mode: 'event',
-        queryText: material ? `当初 ${material}` : '线索 约定 心愿 伤势 失火 水源 铁锈帮 来袭 探险 信号 零件 菜种 蓝图 自创 电网 停电 过载 酸雨 极寒 聚落 商队 前哨 议会 思潮 奇迹',
-        ...callbackQuery(plan),
-        state,
-        config,
-        stateChronicles: state?.chronicles || [],
-        acuRecords: extractAcuChroniclesFromTables(acuTableData),
-        limit: 6,
-    });
-
     const systemPrompt = [
         '你是末日生存策略游戏《末日求生卡》的幕后「事件导演」。',
-        formatPrivateIntrigue(state),
         '任务：根据当前据点状况与过往纪要，一次性编写 2~3 个具体营地突发/奇遇/同伴互动事件。仅在明确指定时续写一件旧事，其余事件不得另起旧事续篇。',
         '强硬规则：',
         '1. 参考纪要里的真实人物、伤势、承诺或物资短板，写出画面感与角色台词，拒绝空洞泛泛模板；若据点已建成玩家自创设施（如 KTV/酒坊/澡堂等）、面临电网过载/极端气候/高噪音，或已接入聚落商队、工种大师、前哨补给线与奇迹工程，应优先围绕这些真实元素自然取材（如设施烧保险丝、噪音引怪、商队密约或奇迹施工难题）。',
@@ -560,7 +546,7 @@ export function buildDirectorPromptMessages({
         ...v2ContextLines,
         raidLine,
         `当前在营同伴（仅限从此名单选用 npcName）：\n${npcLines.length ? npcLines.join('\n') : '（当前无留守同伴，所有事件 npcName 必须为空串）'}`,
-        recalled.promptBlock ? `\n${recalled.promptBlock}` : '\n[近期尚无历史纪要，请结合当前资源短板与据点初期生存压力创作]',
+        formatPrivateIntrigue(state),
         recentTitles.length ? `\n近期已用事件标题（严禁重复雷同）：${recentTitles.slice(-10).join('、')}` : '',
         material ? `【仅第一场必须续写以下旧事，memoryHook 留空】\n${material}` : '',
         `\n请生成 ${clampInt(count, 2, 3, 2)} 个风格与侧重各不相同的预备事件 JSON。`,
@@ -771,7 +757,7 @@ export function createCampEventDirector({
         return { ok: true, reason: 'ready' };
     }
 
-    async function maybePrefetch({ state, config = null, acuTableData = null, force = false } = {}) {
+    async function maybePrefetch({ state, config = null, force = false } = {}) {
         const scopeKey = ensureScopeLoaded();
         const gate = shouldPrefetch(state, { force });
         if (!gate.ok) return { ok: false, skipped: true, reason: gate.reason, status: getStatus(state) };
@@ -782,7 +768,6 @@ export function createCampEventDirector({
             plan,
             state,
             config,
-            acuTableData,
             recentTitles: [...usedTitles, ...pool.map((e) => e.title)],
             count: batchSize,
         });
@@ -795,7 +780,7 @@ export function createCampEventDirector({
 
         try {
             // 不覆盖用户数据库预设的 max_tokens，避免推理模型（reasoning_content）在过小上限下耗尽额度导致正文为空
-            const res = await secondaryLlm.request({ messages }, {
+            const res = await secondaryLlm.request({ messages, recall: directorRecall(state, config, plan) }, {
                 presetName,
                 leaseKey: 'camp-event-director',
             });
@@ -934,7 +919,7 @@ export function createCampEventDirector({
 
     // M1 AI 动态世界导演：定期结合当前营地实况、伤亡与编年史，动态生成下一波压境未知威胁（线索总量 1~9 动态定标）
     let threatInFlight = false;
-    async function generateDynamicThreatPlan({ state, config = null, acuTableData = null } = {}) {
+    async function generateDynamicThreatPlan({ state } = {}) {
         if (!enabled || !secondaryLlm || typeof secondaryLlm.request !== 'function' || !state?.camp) {
             return { ok: false, reason: 'director-unavailable' };
         }
@@ -947,18 +932,9 @@ export function createCampEventDirector({
                 const dur = Number.isFinite(Number(l.durability)) ? Math.round(Number(l.durability)) : 100;
                 return `${l.label || l.id}(耐久${dur}%)`;
             });
-        const presentNames = listPresentNpcs(state).map((s) => `${s.name}(${s.roleTitle || '成员'})`);
+        const members = listPresentNpcs(state);
+        const presentNames = members.map((s) => `${s.name}(${s.roleTitle || '成员'})`);
         const pastTitles = (state.threat?.history || []).slice(-6).map((h) => h.title).filter(Boolean);
-        const recalled = recallCampMemories({
-            mode: 'event',
-            queryText: '丧尸 变异兽 酸雨 寒潮 掠夺 围墙 伤势 失火 危机',
-            state,
-            config,
-            stateChronicles: state?.chronicles || [],
-            acuRecords: extractAcuChroniclesFromTables(acuTableData),
-            limit: 4,
-        });
-
         const messages = [
             {
                 role: 'system',
@@ -981,7 +957,6 @@ export function createCampEventDirector({
                     `现有建筑：${builtNames.join('、') || '仅火塘'}`,
                     `在营成员：${presentNames.join('、') || '主角独行'}`,
                     pastTitles.length ? `已历危机（避免雷同）：${pastTitles.join('、')}` : '',
-                    recalled.promptBlock || '',
                 ].filter(Boolean).join('\n'),
             },
         ];
@@ -989,7 +964,9 @@ export function createCampEventDirector({
         const presetName = typeof getPresetName === 'function' ? String(getPresetName() || '').trim() : '';
         threatInFlight = true;
         try {
-            const res = await secondaryLlm.request({ messages }, {
+            const recall = { state, entities: [camp.name, ...members.map(s => s.name), ...pastTitles],
+                query: [camp.name, `第${day}天`, `防御${camp.defense ?? 0}`, ...builtNames, ...pastTitles].filter(Boolean).join(' ') };
+            const res = await secondaryLlm.request({ messages, recall }, {
                 presetName,
                 leaseKey: 'camp-world-director-threat',
             });

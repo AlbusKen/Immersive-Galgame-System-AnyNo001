@@ -19,20 +19,9 @@ function clip(value, max) {
     return text.length > max ? `${text.slice(0, max)}…` : text;
 }
 
-function describeRequest(req) {
-    if (req && Array.isArray(req.messages)) {
-        let chars = 0;
-        let first = '';
-        for (const item of req.messages) {
-            const text = String(item?.content ?? '');
-            chars += text.length;
-            if (!first && text.trim()) first = text;
-        }
-        return { purpose: clip(first, 24), chars };
-    }
-    const sys = String(req?.system ?? '');
-    const usr = String(req?.user ?? '');
-    return { purpose: clip(sys || usr, 24), chars: sys.length + usr.length };
+function requestPurpose(req) {
+    const first = req?.messages?.find(item => String(item?.content ?? '').trim());
+    return clip(first?.content || req?.system || req?.user, 24);
 }
 
 function staleError() {
@@ -153,7 +142,7 @@ export function createShujukuSecondaryLlm(globalObject = globalThis, deps = {}) 
             opts.signal?.aborted || (typeof opts.shouldStart === 'function' && opts.shouldStart() === false),
         );
         const leaseKey = String(opts.leaseKey || opts.taskKey || defaultLeaseKey);
-        const { purpose } = describeRequest(req);
+        const purpose = requestPurpose(req);
         const startedAt = Date.now();
 
         if (shouldStop()) {
@@ -197,13 +186,13 @@ export function createShujukuSecondaryLlm(globalObject = globalThis, deps = {}) 
 
         let api;
         try {
-            const scope = deps.getScopeKey?.();
+            const scope = req.recall && deps.getScopeKey?.();
             api = getApi();
             if (!api || typeof api.callAI !== 'function') {
                 throw new SecondaryLlmError('shujuku-api-unavailable', '数据库插件 AutoCardUpdaterAPI.callAI 不可用。');
             }
             await assertZeroLayerPublished(api);
-            if (shouldStop()) throw staleError();
+            if (shouldStop() || (req.recall && scope !== deps.getScopeKey?.())) throw staleError();
             // 只有独立生存任务携带召回素材；通用宿主请求不改变消息协议。
             if (req.recall) {
                 const { state, participantId, ambient, batch } = req.recall;
