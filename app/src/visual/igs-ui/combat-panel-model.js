@@ -626,8 +626,10 @@ export function lobbyView(session) {
     const profileOf = (name) => (lobby.enemies instanceof Map ? lobby.enemies.get(name) : null);
     // 每个敌人带自己的档位（档案优先，否则取开战标签的档位）：战前首领档放大只看这一项。
     const enemies = (session.start?.enemies || []).map(({ name, count }) => {
-        const tier = profileOf(name)?.tier || session.start?.tier || 'normal';
-        return { name, count, templated: lobby.templated.includes(name), tier, art: enemyArtKeyFor({ art: profileOf(name)?.art, name, tier }) };
+        const profile = profileOf(name);
+        const tier = profile?.tier || session.start?.tier || 'normal';
+        return { name, count, templated: lobby.templated.includes(name), tier, art: enemyArtKeyFor({ art: profile?.art, name, tier }),
+            ...(profile?.origin && { origin: profile.origin }) };
     });
     const encounterTier = session.start?.tier || 'normal';
     const tierLabel = Object.hasOwn(COMBAT_RULES.tiers, encounterTier) ? COMBAT_RULES.tiers[encounterTier].label : '';

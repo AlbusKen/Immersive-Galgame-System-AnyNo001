@@ -942,7 +942,8 @@ export function buildSurvivalCombatSetup({
         const prev = startEnemies.find((e) => e.name === f.name);
         if (prev) prev.count += 1;
         else startEnemies.push({ name: f.name, count: 1 });
-        lobbyEnemiesMap.set(f.name, { tier: f.tier, art: f.art || null, template: f.template });
+        const origin = f.template.model === 'original' ? 'common' : 'variant';
+        lobbyEnemiesMap.set(f.name, { tier: f.tier, art: f.art || null, template: f.template, origin });
     }
 
     const vitals = {};
@@ -965,7 +966,7 @@ export function buildSurvivalCombatSetup({
         ],
         controllable: ['hero'],
         enemies: lobbyEnemiesMap,
-        templated: [...lobbyEnemiesMap.keys()],
+        templated: startEnemies.filter(e => lobbyEnemiesMap.get(e.name).origin === 'common').map(e => e.name),
         absent: [],
         downed: [],
         vitals,

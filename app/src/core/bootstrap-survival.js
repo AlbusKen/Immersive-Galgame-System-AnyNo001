@@ -1838,25 +1838,6 @@ export function bootstrapIGS(options = {}) {
         return result || { ok: false, reason: 'reader-not-open' };
     }
 
-    // 公共面板每次刷新都会替换 body 内容。只更新本场生存大厅的名牌，沿用实际装填的档案顺序。
-    function labelCombatEnemies(session) {
-        const body = globalObject.document?.getElementById(SURVIVAL_COMBAT_HOST_ID)?.querySelector('.igs-combat-body');
-        const current = session?.state();
-        if (!body || current?.status !== 'lobby') return;
-        const labels = [...current.lobby.enemies.values()].map(({ template }) =>
-            template.model === 'stitched' ? '变种' : '常见');
-        const draw = () => {
-            body.querySelectorAll('.igs-combat-lobby-side.is-enemy .igs-combat-plate small')
-                .forEach((el, i) => { el.textContent = labels[i]; });
-        };
-        draw();
-        const observer = new globalObject.MutationObserver(() => {
-            if (body.querySelector('.igs-combat-lobby')) draw();
-            else observer.disconnect();
-        });
-        observer.observe(body, { childList: true });
-    }
-
     async function openLocalCombatForEncounter(encounter, kind = 'expedition') {
         const effectiveKind = encounter?.kind || kind || 'expedition';
         const view = publicApi && typeof publicApi.replayCampWithDrafts === 'function'
@@ -1996,10 +1977,7 @@ export function bootstrapIGS(options = {}) {
             canEscape: encounter?.canEscape !== false,
             autoStart: encounter?.autoStart === true,
         });
-        if (result?.ok) {
-            labelCombatEnemies(result.session);
-            syncRadio(cachedHudPreview);
-        }
+        if (result?.ok) syncRadio(cachedHudPreview);
         return result;
     }
     function getExpeditionRuntime(expId) {
