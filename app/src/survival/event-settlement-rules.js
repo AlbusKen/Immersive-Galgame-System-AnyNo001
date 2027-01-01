@@ -1,5 +1,7 @@
 import { parseEventRecruitParts } from './turn-journal/ops-schema.js';
 import { SETTLEMENT_IDS } from './faction-diplomacy-engine.js';
+import { DESTINATION_DANGERS } from './config/schema.js';
+import { survivalEnemyRoster } from './survival-enemy-assets.js';
 
 // 导演、结算编码和正文已发生的变动共用同一套字段；本模块不接触游戏状态。
 const RESOURCES = Object.freeze([
@@ -81,6 +83,23 @@ function collectRecruit(raw, input, code, { existingNames }) {
     if (parsed) code.effects.persuasionRecruit = { visitor: parsed };
 }
 
+// 搜救沿用原调查链与目的地配置的行程、掉落区间；敌名取生存战斗的三环目录。
+const QUEST_STEPS = ['zone_clue', 'npc_ask', 'expedition_rescue'];
+const QUEST_TRAVEL = [2, 3, 4];
+const QUEST_LOOT = { food: [2, 12], water: [2, 8], medicine: [2, 7], scrap: [3, 12] };
+const QUEST_WEIGHT = [1, 1000];
+const QUEST_DEADLINE = [1, 4];
+const QUEST_ENEMIES = [1, 2, 3].flatMap(ring => survivalEnemyRoster({ ring }));
+const questRules = [
+    '本次只输出一条调查任务链 JSON，不写普通事件和 choices。title 标题、summary 梗概、shortLabel 简称，可另写 victimName 表明搜救对象。资源名单中 meds 即 medicine。',
+    `steps 为 2～4 步，依次写 kind（${QUEST_STEPS.join('/')}）、已解锁区 zoneId、markerLabel 标记名、hint 提示、discoveryText 发现文案，可写 xPct/yPct（0～100）。`,
+    'npc_ask 必填在营成员 npcId；expedition_rescue 表示出发前在分区确认线索，调查结束才解锁远征。',
+    `expeditionDest 写 name、description、danger（${DESTINATION_DANGERS.join('/')}）、travelSlots（${QUEST_TRAVEL.join('/')}）、enemyPool（敌名数组，限 ${QUEST_ENEMIES.join('/')}）、lootTable（掉落数组）。`,
+    `掉落例 {"resource":"food","min":2,"max":4,"weight":40}，min≤max，限可用资源：${Object.entries(QUEST_LOOT).map(([id, range]) => id + rangeText(range)).join('、')}，weight ${rangeText(QUEST_WEIGHT)}。`,
+    `deadlineDays 期限天数${rangeText(QUEST_DEADLINE)}；recruitsSurvivor 成功是否收编（布尔值）；threatClueOnResolve 归来时的威胁线索（至多${CLUE_LENGTH}字）。`,
+    'rewardResources 成功奖励、penaltyResources 失败惩罚，分别按上文 effects.resources 的规则写资源映射，可另含 effects.morale 同范围的 morale。例：{"food":2,"morale":3}、{"water":-1}。',
+];
+
 // 新类型在这里登记文本、字段提取和消耗字段；组合和整批校验无需按类型分叉。
 const sections = [
     { lines: commonRules, collect: collectBase },
@@ -90,6 +109,7 @@ const sections = [
         accepts: (_, { plan }) => !plan || (revisitTypes.includes(plan.type) && typeof plan.summary === 'string') },
     { profile: 'recruit', lines: recruitRules, collect: collectRecruit,
         accepts: (codes, { director }) => !director || codes.some(c => c.effects.persuasionRecruit) },
+    { profile: 'quest', lines: questRules },
 ];
 const enabledSections = profile => sections.filter(section => !section.profile || section.profile === profile);
 
@@ -132,6 +152,74 @@ function checkText(value, max, director) {
     const text = value.replace(/<surv-turn\b[^>]*>[\s\S]*?<\/surv-turn\s*>/gi, '')
         .replace(/<\/?surv(?::[a-z0-9_-]+)?[^>]*>/gi, '').replace(/\s+/g, ' ').trim();
     return director ? text.slice(0, max) : text.length <= max ? text : '';
+}
+
+// 两种结局各是一笔独立的基础结算，不是检定或可免代价的选项。
+function questResources(raw, resources) {
+    const code = { effects: { resources: raw, morale: raw?.morale } };
+    const result = validateEventSettlements([code], { profile: 'quest', source: 'director', resources });
+    if (!result) return null;
+    const { effects } = result[0];
+    const changes = { ...effects.resources };
+    if (effects.morale) changes.morale = effects.morale;
+    // 保留存档使用的资源键（样例配置为 meds）。
+    if (changes.medicine && resources.includes('meds') && !resources.includes('medicine')) {
+        changes.meds = changes.medicine;
+        delete changes.medicine;
+    }
+    return changes;
+}
+
+// 任务结构仅在出题时清洗。重放直接使用已写入操作的内容，不重新取名单。
+export function sanitizeQuestSpec(raw, { zones, members, resources = RESOURCES }) {
+    if (!record(raw) || !Array.isArray(raw.steps) || !record(raw.expeditionDest)) return null;
+    const title = checkText(raw.title, 60, true);
+    const summary = checkText(raw.summary, 220, true);
+    const threatClueOnResolve = checkText(raw.threatClueOnResolve, CLUE_LENGTH, true);
+    const deadlineDays = amount(raw.deadlineDays, QUEST_DEADLINE);
+    if (!title || !summary || !threatClueOnResolve || !deadlineDays || typeof raw.recruitsSurvivor !== 'boolean') return null;
+
+    const steps = [];
+    for (const step of raw.steps) {
+        if (!QUEST_STEPS.includes(step?.kind) || !zones.some(z => z.id === step.zoneId)) continue;
+        const npc = step.kind === 'npc_ask' && members.find(s => s.id === step.npcId);
+        if (step.kind === 'npc_ask' && !npc) continue;
+        const markerLabel = checkText(step.markerLabel, 16, true);
+        const hint = checkText(step.hint, 120, true);
+        const discoveryText = checkText(step.discoveryText, 220, true);
+        if (!markerLabel || !hint || !discoveryText) continue;
+        steps.push({ kind: step.kind, zoneId: step.zoneId, markerLabel, hint, discoveryText,
+            xPct: amount(step.xPct, [0, 100]) ?? 52, yPct: amount(step.yPct, [0, 100]) ?? 55,
+            npcId: npc?.id ?? null, npcName: npc?.name || '' });
+    }
+    if (steps.length < 2 || steps.length > 4) return null;
+
+    const dest = raw.expeditionDest;
+    const name = checkText(dest.name, 40, true);
+    const description = checkText(dest.description, 240, true);
+    if (!name || !description || !DESTINATION_DANGERS.includes(dest.danger) || !QUEST_TRAVEL.includes(dest.travelSlots)
+        || !Array.isArray(dest.enemyPool) || !Array.isArray(dest.lootTable)) return null;
+    const enemyPool = [...new Set(dest.enemyPool.filter(enemy => QUEST_ENEMIES.includes(enemy)))];
+    const available = resources.map(resourceKey);
+    const lootTable = [];
+    for (const row of dest.lootTable) {
+        const resource = resourceKey(row?.resource);
+        if (!available.includes(resource) || !Object.hasOwn(QUEST_LOOT, resource)) continue;
+        const min = amount(row.min, QUEST_LOOT[resource]);
+        const max = amount(row.max, QUEST_LOOT[resource]);
+        const weight = amount(row.weight, QUEST_WEIGHT);
+        if (min && max && min <= max && weight) lootTable.push({ resource, min, max, weight });
+    }
+    if (!enemyPool.length || !lootTable.length) return null;
+    const rewardResources = questResources(raw.rewardResources, resources);
+    const penaltyResources = questResources(raw.penaltyResources, resources);
+    if (!rewardResources || !penaltyResources) return null;
+    return {
+        title, summary, shortLabel: checkText(raw.shortLabel, 16, true) || title.slice(0, 16),
+        victimName: checkText(raw.victimName, 32, true), steps, deadlineDays,
+        expeditionDest: { name, description, danger: dest.danger, travelSlots: dest.travelSlots, enemyPool, lootTable },
+        rewardResources, penaltyResources, recruitsSurvivor: raw.recruitsSurvivor, threatClueOnResolve,
+    };
 }
 
 function sanitizeCheck(raw, context) {

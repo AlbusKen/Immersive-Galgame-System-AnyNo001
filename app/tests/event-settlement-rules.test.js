@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { settlementRules, validateEventSettlements } from '../src/survival/event-settlement-rules.js';
+import { sanitizeQuestSpec, settlementRules, validateEventSettlements } from '../src/survival/event-settlement-rules.js';
+import { questReply } from './survival-director-fixture.js';
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
 import { replayJournal } from '../src/survival/turn-journal/replay.js';
@@ -128,4 +129,48 @@ test('重放：事件正文不能给未在场的已有成员增加好感', () =>
     const tag = '[surv:favor|m1|+2|帮忙]';
     assert.equal(favor(tag), favor('') + 2);
     assert.equal(favor(`${tag}[surv:event-choices|水箱|修补|settle::修补::检查::完成]`), favor(''));
+});
+
+const questLists = {
+    zones: [{ id: 'kiln_yard' }, { id: 'wasteland_gate' }], members: [{ id: 'm1', name: '老陶' }],
+    resources: ['food', 'water', 'meds'],
+};
+
+test('任务链：只留解锁区、在营问话人、敌人目录、掉落与基础资源规则允许的内容', () => {
+    const raw = questReply({ rewardResources: { food: 100, meds: 2, gold: 5, morale: 99 },
+        penaltyResources: { scrap: -1, bad: -2, water: -9, morale: -7 } });
+    const ask = { ...raw.steps[0], kind: 'npc_ask', npcId: 'm1', npcName: '假名' };
+    raw.steps = [{ ...ask, npcId: 'away' }, ask, { ...raw.steps[0], zoneId: 'locked' }, raw.steps[1]];
+    raw.expeditionDest.enemyPool.push('杜撰敌人');
+    const loot = raw.expeditionDest.lootTable[0];
+    raw.expeditionDest.lootTable.push({ ...loot, resource: 'gold' }, { ...loot, resource: 'scrap' },
+        { ...loot, min: 5 }, { ...loot, max: 13 }, { ...loot, weight: 0 });
+    const spec = sanitizeQuestSpec(raw, questLists);
+    assert.deepEqual(spec.steps.map(s => s.kind), ['npc_ask', 'expedition_rescue']);
+    assert.equal(spec.steps[0].npcId, 'm1');
+    assert.equal(spec.steps[0].npcName, '老陶');
+    assert.deepEqual(spec.expeditionDest.enemyPool, ['流窜土枪手']);
+    assert.deepEqual(spec.expeditionDest.lootTable, [loot]);
+    assert.deepEqual(spec.rewardResources, { food: 8, meds: 2, morale: 8 });
+    assert.deepEqual(spec.penaltyResources, { water: -5, morale: -6 });
+    assert.match(settlementRules('quest').text, /流窜土枪手/);
+    assert.doesNotMatch(settlementRules('camp').text, /expeditionDest/);
+});
+
+test('任务链：非法必需项、有效步骤不足或超过四步、掉落或奖惩全无效均整项失败', () => {
+    const { steps, expeditionDest: dest } = questReply();
+    for (const invalid of [
+        { title: '' }, { summary: '' }, { deadlineDays: 0 }, { deadlineDays: 5 }, { recruitsSurvivor: 'true' },
+        { threatClueOnResolve: '' }, { steps: [...steps, ...steps, steps[0]] },
+        { steps: [steps[0], { ...steps[1], kind: 'unknown' }] },
+        { steps: [steps[0], { ...steps[1], kind: 'npc_ask', npcId: 'away' }] },
+        { rewardResources: { gold: 10 } }, { penaltyResources: {} },
+        ...[{ enemyPool: ['假敌人'] }, { lootTable: [] }, { travelSlots: 12 }, { danger: '超高' }]
+            .map(fields => ({ expeditionDest: { ...dest, ...fields } })),
+    ]) assert.equal(sanitizeQuestSpec(questReply(invalid), questLists), null, JSON.stringify(invalid));
+    for (const deadlineDays of [1, 4]) {
+        const spec = sanitizeQuestSpec(questReply({ deadlineDays, steps: [...steps, ...steps] }), questLists);
+        assert.equal(spec.steps.length, 4);
+        assert.equal(spec.deadlineDays, deadlineDays);
+    }
 });

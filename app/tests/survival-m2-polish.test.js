@@ -1,4 +1,4 @@
-import { spawnFixture } from './survival-director-fixture.js';
+import { questStartFixture, spawnFixture } from './survival-director-fixture.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -1024,7 +1024,7 @@ test('Quest rescue expedition carries full objective & clues in all prompts, loc
         { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'quest-exp-time', protagonist: { name: '林野', occupation: '退役工兵' } },
     ], '我们在荒原收留了新的年轻斥候。[surv:companion|小安|荒原斥候|短发，瘦小灵活]');
     const t1 = makeTurn(2, [
-        { v: 1, op: 'quest-start', archetypeId: 'missing_child' },
+        questStartFixture({ title: '桥边失踪的小安', victimName: '小安', recruitsSurvivor: false }),
     ]);
     const s1 = replayJournal([t0, t1], cfg, { sessionId: 's-qexp' });
     const q = Object.values(s1.quests.byId)[0];
@@ -1198,17 +1198,18 @@ test('Multi-terrain maps, biome-exclusive building placement, differentiated dai
     assert.ok(CAMP_PANEL_CSS.includes('z-index: 160;'), 'facility drawer paints cleanly above map HUD bubbles');
 });
 
-test('Quest chain never fabricates fake 小安 with <2 companions and faint_radio_sos recruits a real survivor on rescue', () => {
+test('Quest chain keeps the director’s named objective and recruits only as specified without inventing 小安', () => {
     const cfg = buildSampleSurvivalConfig();
     const t1 = makeTurn(1, [
         { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'no-fake-xiaoan', protagonist: { name: '陈屿', occupation: '战地医护' } },
-        // 哪怕外部误传 missing_child，在仅有 1 名同伴时也绝不凭空虚构「小安」
-        { v: 1, op: 'quest-start', archetypeId: 'missing_child' },
+        questStartFixture(),
     ]);
     const s1 = replayJournal([t1], cfg, { sessionId: 's-no-xiaoan' });
     const q = Object.values(s1.quests.byId)[0];
-    assert.ok(q, 'should start a real fallback quest');
-    assert.equal(q.archetypeId, 'faint_radio_sos', 'must fall back to faint_radio_sos instead of fake missing_child');
+    assert.ok(q, 'should start the director’s rescue quest');
+    assert.equal(q.title, '断桥下的电讯');
+    assert.equal(q.recruitsSurvivor, true);
+    assert.equal(q.victimName, '');
     assert.equal(q.title.includes('小安'), false, 'quest title must never contain fabricated 小安');
     assert.equal(q.summary.includes('小安'), false, 'quest summary must never contain fabricated 小安');
 
@@ -1225,7 +1226,7 @@ test('Quest chain never fabricates fake 小安 with <2 companions and faint_radi
     ]);
     const s3 = replayJournal([t1, t2, t3], cfg, { sessionId: 's-no-xiaoan' });
     const memberCountAfter = Object.values(s3.survivors.byId).filter((s) => s.status === 'member').length;
-    assert.equal(memberCountAfter, memberCountBefore + 1, 'completing faint_radio_sos recruits a real new survivor into camp');
+    assert.equal(memberCountAfter, memberCountBefore + 1, 'completing the rescue recruits a real new survivor into camp');
     assert.equal(s3.quests.byId[q.id].status, 'resolved_good');
 });
 

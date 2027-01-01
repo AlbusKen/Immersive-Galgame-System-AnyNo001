@@ -8,7 +8,8 @@ import { listPendingRadioCalls } from './radio-engine.js';
 import { personalLedgerExperience } from './camp-chronicles.js';
 import { resolveDestinationById } from './expedition-planner.js';
 import { shouldTriggerSpirePrefetch } from './spire-map-engine.js';
-import { settlementRules, validateEventSettlements } from './event-settlement-rules.js';
+import { sanitizeQuestSpec, settlementRules, validateEventSettlements } from './event-settlement-rules.js';
+import { listUnlockedZones } from './zone-map-engine.js';
 
 const DIRECTOR_ENABLED_KEY = 'igs_surv_event_director_enabled_v1';
 export const ALLOWED_DIRECTOR_RESOURCES = settlementRules().resources;
@@ -394,6 +395,9 @@ export function buildCallbackOpeningContext(state, event) {
 }
 
 export const EVENT_SLOT_CHANCE = 0.5;
+// 30 日试玩于第 3、11、19 天开案，调查和搜救各用一天；从结案日算间隔。
+const FIRST_QUEST_DAY = 3;
+export const QUEST_INTERVAL_DAYS = 6;
 const RADIO_INSTRUCTION = '主角外出，另写一段留守成员的来电对话。';
 const EVENT_FORMAT = '只输出一件事件的 JSON 对象：kind（npc_visit/anomaly/urgent）、title、badgeLabel、summary（梗概）、npcName、anchorHint、choices、onIgnoreNote。仅要求来电时加 speakerId 和 message（对话）。choices 恰好 3 项，各含 id、label、desc、outcomeText（结果文案1～100字，勿附数值括号）和结算代码。';
 
@@ -409,6 +413,14 @@ const eventTypes = [
     state => {
         const plan = planEventCallback(state);
         return plan && { profile: 'callback', plan };
+    },
+    (state, radio) => {
+        if (radio) return null;
+        const quests = state.quests;
+        if (Object.values(quests?.byId || {}).some(q => q.status === 'active' || q.status === 'expedition_unlocked')) return null;
+        const last = quests?.completed?.at(-1);
+        const due = last ? last.resolvedDay + QUEST_INTERVAL_DAYS : FIRST_QUEST_DAY;
+        return (state.clock?.day || 1) >= due ? { profile: 'quest' } : null;
     },
     () => ({ profile: 'camp' }),
 ];
@@ -434,11 +446,20 @@ function directorRecall(state, config, plan) {
         query: [camp.name || '避难所', ...facts, ...names].filter(Boolean).join(' ') };
 }
 
+function questLists(state, config) {
+    return {
+        zones: listUnlockedZones({ zones: state.zones }),
+        members: listPresentNpcs(state).filter(s => s.status === 'member' && !s.dead),
+        resources: config?.resources?.map(r => r.id) ?? Object.keys(state.camp.resources || {}),
+    };
+}
+
 export function buildDirectorPromptMessages({
     state,
     config = null,
     recentTitles = [],
-    type = selectDirectorType(state), radio = false,
+    radio = false, type = selectDirectorType(state, radio),
+    quest = type.profile === 'quest' ? questLists(state, config) : null,
 } = {}) {
     const day = Number(state?.clock?.day) || 1;
     const slotName = state?.clock?.slotName || '清晨';
@@ -481,7 +502,7 @@ export function buildDirectorPromptMessages({
         '你是末日生存策略游戏《末日求生卡》的幕后「事件导演」。',
         '1. 参考纪要里的真实人物、伤势、承诺或物资短板，写出画面感与角色台词，拒绝空洞泛泛模板；若据点已建成玩家自创设施（如 KTV/酒坊/澡堂等）、面临电网过载/极端气候/高噪音，或已接入聚落商队、工种大师、前哨补给线与奇迹工程，应优先围绕这些真实元素自然取材（如设施烧保险丝、噪音引怪、商队密约或奇迹施工难题）。',
         '2. 严禁虚构不在「当前在营同伴」名单里的营地成员；若事件涉及具体在营同伴，npcName 必须与名单姓名完全一致，否则留空串。',
-        EVENT_FORMAT, rules.text,
+        ...(quest ? [] : [EVENT_FORMAT]), rules.text,
     ].join('\n');
 
     const userPrompt = [
@@ -492,7 +513,8 @@ export function buildDirectorPromptMessages({
         raidLine,
         `当前在营同伴（仅限从此名单选用 npcName）：\n${npcLines.length ? npcLines.join('\n') : '（当前无留守同伴，所有事件 npcName 必须为空串）'}`,
         formatPrivateIntrigue(state),
-        `角色名单：${presentNpcs.map(s => `${s.id}=${s.name}`).join('、')}；物品目录：${rules.craftItems.join('/')}`,
+        quest ? `已解锁分区 zoneId：${quest.zones.map(z => `${z.id}=${z.name}`).join('、')}\n问话对象 npcId：${quest.members.map(s => `${s.id}=${s.name}`).join('、') || '无'}\n可用资源：${quest.resources.join('/')}`
+            : `角色名单：${presentNpcs.map(s => `${s.id}=${s.name}`).join('、')}；物品目录：${rules.craftItems.join('/')}`,
         recentTitles.length ? `近期已用标题，不重复：${recentTitles.slice(-10).join('、')}` : '',
         material ? `【只续写以下旧事】\n${material}` : '',
         radio ? RADIO_INSTRUCTION : '',
@@ -638,11 +660,12 @@ export function createCampEventDirector({
         const room = channel === 'room';
         const radio = channel === 'spire';
         const type = room ? { profile: 'spire' } : selectDirectorType(state, radio);
+        const quest = type.profile === 'quest' ? questLists(state, config) : null;
         const trip = room ? expeditionRecall(state, config, exp, node) : null;
         const scope = resolveScopeKey();
         const current = () => enabled && scope === resolveScopeKey() && shouldStart();
         const req = room ? spireRequest(trip, node) : {
-            messages: buildDirectorPromptMessages({ state, config, type, radio,
+            messages: buildDirectorPromptMessages({ state, config, type, radio, quest,
                 recentTitles: Object.values(state.events?.byId || {}).map(e => e.title) }),
             recall: directorRecall(state, config, type.plan),
         };
@@ -662,11 +685,16 @@ export function createCampEventDirector({
                 continue;
             }
             if (!current()) return { ok: false, reason: 'request-stale' };
-            reason = reply?.reason || '导演出题失败：需要一件事件和三项带结果文案的选项';
+            reason = reply?.reason || (quest ? '导演出题失败：需要一条有效调查任务链' : '导演出题失败：需要一件事件和三项带结果文案的选项');
             const parsed = extractDirectorJson(typeof reply === 'string' ? reply : reply?.text);
             const events = parsed?.events ?? (Array.isArray(parsed) ? parsed : [parsed]);
             if (!Array.isArray(events) || events.length !== 1) continue;
             const [raw] = events;
+            if (quest) {
+                const spec = sanitizeQuestSpec(raw, quest);
+                if (!spec) continue;
+                return { ok: true, op: { v: 1, op: 'quest-start', ...spec } };
+            }
             const event = sanitizeDirectorEvent(raw, state, { ...type, generatedDay: day, squad: trip?.squad,
                 resources: room ? undefined : config?.resources?.map(r => r.id) });
             if (!event) continue;

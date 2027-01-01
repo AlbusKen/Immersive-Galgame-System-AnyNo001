@@ -1,4 +1,4 @@
-import { directorReply } from './survival-director-fixture.js';
+import { questReply } from './survival-director-fixture.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -162,7 +162,7 @@ test('Phase 5B: 事件导演通过数据库取得四类 2.0 纪要，按原文�
         recallZeroLayerChronicles: () => ({ ok: true, value: {
             text, rows: rows.map(row => ({ indexCode: row.id, participants: [] })),
         } }),
-        callAI(messages) { calls.push(messages); return JSON.stringify(directorReply()); },
+        callAI(messages) { calls.push(messages); return JSON.stringify(questReply()); },
     } });
     await createCampEventDirector({ secondaryLlm }).requestEvent({ state });
     assert.equal(calls.length, 1);
