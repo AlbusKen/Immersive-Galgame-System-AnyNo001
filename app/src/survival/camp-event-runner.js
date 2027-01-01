@@ -265,7 +265,7 @@ export function resolvePresetChoicePayload({ event = null, action = null, linked
 }
 
 // 从主AI生成的完整 IGS 结局正文中抽取干净可读的弹窗叙事摘要（剥离思考与舞台标签，保留对白与关键动作）
-export function extractOutcomeNarrativeExcerpt(bodyText, maxLen = 340) {
+function outcomeParagraphs(bodyText) {
     const raw = stripCotBlocks(bodyText)
         .replace(/<surv-turn\b[^>]*>[\s\S]*?<\/surv-turn\s*>/gi, '')
         .replace(/\[igs-scene:[^\]]*\]/gi, '')
@@ -278,10 +278,18 @@ export function extractOutcomeNarrativeExcerpt(bodyText, maxLen = 340) {
         .replace(/\[surv:[^\]]+\]/gi, '')
         .replace(/<[^>]+>/g, '');
 
-    const paragraphs = raw
+    return raw
         .split(/\r?\n+/)
         .map((line) => line.replace(/\s+/g, ' ').trim())
         .filter((line) => line.length >= 2);
+}
+
+export function fastForwardSummary(bodyText) {
+    return outcomeParagraphs(bodyText).join('\n').slice(0, 280);
+}
+
+export function extractOutcomeNarrativeExcerpt(bodyText, maxLen = 340) {
+    const paragraphs = outcomeParagraphs(bodyText);
     if (!paragraphs.length) return '现场事态已按你的方案处理完毕，营地重新恢复运转。';
 
     let out = '';
@@ -503,9 +511,9 @@ export function buildImmersiveEventSegmentPrompt({
     ] : concluding
         ? [
             '【演出硬性要求】',
-            '1. 营长选择收束，请承接现场写出完整结局。本段必须正式结案，严禁留白、发起检定或再给出选项。',
+            '1. 营长选择快进，承接当前局面，用 120–220 字概括剩余经过和结局。本段必须正式结案，不给选项、不发起检定。',
             `2. 根据处置好坏，在文末输出合法数值结算标签（如 [surv:res|资源|+N/-N]、[surv:favor|姓名|${SURVIVAL_FAVOR_LEVELS}|原因]、[surv:morale|+N/-N|原因]、[surv:chronicle|标题|简明经过]），并**必须**附带 ${resolveTagSpec} 完成结案。`,
-            `3. 【极速精炼约束】请将内部思考压缩在 120 字以内，不要反复核对历史楼层，立刻输出 180~320 字紧凑结局正文与结算标签，必须输出 ${resolveTagSpec}。`,
+            `3. 【极速精炼约束】请将内部思考压缩在 120 字以内，不要反复核对历史楼层，立刻输出快进正文与结算标签，必须输出 ${resolveTagSpec}。`,
         ]
         : [
             '【演出硬性要求】',

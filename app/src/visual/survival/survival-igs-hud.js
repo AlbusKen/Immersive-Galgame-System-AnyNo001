@@ -237,6 +237,9 @@ const HUD_CSS = `
   gap: 3px;
   transition: background 0.18s ease, border-color 0.18s ease, transform 0.14s ease, box-shadow 0.18s ease, color 0.16s ease;
 }
+#${IGS_EVENT_DOCK_SLOT_ID} .igs-sh-galgame-bar[data-sh-action="conclude-event"] {
+  grid-column: 1 / -1; background: #303030; color: #eee8dc;
+}
 #${IGS_EVENT_DOCK_SLOT_ID} :where([data-sh-galgame="1"]) .igs-sh-galgame-bar:hover:not(:disabled) {
   background: rgba(44, 52, 64, 0.66);
   border-color: rgba(236, 240, 246, 0.32);
@@ -794,10 +797,6 @@ export function mountEventTransition(parent, label) {
     return layer;
 }
 
-function returnLabel(kind) {
-    return kind === 'expedition' ? '返回探险' : '返回营地';
-}
-
 function conclusionDwellMs(text) {
     const count = [...text.replace(/\s/g, '')].length;
     return Math.round(1000 * Math.min(6, Math.max(2, count / 12)));
@@ -842,7 +841,7 @@ export function renderEventStageDockHtml(eventStageOverlay, { campResources = nu
     if (mode === 'opening' || mode === 'segment') {
         const choicesHtml = renderChoicesHtml(eventStageOverlay.choices, { galgame: true });
         const concludeHtml = typeof eventStageOverlay.onConclude === 'function'
-            ? '<button type="button" class="igs-sh-galgame-bar igs-sh-choice-btn" data-sh-action="conclude-event"><div class="igs-sh-choice-label">收束</div></button>'
+            ? `<button type="button" class="igs-sh-galgame-bar igs-sh-choice-btn" data-sh-action="conclude-event"><div class="igs-sh-choice-label">${escapeHtml(eventStageOverlay.returnLabel || '收束')}</div></button>`
             : '';
         return `
             <div class="igs-sh-event-dock" data-sh-event-dock="${escapeHtml(mode)}" data-sh-galgame="1">
@@ -862,7 +861,7 @@ export function renderEventStageDockHtml(eventStageOverlay, { campResources = nu
             <div class="igs-sh-event-dock" data-sh-event-dock="${escapeHtml(mode)}" data-sh-galgame="1">
               ${lines.length ? `<div class="igs-sh-settle-list">${lines.map(ln => `<span class="igs-sh-settle-chip" data-kind="${escapeHtml(ln.kind || 'note')}">${escapeHtml(ln.text || '')}</span>`).join('')}</div>` : ''}
               <div class="igs-sh-galgame-choices">
-                <button type="button" class="igs-sh-galgame-bar igs-sh-choice-btn" data-sh-action="confirm-event-outcome"><div class="igs-sh-choice-label">${eventStageOverlay.prepareOutcome ? returnLabel(eventStageOverlay.kind) : '结束'}</div></button>
+                <button type="button" class="igs-sh-galgame-bar igs-sh-choice-btn" data-sh-action="confirm-event-outcome"><div class="igs-sh-choice-label">${escapeHtml(eventStageOverlay.returnLabel || '结束')}</div></button>
               </div>
             </div>
         `;
@@ -2133,7 +2132,7 @@ export function createSurvivalIgsHud({
                 await prev.prepareOutcome();
                 if (eventStageOverlay !== waiting || destroyed) return;
                 if (automatic) {
-                    waiting.label = returnLabel(prev.kind) + '……';
+                    waiting.label = prev.returnLabel + '……';
                     render();
                     await new Promise(resolve => setTimeout(resolve, 1000));
                 }

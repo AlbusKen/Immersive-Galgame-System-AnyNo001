@@ -377,7 +377,8 @@ test('immersive-segment-runner: 营地和探险越过原上限后仍可推进，
     assert.equal(custom.segment.segmentIndex, 8);
     await runner.openSegment('ev_cap');
     const pending = await runner.requestConclusion('ev_cap');
-    assert.equal(pending.phase, SEGMENT_PHASES.FORCE_RESOLVE_PENDING);
+    assert.equal(pending.phase, SEGMENT_PHASES.SEGMENT_READY);
+    assert.equal(pending.segment.fastForwardSummary, '营地事件第9段。');
     assert.equal(pending.forceResolveRequired, true);
     assert.equal(pending.forceResolveDiagnostic.code, 'conclusion-without-resolution');
     assert.equal(pending.forceResolveDiagnostic.expectedTag, 'event-resolve');
@@ -387,15 +388,17 @@ test('immersive-segment-runner: 营地和探险越过原上限后仍可推进，
     assert.equal(requests.length, 9);
     assert.deepEqual(requests.map(r => r.action?.kind === 'conclude'), [...Array(8).fill(false), true]);
     assert.equal(requests.at(-1).turnPrompts[0].content, '必须输出结案标签');
-    assert.equal((await runner.submitCustomAction('ev_cap', '继续')).reason, 'invalid-phase-for-action');
+    assert.equal(runner.confirmResolution('ev_cap').reason, 'no-pending-conclusion');
 
-    // 待决段可阅读且重复接入幂等。
+    // 只接入一次，缺标签不能走普通确认，也不能继续推进。
     const openFinal = await runner.openSegment('ev_cap');
     assert.equal(openFinal.ok, true);
-    assert.equal(openFinal.phase, SEGMENT_PHASES.FORCE_RESOLVE_PENDING);
+    assert.equal(openFinal.phase, SEGMENT_PHASES.VIEWING);
+    assert.equal((await runner.submitCustomAction('ev_cap', '继续')).reason, 'segment-already-concluded');
     assert.equal(openFinal.segment.committed, true);
     const openFinalAgain = await runner.openSegment('ev_cap');
-    assert.equal(openFinalAgain.alreadyCommitted, true);
+    assert.equal(openFinalAgain.reason, 'segment-not-openable');
+    assert.equal(openFinalAgain.record.segments.at(-1).ordinal, 9);
     assert.equal(runner.isProtagonistLocked(), true);
 
     // 强制结案必须由调用方明确给出 summary/outcome，空载荷被拒绝
@@ -1063,7 +1066,7 @@ for (const [kind, tag] of [['camp-event', 'event-resolve'], ['expedition', 'exp-
         });
         await runner.start(kind, 'here');
         await runner.openSegment('here');
-        assert.equal((await runner.requestConclusion('here')).phase, SEGMENT_PHASES.FORCE_RESOLVE_PENDING);
+        assert.equal((await runner.requestConclusion('here')).phase, kind === 'camp-event' ? SEGMENT_PHASES.SEGMENT_READY : SEGMENT_PHASES.FORCE_RESOLVE_PENDING);
         const opened = await runner.openSegment('here');
         assert.equal(opened.outcomeFlight, undefined);
         assert.deepEqual(committed, ['雨还在下。', '雨停了。']);

@@ -774,15 +774,18 @@ test('M4b：尖塔第五层收束仅结算剧情房间，远征保持 active 并
     const submit = host.submitZeroLayerConcurrent;
     host.submitZeroLayerConcurrent = async (...args) => ({ ...await submit(...args),
         body: `屋门合上了。[surv:exp-return|${storyId}|小队离开木屋]` });
-    assert.match(renderEventStageDockHtml(getOverlay()), /收束/);
+    const request = t.mock.method(api.secondaryLlm, 'request', async () => '');
+    assert.match(renderEventStageDockHtml(getOverlay()), /返回探险/);
     assert.equal((await getOverlay().onConclude()).ok, true);
     assert.equal(requests.length, 2);
     assert.equal(turns.length, 3);
     const prompt = requests[1].opts.turnPrompts.find(p => p.id === 'igs-survival-spire').content;
     assert.ok(prompt.includes(`[surv:exp-return|${storyId}|`));
     assert.doesNotMatch(prompt, /必须完成返营|event-choices/);
-    assert.equal(getOverlay().mode, 'conclusion');
-    assert.equal((await getOverlay().onConfirmOutcome()).ok, true);
+    assert.match(prompt, /快进.*120–220 字.*数值结算标签.*不给选项、不发起检定/);
+    assert.equal(getOverlay(), null);
+    assert.equal(request.mock.callCount(), 0);
+    assert.deepEqual(ctx.reader, [2]);
     const view = await api.replayCampWithDrafts();
     const exp = view.preview.expeditions.byId.run;
     assert.equal(exp.pendingStory, null);
@@ -791,7 +794,10 @@ test('M4b：尖塔第五层收束仅结算剧情房间，远征保持 active 并
     assert.equal(view.pendingOps.some(op => op.op === 'expedition-return'), false);
     assert.equal(api.spirePanel.isOpen(), true);
     assert.equal(outcomes.length, 1);
-    assert.equal(outcomes[0].outcomeText, '小队离开木屋');
+    assert.equal(outcomes[0].outcomeText, '屋门合上了。');
+    assert.equal(outcomes[0].storyOutcomeOrdinal, 3);
+    await outcomes[0].onOpenStory();
+    assert.deepEqual(ctx.reader, [2, 3]);
 });
 
 test('尖塔剧情房从开篇起仅后台引导节奏，超出四段仍可继续行动', async t => {
