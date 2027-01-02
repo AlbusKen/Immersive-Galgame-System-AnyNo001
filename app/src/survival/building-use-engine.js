@@ -509,6 +509,7 @@ export function applyBuildingUseOp(
     const lotId = String(op.lotId || '').trim();
     const actionId = String(op.actionId || '').trim();
     const view = getBuildingUseView(state, config, lotId, { getAbilityScore });
+    let timeStep;
     if (!view) return { ok: false, reason: 'lot-not-built', message: '该处尚无可用设施。' };
 
     const treating = actionId === 'treat_wounded';
@@ -581,10 +582,12 @@ export function applyBuildingUseOp(
         if (leadSurv) adjustSurvivorVitals(leadSurv, { staminaDelta: 34, energyDelta: 32 });
         if (!fromTimedWork) {
             const step = applyClockOp(state.clock, { v: 1, op: 'clock', advance: 1, reason: '棚内小憩' });
-            if (step.ok) state.clock = step.clock;
+            if (step.clock.mode === 'minute') timeStep = step;
+            else state.clock = step.clock;
         }
         message = fromTimedWork
             ? '在帐篷里合眼歇满 3 小时，体力与精力大幅回充（士气 +3、体力 +34、精力 +32）。'
+            : timeStep ? '在帐篷里小憩至下一时段，体力精力大幅回充（士气 +3、体力 +34、精力 +32）。'
             : '在帐篷里合眼歇了一阵，体力精力大幅回充（士气 +3、体力 +34、精力 +32，过去 6 小时）。';
     } else if (actionId === 'draw_water') {
         applyResourceChange(camp, config, 'water', 2);
@@ -702,5 +705,5 @@ export function applyBuildingUseOp(
             outcomeBadge: checkResult.outcomeBadge,
         } : null,
     };
-    return { ok: true, message, actionId, lotId, clueFound, check: camp.lastBuildingUseOutcome.check };
+    return { ok: true, ...(timeStep ? { timeStep } : {}), message, actionId, lotId, clueFound, check: camp.lastBuildingUseOutcome.check };
 }

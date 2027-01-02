@@ -2561,23 +2561,6 @@ export const CAMP_PANEL_CSS = `
   background: ${COPPER};
   transition: width 0.35s linear;
 }
-#${CAMP_PANEL_ROOT_ID} .igs-offline-banner {
-  position: absolute;
-  left: 50%;
-  top: 14px;
-  transform: translateX(-50%);
-  z-index: 135;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 8px 14px;
-  
-  
-  background: rgba(10, 15, 22, 0.95);
-  color: ${BONE};
-  font-size: 12px;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.8);
-}
 
 /* ====== M2：RPG 动态连通分区 × 点击自由移动主角棋子 × 跨区地面物证 × 末世农牧 ====== */
 #${CAMP_PANEL_ROOT_ID} .igs-camp-ring-stage[data-camp-walk-surface="1"] {
@@ -6459,7 +6442,10 @@ body:has(#${CAMP_PANEL_ROOT_ID}[data-open="1"]) #${CAMP_LAUNCHER_ID},
 #${CAMP_PANEL_ROOT_ID} .igs-camp-tools summary { padding: 4px; text-align: right; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-tools-body { right: 0; width: min(380px,94vw); }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-tools-body > div { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 14px; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-camp-tools-body .igs-clock-speed-btn { min-width: 36px; min-height: 34px; padding: 0 6px; font-variant-numeric: tabular-nums; }
+#${CAMP_PANEL_ROOT_ID} .igs-camp-tools-body .igs-clock-speed-btn[data-active="1"] { color: var(--ice); text-decoration: underline; text-underline-offset: 5px; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-tools-body .igs-clock-milestone-btn { width: auto; }
+#${CAMP_PANEL_ROOT_ID} [data-live-clock-hhmm] { font-variant-numeric: tabular-nums; letter-spacing: .04em; }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-shell[data-page] .igs-hub-back { align-self: start; margin: 16px var(--margin); }
 #${CAMP_PANEL_ROOT_ID} .igs-camp-orders {
   position: absolute; z-index: 6; bottom: 28px; left: 50%; transform: translateX(-50%); display: flex; justify-content: center;

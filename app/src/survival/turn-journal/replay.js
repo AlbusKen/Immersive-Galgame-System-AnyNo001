@@ -8,10 +8,14 @@ import { validateEventSettlements } from '../event-settlement-rules.js';
 import { eventVisitorId, parseEventCheckParts, parseEventRecruitParts, validateOp } from './ops-schema.js';
 import {
     advanceCampOrderBySlots, applyCampDeputyOp, applyCampIntrigueActionOp, checkAwayDisobedience,
-    applyCaseDiscoverOp, applyCaseResolveOp, clearMemberIntrigue, createCampIntrigue, isProtagonistAway, registerCampRecruits, revealsPrivateRole, validChatClue,
+    applyCaseDiscoverOp, applyCaseResolveOp, clearMemberIntrigue, computeOrderEfficiencyMult, createCampIntrigue, isProtagonistAway, registerCampRecruits, revealsPrivateRole, validChatClue,
 } from '../camp-intrigue-engine.js';
 import { stripCotBlocks } from '../logical-message-view.js';
-import { advanceToNextMilestone, applyBodyTimeTags, applyClockOp, createInitialClock, setClockSpeed } from '../clock.js';
+import {
+    advanceClockMinutes, advanceToNextMilestone, applyBodyTimeTags, applyClockOp, canMergeTicks,
+    createInitialClock, MINUTES_PER_SLOT, minutesToBoundary, minutesToCompletion, setClockSpeed,
+} from '../clock.js';
+import { advanceBuildMinutes } from '../day-settle.js';
 import {
     advancePrologueHungerTurn,
     applyBodyIncidentTags,
@@ -39,6 +43,7 @@ import {
     getResourceDefsMap,
     recomputeCampDerived,
     settleCampDay,
+    transitionProjectWorkersOnComplete,
     tryCompletePendingCampEstablishment,
 } from '../camp-engine.js';
 import {
@@ -758,6 +763,8 @@ const V2_EXTENDED_OPS = new Set([
     'bill-set',
     'power-toggle',
     'clock-speed',
+    'clock-mode',
+    'clock-tick',
 ]);
 
 function isPlainObj(v) {
@@ -801,6 +808,7 @@ export function validatePhase1V2Op(raw) {
         if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean') return { ok: false, reason: 'invalid-field-value', field: 'enabled' };
         return { ok: true, value: structuredClone(raw) };
     }
+    if (op === 'clock-mode' || op === 'clock-tick') return validateOp(raw);
     if (op === 'clock-speed') {
         if (raw.speed !== undefined && ![0, 1, 2].includes(Number(raw.speed))) {
             return { ok: false, reason: 'invalid-field-value', field: 'speed' };
@@ -1173,6 +1181,164 @@ function appendCombatChronicle(state, config, op, expedition, packed) {
     });
 }
 
+function settleClockVitals(state, slots, reason, spire) {
+    const hasBed = (Number(state.camp?.memberCount) || 1) <= (Number(state.camp?.beds) || 0);
+    const hasSupplies = (Number(state.camp?.resources?.food) || 0) > 0 && (Number(state.camp?.resources?.water) || 0) > 0;
+    const isRestClock = /休整|小憩|休息/.test(String(reason || ''));
+    for (const surv of Object.values(state.survivors?.byId || {})) {
+        if (!surv || surv.status !== 'member') continue;
+        if (spire?.squad.includes(surv.id)) continue;
+        const working = Boolean(state.camp?.assignments?.[surv.id]);
+        if (!working || isRestClock) {
+            const baseStamina = isRestClock ? (hasBed ? 16 : 10) : (hasBed ? 8 : 4);
+            const baseEnergy = isRestClock ? (hasBed ? 14 : 9) : (hasBed ? 7 : 4);
+            const shortageFactor = hasSupplies ? 1 : (isRestClock ? 0.7 : 0.4);
+            const sGain = baseStamina * slots * shortageFactor;
+            const eGain = baseEnergy * slots * shortageFactor;
+            adjustSurvivorVitals(surv, { staminaDelta: Math.round(sGain), energyDelta: Math.round(eGain) });
+        } else {
+            adjustSurvivorVitals(surv, { staminaDelta: -4 * slots, energyDelta: -3 * slots });
+        }
+    }
+}
+
+function settleCrossedDays(state, crossedDays, { config, sessionId, getAbilityScore }) {
+    for (const settledDay of crossedDays) {
+        const nextDay = settledDay + 1;
+        const settled = settleCampDay(state, config, {
+            sessionId,
+            settledDay,
+            nextDay,
+            difficultyId: state.startConfig?.difficulty || null,
+            getAbilityScore,
+        });
+        state.camp = settled.state.camp;
+        state.survivors = settled.state.survivors;
+        if (settled.state.threat) state.threat = settled.state.threat;
+        state.raids = settled.state.raids || state.raids;
+        state.orders = settled.state.orders || state.orders;
+        state.milestones = settled.state.milestones || state.milestones;
+        state.chronicles = settled.state.chronicles || state.chronicles;
+        if (settled.state.tech) state.tech = settled.state.tech;
+        if (settled.state.strategic) state.strategic = settled.state.strategic;
+        if (settled.state.diplomacy) state.diplomacy = settled.state.diplomacy;
+        if (settled.state.council) state.council = settled.state.council;
+        if (settled.state.megaproject) state.megaproject = settled.state.megaproject;
+        if (settled.state.era !== undefined) state.era = settled.state.era;
+        if (settled.state.gameVictory !== undefined) state.gameVictory = settled.state.gameVictory;
+        syncCustomRegistryBucketsFromById(state);
+        if (settled.state._chronicleWriteSeq !== undefined) {
+            state._chronicleWriteSeq = settled.state._chronicleWriteSeq;
+        }
+        state.timelineTriggered = settled.state.timelineTriggered;
+        state.pendingBriefLines = settled.state.pendingBriefLines;
+        // 跨日伤亡落定后再结算过期事件（避免已阵亡成员仍被选中自主处置或写入参与人）
+        const briefLenBeforeExpired = state.pendingBriefLines.length;
+        const dayBriefCount = Array.isArray(settled.report?.briefLines) ? settled.report.briefLines.length : 0;
+        const expiredEvents = settleExpiredSpecialEvents(state, config, { currentDay: nextDay, sessionId, getAbilityScore });
+        if (dayBriefCount > 0 && state.pendingBriefLines.length > briefLenBeforeExpired) {
+            const expiredLines = state.pendingBriefLines.splice(briefLenBeforeExpired);
+            state.pendingBriefLines.splice(Math.max(0, briefLenBeforeExpired - dayBriefCount), 0, ...expiredLines);
+        }
+        settleExpiredQuests(state, config, nextDay);
+        if (expiredEvents.length) {
+            settled.report.expiredEvents = expiredEvents;
+            const afterAll = { ...(state.camp?.resources || {}) };
+            const beforeAll = settled.report.resourcesBefore || {};
+            const mergedDeltas = {};
+            for (const k of new Set([...Object.keys(beforeAll), ...Object.keys(afterAll)])) {
+                const d = Math.round(((Number(afterAll[k]) || 0) - (Number(beforeAll[k]) || 0)) * 100) / 100;
+                if (d !== 0) mergedDeltas[k] = d;
+            }
+            settled.report.resourcesAfter = afterAll;
+            settled.report.resourceDeltas = mergedDeltas;
+            if (Number.isFinite(Number(state.camp?.morale))) {
+                settled.report.moraleFinal = Number(state.camp.morale);
+            }
+        }
+        state.dayReports.push(settled.report);
+    }
+}
+
+// 统一处理手动跳段、里程碑、现实走表、正文与带队耗时。旧档保留整批结算，
+// 分钟档只在完工或越界处切片，避免跨过工效变化点、把作业记在错误的日号。
+function settleClockAdvance(state, step, reason, context) {
+    const { config, sessionId, getAbilityScore, entry, campCtx } = context;
+    const byMinute = step.clock.mode === 'minute';
+    const legacyBody = !byMinute && entry;
+    const hooks = {
+        onGearRepairComplete: (st, job) => finalizeArmoryRepairJob(st.camp, job.targetId),
+        onBuildingUseComplete: (st, job) => completeTimedBuildingUseJob(st, config, job, { getAbilityScore, sessionId }),
+    };
+    function refresh() {
+        evaluatePersonalQuests(state);
+        recomputeCampDerived(state.camp, config, byMinute ? {
+            ...campCtx, state, day: state.clock.day, survivors: state.survivors, orders: state.orders,
+            expeditions: state.expeditions, getAbilityScore, customRegistry: state.customRegistry,
+        } : campCtx);
+        syncZonesWithCampState(state);
+        ensureHomesteadState(state);
+    }
+    function settleBoundary(slots, days) {
+        const led = Object.values(state.expeditions?.byId || {}).filter(exp => exp?.status === 'active' && exp.mode === 'led');
+        let spire;
+        if (slots > 0) {
+            advanceCampOrderBySlots(state, slots);
+            spire = !legacyBody && activeSpire(state);
+            if (spire) advanceAwayCampRaid(state, config, spire, slots, sessionId);
+            ensureLotsDurability(state.camp);
+            if (!byMinute) advanceWorkQueueBySlots(state, slots, hooks);
+            advanceHomesteadBySlots(state, slots);
+            if (getCampUnlockStatus(state).unlocked) {
+                advanceThreatClock(state, config, slots, sessionId);
+                if (!legacyBody && !days.length) settleClockVitals(state, slots, reason, spire);
+            }
+            if (byMinute || legacyBody) {
+                for (const exp of led) exp.elapsedSlots = (Number(exp.elapsedSlots) || 0) + slots;
+            }
+        }
+        settleLeadAwayAutonomousEvents(state, config, { sessionId, getAbilityScore });
+        if (!byMinute) recordDiagnostics();
+        settleCrossedDays(state, days, context);
+        if (entry ? !led.length : !spire) tickCampRadioCalls(state, config, slots);
+        settleReturningSquads(state, config, getAbilityScore);
+        if (!legacyBody) refresh();
+    }
+    function recordDiagnostics() {
+        for (const d of step.diagnostics || []) {
+            state.diagnostics.push({ ...d, turnId: entry.turnId, ordinal: entry.ordinal });
+        }
+    }
+    if (!byMinute) {
+        state.clock = step.clock;
+        settleBoundary(step.advanced, step.crossedDays);
+        return { ok: true };
+    }
+    recordDiagnostics();
+    let remaining = step.minutes;
+    let index = 0;
+    while (remaining > 0) {
+        const toBoundary = minutesToBoundary(state.clock);
+        const orderMult = computeOrderEfficiencyMult(state.camp, isProtagonistAway(state));
+        const minutes = Math.min(remaining, toBoundary, minutesToCompletion(state, orderMult));
+        const boundary = minutes === toBoundary;
+        state.clock = boundary ? step.crossedBoundaries[index++]
+            : minutes === remaining ? step.clock : advanceClockMinutes(state.clock, minutes).clock;
+        const builds = advanceBuildMinutes(state, config, minutes, orderMult);
+        for (const done of builds) {
+            transitionProjectWorkersOnComplete(state.camp, done.lotId, config, {
+                survivors: state.survivors, expeditions: state.expeditions,
+                projectWorkers: done.projectWorkers, customRegistry: state.customRegistry,
+            });
+        }
+        const jobs = advanceWorkQueueBySlots(state, minutes / MINUTES_PER_SLOT, hooks);
+        if (boundary) settleBoundary(1, state.clock.slot === 0 ? [state.clock.day - 1] : []);
+        else if (builds.length || jobs.length) refresh();
+        remaining -= minutes;
+    }
+    return { ok: true };
+}
+
 function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, getAbilityScore, onOp, customRegistryHandlers = null, nextOp }) {
     const { turnId, ordinal, batchId, opIndex } = ctx;
     if (state.gameOver?.gameOver) return { ok: false, reason: 'game-over' };
@@ -1201,7 +1367,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
         state.protagonist = buildProtagonistProfile(op.protagonist || {});
         if (fullConfig) {
             const scen = config.scenarios?.[op.scenario];
-            state.clock = createInitialClock(scen?.startingDay ?? 1, 0);
+            state.clock = createInitialClock(scen?.startingDay ?? 1, 0, 1, 0, state.clock.mode);
             state.camp = createInitialCampState(config, { scenarioId: op.scenario, difficultyId: op.difficulty });
             if (op.prologue === true) {
                 state.camp.established = false;
@@ -1269,6 +1435,14 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
         if (!Array.isArray(state.pendingBriefLines)) state.pendingBriefLines = [];
         state.pendingBriefLines.push('已领取新手启程行囊补给。');
         return { ok: true, claimed: true };
+    }
+
+    if (op.op === 'clock-mode') {
+        state.clock.mode = op.mode;
+        return { ok: true };
+    }
+    if (op.op === 'clock-tick' && state.clock.mode !== 'minute') {
+        return { ok: false, reason: 'clock-minute-mode-required' };
     }
 
     // 接入内置时钟与营地引擎（存在完整配置时）
@@ -1445,8 +1619,14 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
                 state.clock = spRes.clock;
             }
             if (op.advanceToMilestone === true) {
-                const ms = advanceToNextMilestone(state, { maxSlots: op.maxSlots || 16 });
+                const ms = advanceToNextMilestone(state, {
+                    maxSlots: op.maxSlots || 16,
+                    orderMult: state.clock.mode === 'minute' ? computeOrderEfficiencyMult(state.camp, isProtagonistAway(state)) : null,
+                });
                 if (!ms.ok) return ms;
+                if (state.clock.mode === 'minute') {
+                    return settleClockAdvance(state, ms, ms.note, { config, sessionId, getAbilityScore, campCtx });
+                }
                 // 按 4 段步长拆分执行标准 clock 推进，确保每跨日严格走完 7 阶段结算与自动事件
                 let remain = ms.advanceSlots;
                 while (remain > 0) {
@@ -1746,6 +1926,9 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
         }
         if (op.op === 'building-use') {
             const res = applyBuildingUseOp(state, config, op, { getAbilityScore, sessionId });
+            if (res.timeStep) {
+                return settleClockAdvance(state, res.timeStep, res.timeStep.note, { config, sessionId, getAbilityScore, campCtx });
+            }
             if (res.ok) recomputeCampDerived(state.camp, config, campCtx);
             return res;
         }
@@ -1828,108 +2011,10 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
             recomputeCampDerived(state.camp, config, campCtx);
             return res;
         }
-        if (op.op === 'clock') {
-            const step = applyClockOp(state.clock, op);
+        if (op.op === 'clock' || op.op === 'clock-tick') {
+            const step = op.op === 'clock' ? applyClockOp(state.clock, op) : advanceClockMinutes(state.clock, op.minutes);
             if (!step.ok) return step;
-            state.clock = step.clock;
-            advanceCampOrderBySlots(state, step.advanced);
-            const spire = activeSpire(state);
-            if (spire) advanceAwayCampRaid(state, config, spire, step.advanced, sessionId);
-            ensureLotsDurability(state.camp);
-            // 同步推进实时作业队列、末世农牧生长与左上角未知威胁倒计时（与现实时间流逝完全等价！）
-            advanceWorkQueueBySlots(state, step.advanced, {
-                onGearRepairComplete: (st, job) => finalizeArmoryRepairJob(st.camp, job.targetId),
-                onBuildingUseComplete: (st, job) => completeTimedBuildingUseJob(st, config, job, { getAbilityScore, sessionId }),
-            });
-            advanceHomesteadBySlots(state, step.advanced);
-            if (getCampUnlockStatus(state).unlocked) {
-                advanceThreatClock(state, config, step.advanced, sessionId);
-                // 按经过时段同步休息恢复与值守消耗（仅对非跨日时段做平滑调整；跨日由 day-settle 主结算）
-                if (step.advanced > 0 && step.crossedDays.length === 0) {
-                    const hasBed = (Number(state.camp?.memberCount) || 1) <= (Number(state.camp?.beds) || 0);
-                    const hasSupplies = (Number(state.camp?.resources?.food) || 0) > 0 && (Number(state.camp?.resources?.water) || 0) > 0;
-                    const isRestClock = /休整|小憩|休息/.test(String(op.reason || ''));
-                    for (const surv of Object.values(state.survivors?.byId || {})) {
-                        if (!surv || surv.status !== 'member') continue;
-                        if (spire?.squad.includes(surv.id)) continue;
-                        const working = Boolean(state.camp?.assignments?.[surv.id]);
-                        if (!working || isRestClock) {
-                            const baseStamina = isRestClock ? (hasBed ? 16 : 10) : (hasBed ? 8 : 4);
-                            const baseEnergy = isRestClock ? (hasBed ? 14 : 9) : (hasBed ? 7 : 4);
-                            const shortageFactor = hasSupplies ? 1 : (isRestClock ? 0.7 : 0.4);
-                            const sGain = baseStamina * step.advanced * shortageFactor;
-                            const eGain = baseEnergy * step.advanced * shortageFactor;
-                            adjustSurvivorVitals(surv, { staminaDelta: Math.round(sGain), energyDelta: Math.round(eGain) });
-                        } else {
-                            adjustSurvivorVitals(surv, { staminaDelta: -4 * step.advanced, energyDelta: -3 * step.advanced });
-                        }
-                    }
-                }
-            }
-            // 若主角正在外带队探险，时间推进时留守据点的特质 NPC 会主动判断并处理活跃突发事件
-            settleLeadAwayAutonomousEvents(state, config, { sessionId, getAbilityScore });
-            for (const settledDay of step.crossedDays) {
-                const nextDay = settledDay + 1;
-                const settled = settleCampDay(state, config, {
-                    sessionId,
-                    settledDay,
-                    nextDay,
-                    difficultyId: state.startConfig?.difficulty || null,
-                    getAbilityScore,
-                });
-                state.camp = settled.state.camp;
-                state.survivors = settled.state.survivors;
-                if (settled.state.threat) state.threat = settled.state.threat;
-                state.raids = settled.state.raids || state.raids;
-                state.orders = settled.state.orders || state.orders;
-                state.milestones = settled.state.milestones || state.milestones;
-                state.chronicles = settled.state.chronicles || state.chronicles;
-                if (settled.state.tech) state.tech = settled.state.tech;
-                if (settled.state.strategic) state.strategic = settled.state.strategic;
-                if (settled.state.diplomacy) state.diplomacy = settled.state.diplomacy;
-                if (settled.state.council) state.council = settled.state.council;
-                if (settled.state.megaproject) state.megaproject = settled.state.megaproject;
-                if (settled.state.era !== undefined) state.era = settled.state.era;
-                if (settled.state.gameVictory !== undefined) state.gameVictory = settled.state.gameVictory;
-                syncCustomRegistryBucketsFromById(state);
-                if (settled.state._chronicleWriteSeq !== undefined) {
-                    state._chronicleWriteSeq = settled.state._chronicleWriteSeq;
-                }
-                state.timelineTriggered = settled.state.timelineTriggered;
-                state.pendingBriefLines = settled.state.pendingBriefLines;
-                // 跨日伤亡落定后再结算过期事件（避免已阵亡成员仍被选中自主处置或写入参与人）
-                const briefLenBeforeExpired = state.pendingBriefLines.length;
-                const dayBriefCount = Array.isArray(settled.report?.briefLines) ? settled.report.briefLines.length : 0;
-                const expiredEvents = settleExpiredSpecialEvents(state, config, { currentDay: nextDay, sessionId, getAbilityScore });
-                if (dayBriefCount > 0 && state.pendingBriefLines.length > briefLenBeforeExpired) {
-                    const expiredLines = state.pendingBriefLines.splice(briefLenBeforeExpired);
-                    state.pendingBriefLines.splice(Math.max(0, briefLenBeforeExpired - dayBriefCount), 0, ...expiredLines);
-                }
-                settleExpiredQuests(state, config, nextDay);
-                if (expiredEvents.length) {
-                    settled.report.expiredEvents = expiredEvents;
-                    const afterAll = { ...(state.camp?.resources || {}) };
-                    const beforeAll = settled.report.resourcesBefore || {};
-                    const mergedDeltas = {};
-                    for (const k of new Set([...Object.keys(beforeAll), ...Object.keys(afterAll)])) {
-                        const d = Math.round(((Number(afterAll[k]) || 0) - (Number(beforeAll[k]) || 0)) * 100) / 100;
-                        if (d !== 0) mergedDeltas[k] = d;
-                    }
-                    settled.report.resourcesAfter = afterAll;
-                    settled.report.resourceDeltas = mergedDeltas;
-                    if (Number.isFinite(Number(state.camp?.morale))) {
-                        settled.report.moraleFinal = Number(state.camp.morale);
-                    }
-                }
-                state.dayReports.push(settled.report);
-            }
-            if (!spire) tickCampRadioCalls(state, config, step.advanced);
-            settleReturningSquads(state, config, getAbilityScore);
-            evaluatePersonalQuests(state);
-            recomputeCampDerived(state.camp, config, campCtx);
-            syncZonesWithCampState(state);
-            ensureHomesteadState(state);
-            return { ok: true };
+            return settleClockAdvance(state, step, op.reason, { config, sessionId, getAbilityScore, campCtx });
         }
     }
 
@@ -2133,6 +2218,12 @@ function replayJournalFacts(lineageOrTurns, config, handlers) {
             }
 
             if (res?.duplicate && (op.eventCheck || op.op === 'combat-report')) continue;
+            // 保留逐条执行与拒收诊断，成功记录按草稿同一规则归并。
+            const prev = state.acceptedOps.at(-1);
+            if (prev?.turnId === entry.turnId && canMergeTicks(prev.op, op)) {
+                prev.op = { ...prev.op, minutes: prev.op.minutes + op.minutes };
+                continue;
+            }
             state.acceptedOps.push({
                 turnId: entry.turnId,
                 ordinal: entry.ordinal,
@@ -2362,95 +2453,11 @@ function replayJournalFacts(lineageOrTurns, config, handlers) {
             if (!spireTurn && turnTimeTags.length) {
                 timeOutcome = applyBodyTimeTags(state.clock, turnTimeTags);
             } else if (!spireTurn && isLedExpeditionStoryTurn) {
-                // 主角带队探险期间：基地不自行推进时间，每轮探险剧情若正文未显式声明耗时则默认按 +1 时段（6小时）推进基地时间
-                const autoClock = applyClockOp(state.clock, { op: 'clock', advance: 1, reason: '带队探险耗时' });
-                if (autoClock && autoClock.ok !== false) {
-                    timeOutcome = {
-                        clock: autoClock.clock,
-                        advanced: autoClock.advanced || 1,
-                        crossedDays: autoClock.crossedDays || [],
-                        diagnostics: [],
-                    };
-                }
+                timeOutcome = applyClockOp(state.clock, { op: 'clock', advance: 1, reason: '带队探险耗时' });
             }
-
             if (timeOutcome) {
-                state.clock = timeOutcome.clock;
-                if (timeOutcome.advanced > 0) {
-                    advanceCampOrderBySlots(state, timeOutcome.advanced);
-                    ensureLotsDurability(state.camp);
-                    advanceWorkQueueBySlots(state, timeOutcome.advanced, {
-                        onGearRepairComplete: (st, job) => finalizeArmoryRepairJob(st.camp, job.targetId),
-                        onBuildingUseComplete: (st, job) => completeTimedBuildingUseJob(st, config, job, { getAbilityScore, sessionId }),
-                    });
-                    advanceHomesteadBySlots(state, timeOutcome.advanced);
-                    if (getCampUnlockStatus(state).unlocked) {
-                        advanceThreatClock(state, config, timeOutcome.advanced, sessionId);
-                    }
-                    for (const exp of activeLedList) {
-                        exp.elapsedSlots = (Number(exp.elapsedSlots) || 0) + timeOutcome.advanced;
-                    }
-                }
-                settleLeadAwayAutonomousEvents(state, config, { sessionId, getAbilityScore });
-                for (const d of timeOutcome.diagnostics || []) {
-                    state.diagnostics.push({ ...d, turnId: entry.turnId, ordinal: entry.ordinal });
-                }
-                for (const settledDay of timeOutcome.crossedDays || []) {
-                    const nextDay = settledDay + 1;
-                    const settled = settleCampDay(state, config, {
-                        sessionId,
-                        settledDay,
-                        nextDay,
-                        difficultyId: state.startConfig?.difficulty || null,
-                        getAbilityScore,
-                    });
-                    state.camp = settled.state.camp;
-                    state.survivors = settled.state.survivors;
-                    if (settled.state.threat) state.threat = settled.state.threat;
-                    state.raids = settled.state.raids || state.raids;
-                    state.orders = settled.state.orders || state.orders;
-                    state.milestones = settled.state.milestones || state.milestones;
-                    state.chronicles = settled.state.chronicles || state.chronicles;
-                    if (settled.state.tech) state.tech = settled.state.tech;
-                    if (settled.state.strategic) state.strategic = settled.state.strategic;
-                    if (settled.state.diplomacy) state.diplomacy = settled.state.diplomacy;
-                    if (settled.state.council) state.council = settled.state.council;
-                    if (settled.state.megaproject) state.megaproject = settled.state.megaproject;
-                    if (settled.state.era !== undefined) state.era = settled.state.era;
-                    if (settled.state.gameVictory !== undefined) state.gameVictory = settled.state.gameVictory;
-                    syncCustomRegistryBucketsFromById(state);
-                    if (settled.state._chronicleWriteSeq !== undefined) {
-                        state._chronicleWriteSeq = settled.state._chronicleWriteSeq;
-                    }
-                    state.timelineTriggered = settled.state.timelineTriggered;
-                    state.pendingBriefLines = settled.state.pendingBriefLines;
-                    const briefLenBeforeExpired = state.pendingBriefLines.length;
-                    const dayBriefCount = Array.isArray(settled.report?.briefLines) ? settled.report.briefLines.length : 0;
-                    const expiredEvents = settleExpiredSpecialEvents(state, config, { currentDay: nextDay, sessionId, getAbilityScore });
-                    if (dayBriefCount > 0 && state.pendingBriefLines.length > briefLenBeforeExpired) {
-                        const expiredLines = state.pendingBriefLines.splice(briefLenBeforeExpired);
-                        state.pendingBriefLines.splice(Math.max(0, briefLenBeforeExpired - dayBriefCount), 0, ...expiredLines);
-                    }
-                    settleExpiredQuests(state, config, nextDay);
-                    if (expiredEvents.length) {
-                        settled.report.expiredEvents = expiredEvents;
-                        const afterAll = { ...(state.camp?.resources || {}) };
-                        const beforeAll = settled.report.resourcesBefore || {};
-                        const mergedDeltas = {};
-                        for (const k of new Set([...Object.keys(beforeAll), ...Object.keys(afterAll)])) {
-                            const d = Math.round(((Number(afterAll[k]) || 0) - (Number(beforeAll[k]) || 0)) * 100) / 100;
-                            if (d !== 0) mergedDeltas[k] = d;
-                        }
-                        settled.report.resourcesAfter = afterAll;
-                        settled.report.resourceDeltas = mergedDeltas;
-                        if (Number.isFinite(Number(state.camp?.morale))) {
-                            settled.report.moraleFinal = Number(state.camp.morale);
-                        }
-                    }
-                    state.dayReports.push(settled.report);
-                }
-                if (!activeLedList.length) tickCampRadioCalls(state, config, timeOutcome.advanced);
-                settleReturningSquads(state, config, getAbilityScore);
+                const reason = timeOutcome.applied?.map(tag => tag.note).join(' ') ?? timeOutcome.note;
+                settleClockAdvance(state, timeOutcome, reason, { config, sessionId, getAbilityScore, entry });
             }
             evaluatePersonalQuests(state);
             // 序章未建营回合推进：每回合扣减随身口粮并累加饥饿度（含断粮扣体/扣士气与警示）
@@ -2524,7 +2531,8 @@ export function replayWithPendingDrafts(lineageOrTurns, pendingOps = [], config 
         const raw = pendingOps[i];
         const op = raw && raw.op ? raw : (raw?.op?.op ? raw.op : null);
         if (!op) continue;
-        if (op.op === 'camp-deputy' || op.op === 'camp-intrigue-action'
+        if (op.op === 'clock-mode' || op.op === 'clock-tick'
+            || op.op === 'camp-deputy' || op.op === 'camp-intrigue-action'
             || op.op === 'event-blueprint-pick' || op.op === 'relic-reverse'
             || op.op === 'event-afterword' || (op.op === 'event-resolve' && op.remember !== undefined)
             || (op.op === 'event-spawn' && op.continuation !== undefined)

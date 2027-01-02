@@ -598,6 +598,7 @@ test('简报高优展示秩序而不揭底，导演末条、零层系统消息�
 });
 
 async function mountCamp(t, state) {
+    state.clock.mode = 'minute'; // 本夹具只处理治营与调查，使用已切换的营地。
     const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost/' });
     const ops = [];
     const panel = createCampPanel({
@@ -759,12 +760,13 @@ for (const standalone of [false, true]) {
         const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost/' });
         const scope = { sessionId: 'deputy', branchId: 'main', headTurnId: 't1' };
         const ops = [];
-        const preview = () => replayWithPendingDrafts([turn([start])], ops, config, scope);
+        const turns = [turn([start, { v: 1, op: 'clock-mode', mode: 'minute' }])];
+        const preview = () => replayWithPendingDrafts(turns, ops, config, scope);
         const panel = (standalone ? createExpeditionPanel : createCampPanel)({
             global: dom.window,
             draftsStore: { enqueueOp: async (_, op) => { ops.push(op); return { ok: true }; } },
             replayCampWithDrafts: async () => ({ ok: true, config, scope, ...preview(), pendingOps: ops,
-                pendingItems: [], snapshot: { status: 'published', turns: [turn([start])] } }),
+                pendingItems: [], snapshot: { status: 'published', turns } }),
             onSubmitBackgroundExpeditionTurn: async () => ({ ok: true }),
         });
         t.after(() => { panel.destroy(); dom.window.close(); });

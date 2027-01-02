@@ -432,9 +432,10 @@ test('人物窗：真实私聊检定附在回复上方，仅成功入队；角�
         assert.equal(row.querySelector('img').getAttribute('src'), `/portrait/${targetId}`);
         assert.equal(q('.igs-chat-row[data-self="true"] img').getAttribute('src'), '/portrait/lead');
         assert.doesNotMatch(q('.igs-member-sheet').textContent, /委任代理|surv:check|case_\d/);
-        assert.equal(ops.length, Number(passed));
+        assert.deepEqual(ops[0], { v: 1, op: 'clock-mode', mode: 'minute' });
+        assert.equal(ops.length, 1 + Number(passed));
     }
-    assert.deepEqual(ops[0], { v: 1, op: 'camp-case-discover', caseId: item.id, nodeId, channel: 'dialogue', passed: true });
+    assert.deepEqual(ops[1], { v: 1, op: 'camp-case-discover', caseId: item.id, nodeId, channel: 'dialogue', passed: true });
     assert.deepEqual(replay().pendingRejected, []);
 });
 

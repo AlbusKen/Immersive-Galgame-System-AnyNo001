@@ -77,7 +77,7 @@ function makeCampView({
     };
     camp.memberCount = Object.values(survById).filter((s) => s && s.status === 'member').length;
     const preview = {
-        clock: { day, slot: slotIndex, slotIndex, slotName: ['清晨', '正午', '黄昏', '夜晚'][slotIndex] || '清晨', totalSlots: day * 4 + slotIndex },
+        clock: { day, mode: 'minute', minute: 0, speed: 1, slot: slotIndex, slotIndex, slotName: ['清晨', '正午', '黄昏', '夜晚'][slotIndex] || '清晨', totalSlots: day * 4 + slotIndex },
         startConfig: { difficulty: 'standard', seed: 'r4-ui-test' },
         era: 1,
         flags: { onboardingGiftClaimed: true },

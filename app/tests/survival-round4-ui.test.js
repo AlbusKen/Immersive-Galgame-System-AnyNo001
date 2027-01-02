@@ -227,7 +227,8 @@ test('R4-UI-2: Deep rest +6h shortcuts in dock, survivors tab, and edicts drawer
         assert.equal(dockBtn.getAttribute('data-threat-arrived-warn'), '1');
         dockBtn.click();
         await new Promise((r) => setTimeout(r, 15));
-        assert.equal((await dsW.load(scW)).draft?.items?.length || 0, 0, 'first click during arrived threat only arms confirmation');
+        assert.deepEqual((await dsW.load(scW)).draft.items.map(item => item.op),
+            [{ v: 1, op: 'clock-mode', mode: 'minute' }], 'first click during arrived threat only arms confirmation');
         assert.ok(rootW.querySelector('[data-deep-rest-btn="dock"]').textContent.includes('确认深休整'));
     } finally {
         panelW.destroy();

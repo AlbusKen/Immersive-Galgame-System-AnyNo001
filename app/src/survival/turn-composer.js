@@ -12,6 +12,7 @@ import {
     parseTurnBlock,
     stripSurvTurnTags,
 } from './turn-journal/block.js';
+import { canMergeTicks } from './clock.js';
 import { validateOps } from './turn-journal/ops-schema.js';
 import { extractJournalLineage, hasBatchInTurns } from './turn-journal/lineage.js';
 import { draftScopeKey } from './turn-journal/drafts-store.js';
@@ -102,7 +103,7 @@ export function compactPendingDraftOps(rawOps = []) {
         const deadAssigns = [];
         for (let j = i + 1; j < ops.length; j += 1) {
             const next = ops[j];
-            if (next.op === 'clock' || (next.op === 'clock-speed' && next.advanceToMilestone)) break;
+            if (next.op === 'clock' || next.op === 'clock-tick' || (next.op === 'clock-speed' && next.advanceToMilestone)) break;
             if (next.op === 'build-start' && String(next.lotId || '') === lotId) break;
             if (next.op === 'assign' && next.post === `build:${lotId}`) {
                 deadAssigns.push(j);
@@ -195,6 +196,11 @@ export function compactPendingDraftOps(rawOps = []) {
         if (op.op === 'assign' && out.length > 0 && out[out.length - 1].op === 'assign'
             && out[out.length - 1].survivorId === op.survivorId) {
             out[out.length - 1] = op;
+            continue;
+        }
+        const prev = out[out.length - 1];
+        if (canMergeTicks(prev, op)) {
+            out[out.length - 1] = { ...prev, minutes: prev.minutes + op.minutes };
             continue;
         }
         // 2. 连续 clock 推进（未夹杂其他有副作用操作时）合并到单条 <= 4 段

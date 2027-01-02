@@ -108,7 +108,9 @@ test('时钟：写入前禁用，真实订阅与拒收移除只回放一次，�
         const pendingItems = (await store.load(scope)).draft.items;
         const pendingOps = pendingItems.map(item => item.op);
         const pendingRejected = reject ? pendingOps.map((op, index) => ({ index, op, message: '无法调速' })) : [];
-        return { ...snapshot(), pendingItems, pendingOps, pendingRejected };
+        const view = snapshot();
+        view.preview.clock.mode = 'minute'; // 写入互斥测试从已启用分钟模式的存档开始。
+        return { ...view, pendingItems, pendingOps, pendingRejected };
     });
     const { panel, root, button } = await camp(t, { draftsStore: { ...store, enqueueOp }, replayCampWithDrafts: replay });
     const speed = () => button('clock-speed');

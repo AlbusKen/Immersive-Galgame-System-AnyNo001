@@ -6,7 +6,7 @@ import { createAttributeIntent } from '../src/storage/attribute-intent.js';
 import { stripThinkBlocksForReader } from '../src/survival/logical-message-view.js';
 import { extractVisibleStoryExcerpt, parseBodySurvivalTags, parseEventChoicesTag, replayJournal, replayWithPendingDrafts } from '../src/survival/turn-journal/replay.js';
 import { formatDelegatedExpeditionChronicle, formatLedExpeditionChronicle } from '../src/survival/camp-chronicles.js';
-import { computeSyncedRealtimeAdvance } from '../src/survival/realtime-clock-engine.js';
+import { computeRealtimeMinutes, listActiveRealtimeProjects } from '../src/survival/realtime-clock-engine.js';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -553,24 +553,15 @@ test('R7-P1-7: segment-ready auto-transitions to viewing on advanceWithAction an
     assert.doesNotMatch(CAMP_PANEL_CSS, /\.igs-camp-drawer-tabs\s*\{[^}]*flex-wrap: nowrap;/);
 });
 
-test('R8-P0-1: pausedByLeadExpedition preserves sub-slot clock ratio without rewinding build progress', () => {
-    const dayMs = 4 * 60 * 1000;
-    const slotMs = dayMs / 4;
-    const carried = Math.round(slotMs * 0.59);
-    const adv = computeSyncedRealtimeAdvance({
-        state: {
-            expeditions: { byId: { exp1: { status: 'active', mode: 'led' } } },
-            camp: { lots: {}, workQueue: [] },
-        },
-        anchorUtcMs: 1000,
-        nowUtcMs: 5000,
-        dayMs,
-        carriedSubSlotMs: carried,
-    });
-    assert.equal(adv.active, false);
-    assert.equal(adv.pausedByLeadExpedition, true);
-    assert.equal(adv.nextSubSlotMs, carried);
-    assert.ok(adv.subSlotRatio >= 0.58 && adv.subSlotRatio <= 0.60, `expected preserved subSlotRatio ~0.59, got ${adv.subSlotRatio}`);
+test('R8-P0-1: lead expedition freezes the clock and requests a flush of pending minutes', () => {
+    const state = {
+        clock: { minute: 212, mode: 'minute', speed: 1 },
+        expeditions: { byId: { exp1: { status: 'active', mode: 'led' } } },
+        camp: { lots: {}, workQueue: [] },
+    };
+    const adv = computeRealtimeMinutes({ state, elapsedMs: 4000, pendingMinutes: 12 });
+    assert.deepEqual(adv, { minutes: 0, shouldFlush: true, stoppedBy: 'lead-expedition' });
+    assert.equal(state.clock.minute, 212);
 });
 
 test('R8-P1-1: young companions without silver-hair keywords never roll #7f8389 silver hair', () => {
@@ -621,32 +612,25 @@ test('R8-P1-2: delegated chronicle avoids 平安返抵据点 when wounded and th
 
 test('R9-P0: pausedByLeadExpedition retains frozen active build tasks and probeDatabaseApiConnectivity times out cleanly', async () => {
     const dayMs = 4 * 60 * 1000;
-    const slotMs = dayMs / 4;
-    const carried = Math.round(slotMs * 0.5);
-    const adv = computeSyncedRealtimeAdvance({
-        state: {
-            clock: { day: 1, slot: 1, totalSlots: 1 },
-            expeditions: { byId: { exp1: { status: 'active', mode: 'led' } } },
-            camp: {
-                lots: {
-                    'lot-1a': {
-                        id: 'lot-1a',
-                        label: '内环东',
-                        project: { kind: 'build', buildingId: 'salvage_shed', buildDays: 1, progress: 0, buildPower: 1, workers: ['comp_suhe'] },
-                    },
+    const state = {
+        clock: { day: 1, slot: 1, minute: 180, totalSlots: 1, speed: 1, mode: 'minute' },
+        expeditions: { byId: { exp1: { status: 'active', mode: 'led' } } },
+        camp: {
+            lots: {
+                'lot-1a': {
+                    id: 'lot-1a', label: '内环东',
+                    project: { status: 'building', kind: 'build', buildingId: 'salvage_shed', buildDays: 1, progress: 0.375, buildPower: 1, workers: ['comp_suhe'] },
                 },
-                workQueue: [],
             },
+            workQueue: [],
         },
-        anchorUtcMs: 1000,
-        nowUtcMs: 5000,
-        dayMs,
-        carriedSubSlotMs: carried,
-    });
-    assert.equal(adv.pausedByLeadExpedition, true);
-    assert.equal(adv.tasks.length, 1, 'frozen active build task must stay visible instead of dropping to 0%');
-    assert.equal(adv.tasks[0].id, 'build:lot-1a');
-    assert.ok(adv.tasks[0].liveProgressPct > 0, `expected frozen build pct > 0, got ${adv.tasks[0].liveProgressPct}`);
+    };
+    const adv = computeRealtimeMinutes({ state, elapsedMs: 4000, dayMs });
+    assert.equal(adv.stoppedBy, 'lead-expedition');
+    const tasks = listActiveRealtimeProjects(state, dayMs);
+    assert.equal(tasks.length, 1);
+    assert.equal(tasks[0].id, 'build:lot-1a');
+    assert.equal(tasks[0].progressRatio, 0.375);
 
     const hangingRes = await probeDatabaseApiConnectivity({
         AutoCardUpdaterAPI: { callAI: () => new Promise(() => {}) },
