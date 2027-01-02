@@ -87,20 +87,22 @@ function walkScriptTrees(trees, visitor) {
     }
 }
 
+// 先选中唯一目标，避免排在绑定脚本前的旧版被一并启用。
+function selectBoundDbScript(trees) {
+    const scripts = [];
+    walkScriptTrees(trees, script => {
+        if (isDatabaseHelperScript(script)) scripts.push(script);
+    });
+    return scripts.find(s => s.id === BOUND_DB_SCRIPT_ID)
+        || scripts.find(s => s.name === BOUND_DB_SCRIPT_NAME) || scripts[0];
+}
+
 function inspectBoundCharacterDbScript(globalObj) {
     const th = getTavernHelper(globalObj);
     if (!th) return { supported: false, found: false, enabled: false, id: '' };
     try {
         const trees = th.getScriptTrees({ type: 'character' }) || [];
-        let matched = null;
-        walkScriptTrees(trees, (script) => {
-            if (!matched && script.id === BOUND_DB_SCRIPT_ID) matched = script;
-        });
-        if (!matched) {
-            walkScriptTrees(trees, (script) => {
-                if (!matched && isDatabaseHelperScript(script)) matched = script;
-            });
-        }
+        const matched = selectBoundDbScript(trees);
         return {
             supported: true,
             found: Boolean(matched),
@@ -122,8 +124,9 @@ async function enableBoundCharacterDbScript(globalObj) {
     let found = false;
     try {
         await Promise.resolve(th.updateScriptTreesWith((trees) => {
+            const target = selectBoundDbScript(trees);
             walkScriptTrees(trees, (script) => {
-                if (script.id === BOUND_DB_SCRIPT_ID || (!found && isDatabaseHelperScript(script))) {
+                if (script === target) {
                     found = true;
                     script.enabled = true;
                     enabledName = String(script.name || BOUND_DB_SCRIPT_NAME);
