@@ -7,7 +7,7 @@ import {
 } from '../src/survival/world-clock-sync.js';
 import {
     computeSunlightLighting,
-    computeSyncedRealtimeAdvance,
+    computeRealtimeMinutes,
 } from '../src/survival/realtime-clock-engine.js';
 import {
     SUPPORTED_THREAT_ARCHETYPES,
@@ -124,43 +124,22 @@ test('M1-2 realtime-clock-engine: advances ONLY when active projects exist, auto
     ]);
     const idleState = replayJournal([t1], config, { sessionId: 'm1_rt' });
 
-    // 1. 没有任何进行中项目：即便离线 5 小时也不推进一秒！
-    const idleAdv = computeSyncedRealtimeAdvance({
-        state: idleState,
-        anchorUtcMs: 1_760_000_000_000,
-        nowUtcMs: 1_760_000_000_000 + 5 * 3600 * 1000,
-        dayMs: DEFAULT_REALTIME_DAY_MS,
-    });
-    assert.equal(idleAdv.active, false);
-    assert.equal(idleAdv.advanceSlots, 0);
-    assert.equal(idleAdv.stoppedBy, 'idle');
+    const idle = computeRealtimeMinutes({ state: idleState, elapsedMs: 30000 });
+    assert.deepEqual(idle, { minutes: 0, shouldFlush: false, stoppedBy: 'idle' });
 
-    // 2. 启动一项 1 天建造（需要 4 时段 = 10 分钟），然后离线 3 小时 → 必须精准截断在 4 时段完工停表！
     const t2 = makeTurn('t2', 't1', 2, [
+        { v: 1, op: 'clock-mode', mode: 'minute' },
         { v: 1, op: 'build-start', lotId: 'lot-1a', buildingId: 'tent' },
         { v: 1, op: 'assign', survivorId: 'lead', post: 'build:lot-1a' },
+        { v: 1, op: 'clock-tick', minutes: 300 },
     ]);
-    const buildingState = replayJournal([t1, t2], config, { sessionId: 'm1_rt' });
-    const offlineBuildAdv = computeSyncedRealtimeAdvance({
-        state: buildingState,
-        anchorUtcMs: 1_760_000_000_000,
-        nowUtcMs: 1_760_000_000_000 + 3 * 3600 * 1000,
-        dayMs: DEFAULT_REALTIME_DAY_MS,
-    });
-    assert.equal(offlineBuildAdv.active, true);
-    assert.equal(offlineBuildAdv.advanceSlots, 4);
-    assert.equal(offlineBuildAdv.stoppedBy, 'all-complete');
-
-    // 3. 若威胁倒计时（2 时段）早于 2 天工程（8 时段）到达 → 必须精准截断在威胁压境瞬间停表！
-    buildingState.threat.active.countdownSlots = 2;
-    const threatCapAdv = computeSyncedRealtimeAdvance({
-        state: buildingState,
-        anchorUtcMs: 1_760_000_000_000,
-        nowUtcMs: 1_760_000_000_000 + 2 * 3600 * 1000,
-        dayMs: DEFAULT_REALTIME_DAY_MS,
-    });
-    assert.equal(threatCapAdv.advanceSlots, 2);
-    assert.equal(threatCapAdv.stoppedBy, 'threat-due');
+    const state = replayJournal([t1, t2], config, { sessionId: 'm1_rt' });
+    const args = { state, elapsedMs: 30000, pendingMinutes: 15 };
+    assert.deepEqual(computeRealtimeMinutes(args), { minutes: 45, shouldFlush: true, stoppedBy: 'boundary' });
+    state.threat.active.countdownSlots = 1;
+    assert.deepEqual(computeRealtimeMinutes(args), { minutes: 45, shouldFlush: true, stoppedBy: 'threat-due' });
+    state.camp.lots['lot-1a'].project.progress = 1 - 20 / 1440;
+    assert.deepEqual(computeRealtimeMinutes(args), { minutes: 5, shouldFlush: true, stoppedBy: 'completion' });
 
     // 4. 四段阳光变化验证
     const phases = [0, 1, 2, 3].map((s) => computeSunlightLighting(s, 0.5).phase);

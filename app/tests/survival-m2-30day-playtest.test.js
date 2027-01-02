@@ -29,25 +29,25 @@ function makeTurn(ordinal, ops = [], body = '新的一天开始了。') {
 test('24h clock & 8-min unified duration scale: converts slots, hours, and sub-slot progression accurately', () => {
     assert.equal(DEFAULT_REALTIME_DAY_MS, 8 * 60 * 1000, 'default day must be 8 real minutes');
 
-    const dawn = computeGameClock24h({ day: 1, slot: 0 }, 0);
+    const dawn = computeGameClock24h({ day: 1, slot: 0 });
     assert.equal(dawn.hhmm, '06:00');
     assert.equal(dawn.phaseLabel, '清晨');
     assert.equal(dawn.dialDeg, 0);
 
-    // 8 分钟/天 => 1 时段(6h)=120秒；经过 60 秒(subSlotRatio=0.5) 应前进 3 小时 -> 09:00
-    const midMorning = computeGameClock24h({ day: 1, slot: 0 }, 0.5);
+    // 8 分钟/天 => 1 时段(6h)=120秒；经过 60 秒(minute=180) 应前进 3 小时 -> 09:00
+    const midMorning = computeGameClock24h({ day: 1, slot: 0, minute: 180 });
     assert.equal(midMorning.hhmm, '09:00');
     assert.equal(midMorning.dialDeg, 45);
 
-    const noon = computeGameClock24h({ day: 1, slot: 1 }, 0);
+    const noon = computeGameClock24h({ day: 1, slot: 1 });
     assert.equal(noon.hhmm, '12:00');
     assert.equal(noon.phaseLabel, '正午');
 
-    const dusk = computeGameClock24h({ day: 1, slot: 2 }, 0.5);
+    const dusk = computeGameClock24h({ day: 1, slot: 2, minute: 180 });
     assert.equal(dusk.hhmm, '21:00');
     assert.equal(dusk.phaseLabel, '深夜');
 
-    const midnight = computeGameClock24h({ day: 1, slot: 3 }, 0);
+    const midnight = computeGameClock24h({ day: 1, slot: 3 });
     assert.equal(midnight.hhmm, '00:00');
 
     // 统一换算：0.5 时段 = 3小时 = 01:00；2 时段 = 12小时 = 04:00；4 时段 = 1天 = 08:00
@@ -113,7 +113,7 @@ test('30-Day Fresh-Save Full-Feature Playtest (Day 1 -> Day 30): zero crashes, z
         if (!Number.isFinite(state.camp.morale) || state.camp.morale < 0 || state.camp.morale > 100) {
             issues.push(`Day ${targetDay}: invalid morale ${state.camp.morale}`);
         }
-        const clock24 = computeGameClock24h(state.clock, 0);
+        const clock24 = computeGameClock24h(state.clock);
         if (!/^\d{2}:\d{2}$/.test(clock24.hhmm)) issues.push(`Day ${targetDay}: invalid 24h clock ${clock24.hhmm}`);
 
         // 2. 分阶段建设（模拟真实玩家在布防图纸上建帐篷 -> 水井 -> 菜圃 -> 围墙 -> 诊所 -> 升级）

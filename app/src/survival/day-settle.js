@@ -17,6 +17,7 @@ import { ensureSurvivorVitals, adjustSurvivorVitals } from './survivor-vitals.js
 import { isUnderTreatment, settleLightInjury } from './injury-care.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
 import { readMorale } from './morale.js';
+import { buildTiming, hasBuildWorkers } from './clock.js';
 import { activeSquadIds, computeOrderEfficiencyMult, isDetained, isProtagonistAway, releaseCampDuty, settleCampOrderAndIntrigue } from './camp-intrigue-engine.js';
 import {
     computeLotModBonuses,
@@ -108,6 +109,61 @@ function applyResourceDelta(resources, resDefs, resId, delta) {
     return { resId, before, after, delta: after - before, requested: delta, deficit };
 }
 
+function completeBuild(lotId, lot, proj) {
+    const projectWorkers = Array.isArray(proj.workers) ? proj.workers.slice() : [];
+    lot.building = {
+        buildingId: proj.buildingId,
+        level: proj.targetLevel,
+        ...(proj.targetBranch ? { branch: proj.targetBranch } : {}),
+    };
+    lot.project = null;
+    return {
+        lotId,
+        buildingId: proj.buildingId,
+        level: proj.targetLevel,
+        ...(proj.targetBranch ? { branch: proj.targetBranch } : {}),
+        projectWorkers,
+    };
+}
+
+function recordBuildChronicle(state, bDefs, comp, nextDay, slotName, slotIndex) {
+    const bn = bDefs.get(comp.buildingId)?.name || comp.buildingId;
+    appendChronicleEntry(state, {
+        kind: 'event',
+        day: nextDay,
+        slotName,
+        slotIndex,
+        title: `设施竣工：${bn} Lv.${comp.level}`,
+        overview: `营地在「${state.camp?.name || '避难所'}」建成 ${bn}（Lv.${comp.level}）。`,
+        details: `${bn}正式投入运转，提升了据点生存与防务能力。`,
+        impact: `${bn} Lv.${comp.level} 完工`,
+        summary: `【第${nextDay}天｜建设】${bn}（Lv.${comp.level}）竣工投入运转。`,
+        tags: ['建设', '设施竣工'],
+        source: 'survival',
+    });
+}
+
+export function advanceBuildMinutes(state, config, minutes) {
+    const completed = [];
+    for (const [lotId, lot] of Object.entries(state.camp.lots)) {
+        const proj = lot?.project;
+        const timing = buildTiming(state, proj);
+        if (!timing) continue;
+        if (minutes < timing.minutes) proj.progress = timing.progressAfter(minutes);
+        else completed.push(completeBuild(lotId, lot, proj));
+    }
+    if (completed.length) {
+        const bDefs = buildingDefsMap(config, state.customRegistry);
+        const { day, slotName, slot } = state.clock;
+        for (const done of completed) {
+            const name = bDefs.get(done.buildingId)?.name || done.buildingId;
+            state.pendingBriefLines.push(`第 ${day} 天：${name}（Lv.${done.level}）已竣工。`);
+            recordBuildChronicle(state, bDefs, done, day, slotName, slot);
+        }
+    }
+    return completed;
+}
+
 function defaultSettleBuild(state, config, orderMult) {
     const completed = [];
     const delayed = [];
@@ -117,17 +173,17 @@ function defaultSettleBuild(state, config, orderMult) {
     for (const [lotId, lot] of Object.entries(lots)) {
         const proj = lot?.project;
         if (!proj || proj.status !== 'building') continue;
-        const workers = Array.isArray(proj.workers) ? proj.workers.length : Number(proj.workerCount || 0);
-        const minWorkers = Number(proj.requiredWorkers ?? 1);
-        if (minWorkers > 0 && workers < minWorkers) {
+        if (!hasBuildWorkers(proj)) {
             // 工人不足：工期顺延，已累积进度绝不清零
             proj.delayedDays = (Number(proj.delayedDays) || 0) + 1;
             delayed.push({ lotId, buildingId: proj.buildingId, targetLevel: proj.targetLevel, progress: proj.progress, buildDays: proj.buildDays });
             continue;
         }
+        if (state.clock?.mode === 'minute') continue;
         // 正常日结已由 recomputeCampDerived 计入六维和专精；仅缺少派生值时补算。
         let power = proj.buildPower;
         if (!Number.isFinite(power)) {
+            const workers = Array.isArray(proj.workers) ? proj.workers.length : Number(proj.workerCount || 0);
             power = Math.max(basePower, workers * basePower);
             for (const id of Array.isArray(proj.workers) ? proj.workers : []) {
                 power += basePower * (getBuildingSpecialtyBonus(state.survivors?.byId?.[id], null, { isConstruction: true }).mult - 1);
@@ -135,20 +191,7 @@ function defaultSettleBuild(state, config, orderMult) {
         }
         proj.progress = Math.round(((Number(proj.progress) || 0) + power * orderMult) * 100) / 100;
         if (proj.progress >= (Number(proj.buildDays) || 1)) {
-            const projectWorkers = Array.isArray(proj.workers) ? proj.workers.slice() : [];
-            lot.building = {
-                buildingId: proj.buildingId,
-                level: proj.targetLevel,
-                ...(proj.targetBranch ? { branch: proj.targetBranch } : {}),
-            };
-            lot.project = null;
-            completed.push({
-                lotId,
-                buildingId: proj.buildingId,
-                level: proj.targetLevel,
-                ...(proj.targetBranch ? { branch: proj.targetBranch } : {}),
-                projectWorkers,
-            });
+            completed.push(completeBuild(lotId, lot, proj));
         }
     }
     return { completed, delayed };
@@ -1121,22 +1164,8 @@ export function settleDay(inputState, config, {
         briefLines.push(`第 ${nextDay} 天：${injury.exhaustedNames.join('、')}体力精力透支，亟需撤岗休整。`);
     }
 
-    // 竣工建筑自动载入营地纪要，确保中后期 AI 记忆不丢基础设施
     for (const comp of build?.completed || []) {
-        const bn = bDefs.get(comp.buildingId)?.name || comp.buildingId;
-        appendChronicleEntry(state, {
-            kind: 'event',
-            day: nextDay,
-            slotName: '清晨',
-            slotIndex: 0,
-            title: `设施竣工：${bn} Lv.${comp.level}`,
-            overview: `营地在「${state.camp?.name || '避难所'}」建成 ${bn}（Lv.${comp.level}）。`,
-            details: `${bn}正式投入运转，提升了据点生存与防务能力。`,
-            impact: `${bn} Lv.${comp.level} 完工`,
-            summary: `【第${nextDay}天｜建设】${bn}（Lv.${comp.level}）竣工投入运转。`,
-            tags: ['建设', '设施竣工'],
-            source: 'survival',
-        });
+        recordBuildChronicle(state, bDefs, comp, nextDay, '清晨', 0);
     }
 
     // 5. 士气

@@ -11,7 +11,7 @@ import { createSurvivalIgsHud } from '../src/visual/survival/survival-igs-hud.js
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
 import { parseEventChoicesTag, replayJournal, replayWithPendingDrafts } from '../src/survival/turn-journal/replay.js';
 import { DEFAULT_REALTIME_DAY_MS } from '../src/survival/world-clock-sync.js';
-import { computeGameClock24h, computeSyncedRealtimeAdvance } from '../src/survival/realtime-clock-engine.js';
+import { computeGameClock24h, computeRealtimeMinutes } from '../src/survival/realtime-clock-engine.js';
 import {
     applyThreatClueOp,
     getReconCluesCap,
@@ -119,24 +119,13 @@ test('Timed building-use & real-time clock continuity: consumes real time, ticks
     assert.equal(soupAct.timing.gameText, '1.5小时');
     assert.equal(soupAct.timing.realText, '00:30');
 
-    // 经过 30 秒完工瞬间：completedQueueJobs 命中，且 nextSubSlotMs 必须保留 30000ms（07:30），绝不倒跳回 06:00！
-    const advDone = computeSyncedRealtimeAdvance({
-        state: runningState,
-        anchorUtcMs: 1_760_000_000_000,
-        nowUtcMs: 1_760_000_030_000,
-        dayMs: DEFAULT_REALTIME_DAY_MS,
-        carriedSubSlotMs: 0,
-    });
-    assert.equal(advDone.active, true);
-    assert.deepEqual(advDone.completedQueueJobs, ['job_soup_1']);
-    assert.equal(advDone.advanceSlots, 0);
-    assert.equal(advDone.nextSubSlotMs, 30_000, 'completed short job must preserve elapsed sub-slot minutes');
-    assert.equal(computeGameClock24h(runningState.clock, advDone.subSlotRatio).hhmm, '07:30');
-
-    // 执行 camp-work-complete 后热餐 buff 与士气生效，且当日标记已用
+    const advDone = computeRealtimeMinutes({ state: runningState, elapsedMs: 30000, dayMs: DEFAULT_REALTIME_DAY_MS });
+    assert.deepEqual(advDone, { minutes: 90, shouldFlush: true, stoppedBy: 'completion' });
     const { preview: afterDone } = replayWithPendingDrafts([t1], [
-        { v: 1, op: 'camp-work-complete', jobId: 'job_soup_1' },
+        { v: 1, op: 'clock-mode', mode: 'minute' },
+        { v: 1, op: 'clock-tick', minutes: advDone.minutes },
     ], cfg, { sessionId: 's-timed' });
+    assert.equal(computeGameClock24h(afterDone.clock).hhmm, '07:30');
     assert.equal(afterDone.camp.battleBuff?.id, 'hot_meal');
     assert.equal(afterDone.camp.workQueue.length, 0);
     const viewAfter = getBuildingUseView(afterDone, cfg, 'lot-core', { dayMs: DEFAULT_REALTIME_DAY_MS });
@@ -1076,15 +1065,8 @@ test('Quest rescue expedition carries full objective & clues in all prompts, loc
     assert.ok(cmdGuide && cmdGuide.content.includes(exp.questTitle) && cmdGuide.content.includes('小安'), 'follow-up command prompt retains rescue mission & victim in system turnPrompt');
 
     // 4. 主角带队外出期间：基地实时同步时钟必须彻底停表锁定！
-    const rtLocked = computeSyncedRealtimeAdvance({
-        state: s3,
-        anchorUtcMs: 1_760_000_000_000,
-        nowUtcMs: 1_760_000_600_000, // 哪怕过了 10 分钟
-        dayMs: DEFAULT_REALTIME_DAY_MS,
-    });
-    assert.equal(rtLocked.active, false);
-    assert.equal(rtLocked.pausedByLeadExpedition, true);
-    assert.equal(rtLocked.advanceSlots, 0, 'camp realtime clock must NEVER advance while lead is away');
+    const rtLocked = computeRealtimeMinutes({ state: s3, elapsedMs: 600000 });
+    assert.deepEqual(rtLocked, { minutes: 0, shouldFlush: false, stoppedBy: 'lead-expedition' });
 
     // 5. 每轮探险剧情推进（即便引导文本已拆到 turnPrompts、playerText 不含 [主角带队探险 且 AI 漏写 [surv:time]）自动同步推进基地时间 +1 时段并累计离营耗时
     const slotBefore = s3.clock.totalSlots;

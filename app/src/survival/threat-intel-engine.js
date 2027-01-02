@@ -13,6 +13,7 @@ import { isUnderTreatment } from './injury-care.js';
 import { resolveProtagonistStatScore, runCampSkillCheck } from './camp-skill-check.js';
 import { resolveSurvivorSpecialties } from './specialty-bonuses.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
+import { MINUTES_PER_SLOT, workMinutesLeft } from './clock.js';
 import { formatSlotsAndRealTime } from './realtime-clock-engine.js';
 import { DEFAULT_REALTIME_DAY_MS } from './world-clock-sync.js';
 
@@ -1304,8 +1305,13 @@ export function advanceWorkQueueBySlots(state, deltaSlots = 1, hooks = {}) {
     const completed = [];
     for (const job of camp.workQueue) {
         if (!job || job.status !== 'running') continue;
-        job.progressSlots = Math.round(((Number(job.progressSlots) || 0) + step) * 1000) / 1000;
-        if (job.progressSlots + 1e-6 >= (Number(job.durationSlots) || 0.2)) {
+        job.progressSlots = state.clock?.mode === 'minute'
+            ? (Math.round(job.progressSlots * MINUTES_PER_SLOT) + Math.round(step * MINUTES_PER_SLOT)) / MINUTES_PER_SLOT
+            : Math.round(((Number(job.progressSlots) || 0) + step) * 1000) / 1000;
+        const finished = state.clock?.mode === 'minute'
+            ? workMinutesLeft(job) <= 0
+            : job.progressSlots + 1e-6 >= (Number(job.durationSlots) || 0.2);
+        if (finished) {
             const res = finalizeWorkJob(state, job, hooks);
             if (res) completed.push(res);
         }
@@ -1315,7 +1321,7 @@ export function advanceWorkQueueBySlots(state, deltaSlots = 1, hooks = {}) {
 }
 
 // 迷雾裁剪后的左上角威胁视图（严格保证 0/N 时绝不剧透威胁真名与弱点！按 1~9 动态线索总量比例揭盲）
-export function getThreatHudView(state, { dayMs = DEFAULT_REALTIME_DAY_MS, subSlotRatio = 0 } = {}) {
+export function getThreatHudView(state, { dayMs = DEFAULT_REALTIME_DAY_MS } = {}) {
     const active = state?.threat?.active;
     if (!active || active.status === 'resolved' || (active.status !== 'arrived' && !(Number(active.intelLevel) >= 1))) return null;
     const command = getThreatCommandState(active, state.camp, state);
@@ -1326,7 +1332,7 @@ export function getThreatHudView(state, { dayMs = DEFAULT_REALTIME_DAY_MS, subSl
     const { stage, intelLevel, maxIntel, ratio: intelRatio } = computeIntelStage(active.intelLevel, active.maxIntel || 3);
     const exactRemainingSlots = active.status === 'arrived'
         ? 0
-        : Math.max(0, (Number(active.countdownSlots) || 0) - Math.max(0, Math.min(0.99, Number(subSlotRatio) || 0)));
+        : Math.max(0, (Number(active.countdownSlots) || 0) - (state.clock?.minute ?? 0) / MINUTES_PER_SLOT);
     const timing = formatSlotsAndRealTime(exactRemainingSlots, dayMs);
 
     const deployed = Array.isArray(state?.camp?.deployedPreps) ? state.camp.deployedPreps : [];

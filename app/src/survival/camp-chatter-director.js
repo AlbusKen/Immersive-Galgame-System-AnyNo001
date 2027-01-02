@@ -109,8 +109,7 @@ function extractChatterV2Context(state) {
 
 export function computeChatterStateSignature(state) {
     const day = Number(state?.clock?.day) || 1;
-    const slot = Number.isInteger(state?.clock?.slot) ? state.clock.slot : (Number(state?.clock?.slotIndex) || 0);
-    const period = computeGameClock24h({ slot }).phaseKey;
+    const period = computeGameClock24h(state?.clock).phaseKey;
     const moraleVal = readMorale(state?.camp?.morale);
     const moraleTier = moraleVal >= 58 ? 'hi' : (moraleVal >= 35 ? 'mid' : 'lo');
     const res = state?.camp?.resources || {};
@@ -136,7 +135,7 @@ export function computeChatterStateSignature(state) {
 // 随营地实时局势变化的本地语境台词池（离线 / AI 响应前兜底，绝不死板复读同一组话）
 export function buildContextualFallbackChatterPool(state, config = null) {
     const day = Number(state?.clock?.day) || 1;
-    const clock24 = computeGameClock24h(state?.clock || {}, 0);
+    const clock24 = computeGameClock24h(state?.clock);
     const camp = state?.camp || {};
     const res = camp.resources || {};
     const morale = readMorale(camp.morale);
@@ -326,7 +325,7 @@ export function buildContextualFallbackChatterPool(state, config = null) {
 
 export function buildChatterPromptMessages({ state, config = null, threatHud = getThreatHudView(state) } = {}) {
     const day = Number(state?.clock?.day) || 1;
-    const clock24 = computeGameClock24h(state?.clock || {}, 0);
+    const clock24 = computeGameClock24h(state?.clock);
     const camp = state?.camp || {};
     const res = camp.resources || {};
     const present = listPresentSurvivors(state);

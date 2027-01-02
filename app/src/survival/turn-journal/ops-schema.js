@@ -1273,6 +1273,14 @@ const OP_SPECS = Object.freeze({
             return isNonEmptyString(raw.candidateId, 96) ? null : 'candidateId';
         },
     },
+    'clock-tick': {
+        allowed: ['v', 'op', 'minutes'],
+        validate: raw => isPosInt(raw.minutes, 1, 1440) ? null : 'minutes',
+    },
+    'clock-mode': {
+        allowed: ['v', 'op', 'mode'],
+        validate: raw => raw.mode === 'minute' ? null : 'mode',
+    },
 });
 export const ALL_SUPPORTED_OPS = Object.freeze(Object.keys(OP_SPECS));
 

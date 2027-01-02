@@ -7,7 +7,7 @@
 // 5. 根据当前时段与段内进度连续计算四段阳光光影（清晨→白天→黄昏→夜晚）。
 // 严禁导入 visual / host / core。
 
-import { SLOTS_PER_DAY } from './clock.js';
+import { buildTiming, MINUTES_PER_DAY, MINUTES_PER_SLOT, minutesToBoundary, minutesToCompletion, SLOTS_PER_DAY, workMinutesLeft } from './clock.js';
 import { DEFAULT_REALTIME_DAY_MS, clampRealtimeDayMs } from './world-clock-sync.js';
 
 export const REALTIME_ANCHOR_STORAGE_PREFIX = 'igs_surv_rt_clock_anchor_v1:';
@@ -27,16 +27,15 @@ export function formatDurationMmSs(ms) {
 
 // 24 小时游戏时计换算：4 时段 = 24 小时（清晨 06:00 → 正午 12:00 → 黄昏 18:00 → 深夜 00:00 → 次日 06:00）
 // 默认 8 分钟 = 1 游戏日，即现实每 1 秒 = 游戏 3 分钟，每 20 秒 = 游戏 1 小时。
-export function computeGameClock24h(clock = {}, subSlotRatio = 0) {
+export function computeGameClock24h(clock = {}) {
     const day = Math.max(1, Number(clock?.day) || 1);
     const rawSlot = Number.isInteger(clock?.slot)
         ? clock.slot
         : (Number.isInteger(clock?.slotIndex) ? clock.slotIndex : 0);
     const slot = ((rawSlot % SLOTS_PER_DAY) + SLOTS_PER_DAY) % SLOTS_PER_DAY;
-    const ratio = clamp(Number(subSlotRatio) || 0, 0, 0.9999);
-    const dayFraction = (slot + ratio) / SLOTS_PER_DAY; // 0.0 (06:00) .. 1.0 (次日 06:00)
-    const elapsedGameMin = Math.floor(dayFraction * 1440);
-    const minutesOfDay = (6 * 60 + elapsedGameMin) % 1440;
+    const elapsedGameMin = slot * MINUTES_PER_SLOT + (clock?.minute ?? 0);
+    const dayFraction = elapsedGameMin / MINUTES_PER_DAY;
+    const minutesOfDay = (6 * 60 + elapsedGameMin) % MINUTES_PER_DAY;
     const hour = Math.floor(minutesOfDay / 60);
     const minute = minutesOfDay % 60;
     const pad = (n) => String(n).padStart(2, '0');
@@ -95,12 +94,30 @@ export function listActiveRealtimeProjects(state, dayMs = DEFAULT_REALTIME_DAY_M
     const cleanDayMs = clampRealtimeDayMs(dayMs);
     const slotMs = cleanDayMs / SLOTS_PER_DAY;
     const tasks = [];
+    const byMinute = state?.clock?.mode === 'minute';
     const camp = state?.camp;
 
     // 1. 有工人值守的建造 / 升级工程（1 游戏日 = 4 时段 = dayMs，按 buildPower 精确折算剩余工期）
     for (const lot of Object.values(camp?.lots || {})) {
         const proj = lot?.project;
         if (!proj) continue;
+        if (byMinute) {
+            const timing = buildTiming(state, proj);
+            if (!timing) continue;
+            const remainingSlots = timing.minutes / MINUTES_PER_SLOT;
+            const progressRatio = proj.progress / proj.buildDays;
+            tasks.push({
+                id: `build:${lot.id}`,
+                kind: proj.kind === 'upgrade' ? 'upgrade' : 'build',
+                lotId: lot.id,
+                label: `${lot.label || lot.id}·${proj.kind === 'upgrade' ? '扩建' : '施工'}`,
+                totalMs: remainingSlots * slotMs / (1 - progressRatio),
+                remainingMs: remainingSlots * slotMs,
+                remainingSlots,
+                progressRatio,
+            });
+            continue;
+        }
         const workers = Array.isArray(proj.workers) ? proj.workers.length : 0;
         if (workers <= 0) continue; // 缺工停工的工程不驱动实时时钟
         const buildDays = Math.max(1, Number(proj.buildDays) || 1);
@@ -131,7 +148,7 @@ export function listActiveRealtimeProjects(state, dayMs = DEFAULT_REALTIME_DAY_M
         if (!job || job.status !== 'running') continue;
         const totalSlots = Math.max(0.05, Number(job.durationSlots) || 0.3);
         const doneSlots = Math.max(0, Number(job.progressSlots) || 0);
-        const remSlots = Math.max(0, totalSlots - doneSlots);
+        const remSlots = byMinute ? workMinutesLeft(job) / MINUTES_PER_SLOT : Math.max(0, totalSlots - doneSlots);
         if (remSlots <= 1e-6) continue;
         tasks.push({
             id: job.id,
@@ -150,9 +167,10 @@ export function listActiveRealtimeProjects(state, dayMs = DEFAULT_REALTIME_DAY_M
     for (const exp of Object.values(state?.expeditions?.byId || {})) {
         if (!exp || exp.status !== 'active' || exp.mode !== 'delegated') continue;
         const dueSlot = Number.isFinite(Number(exp.etaSlot)) ? Number(exp.etaSlot) : Number(exp.dueTotalSlots);
-        const remSlots = Number.isFinite(dueSlot)
+        const slotsToReturn = Number.isFinite(dueSlot)
             ? Math.max(1, dueSlot - totalSlotsNow)
             : Math.max(1, Number(exp.travelSlots) || 2);
+        const remSlots = byMinute ? minutesToBoundary(state.clock, slotsToReturn) / MINUTES_PER_SLOT : slotsToReturn;
         tasks.push({
             id: `exp:${exp.expId}`,
             kind: 'expedition',
@@ -166,6 +184,29 @@ export function listActiveRealtimeProjects(state, dayMs = DEFAULT_REALTIME_DAY_M
     }
 
     return tasks;
+}
+
+// elapsedMs 只包括本次可见期间的增量；pendingMinutes 是该预览态之后已累计的整分钟。
+// 到达任一结算点立即交账，下一次必须用回放后的状态重新判断能否继续走表。
+export function computeRealtimeMinutes({ state, pendingMinutes = 0, elapsedMs, dayMs = DEFAULT_REALTIME_DAY_MS, speed = state.clock.speed }) {
+    const stop = stoppedBy => ({ minutes: 0, shouldFlush: pendingMinutes > 0, stoppedBy });
+    if (speed === 0) return stop('paused');
+    const trips = Object.values(state.expeditions?.byId || {}).filter(exp => exp?.status === 'active');
+    if (trips.some(exp => exp.mode === 'led')) return stop('lead-expedition');
+    const threat = state.threat?.active;
+    if (threat?.status === 'arrived') return stop('threat-due');
+    const completion = minutesToCompletion(state);
+    if (completion === Infinity && !trips.some(exp => exp.mode === 'delegated')) return stop('idle');
+    const boundary = minutesToBoundary(state.clock);
+    const limit = Math.min(boundary, completion) - pendingMinutes;
+    const elapsed = Math.floor(Math.max(0, elapsedMs) * speed * MINUTES_PER_DAY / clampRealtimeDayMs(dayMs));
+    if (elapsed < limit) return { minutes: elapsed, shouldFlush: false, stoppedBy: null };
+    const threatDue = boundary <= completion && threat?.status === 'approaching' && threat.countdownSlots <= 1;
+    return {
+        minutes: limit,
+        shouldFlush: true,
+        stoppedBy: threatDue ? 'threat-due' : completion <= boundary ? 'completion' : 'boundary',
+    };
 }
 
 // 核心计算：给定上次 UTC 锚点与当前国际校准 UTC 时间，计算应推进的游戏时段、段内进度与完工项
