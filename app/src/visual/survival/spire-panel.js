@@ -557,7 +557,7 @@ export function createSpirePanel({
         storyError = '';
         render();
         try {
-            const result = await onEnterStoryNode(exp, exp.nodes.at(-1), request.signal, retry);
+            const result = await onEnterStoryNode(exp, exp.nodes.at(-1), request.signal, retry, config);
             if (request.signal.aborted) return;
             if (result?.event) question = result.event;
             else if (result?.ok !== true) storyError = result?.message || '废土遭遇生成失败';

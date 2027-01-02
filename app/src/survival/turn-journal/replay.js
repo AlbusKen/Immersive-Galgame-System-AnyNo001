@@ -2528,7 +2528,7 @@ export function replayWithPendingDrafts(lineageOrTurns, pendingOps = [], config 
             || op.op === 'event-blueprint-pick' || op.op === 'relic-reverse'
             || op.op === 'event-afterword' || (op.op === 'event-resolve' && op.remember !== undefined)
             || (op.op === 'event-spawn' && op.continuation !== undefined)
-            || op.op === 'radio-spawn' || op.op === 'spire-story-spawn'
+            || op.op === 'radio-spawn' || op.op === 'spire-story-spawn' || op.op === 'spire-story-demote'
             || (op.op === 'chronicle-add' && op.eventCheck)
             || ((op.op === 'survivor-meet' || op.op === 'recruit') && op.eventCheck !== undefined)
             || op.op === 'camp-case-discover' || op.op === 'camp-case-resolve' || op.op === 'expedition-depart'

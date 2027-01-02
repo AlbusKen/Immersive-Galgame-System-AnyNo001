@@ -996,7 +996,7 @@ export function createImmersiveSegmentRunner({
 
         const opts = isPlainObject(opening) ? opening : {};
         const segmentIndex = 1;
-        const engaged = kind === 'expedition' ? true : opts.pregenerate !== true;
+        const engaged = opts.pregenerate !== true || (kind === 'expedition' && !opts.meta?.important);
 
         const originRecords = records;
         const flightKey = `${scope.scopeKey}::${entityId}`;
