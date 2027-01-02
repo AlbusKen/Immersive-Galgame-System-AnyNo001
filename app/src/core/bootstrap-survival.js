@@ -2096,30 +2096,35 @@ export function bootstrapIGS(options = {}) {
 
     async function enterMajorRoom(key, signal, config) {
         const scope = resolveSyncScopeKey();
-        let result;
+        let attempts = 0;
         if (segmentRunner.getState(key)?.phase === SEGMENT_PHASES.SEGMENT_READY) {
-            result = await openImmersiveCampEvent('opening', key, signal);
+            const result = await openImmersiveCampEvent('opening', key, signal);
             if (!result.discarded) return result;
+            attempts++;
         }
         // 遮罩接管后地图会关闭并取消原来的 request，后续改由阅读器作用域守卫。
         const opened = await openSpireWaiting(key);
         if (!opened.ok) return opened;
         const reading = () => readerEvent?.id === key && !state.destroyed && scope === resolveSyncScopeKey();
-        const run = activeSpire(cachedHudPreview);
-        const flight = prepareSpireOpening({ preview: cachedHudPreview, scope: cachedHudScope, config }, run);
-        const prepared = await flight;
-        if (!reading()) return { ok: false, reason: 'aborted' };
-        if (prepared?.demoted) {
-            survivalIgsHud.setEventStageOverlay(null);
-            app.igsUi.closeReader?.();
-            return openSpireMap();
+        // 每次踏入只允许在首次丢弃后自动重写一次；手动重试重新进图。
+        let result;
+        for (; attempts < 2; attempts++) {
+            const run = activeSpire(cachedHudPreview);
+            const prepared = await prepareSpireOpening({ preview: cachedHudPreview, scope: cachedHudScope, config }, run);
+            if (!reading()) return { ok: false, reason: 'aborted' };
+            if (prepared?.demoted) {
+                survivalIgsHud.setEventStageOverlay(null);
+                app.igsUi.closeReader?.();
+                return openSpireMap();
+            }
+            if (!prepared?.ok) {
+                showSegmentFailure(key, prepared, () => openSpireMap());
+                return prepared;
+            }
+            result = await openImmersiveCampEvent('next', key);
+            if (!result.discarded || !reading()) return result;
         }
-        if (!prepared?.ok) {
-            showSegmentFailure(key, prepared, () => openSpireMap());
-            return prepared;
-        }
-        result = await openImmersiveCampEvent('next', key);
-        if (result.discarded && reading()) return enterMajorRoom(key, null, config);
+        showSegmentFailure(key, result, () => openSpireMap());
         return result;
     }
 
@@ -2738,7 +2743,8 @@ export function bootstrapIGS(options = {}) {
         const rec = segmentRunner.getState(id);
         survivalIgsHud.setEventStageOverlay({ mode: 'failed', eventId: id, title: rec?.title,
             targetOrdinal: readerEvent.ordinal, error: result?.error || result?.message || result?.reason, onRetry,
-            ...(rec?.meta?.spire ? { spire: true } : { onForceResolve: () => forceResolveImmersiveCampEvent(id) }),
+            ...(rec?.meta?.spire || (result?.discarded && id.startsWith('spire_'))
+                ? { spire: true } : { onForceResolve: () => forceResolveImmersiveCampEvent(id) }),
             onAbandon: () => abandonImmersiveCampEvent(id) });
     }
 

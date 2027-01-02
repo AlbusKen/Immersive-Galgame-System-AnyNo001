@@ -86,7 +86,7 @@ async function runtime(t, { important = true, stale = false, rejectScope = false
         },
         async commitZeroLayerPreparedTurn(data) {
             commits.push({ ...data, lock: api.segmentRunner.getProtagonistLockInfo() });
-            if (rejectScope && commits.length === 1) return { ok: false, code: 'scope-changed' };
+            if (rejectScope === 'always' || (rejectScope && commits.length === 1)) return { ok: false, code: 'scope-changed' };
             const ordinal = turns.length + 1, turnId = `t${ordinal}`;
             turns.push({ turnId, parentTurnId: turns.at(-1).turnId, ordinal, input: data.input, body: data.body });
             return { ok: true, turnId, ordinal };
@@ -197,6 +197,21 @@ for (const stale of [true, false]) test(`${stale ? '小队指纹过期' : 'scope
     await until(() => h.overlay()?.mode === 'segment');
     assert.equal(h.turns[1].body, '重写正文');
     assert.ok(h.commits.every(c => c.expectedSessionId === 'spire' && c.expectedBranchId === 'main'));
+});
+
+test('宿主持续拒绝作用域：每次踏入只自动重写一次，停在尖塔失败遮罩并释放锁', async t => {
+    const h = await runtime(t, { rejectScope: 'always' });
+    h.previews[0].finish();
+    await until(() => h.record()?.phase === 'segment-ready');
+    await h.advanceRoom();
+    await until(() => h.previews.length === 2);
+    h.previews[1].finish();
+    await until(() => h.overlay()?.mode === 'failed');
+    assert.equal(h.overlay().spire, true);
+    assert.equal(h.api.segmentRunner.getProtagonistLockInfo(), null);
+    await h.api.replayCampWithDrafts();
+    await delay(0);
+    assert.deepEqual([h.previews.length, h.commits.length, h.turns.length], [2, 2, 1]);
 });
 
 for (const fail of [true, false]) test(fail ? '三次失败降级，题目、选项和降级可重放' : '普通房只展示事件窗，不预写', async t => {
