@@ -13,7 +13,7 @@ import { RESULT_FX_STYLE_TEXT } from '../igs-ui/fx-result.js';
 import { SURVIVAL_ENEMY_PORTRAIT_IDS, SURVIVAL_ENEMY_PORTRAIT_OPTIONS, SURVIVAL_ENEMY_PORTRAITS,
     survivalEnemySpriteRecipe } from '../../survival/survival-enemy-assets.js';
 import { createSurvivalCombatSession, planSurvivalEnemies } from '../../survival/survival-combat-session.js';
-import { validateOp } from '../../survival/turn-journal/ops-schema.js';
+import { distinctEnemyNames, validEnemyNames, validateOp } from '../../survival/turn-journal/ops-schema.js';
 import { matchSurvivalBackground } from '../../survival/survival-bg-catalog.js';
 import { enemyArtKeyFor } from '../../combat/enemy-art.js';
 import { rewardCardView } from '../../combat/reward-cards.js';
@@ -120,39 +120,74 @@ function survivorFor(name, survivors) {
     return survivors.find(s => s?.name && (s.name === name || name?.startsWith(`${s.name}（`)));
 }
 
-export async function requestSurvivalEnemies({ llm, state: survivalState, plan, encounterTitle, signal, timeoutMs = 6000 }) {
+function enemyInput({ nodeId, encounterTitle, plan: { slots, pools, roster } }) {
+    const templates = Object.fromEntries(Object.entries(pools).map(([tier, items]) =>
+        [tier, items.map(({ code, text }) => [code, text])]));
+    return { nodeId, encounterTitle, count: slots.length, slots: slots.map(({ name, tier }) => ({ name, tier })), roster, templates };
+}
+
+function enemyProposals(enemies, { slots, pools }) {
+    if (!Array.isArray(enemies) || enemies.length !== slots.length || !validEnemyNames(enemies)) return null;
+    return enemies.map(({ name, templateCode, portraitId }, i) => ({
+        name: name.trim(),
+        ...(pools[slots[i].tier].some(item => item.code === templateCode) ? { templateCode } : {}),
+        ...(SURVIVAL_ENEMY_PORTRAIT_IDS.includes(portraitId) ? { portraitId } : {}),
+    }));
+}
+
+async function requestEnemyPlans({ llm, state, plans, leaseKey, signal, current }) {
+    if (!llm || !plans.length || signal.aborted) return null;
+    const { ring, biome } = plans[0].plan;
+    const batch = Boolean(plans[0].nodeId);
+    const nodes = plans.map(enemyInput);
+    const entities = [biome, ...nodes.flatMap(n => [n.encounterTitle, ...n.slots.map(s => s.name)])];
+    const prompt = {
+        recall: { state, entities, query: [`第${ring}环`, ...entities].filter(Boolean).join(' ') },
+        system: '按槽位顺序编组硬核诡异废土敌人，结合地貌、事件和本环名册，人数不变、名称不重复。'
+            + (batch ? '逐节点使用各自的模板池，为每个 nodeId 返回一队，以实际 nodeId 作键。' : '')
+            + `只输出严格JSON：{"${batch ? 'nodeId' : 'enemies'}":[{"name":"兵种名","templateCode":"同tier编码","portraitId":"专属ID"}]}。`
+            + '从 portraits 中按中文标签为每个敌人选择最贴切的 portraitId，同队不得重复。',
+        user: JSON.stringify({ ring, biome, ...(batch ? { nodes } : nodes[0]), portraits: SURVIVAL_ENEMY_PORTRAIT_OPTIONS }),
+    };
+    const opts = { signal, shouldStart: () => !signal.aborted && (!current || current()), leaseKey, max_tokens: 900 };
+    let cancel;
+    const aborted = new Promise(resolve => { cancel = () => resolve(null); });
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+        const raw = await Promise.race([aborted, typeof llm === 'function' ? llm(prompt, opts) : llm.request(prompt, opts)]);
+        if (!raw || signal.aborted || raw.length > 8000) return null;
+        const reply = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        const result = {};
+        for (const { plan, nodeId } of plans) {
+            const enemies = enemyProposals(reply[nodeId || 'enemies'], plan);
+            if (!enemies) return null;
+            if (!batch) return enemies.map(e => ({ ...e, artMode: 'portrait' }));
+            if (!distinctEnemyNames(enemies)) return null;
+            result[nodeId] = enemies;
+        }
+        return result;
+    } catch { return null; }
+    finally { signal.removeEventListener('abort', cancel); }
+}
+
+export async function requestExpeditionEnemies({ nodes, state, ...options }) {
+    const survivors = Object.values(state.survivors.byId);
+    const plans = nodes.filter(n => !survivorFor(n.enemyName, survivors)).map(({ nodeId, encounterTitle, ...enemy }) => ({
+        nodeId, encounterTitle, plan: planSurvivalEnemies({ ...enemy, kind: 'expedition', generate: true }),
+    }));
+    return requestEnemyPlans({ ...options, state, plans });
+}
+
+export async function requestSurvivalEnemies({ llm, state, plan, encounterTitle, signal, timeoutMs = 6000 }) {
     if (!llm || signal?.aborted) return null;
     const controller = new AbortController();
     const cancel = () => controller.abort();
     signal?.addEventListener('abort', cancel, { once: true });
     const timer = setTimeout(cancel, timeoutMs);
     try {
-        const { ring, biome, slots, pools, roster } = plan;
-        const templates = Object.fromEntries(Object.entries(pools).map(([tier, items]) =>
-            [tier, items.map(({ code, text }) => [code, text])]));
-        const prompt = {
-            recall: { state: survivalState, entities: [biome, encounterTitle, ...slots.map(slot => slot.name)],
-                query: [`第${ring}环`, biome, encounterTitle, ...slots.map(slot => slot.name)].filter(Boolean).join(' ') },
-            system: '按槽位顺序编组硬核诡异废土敌人，结合地貌、事件和本环名册，人数不变、名称不重复。只输出严格JSON：'
-                + '{"enemies":[{"name":"兵种名","templateCode":"同tier编码","portraitId":"专属ID"}]}。'
-                + '从 portraits 中按中文标签为每个敌人选择最贴切的 portraitId，同队不得重复。',
-            user: JSON.stringify({ ring, biome, encounterTitle, count: slots.length, slots: slots.map(({ name, tier }) => ({ name, tier })),
-                roster, templates, portraits: SURVIVAL_ENEMY_PORTRAIT_OPTIONS }),
-        };
-        const opts = { signal: controller.signal, shouldStart: () => !controller.signal.aborted, leaseKey: 'survival-enemies', max_tokens: 900 };
-        const aborted = new Promise(resolve => controller.signal.addEventListener('abort', () => resolve(null), { once: true }));
-        const raw = await Promise.race([aborted, typeof llm === 'function' ? llm(prompt, opts) : llm.request(prompt, opts)]);
-        if (!raw || controller.signal.aborted || raw.length > 8000) return null;
-        const { enemies } = typeof raw === 'string' ? JSON.parse(raw) : raw;
-        if (!Array.isArray(enemies) || enemies.length !== slots.length || !enemies.every(e =>
-            typeof e?.name === 'string' && e.name.trim() && e.name.length <= 24)) return null;
-        return enemies.map(({ name, templateCode, portraitId }, i) => ({
-            name: name.trim(), artMode: 'portrait',
-            templateCode: pools[slots[i].tier].find(item => item.code === templateCode)?.code,
-            portraitId: SURVIVAL_ENEMY_PORTRAIT_IDS.includes(portraitId) ? portraitId : undefined,
-        }));
-    } catch { return null; }
-    finally {
+        return await requestEnemyPlans({ llm, state, plans: [{ plan, encounterTitle }],
+            leaseKey: 'survival-enemies', signal: controller.signal });
+    } finally {
         clearTimeout(timer);
         signal?.removeEventListener('abort', cancel);
     }
@@ -830,7 +865,14 @@ export function createSurvivalCombatHost({
         const enemyPlan = planSurvivalEnemies({ kind, combatId, enemyName, enemyThreat, enemyList, tacticalPackage,
             ring, biome, fixedSurvivor, generate });
         for (const [i, slot] of enemyPlan.slots.entries()) if (registered[i]) slot.survivor = registered[i];
-        const llmEnemies = generate ? await requestSurvivalEnemies({ llm, state: survivalState, plan: enemyPlan, encounterTitle, signal }) : null;
+        // 预生成仅是名称与外观提案，不能作为明确名单改变预算；战术包仍按开战槽位截取或追加腐尸。
+        const run = kind === 'expedition' && !fixedSurvivor && !enemyList?.length
+            && Object.values(survivalState?.expeditions?.byId || {}).find(e => e.pendingEncounter?.combatId === combatId);
+        // 撤离伏击也指向当前层，但没有守卫的 nodeId，不能误用上一战的提案。
+        const node = run?.nodes?.[run.pendingEncounter.nodeIndex];
+        const prepared = node && (run.spire ? node.id === run.pendingEncounter.nodeId : node.combatId === combatId) ? node.enemies : null;
+        const llmEnemies = prepared ?? (generate
+            ? await requestSurvivalEnemies({ llm, state: survivalState, plan: enemyPlan, encounterTitle, signal }) : null);
         if (signal.aborted) return { ok: false, reason: 'request-stale' };
         const session = createSurvivalCombatSession({
             enemyPlan, llmEnemies, biome, resolveRewardCards,

@@ -2171,7 +2171,8 @@ export function createCampPanel({
                         && headTurnId !== prev.lastReadTurnId
                         && (exp.storyTurns >= 1 || prev.generating),
                     );
-                    if (!isZeroBusy && hasNewStory) {
+                    // 出发首屏以实际打开结果为准，不能被同时入账的其他回合提前解锁。
+                    if (!isZeroBusy && hasNewStory && departure?.expId !== exp.expId) {
                         prev.generating = false;
                         prev.needsCommand = true;
                     }
@@ -2339,6 +2340,8 @@ export function createCampPanel({
         const cur = ledExpUi.get(id) || { rallying: false, generating: false, needsCommand: true, lastReadTurnId: null, lastError: '' };
         cur.generating = false;
         cur.rallying = false;
+        cur.lastError = '';
+        if (departure?.expId === id) clearDeparture();
         const exp = lastView?.preview?.expeditions?.byId?.[id];
         if (!exp || exp.status === 'active') {
             cur.needsCommand = true;
@@ -3204,6 +3207,61 @@ export function createCampPanel({
     // 按动作而非 DOM 身份互斥，避免快照刷新换掉按钮后再次提交。普通操作不占用主角事件锁。
     const pendingActions = new Map();
     let transition = null;
+    let departure = null;
+
+    function clearDeparture() {
+        if (!departure) return;
+        departure.layer?.remove();
+        if (transition === departure.layer) transition = null;
+        departure = null;
+    }
+
+    function syncDeparture() {
+        if (!departure) return;
+        const { expId, destName, layer } = departure;
+        const st = ledExpUi.get(expId);
+        if (!st || (!st.generating && !st.lastError)) return clearDeparture();
+        if (st.rallying || !isOpen) return;
+        const message = st.generating ? `正在前往「${destName}」…` : st.lastError;
+        if (layer && message === departure.message) return;
+        layer?.remove();
+        departure.message = message;
+        transition = departure.layer = mountEventTransition(root, message);
+        const status = transition.querySelector('[data-event-transition]');
+        status.style.cssText += ';max-width:calc(100% - 32px);box-sizing:border-box;overflow-wrap:anywhere;max-height:90%;overflow:auto';
+        if (!st.generating) {
+            const retry = root.ownerDocument.createElement('button');
+            retry.type = 'button';
+            retry.className = 'igs-camp-btn';
+            retry.dataset.variant = 'primary';
+            retry.style.cssText = 'display:block;margin:14px auto 0;min-width:96px';
+            retry.textContent = '重试';
+            retry.addEventListener('click', () => generateDeparture(expId), { once: true });
+            status.appendChild(retry);
+        }
+    }
+
+    async function generateDeparture(expId) {
+        const st = ledExpUi.get(expId);
+        if (!st || departure?.expId !== expId) return;
+        st.generating = true;
+        st.lastError = '';
+        syncDeparture();
+        try {
+            const result = segmentRunner?.getState(expId)?.phase === 'failed'
+                ? await onRetryImmersiveEvent(expId)
+                : await onSubmitBackgroundExpeditionTurn({ expId, departure: true });
+            if (destroyed || departure?.expId !== expId) return;
+            if (!result?.ok) throw new Error(result?.guidance || result?.error?.message || result?.message || result?.reason || '生成失败');
+            await refresh();
+            if (!destroyed && departure?.expId === expId) markExpeditionTurnReady(expId, result.headTurnId || lastView?.snapshot?.headTurnId || null);
+        } catch (error) {
+            if (destroyed || departure?.expId !== expId) return;
+            st.generating = false;
+            st.lastError = error?.message || '生成失败';
+            syncDeparture();
+        }
+    }
 
     function markPending(button, buttons) {
         if (button.disabled) return;
@@ -3213,6 +3271,7 @@ export function createCampPanel({
     }
 
     function restorePendingActions(el) {
+        syncDeparture();
         if (transition) el.appendChild(transition);
         if (!pendingActions.size) return;
         for (const buttons of pendingActions.values()) buttons.clear();
@@ -5394,6 +5453,7 @@ export function createCampPanel({
             const rallyMs = departureAnimMs?.rallyMs ?? 1200;
             const departMs = departureAnimMs?.departMs ?? 1300;
             if (mode === 'led') {
+                departure = { expId, destName };
                 ledExpUi.set(expId, {
                     rallying: true,
                     generating: true,
@@ -5423,33 +5483,12 @@ export function createCampPanel({
                 res = await enqueueCampOp(op, `${mode === 'led' ? '主角带队' : '外派小队'}正在集结前往「${destName}」…`);
             } finally {
                 for (const id of squad) pendingDepartIds.delete(id);
+                if (!res?.ok && departure?.expId === expId) {
+                    ledExpUi.delete(expId);
+                    clearDeparture();
+                }
             }
-            if (!res.ok) {
-                ledExpUi.delete(expId);
-                return;
-            }
-
-            // 4. 若主角带队：留在据点页面，后台异步触发酒馆零层生成 + 正常填表；生成完毕后自动点亮「小队需要指挥」
-            if (mode === 'led') {
-                const runBgTurn = onSubmitBackgroundExpeditionTurn({ expId, departure: true });
-                void Promise.resolve(runBgTurn).then(async (turnRes) => {
-                    if (destroyed) return;
-                    if (turnRes && turnRes.ok) {
-                        await refresh();
-                        markExpeditionTurnReady(expId, turnRes.headTurnId || lastView?.snapshot?.headTurnId || null);
-                    } else {
-                        const st = ledExpUi.get(expId);
-                        if (st) {
-                            st.generating = false;
-                            st.lastError = turnRes?.guidance || turnRes?.message || turnRes?.reason || '生成失败';
-                        }
-                        if (isOpen) {
-                            showToast(`前线暂时失去联络：${turnRes?.guidance || turnRes?.reason || '请重试'}`, 'bad');
-                            renderCurrentView();
-                        }
-                    }
-                }).catch(() => {});
-            }
+            if (res.ok && mode === 'led') void generateDeparture(expId);
             return;
         }
         if (action === 'exp-return-now') {
@@ -11503,6 +11542,7 @@ export function createCampPanel({
         const prevScopeKey = lastView?.preview ? resolveRtScopeKey(lastView) : '';
         const nextScopeKey = view?.preview ? resolveRtScopeKey(view) : '';
         if (prevScopeKey && nextScopeKey && prevScopeKey !== nextScopeKey) {
+            clearDeparture();
             selectedDeputyId = null;
             pendingMinutes = 0;
             if (anchorMs !== null) anchorMs = clockSync.nowUtcMs();

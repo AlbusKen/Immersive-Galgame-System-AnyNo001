@@ -152,6 +152,25 @@ function isProtagonistShape(value) {
     return true;
 }
 
+export function validEnemyNames(enemies) {
+    return enemies.every(e => typeof e?.name === 'string' && e.name.length <= 24 && e.name.trim());
+}
+
+export function distinctEnemyNames(enemies) {
+    return new Set(enemies.map(e => e.name.trim())).size === enemies.length;
+}
+
+function validPregenEnemies(value, spire) {
+    const id = spire ? /^f(?:[1-9]|10)_[0-2]$/ : /^n[0-3]$/;
+    return isPlainObject(value) && Object.entries(value).every(([key, enemies]) =>
+        id.test(key) && Array.isArray(enemies) && enemies.length >= 1 && enemies.length <= 3
+        && validEnemyNames(enemies) && distinctEnemyNames(enemies)
+        && enemies.every(e => isPlainObject(e)
+            && Object.keys(e).every(k => k === 'name' || k === 'templateCode' || k === 'portraitId')
+            && (e.templateCode === undefined || isNonEmptyString(e.templateCode, 64))
+            && (e.portraitId === undefined || isNonEmptyString(e.portraitId, 64))));
+}
+
 function isSpireBundle(value) {
     return isPlainObject(value) && Object.entries(value).every(([key, count]) =>
         isNonEmptyString(key, 64) && !Object.hasOwn(Object.prototype, key) && isPosInt(count, 1, 9999));
@@ -378,7 +397,7 @@ const BASE_OP_SPECS = Object.freeze({
         },
     },
     'expedition-depart': {
-        allowed: ['v', 'op', 'expId', 'leader', 'squad', 'destId', 'spire', 'spireStories', 'carriedSupplies', 'deputyId'],
+        allowed: ['v', 'op', 'expId', 'leader', 'squad', 'destId', 'spire', 'spireStories', 'pregenEnemies', 'carriedSupplies', 'deputyId'],
         validate(raw) {
             if (!isNonEmptyString(raw.expId, 64)) return 'expId';
             if (!isNonEmptyString(raw.leader, 64)) return 'leader';
@@ -387,6 +406,7 @@ const BASE_OP_SPECS = Object.freeze({
             if (!isNonEmptyString(raw.destId, 64)) return 'destId';
             if (raw.spire !== undefined && typeof raw.spire !== 'boolean') return 'spire';
             if (raw.spireStories !== undefined && (!raw.spire || raw.leader !== 'lead' || !validSpireStories(raw.spireStories))) return 'spireStories';
+            if (raw.pregenEnemies !== undefined && (raw.leader !== 'lead' || !validPregenEnemies(raw.pregenEnemies, raw.spire))) return 'pregenEnemies';
             if (raw.carriedSupplies !== undefined && !isSpireBundle(raw.carriedSupplies)) return 'carriedSupplies';
             return null;
         },
