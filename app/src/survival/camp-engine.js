@@ -1,6 +1,7 @@
 // 生存版营地纯函数引擎（设计第 9 节 / 计划第 11 节）。
 // 严禁导入 visual、host、core；全部状态转换均为纯函数，结果完全由回合日志重放得出。
 
+import { npcPromptName } from './survivor-gender.js';
 import { applyResourceChange, getBuildingDefsMap, getResourceDefsMap, clamp, round2 } from './camp-resources.js';
 import { isUnderTreatment } from './injury-care.js';
 import { formatDaySettleBrief, settleDay } from './day-settle.js';
@@ -1709,7 +1710,7 @@ export function formatCampBrief(state, config, maxLen = 600) {
         if (!unlock.hasCompanion) {
             parts.push('当前队伍：仅主角 1 人独行（尚无同伴、未建立据点）');
         } else {
-            const compNames = unlock.companions.map((c) => c.name).join('、');
+            const compNames = unlock.companions.map(npcPromptName).join('、');
             parts.push(`当前队伍：主角 + 同伴「${compNames}」（共 ${unlock.companionCount + 1} 人）`);
         }
         parts.push(unlock.hasBase ? `已选定候选根据地「${state.camp.name}」` : '尚未选定根据地');
@@ -1780,9 +1781,9 @@ export function formatCampBrief(state, config, maxLen = 600) {
             if (s.roleTitle) flags.push(s.roleTitle);
             if (v.atRisk) flags.push(`体${v.stamina}/精${v.energy}`);
             if ((Number(s.injury) || 0) > 0 || (s.wounds?.length || 0) > 0) flags.push('负伤');
-            return flags.length ? `${s.name}(${flags.join('·')})` : s.name;
+            return flags.length ? `${npcPromptName(s)}(${flags.join('·')})` : npcPromptName(s);
         });
-    const wilds = allSurvs.filter((s) => s.status === 'wild').map((s) => `${s.name}(好感${s.dims?.好感 ?? 0})`);
+    const wilds = allSurvs.filter((s) => s.status === 'wild').map((s) => `${npcPromptName(s)}(好感${s.dims?.好感 ?? 0})`);
     if (members.length) parts.push(`同伴:${members.join('、')}`);
     if (wilds.length) parts.push(`在野:${wilds.join('、')}`);
 

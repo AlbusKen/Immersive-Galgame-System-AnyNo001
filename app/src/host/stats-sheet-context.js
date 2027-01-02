@@ -1,3 +1,5 @@
+import { survivalGenderLabel, npcPromptName } from '../survival/survivor-gender.js';
+export { survivalGenderLabel };
 import { getSillyTavernContext } from './tavern-helper-adapter.js';
 import { collectPromptContext } from './prompt-context.js';
 import { sheetHistoryContext } from '../scene/stats/stat-sheets.js';
@@ -6,13 +8,6 @@ import { isSurvivalGhostRecord } from '../data/shujuku/record-model.js';
 const text = value => String(value ?? '').trim();
 const cardText = card => [...new Set(['description', 'personality', 'scenario']
     .map(key => text(card?.[key] || card?.data?.[key])).filter(Boolean))].join('\n');
-
-export function survivalGenderLabel(lead) {
-    const gender = lead?.gender || lead?.recipe?.gender;
-    if (gender === 'masc' || gender === '男') return '男';
-    if (gender === 'fem' || gender === '女') return '女';
-    return '';
-}
 
 export function survivalStatsProfile(lead) {
     if (!lead) return '';
@@ -25,7 +20,7 @@ export function survivalStatsProfile(lead) {
 }
 
 export function createStatsSheetContext(host = globalThis, {
-    resolveWorldInfo, aliasesOf = name => [name], runtimeMode, getSurvivalProtagonist, isSurvivalGhostPerson,
+    resolveWorldInfo, aliasesOf = name => [name], runtimeMode, getSurvivalProtagonist, getSurvivorByRef, isSurvivalGhostPerson,
 } = {}) {
     const survival = runtimeMode === 'survival' || typeof getSurvivalProtagonist === 'function';
     return async function readSheetContext({ names = [], protagonists = [], protagonistCards = [] } = {}) {
@@ -53,7 +48,9 @@ export function createStatsSheetContext(host = globalThis, {
             }
             const sources = protagonists.includes(name) ? [name, context.name1, ...protagonistCards] : [name];
             const aliases = [...new Set(sources.filter(Boolean).flatMap(aliasesOf))];
-            const own = cards.filter(card => card && aliases.includes(card.name)).map(cardText).filter(Boolean).join('\n');
+            const npc = survival && getSurvivorByRef?.(name);
+            const own = [npc && survivalGenderLabel(npc) && npcPromptName(npc),
+                ...cards.filter(card => card && aliases.includes(card.name)).map(cardText)].filter(Boolean).join('\n');
             return { name, own, summary: own };
         });
         const group = context?.groupId != null && Array.isArray(context.groups)

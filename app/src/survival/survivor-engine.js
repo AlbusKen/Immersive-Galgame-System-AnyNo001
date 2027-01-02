@@ -1827,7 +1827,7 @@ export function applyBodyCompanionTags(state, config, tags = [], ctx = {}) {
             continue;
         }
 
-        const gender = explicitGender || normalizeSpriteGender(surv?.gender) || normalizeSpriteGender(surv?.recipe?.gender)
+        const gender = normalizeSpriteGender(surv?.gender) || normalizeSpriteGender(surv?.recipe?.gender) || explicitGender
             || inferGenderFromText(`${roleTitle}，${appearance}`.replace(/[他她]/g, ''));
         const isNew = !surv;
         const wasMember = Boolean(surv && surv.status === 'member');
@@ -1855,7 +1855,7 @@ export function applyBodyCompanionTags(state, config, tags = [], ctx = {}) {
             surv.appearance = appearance;
         }
         if (bio) surv.bio = bio;
-        if (!surv.recipe) {
+        if (!surv.recipe && gender) {
             surv.recipe = deriveCompanionRecipeFromText({ name: surv.name, roleTitle: surv.roleTitle, appearance, gender, seed: `${sessionSeed}|${surv.id}`, kitId: configuredKitId });
             surv.gender = gender || normalizeSpriteGender(surv.recipe?.gender);
         } else if (gender) {

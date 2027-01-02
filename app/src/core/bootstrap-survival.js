@@ -32,6 +32,7 @@ import { generateBatchId, parseTurnBlock } from '../survival/turn-journal/block.
 import { hasBatchInTurns } from '../survival/turn-journal/lineage.js';
 import { loadSurvivalConfig } from '../survival/config/load.js';
 import { collectPendingDraftsForSnapshot, compactPendingDraftOps, composeTurnInput, createTurnComposer, mergeTurnPrompts, projectSurvivalPromptInput } from '../survival/turn-composer.js';
+import { npcPromptName } from '../survival/survivor-gender.js';
 import { SURVIVAL_FORMAT_INPUT_PROMPT } from '../survival/format-input-prompt.js';
 import { createNoTagSpeakerFallback } from '../survival/no-tag-speaker-fallback.js';
 import { createCampNpcInteraction } from '../survival/camp-npc-interaction.js';
@@ -380,7 +381,7 @@ export function sanitizeSurvivalPromptChat(chat, { leadName, tavernUserName, tav
  */
 export function buildSurvivalZeroLayerContextSegment(liveState, config = {}) {
     if (!liveState || typeof liveState !== 'object') return null;
-    const blocks = [];
+    const blocks = ['同伴姓名后的性别仅供叙事，标签姓名不含括注。结伴标签写 [surv:companion|姓名|职业身份|外貌简述|性别]，第四栏必填男或女，与正文一致；meet、recruit 同样填写。'];
     const leadName = String(liveState.survivors?.byId?.lead?.name || liveState.protagonist?.name || '').trim();
     const tavernUserName = String(config?.tavernUserName || '').trim();
     if (leadName && tavernUserName && leadName !== tavernUserName) {
@@ -1202,7 +1203,7 @@ export function bootstrapIGS(options = {}) {
         const name = String(survivor?.name || character || '').trim();
         const clues = [];
         let tableGender = null;
-        // 同名行的性别列是权威值，不能因已有 appearanceText 或存档配方而跳过。
+        // 存档已定的性别与正文共用；只有未定角色才读取同名行性别。
         const raw = readCachedAppearanceTables();
         const tables = raw?.value ?? raw?.data ?? raw?.tables ?? raw;
         for (const [key, sheet] of Object.entries(tables || {})) {
@@ -1221,8 +1222,8 @@ export function bootstrapIGS(options = {}) {
             if (tableGender) break;
         }
 
-        let gender = tableGender || normalizeSpriteGender(ctx?.gender) || normalizeSpriteGender(survivor?.gender)
-            || normalizeSpriteGender(ctx?.recipe?.gender) || normalizeSpriteGender(survivor?.recipe?.gender);
+        let gender = normalizeSpriteGender(survivor?.gender) || normalizeSpriteGender(survivor?.recipe?.gender)
+            || tableGender || normalizeSpriteGender(ctx?.gender) || normalizeSpriteGender(ctx?.recipe?.gender);
         // 仅使用同名结构化标签中的身份、外貌和可选性别；不截取正文窗口、简介或其他人的台词。
         if (!gender && name) {
             const snap = logicalSource.getCached();
@@ -1412,7 +1413,7 @@ export function bootstrapIGS(options = {}) {
                         `已知缴获：${JSON.stringify(expedition.bagLoot)}，${expedition.bagItems.map(i => i.name).join('、')}。此前决断：${(expedition.storyLogs || []).join('；')}。`,
                         '只写此处的沉浸式正文，尊重伤亡和行动，不编造途中变化，不复述或重复发放已有物资，不自行返营或推进时间。',
                         ...(majorOpening ? [] : [
-                        '正文已经发生的所得照常写 [surv:res|资源|+N/-N]、[igs-fx:item|获得|名称|描述|类别|稀有度]，结伴写 [surv:companion|姓名|职业身份|外貌简述]。',
+                        '正文已经发生的所得照常写 [surv:res|资源|+N/-N]、[igs-fx:item|获得|名称|描述|类别|稀有度]。',
                         '选项和结局结果栏只写新后果的文案，不写数值、代码或标签，不重复正文已标记的所得，不把尚未选择的结果提前记入正文。',
                         segmentPacingGuide('spire', segmentIndex, action),
                         segmentIndex > 1 ? `结案时正文照常写出完整结局，文末输出 [surv:exp-return|${id}|${CONCLUSION_NARRATIVE}]，不再给选项。` : '',
@@ -3432,7 +3433,7 @@ export function bootstrapIGS(options = {}) {
         const controller = new AbortController();
         let timeout, reply, ending;
         try {
-            const names = call.participants.map(id => preview.survivors.byId[id]?.name).filter(Boolean);
+            const names = call.participants.map(id => preview.survivors.byId[id]).filter(Boolean).map(npcPromptName);
             const prompt = {
                 id: 'igs-radio-reply', position: 'system', role: 'system',
                 content: `你是${call.speakerName}，地点：${call.source}，在场成员仅有${names.join('、')}。按营长指令收束这次来电。只返回 JSON：{"reply":"第一人称简短回电，不加姓名","ending":"结局结果栏，写清人物、所得、代价或伤势"}。不写标签、选项或结算代码。`,
@@ -3878,7 +3879,7 @@ export function bootstrapIGS(options = {}) {
             const specLine = Array.isArray(protagonist?.specialties) && protagonist.specialties.length
                 ? `｜擅长项：${protagonist.specialties.map((sp) => `${sp.name}(${sp.bonusLabel || ''})`).join('、')}`
                 : '';
-            const openingPrompt = `【开局主角档案与起始状态】姓名：${protagonist.name}｜性别：${protagonist.gender}｜出身：${protagonist.occupation}（${protagonist.trait || ''}）${specLine}｜外貌体态：${protagonist.appearance}${protagonist.bio ? `｜背景：${protagonist.bio}` : ''}｜开局方案：${scenNames[effectiveScenario] || effectiveScenario}（${diffNames[difficulty] || difficulty}）。\n【重要开局约束】当前只有主角「${protagonist.name}」独自 1 人携带有限随身口粮（4/4份）步入废土，尚未遇见任何同伴，也尚未建立任何据点（无固定预设营地，严禁凭空假设身边已有同伴或已有现成营地；每回合推进都会消耗随身口粮并积累饥饿感）。\n灰烬降临后的第 1 天清晨，随身求生系统已启动，我独自清点随身口粮与初始装备，在废墟与旧国道周边踏出第一步：一边搜寻其他幸存者尝试结伴同行（结伴入队时文末输出 [surv:companion|姓名|职业身份|外貌简述]），一边勘察周边地貌寻找第一处可立足建立避难所根据地的地点（选定根据地时自然描写具体地貌特征并在文末输出 [surv:camp-establish|据点名|地貌特征|初期补给]）。`;
+            const openingPrompt = `【开局主角档案与起始状态】姓名：${protagonist.name}｜性别：${protagonist.gender}｜出身：${protagonist.occupation}（${protagonist.trait || ''}）${specLine}｜外貌体态：${protagonist.appearance}${protagonist.bio ? `｜背景：${protagonist.bio}` : ''}｜开局方案：${scenNames[effectiveScenario] || effectiveScenario}（${diffNames[difficulty] || difficulty}）。\n【重要开局约束】当前只有主角「${protagonist.name}」独自 1 人携带有限随身口粮（4/4份）步入废土，尚未遇见任何同伴，也尚未建立任何据点（无固定预设营地，严禁凭空假设身边已有同伴或已有现成营地；每回合推进都会消耗随身口粮并积累饥饿感）。\n灰烬降临后的第 1 天清晨，随身求生系统已启动，我独自清点随身口粮与初始装备，在废墟与旧国道周边踏出第一步：一边搜寻其他幸存者尝试结伴同行（结伴入队时文末输出 [surv:companion|姓名|职业身份|外貌简述|性别]），一边勘察周边地貌寻找第一处可立足建立避难所根据地的地点（选定根据地时自然描写具体地貌特征并在文末输出 [surv:camp-establish|据点名|地貌特征|初期补给]）。`;
 
             // 1. 锁存主角待生成档案，立刻亮起全屏等待舞台（展示已建立的主角缝合立绘，绝不遮挡或露出原始 <start>）
             pendingProtagonist = {
@@ -5546,7 +5547,9 @@ export function bootstrapIGS(options = {}) {
             if (isSurvivalGhostPerson(name)) continue;
             const words = aliasGroupOf(name);
             const card = cards.find((ch) => ch && words.includes(ch.name));
-            let own = card ? stripNotes([card.description, card.personality].filter(Boolean).join('\n')) : '';
+            const npc = getSurvivorByRef(name);
+            let own = [npc && survivalGenderLabel(npc) && npcPromptName(npc),
+                card && stripNotes([card.description, card.personality].filter(Boolean).join('\n'))].filter(Boolean).join('\n');
             let world = '';
             const errors = [];
             try {
@@ -5606,7 +5609,7 @@ export function bootstrapIGS(options = {}) {
         readConfig: () => ({ llm: readStatsLlm() }),
     });
 
-    const survivalStatsIdentity = { runtimeMode: 'survival', getSurvivalProtagonist, isSurvivalGhostPerson };
+    const survivalStatsIdentity = { runtimeMode: 'survival', getSurvivalProtagonist, getSurvivorByRef, isSurvivalGhostPerson };
     const statsRuntime = createStatsRuntime({
         ...survivalStatsIdentity,
         getContext: resolveTavernContext,

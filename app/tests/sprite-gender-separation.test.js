@@ -268,7 +268,7 @@ test('同伴标签：第四段性别与旧简介共存，仅解析自己的职�
         assertTracks(v2, person.recipe, person.gender);
     }
     applyBodyCompanionTags(state, config, ['[surv:meet|何青|电工|短发|男]']);
-    assertTracks(v2, byName.何青.recipe, 'masc');
+    assertTracks(v2, byName.何青.recipe, 'fem');
 });
 
 function panelEnv(t) {
@@ -374,14 +374,14 @@ test('立绘编辑器 DOM：素体分组，整套/逐层重抽、换包、预览
     assertTracks(v2, saved[0].recipe, 'fem');
 });
 
-test('Bootstrap：ACU 性别列优先、短名不误绑；同步缓存和异步合成都不读多人旁白', async t => {
+test('Bootstrap：存档性别优先于 ACU 同名行、短名不误绑；同步缓存和异步合成都不读多人旁白', async t => {
     const { global, spriteProvider } = panelEnv(t);
     const rows = [['姓名', '性别', '身份', '外貌特征'], ['禾', '女', '护士', '长发'], ['苏禾', '男', '医生', '长发'], ['程舟', '', '男医生', '寸头']];
     global.AutoCardUpdaterAPI = { exportTableAsJson: () => ({ sheet: { name: '重要角色表', content: rows } }) };
     const body = '苏禾看着她，她是长发女孩。程舟喊住她。[surv:meet|陆远|护士|长发|男]';
     const turns = [{ turnId: 't1', parentTurnId: null, ordinal: 1, input: formatTurnBlock({ batchId: 'init', ops: [start] }).block, body }];
     const snap = { ok: true, turns, currentBody: body, sessionId: 'gender', branchId: 'main', headTurnId: 't1' };
-    const logicalSource = { getCached: () => snap, read: async () => snap, subscribe: () => () => {} };
+    const logicalSource = { getCached: () => snap, getCachedTable: global.AutoCardUpdaterAPI.exportTableAsJson, read: async () => snap, subscribe: () => () => {} };
     const calls = [];
     const sync = spriteProvider.resolveSync;
     spriteProvider.resolveSync = (name, mood, ctx, outfit) => {
@@ -393,15 +393,16 @@ test('Bootstrap：ACU 性别列优先、短名不误绑；同步缓存和异步�
     t.after(() => api.shutdown());
     const resolve = global.__IGS_SURVIVAL_SPRITE_RESOLVE__;
     for (const name of ['苏禾', '程舟', '陆远']) {
-        const ctx = name === '苏禾' ? { gender: '女', appearanceText: '她是女护士' } : {};
+        const expected = name === '苏禾' ? 'fem' : 'masc';
+        const ctx = name === '苏禾' ? { gender: '男', appearanceText: '她是女护士' } : {};
         resolve(name, '平和', ctx);
         const request = calls.at(-1);
-        assert.equal(request.gender, 'masc');
+        assert.equal(request.gender, expected);
         assert.doesNotMatch(request.appearanceText, /她/);
         if (name === '苏禾') assert.equal(request.survivor.id, 'w_suhe');
         const result = await spriteProvider.resolveAsync(name, '平和', request);
-        assertTracks(spriteProvider.getKit(result.recipe.kitId), result.recipe, 'masc');
-        assert.equal(resolve(name, '平和', ctx).url, 'masc.webp');
+        assertTracks(spriteProvider.getKit(result.recipe.kitId), result.recipe, expected);
+        assert.equal(resolve(name, '平和', ctx).url, `${expected}.webp`);
     }
     resolve('小苏禾', '平和');
     assert.equal(calls.at(-1).survivor, null);

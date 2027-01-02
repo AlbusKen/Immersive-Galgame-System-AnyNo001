@@ -1,3 +1,4 @@
+import { npcPromptName } from './survivor-gender.js';
 import { buildDirectorMessages, buildEventSpawnOp, extractDirectorJson, sanitizeDirectorEvent } from './camp-event-director.js';
 import { settlementRules } from './event-settlement-rules.js';
 
@@ -9,7 +10,7 @@ export async function requestSquadEvent(secondaryLlm, { state, exp, recall, shou
     const rules = settlementRules();
     const resources = Object.keys(state.camp.resources);
     const user = JSON.stringify({ place: recall.query, leader: leader.id,
-        squad: squad.map(({ id, name }) => ({ id, name })), resources, itemCatalog: rules.craftItems });
+        squad: squad.map(({ id, name }) => ({ id, name })), 队员: squad.map(npcPromptName), resources, itemCatalog: rules.craftItems });
     const prompt = await buildDirectorMessages({
         resolveWorldInfo, signal, shouldStart,
         system: `为委派小队写一件目的地附近的野外突发事件，只用本队成员。只输出一个 JSON 对象：title、summary（梗概）、message（队长第一人称无线电来电，请营长决断）、choices。choices 恰好三项，各含 id、label、desc、outcomeText（结果文案1～100字）和结算代码。\n${rules.text}`,

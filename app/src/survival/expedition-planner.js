@@ -1,6 +1,7 @@
 // 外出规划、本地遭遇战桥接与小队代行结算引擎（设计第 11 节 / 计划第 15 节）。
 // 严禁导入 visual、host、core；全部节点规划与代行结算均为纯函数，重放严格确定。
 
+import { npcPromptName } from './survivor-gender.js';
 import { SURVIVAL_FAVOR_LEVELS } from './format-input-prompt.js';
 import { createSeededRng } from './seeded-rng.js';
 import { applyCampAssign, applyResourceChange, getBuildingDefsMap, getResourceDefsMap } from './camp-engine.js';
@@ -2554,7 +2555,7 @@ export function formatExpeditionScopedBrief(state, expedition, config = {}, maxL
     const count = squadMembers.length;
     const lead = squadMembers.find((s) => s.id === 'lead') || byId.lead || null;
     const rosterText = squadMembers
-        .map((s) => `${s.name || s.id}(${s.roleTitle || (s.id === 'lead' ? '主角' : '队员')})`)
+        .map((s) => `${npcPromptName(s)}(${s.roleTitle || (s.id === 'lead' ? '主角' : '队员')})`)
         .join('、');
     const elapsedSlots = Number(expedition.elapsedSlots) || 0;
     const elapsedHours = elapsedSlots * 6;
