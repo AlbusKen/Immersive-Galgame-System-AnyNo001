@@ -1091,17 +1091,18 @@ export function createSurvivalCombatSession(config = {}) {
 
     function viewOfFlip(ctx) {
         if (!ctx) return { status: 'none' };
-        const rerollCost = Number.isFinite(Number(ctx.rerollCost))
-            ? Number(ctx.rerollCost)
-            : SURVIVAL_POINTS_ECONOMY.pricing.reroll;
-        const view = flipView(
-            ctx.offer,
-            ctx.pick,
-            { points: ctx.points, payer: ctx.payer, locked: committed, free: ctx.freeReroll === true, rerollCost },
-            ctx.purge,
-            ctx.upgrade,
-        );
+        const view = flipView(ctx.offer, ctx.pick, rerollOptions(ctx), ctx.purge, ctx.upgrade);
         return ctx.victorySummary ? { ...view, survivalSummary: ctx.victorySummary } : view;
+    }
+
+    function rerollOptions(ctx) {
+        return {
+            points: ctx.points,
+            payer: ctx.payer,
+            locked: committed || ctx.pick.choice !== null,
+            free: ctx.freeReroll === true,
+            rerollCost: Number.isFinite(Number(ctx.rerollCost)) ? Number(ctx.rerollCost) : SURVIVAL_POINTS_ECONOMY.pricing.reroll,
+        };
     }
 
     function ensureVictoryFlipContext(battleState) {
@@ -1155,12 +1156,7 @@ export function createSurvivalCombatSession(config = {}) {
     const flip = (index) => updateFlip((ctx) => flipCard(ctx.offer, ctx.pick, index));
     const choose = (index) => updateFlip((ctx) => chooseCard(ctx.offer, ctx.pick, index));
     const pickCard = (value) => updateFlip((ctx) => pickCardChoice(ctx.offer, ctx.pick, value));
-    const reroll = () => updateFlip((ctx) => rerollPick(ctx.offer, ctx.pick, {
-        points: ctx.points,
-        payer: ctx.payer,
-        free: ctx.freeReroll === true,
-        rerollCost: Number.isFinite(Number(ctx.rerollCost)) ? Number(ctx.rerollCost) : SURVIVAL_POINTS_ECONOMY.pricing.reroll,
-    }));
+    const reroll = () => updateFlip(ctx => rerollPick(ctx.offer, ctx.pick, rerollOptions(ctx)));
     function state() {
         return {
             ...current,

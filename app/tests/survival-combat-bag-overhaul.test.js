@@ -401,6 +401,36 @@ test('生存宿主：战斗中只隐藏常驻暗角，保留受击红闪，结�
     assert.equal(panel.querySelector('.igs-fx-battle-vignette, .igs-fx-battle-encounter, .igs-fx-battle-plate'), null);
 });
 
+test('生存胜利选定战利品后隐藏重抽，拒绝过期点击，确认时只结算原选项', async t => {
+    const { heroView } = await createZeroLayerHeroEnv();
+    const { window } = new JSDOM('', { url: 'http://localhost/' });
+    window.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
+    const entries = [];
+    const host = createSurvivalCombatHost({ global: window,
+        combatLedger: { append(batch) { entries.push(...batch); return { ok: true }; } } });
+    t.after(() => { host.destroy(); window.close(); });
+    const { controller, session } = await host.open({
+        combatId: 'cbt_1a_single', playerName: '林野', enemyThreat: 1,
+        heroLedgerView: { ...heroView, points: 100 }, autoStart: true,
+    });
+    assert.ok(session.autoPlay().ok);
+    await session.loadFlip();
+    controller.refresh();
+    const button = () => window.document.querySelector('[data-combat-act="reroll"]');
+    const canReroll = Boolean(button() && !button().disabled);
+    assert.ok((await session.flip(0)).ok);
+    controller.refresh();
+    const selected = session.state().flip;
+    assert.ok(selected.cards[0].chosen);
+    assert.deepEqual(await session.reroll(), { ok: false, reason: 'combat-flip-locked' });
+    assert.equal(session.state().flip, selected);
+    assert.equal(entries.length, 0);
+    assert.equal(canReroll, true);
+    assert.equal(button(), null);
+    if (selected.needCard) assert.ok((await session.pickCard(0)).ok);
+    assert.ok((await session.finish()).ok);
+    assert.deepEqual(entries.filter(e => e.type === 'loot').map(e => [e.payload.set, e.payload.cost]), [['main', 0]]);
+});
 test('生存宿主结算：翻开后只有一层牌面，原奖励按钮、效果与丝线样式在宿主内生效', async (t) => {
     const { heroView } = await createZeroLayerHeroEnv();
     const { window } = new JSDOM('', { url: 'http://localhost/' });
