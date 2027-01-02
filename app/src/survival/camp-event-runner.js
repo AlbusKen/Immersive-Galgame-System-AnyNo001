@@ -8,6 +8,8 @@ import { getThreatHudView } from './threat-intel-engine.js';
 import { evaluateThreatReadiness } from './tactical-check-engine.js';
 import { SETTLEMENT_IDS } from './faction-diplomacy-engine.js';
 import { buildCallbackOpeningContext } from './camp-event-director.js';
+import { campResidents, isProtagonistAway } from './camp-presence.js';
+import { isHeavyWound } from './injury-care.js';
 
 function cleanText(raw, maxLen = 160) {
     let s = stripCotBlocks(raw == null ? '' : raw)
@@ -380,6 +382,31 @@ function campOutcomeGuide(id, title = '事件标题', badge = '地点') {
         '未收尾且没有检定时，写到下一个抉择点，文末给出以下三项。选项结果只写文案，不写数值、代码或标签，不得把尚未选择的结果提前记入正文。',
         `[surv:event-choices|${title.slice(0, 18)}|${badge.slice(0, 8)}|settle::撤离::说明::预写结果|settle::当场收尾::说明::预写结果|settle::交涉::说明::预写结果]`,
     ];
+}
+
+export function majorEventFingerprint(state) {
+    const all = Object.values(state.survivors?.byId || {});
+    const dead = s => s.dead || s.status === 'dead';
+    const ids = members => members.map(s => s.id).sort();
+    return JSON.stringify({
+        present: ids(campResidents(state).filter(s => !dead(s))),
+        dead: ids(all.filter(dead)),
+        severe: ids(all.filter(s => s.injury >= 60 || s.wounds?.some(isHeavyWound))),
+        leadPresent: !isProtagonistAway(state),
+    });
+}
+
+export function buildMajorEventOpening({ state, event }) {
+    const playerText = [`【营地重要事件·开篇｜${event.id}】${event.title}`, event.summary,
+        event.storyLead !== event.summary && event.storyLead].filter(Boolean).join('\n');
+    const content = [
+        `第${state.clock.day}天·${state.clock.slotName || '白天'}，据点「${state.camp.name}」。`,
+        `在营人员：${campResidents(state).filter(s => !s.dead).map(s => s.name).join('、')}。不得虚构同伴。`,
+        `现场可能的处置：${event.choices.map(c => c.label).join('、')}。这些均尚未发生。`,
+        '用户消息是场景引导，不是营长的行动。只写现场开篇，停在需要营长抉择处，不替营长做决定。',
+        '展现涉事各方的立场和现场反应。不要结算、检定或输出选择标签，选项由程序提供。',
+    ].join('\n');
+    return { playerText, turnPrompts: [{ id: 'igs-survival-major-opening', position: 'system', role: 'system', content }] };
 }
 
 export function buildImmersiveEventOpeningPrompt({ state, config = null, linkedEvent = null } = {}) {

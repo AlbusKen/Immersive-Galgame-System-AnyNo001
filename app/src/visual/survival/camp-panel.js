@@ -1618,6 +1618,8 @@ export function createCampPanel({
     segmentRunner = null,
     eventRunner = null,
     onStartCampEventAction = null,
+    onPrepareMajorEvent = null,
+    isMajorOpeningBlocked = null,
     onOpenImmersiveEvent = null,
     onRetryImmersiveEvent = null,
     onForceResolveImmersiveEvent = null,
@@ -1799,7 +1801,7 @@ export function createCampPanel({
                         `已领取启程行囊：口粮 +${Number(gift.food) || 2}、净水 +${Number(gift.water) || 2}！`,
                     );
                 },
-                onDismiss: () => {},
+                onDismiss: () => { if (isOpen && majorEvent) renderCurrentView(); },
             });
         }
         return onboardingGuide;
@@ -2000,6 +2002,8 @@ export function createCampPanel({
     const assignSelectionByPost = new Map(); // R18：按岗位记住派工下拉里的选择，重绘后恢复
     let supplyRemedyResId = null; // R21：当前展开补救建议的告急资源
     let lastView = null;
+    let majorEvent = null;
+    let failedMajorOpening = null;
     let stickyReplayOptions = {};
     let toastTimer = null;
     let activeToast = null; // { message, tone } — 跨 renderCurrentView 重绘保留当前提示，避免 refresh/render 瞬间抹掉 toast
@@ -10817,9 +10821,9 @@ export function createCampPanel({
             runningCount: Number(latestRtAdvance?.runningCount) || 0,
         };
         const engagedImmersiveEvent = getEngagedCampEventRecord();
-        const eventStatus = engagedImmersiveEvent?.kind === 'camp-event' && activeSpecialEvents.some(ev => ev.id === engagedImmersiveEvent.id)
+        const eventStatus = engagedImmersiveEvent?.kind === 'camp-event' && (engagedImmersiveEvent.meta?.important || activeSpecialEvents.some(ev => ev.id === engagedImmersiveEvent.id))
             ? campEventStatus(engagedImmersiveEvent.phase) : '';
-        const immersiveEvent = activeZone.id === 'kiln_yard'
+        const immersiveEvent = activeZone.id === 'kiln_yard' && !engagedImmersiveEvent?.meta?.important
             ? (engagedImmersiveEvent || eventRunner?.getState?.() || null)
             : null;
         const eventStatesById = {};
@@ -10958,7 +10962,7 @@ export function createCampPanel({
                           ledExpeditionUiState: ledExpeditionUiObj,
                           delegatedProgressMap: delegatedTimers,
                           specialEvents: activeSpecialEvents,
-                          activeHandlingEvent,
+                          activeHandlingEvent: activeHandlingEvent?.important ? null : activeHandlingEvent,
                           getActorPosition: roaming.getActorPosition,
                           isLeadAway: leadAway,
                         quest, objectivesHtml,
@@ -11512,6 +11516,20 @@ export function createCampPanel({
             } else {
                 maybeAutoStartOnboardingGuide(lastView);
             }
+            if (majorEvent && majorEvent !== failedMajorOpening && onOpenImmersiveEvent && activeTab === 'build' && mapViewMode === 'oil'
+                && !drawerOpen && !depotOpen && !controlsOpen && !transition && !pendingChats.size && !pendingDepartIds.has('lead')
+                && !higherPriorityModalActive && !threatArrivalModalHtml && !hasBlockingModalForGuide(lastView)
+                && !onboardingGuide?.isActive?.() && !isMajorOpeningBlocked?.() && !getProtagonistBusyLock(preview)
+                && getEventSegState(majorEvent.id)?.phase === 'segment-ready') {
+                const opening = majorEvent;
+                const failed = error => {
+                    failedMajorOpening = opening;
+                    showToast(error?.message || '现场展开受阻，请稍后重试', 'bad');
+                };
+                void Promise.resolve(onOpenImmersiveEvent('opening', opening.id)).then(result => {
+                    if (result?.ok === false && !result.discarded) failed(result);
+                }, failed);
+            }
         } else {
             camp3d.detach();
         }
@@ -11640,6 +11658,11 @@ export function createCampPanel({
             }
         }
         lastView = view;
+        failedMajorOpening = null;
+        // 使用草稿订阅和初次回放已读出的状态；据点未打开时同样预写，不额外查档。
+        majorEvent = view?.ok && !view.pendingReadError
+            ? Object.values(view.preview?.events?.byId || {}).find(ev => ev.important && ev.status === 'active') : null;
+        if (majorEvent && !getEventSegState(majorEvent.id)) void onPrepareMajorEvent?.(view, majorEvent);
         if (lastView && !prevCleared && nowCleared && !fullMoonAutoShown && isOpen) {
             fullMoonAutoShown = true;
             fullMoonModalOpen = true;

@@ -119,6 +119,7 @@ import {
 import { applyLedgerProgress } from '../camp-ledger-compression.js';
 import {
     applyBodyEventResolveTags,
+    applyEventDemoteOp,
     applyEventIgnoreOp,
     applyEventResolveOp,
     applyEventSpawnOp,
@@ -1650,6 +1651,7 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
         if (op.op === 'chronicle-add') {
             return applyChronicleAddOp(state, op, ctx);
         }
+        if (op.op === 'event-demote') return applyEventDemoteOp(state, op);
         if (op.op === 'event-spawn' || op.op === 'radio-spawn') {
             return applyEventSpawnOp(state, op, ctx);
         }

@@ -3,7 +3,7 @@
 
 import { getWeatherForDay } from './grid-thermal-engine.js';
 import { activeSquadIds, formatPrivateIntrigue, isDetained } from './camp-intrigue-engine.js';
-import { planEventCallback } from './camp-events.js';
+import { majorEventDue, planEventCallback } from './camp-events.js';
 import { listAwayAlerts, listPendingRadioCalls } from './radio-engine.js';
 import { personalLedgerExperience } from './camp-chronicles.js';
 import { resolveDestinationById } from './expedition-planner.js';
@@ -97,7 +97,7 @@ function sanitizeChoice(rawChoice, idx) {
 
 // 严格清洗并钳位单条 AI 预生成事件，绑定真实在营 NPC 与前置防穿帮条件
 export function sanitizeDirectorEvent(raw, state, {
-    generatedDay = 1, index = 0, profile = 'camp', plan, squad, resources,
+    generatedDay = 1, index = 0, profile = 'camp', plan, squad, resources, important,
 } = {}) {
     if (!raw || typeof raw !== 'object') return null;
     const title = cleanText(raw.title, 44);
@@ -184,6 +184,7 @@ export function sanitizeDirectorEvent(raw, state, {
     return {
         id: uid,
         code: 'ai_director',
+        ...(important !== undefined && { important }),
         aiGenerated: true,
         kind,
         badgeLabel,
@@ -428,7 +429,10 @@ const eventTypes = [
 export function selectDirectorType(state, radio = false) {
     for (const select of eventTypes) {
         const type = select(state, radio);
-        if (type) return type;
+        if (!type) continue;
+        if (type.profile === 'recruit') type.important = false;
+        else if (!radio && type.profile === 'camp') type.important = majorEventDue(state);
+        return type;
     }
 }
 
@@ -500,6 +504,7 @@ export function buildDirectorPromptMessages({
     const rules = settlementRules(type.profile);
     const systemPrompt = [
         '你是末日生存策略游戏《末日求生卡》的幕后「事件导演」。',
+        ...(type.important ? ['本次是重要事件：让矛盾牵涉更多在营人员，突出各方立场和艰难取舍。剧情分量更重，数值上限和结算规则不变。'] : []),
         '1. 参考纪要里的真实人物、伤势、承诺或物资短板，写出画面感与角色台词，拒绝空洞泛泛模板；若据点已建成玩家自创设施（如 KTV/酒坊/澡堂等）、面临电网过载/极端气候/高噪音，或已接入聚落商队、工种大师、前哨补给线与奇迹工程，应优先围绕这些真实元素自然取材（如设施烧保险丝、噪音引怪、商队密约或奇迹施工难题）。',
         '2. 严禁虚构不在「当前在营同伴」名单里的营地成员；若事件涉及具体在营同伴，npcName 必须与名单姓名完全一致，否则留空串。',
         ...(quest ? [] : [EVENT_FORMAT]), rules.text,
@@ -533,6 +538,7 @@ export function buildEventSpawnOp(ev, targetDay) {
         v: 1,
         op: 'event-spawn',
         eventId: ev.id,
+        ...(ev.important !== undefined && { important: ev.important }),
         day,
         kind: ev.kind,
         badgeLabel: ev.badgeLabel,
