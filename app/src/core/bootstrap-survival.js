@@ -2740,7 +2740,8 @@ export function bootstrapIGS(options = {}) {
 
     // 内部换场不触发退出入口，但仍要释放事件楼层，允许后续回合刷新。
     function closeReaderForTransition(opts) {
-        app?.igsUi?.closeReader?.({ ...opts, silent: true });
+        app.igsUi.pushProgressToMetadata();
+        app.igsUi.closeReader({ ...opts, silent: true, keepFullscreen: true });
         clearReaderStage();
     }
 

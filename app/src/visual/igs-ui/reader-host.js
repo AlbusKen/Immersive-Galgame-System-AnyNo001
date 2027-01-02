@@ -937,6 +937,7 @@ export function createIgsReaderHost(options = {}) {
             rerenderSettings();
         },
         closeReader,
+        pushProgressToMetadata,
         // 独立段落不走宿主流式消息观察器。只用原版发送栏，正文与翻页仍留在现场。
         setSegmentWaiting(waiting) {
             const current = state.activeReader;
