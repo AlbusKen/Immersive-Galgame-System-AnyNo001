@@ -37,7 +37,7 @@ async function fixture(t, { started = false, pendingStart = false } = {}) {
             scenario: 'open_wasteland', difficulty: 'standard', seed: 'welcome', prologue: true,
             protagonist: { name: '林野', occupation: '荒原斥候' } }] }).block,
     }] : [];
-    const snapshot = { ok: true, status: 'published', sessionId: 'welcome-session', branchId: 'main',
+    const snapshot = { ok: true, revision: 1, status: 'published', sessionId: 'welcome-session', branchId: 'main',
         headTurnId: started ? 't1' : null, turns };
     let subscriber;
     const logicalSource = {
@@ -101,6 +101,20 @@ test('已开局存档不自动挂载，但 openWelcome 可主动打开', async (
     assert.equal(dom.window.document.getElementById(WELCOME_ROOT_ID), null);
     assert.deepEqual(igs.openWelcome(), { ok: true });
     assert.equal(dom.window.document.getElementById(WELCOME_ROOT_ID).dataset.open, '1');
+});
+
+test('序章未建营的缓存存档显示继续，点击进入最新剧情而非捏脸', async t => {
+    const { dom, igs, calls } = await fixture(t, { started: true });
+    const open = t.mock.method(igs, 'openLatestAvailable', async () => ({ ok: true }));
+    await igs.openWelcome();
+    const root = dom.window.document.getElementById(WELCOME_ROOT_ID);
+    const button = root.querySelector('.igs-wlc-start-btn');
+    assert.equal(button.textContent.trim(), '继续');
+    button.click();
+    await flush();
+    assert.deepEqual(open.mock.calls.map(c => c.arguments), [['web', { skipTitle: true }]]);
+    assert.equal(root.dataset.open, '0');
+    assert.equal(calls.length, 0);
 });
 
 test('待提交 start 草稿已进入 preview.started，即使尚无已发布回合也不弹出', async (t) => {

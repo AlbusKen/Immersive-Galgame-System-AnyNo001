@@ -7,6 +7,7 @@ import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/surviv
 import { formatTurnBlock } from '../src/survival/turn-journal/block.js';
 import { createDraftsStore } from '../src/survival/turn-journal/drafts-store.js';
 import { CAMP_LAUNCHER_ID, CAMP_PANEL_ROOT_ID } from '../src/visual/survival/camp-panel-style.js';
+import { WELCOME_ROOT_ID } from '../src/visual/survival/welcome-panel.js';
 
 async function until(check) {
     for (let i = 0; i < 100 && !check(); i++) await new Promise(resolve => setTimeout(resolve, 10));
@@ -22,7 +23,7 @@ function fixture(t, { failure, draftsStore, autoEnterSurvivalUi = true } = {}) {
     const start = formatTurnBlock({ batchId: 'camp_start', ops: [{ v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard',
         seed: 'camp_resume', protagonist: { name: '林野', occupation: '退役工兵' } }] });
     assert.equal(start.ok, true);
-    const snapshot = { ok: true, sessionId: 'camp', branchId: 'main', headTurnId: 't1', status: 'published',
+    const snapshot = { ok: true, sessionId: 'camp', branchId: 'main', revision: 1, headTurnId: 't1', status: 'published',
         turns: [{ turnId: 't1', ordinal: 1, input: start.block, body: '火塘仍然亮着。' }] };
     const source = { current: failure || snapshot };
     const logicalSource = { getCached: () => source.current, read: async () => source.current,
@@ -178,21 +179,44 @@ test('草稿枚举异常保留普通调用方的空数组，入口必须重试�
     assert.equal((await igs.replayCampWithDrafts()).pendingReadError, undefined);
 });
 
-test('关闭全屏阅读器也保留酒馆入口', async (t) => {
+test('关闭全屏阅读器回到欢迎页，点继续回营，不在 0 楼续播', async (t) => {
     const { doc, igs, campOpen } = fixture(t);
     await until(campOpen);
     igs.campPanel.close();
+    assert.equal(docOpen(doc, WELCOME_ROOT_ID), false, '内部关闭不弹欢迎页');
+    doc.querySelector('#chat').innerHTML = '<div class="mes" mesid="0"><div class="mes_block"><div class="mes_text">开场</div></div></div>';
     const opened = await igs.openViewerFromMessage(1, 'web', { skipTitle: true });
     assert.equal(opened.ok, true);
     assert.ok(igs.getState().igsUi.activeReader);
     const close = doc.querySelector('#igs-overlay [data-act="close"]');
     assert.ok(close, '阅读器应有真实退出按钮');
     close.click();
+    await until(() => docOpen(doc, WELCOME_ROOT_ID));
     assert.equal(igs.getState().igsUi.activeReader, null);
-    const launcher = doc.getElementById(CAMP_LAUNCHER_ID);
-    assert.notEqual(launcher.style.display, 'none');
-    launcher.click();
+    assert.equal(doc.querySelector('#chat [data-igs-embedded-host]'), null);
+    const button = doc.querySelector('[data-welcome-continue]');
+    assert.equal(button.textContent.trim(), '继续');
+    button.click();
     await until(campOpen);
+    await until(() => !docOpen(doc, WELCOME_ROOT_ID));
+});
+
+test('据点返回酒馆及遮罩关闭都显示欢迎页，内部关闭不触发', async t => {
+    const { doc, igs, campOpen } = fixture(t);
+    await until(campOpen);
+    const root = doc.getElementById(CAMP_PANEL_ROOT_ID);
+    const exit = [...root.querySelectorAll('[data-camp-action="close"]')].find(b => b.textContent.trim() === '返回酒馆');
+    assert.ok(exit);
+    exit.click();
+    assert.equal(campOpen(), false);
+    assert.equal(docOpen(doc, WELCOME_ROOT_ID), true);
+    doc.querySelector('[data-welcome-continue]').click();
+    await until(() => campOpen() && !docOpen(doc, WELCOME_ROOT_ID));
+    root.click();
+    assert.equal(docOpen(doc, WELCOME_ROOT_ID), true);
+    doc.querySelector('[data-welcome-close]').click();
+    assert.equal(docOpen(doc, WELCOME_ROOT_ID), false);
+    assert.equal(igs.getState().igsUi.activeReader, null);
 });
 
 const newChat = { ok: true, sessionId: 'new', branchId: 'main', headTurnId: null, status: 'published', turns: [] };

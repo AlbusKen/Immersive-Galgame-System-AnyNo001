@@ -331,7 +331,18 @@ test('solo prologue reverse order: companion first stays locked until base is es
     assert.equal(s3.camp.name, '红砖诊所据点');
 });
 
-test('UI flow: prologue auto-opens fullscreen IGS, locks camp UI, and closing docks into ST embedded IGS floor', async () => {
+// 只测舞台和入口流转，跳过 jsdom 对整套皮肤的 CSS 计算。
+function skipSkinLayout(win) {
+    const create = win.document.createElement.bind(win.document);
+    win.document.createElement = (tag, ...args) => {
+        const el = create(tag, ...args);
+        if (tag === 'style') el.type = 'text/plain';
+        return el;
+    };
+    win.scrollTo = () => {};
+}
+
+test('UI flow: prologue auto-opens fullscreen IGS, closes to welcome and embeds only on explicit request', async () => {
     const cfg = getSampleConfig();
     const dom = new JSDOM(`<!doctype html><html><body>
       <div id="chat">
@@ -345,6 +356,7 @@ test('UI flow: prologue auto-opens fullscreen IGS, locks camp UI, and closing do
     </body></html>`, { url: 'http://127.0.0.1:8000/' });
 
     const { api: fakeAcu } = makeFakeZeroLayerEnv([makeStartTurn()]);
+    skipSkinLayout(dom.window);
     dom.window.AutoCardUpdaterAPI = fakeAcu;
 
     const appApi = bootstrapSurvivalIGS({
@@ -385,12 +397,28 @@ test('UI flow: prologue auto-opens fullscreen IGS, locks camp UI, and closing do
         assert.equal(ov.querySelector('[data-sh-action="go-camp"]'), null, 'go-camp button must NOT exist in prologue');
         assert.equal(ov.querySelector('[data-sh-action="open-establish"]'), null, 'open-establish button hidden while 0 companions');
 
-        // 4. 点击全屏 IGS 关闭按钮（×）-> 酒馆 0 号楼层自动从开场白切换为内嵌 IGS 楼层页面（且不破坏 .acu-zero-layer-body）
-        const closeBtn = ov.querySelector('[data-act="close"]');
+        // jsdom 没有布局，给全屏舞台设置可见宽度，发布新回合仍要直达正文。
+        Object.defineProperty(ov, 'offsetWidth', { value: 1280 });
+        fakeAcu.pushTurn({ turnId: 't-2', parentTurnId: 't-1', ordinal: 2, input: '继续前行', body: '前方有一座木桥。' });
+        await waitTicks(100);
+        assert.equal(appApi.getState().igsUi.activeReader.snapshot.messageId, 2);
+        assert.equal(dom.window.document.querySelector('#igs-survival-welcome[data-open="1"]'), null);
+
+        // 4. 退出不播放正文。只有主动点继续后才能重进序章。
+        const closeBtn = dom.window.document.querySelector('#igs-overlay [data-act="close"]');
         assert.ok(closeBtn, 'fullscreen IGS close button should exist');
         closeBtn.click();
         await waitTicks(100);
+        const doc = dom.window.document;
+        assert.equal(doc.querySelector('#chat [data-igs-embedded-host]'), null);
+        assert.equal(appApi.getState().igsUi.activeReader, null);
+        doc.querySelector('#igs-survival-welcome[data-open="1"] [data-welcome-continue]').click();
+        await waitTicks();
+        assert.equal(appApi.getState().igsUi.activeReader.snapshot.messageId, 2);
+        assert.equal(appApi.getState().igsUi.activeReader.mode, 'web');
 
+        // 5. 显式内嵌仍替换静态开场白，不破坏零层槽位。
+        assert.equal((await appApi.openEmbeddedFloor()).ok, true);
         const mes0 = dom.window.document.querySelector('#chat .mes[mesid="0"]');
         const mesBlock = mes0.querySelector('.mes_block');
         const mesText = mes0.querySelector('.mes_text');
@@ -418,7 +446,7 @@ test('UI flow: prologue auto-opens fullscreen IGS, locks camp UI, and closing do
     }
 });
 
-test('UI flow: already-unlocked started chat auto-transforms ST floor 0 into embedded IGS page without manual launch', async () => {
+test('UI flow: already-unlocked started chat enters camp without playing the latest story on floor 0', async () => {
     const cfg = getSampleConfig();
     const t1 = makeStartTurn();
     const t2 = {
@@ -440,6 +468,7 @@ test('UI flow: already-unlocked started chat auto-transforms ST floor 0 into emb
     </body></html>`, { url: 'http://127.0.0.1:8000/' });
 
     const { api: fakeAcu } = makeFakeZeroLayerEnv([t1, t2]);
+    skipSkinLayout(dom.window);
     dom.window.AutoCardUpdaterAPI = fakeAcu;
 
     const appApi = bootstrapSurvivalIGS({
@@ -455,13 +484,17 @@ test('UI flow: already-unlocked started chat auto-transforms ST floor 0 into emb
         await waitTicks(100);
 
         const mes0 = dom.window.document.querySelector('#chat .mes[mesid="0"]');
+        assert.equal(appApi.campPanel.getState().open, true);
+        assert.equal(mes0.querySelector('[data-igs-embedded-host]'), null);
+        appApi.campPanel.close();
+        assert.equal((await appApi.openEmbeddedFloor()).ok, true);
         const mesText = mes0.querySelector('.mes_text');
         const embeddedHost = mes0.querySelector('[data-igs-embedded-host="1"]');
         const embeddedOv = embeddedHost?.querySelector('#igs-overlay.igs-mode-embedded');
-        assert.ok(embeddedHost && embeddedOv, 'unlocked started chat must auto-mount embedded IGS floor page on load');
+        assert.ok(embeddedHost && embeddedOv, 'explicit embedded reader still mounts on floor 0');
         assert.equal(mesText.style.display, 'none', 'opening card must be replaced by embedded IGS floor page');
 
-        assert.equal(dom.window.document.getElementById(CAMP_LAUNCHER_ID), null);
+        assert.ok(dom.window.document.getElementById(CAMP_LAUNCHER_ID), '已建营保留独立回营入口');
 
         await appApi.survivalIgsHud.refresh();
         const toolbarSlot = embeddedOv.querySelector(`#${IGS_TOOLBAR_SLOT_ID}`);

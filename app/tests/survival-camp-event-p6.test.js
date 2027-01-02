@@ -349,7 +349,7 @@ test('D3: 直接出泡，窗内自定义先生成再编码，点击可进入才�
     }
 });
 
-test('P6-3 & P6-4: advance + custom action enter processing with HUD status, continue-watching marker, and conclusion 结束 button resolves with outcome modal', async () => {
+test('P6-3 & P6-4: advance + custom action enter processing with HUD status, continue-watching marker, and conclusion 结束 button resolves with outcome modal', async t => {
     const { dom, win } = createFakeReaderDom();
     const api = createMockHost();
     win.AutoCardUpdaterAPI = api;
@@ -389,8 +389,12 @@ test('P6-3 & P6-4: advance + custom action enter processing with HUD status, con
         const advBtn = dockSlot.querySelector('[data-sh-action="pick-event-choice"][data-choice-type="advance"]');
         assert.ok(advBtn);
         igs.secondaryLlm.request = encodeGate;
+        const close = t.mock.method(fakeIgsUi, 'closeReader');
         const second = igs.submitReaderInput('我靠近铁网喝问来者身份');
         await waitForGate(() => api.concurrentCalls.length === 2 && igs.campPanel.getState().open);
+        await t.test('事件转后台回营不触发欢迎页', () => {
+            assert.equal(close.mock.calls.at(-1)?.arguments[0]?.silent, true);
+        });
 
         const campEl = win.document.getElementById(CAMP_PANEL_ROOT_ID);
         assert.equal(campEl.getAttribute('data-open'), '1', 'camp panel opens during processing');
@@ -457,8 +461,12 @@ test('P6-3 & P6-4: advance + custom action enter processing with HUD status, con
         const endBtn = dockSlot3.querySelector('[data-sh-action="confirm-event-outcome"]');
         assert.ok(endBtn, 'conclusion segment dock shows confirm button');
         assert.equal(endBtn.textContent.trim(), '返回营地');
+        close.mock.resetCalls();
         endBtn.click();
         await new Promise((r) => setTimeout(r, 80));
+        await t.test('事件结束静默关闭阅读器，不触发欢迎页', () => {
+            assert.equal(close.mock.calls.at(-1)?.arguments[0]?.silent, true);
+        });
 
         assert.equal(igs.segmentRunner.isProtagonistLocked(), false, 'protagonist unlocked after clicking 返回营地');
         assert.equal(igs.segmentRunner.getState('ev_p6_gate')?.phase, SEGMENT_PHASES.RESOLVED);
@@ -1503,7 +1511,7 @@ test('P6a-4: unengaged event (engaged:false) keeps original 不管了 modal/acti
 });
 
 
-test('P6a-5: abandon auto-resolved feedback matches 不管了 toast (even when camp panel was never opened) and shows no outcome modal', async () => {
+test('P6a-5: abandon auto-resolved feedback matches 不管了 toast (even when camp panel was never opened) and shows no outcome modal', async t => {
     const autoSegTurn = {
         turnId: 't-2',
         parentTurnId: 't-1',
@@ -1560,9 +1568,13 @@ test('P6a-5: abandon auto-resolved feedback matches 不管了 toast (even when c
                 await new Promise((r) => setTimeout(r, 30));
                 api.concurrentCalls[1].fail('llm-timeout', '超时');
                 await new Promise((r) => setTimeout(r, 40));
+                const close = t.mock.method(fakeIgsUi, 'closeReader');
                 const res = await igs.abandonImmersiveCampEvent('ev_p6a_gate');
                 assert.equal(res.ok, true);
                 assert.equal(res.status, 'auto-resolved');
+                await t.test('事件放弃静默关闭阅读器，不触发欢迎页', () => {
+                    assert.equal(close.mock.calls.at(-1)?.arguments[0]?.silent, true);
+                });
             }
             const campEl = win.document.getElementById(CAMP_PANEL_ROOT_ID);
             const outcomeEl = campEl?.querySelector('[data-camp-event-outcome-modal]');
