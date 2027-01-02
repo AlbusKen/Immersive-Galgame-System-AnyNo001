@@ -4,6 +4,7 @@
 
     const RUNTIME_REPO = 'AlbusKen/igs-survival-runtime';
     const RUNTIME_REF = '67ec3b0bb969abebbb234b96e89157abd3610fa5';
+    const RUNTIME_VERSION = '0.47.0';
     const JSD_MIRROR_HOSTS = [
         'cdn.jsdmirror.com',
         'jsd.onmicrosoft.cn',
@@ -29,6 +30,8 @@
     const BOOT_OVERLAY_ID = 'igs-survival-boot-overlay';
     const BOOT_STYLE_ID = 'igs-survival-boot-overlay-style';
     const MIRROR_CACHE_KEY = 'igs:survival:last-good-mirror';
+    const ADOPTED_RUNTIME_KEY = 'igs:survival:adopted-runtime';
+    const UPDATE_CARD_ID = 'igs-survival-runtime-update';
     const CSS_ID = 'igs-survival-loader-css';
     const SCRIPT_ID = 'igs-survival-loader-js';
     const QR_BUTTON_NAME = '末日求生';
@@ -43,6 +46,7 @@
     }
 
     let leftPage = false;
+    let updateController;
     const bootUi = ensureHostBootOverlay(root);
     bindQrButton();
     // 当切离绑定了本脚本的角色卡、酒馆助手销毁脚本 iframe 时，自动卸载生存版悬浮 UI，避免污染其他普通卡。
@@ -50,6 +54,8 @@
         const cleanupOnLeave = () => {
             if (leftPage) return;
             leftPage = true;
+            updateController?.abort();
+            doc.getElementById(UPDATE_CARD_ID)?.remove();
             delete root[INSTANCE_KEY];
             try {
                 root[BOOT_UI_KEY]?.destroy?.();
@@ -516,10 +522,115 @@
         try { root.localStorage?.setItem?.(MIRROR_CACHE_KEY, clean); } catch { /* ignore */ }
     }
 
-    function buildCandidateSources() {
-        const customBase = typeof root.IGS_SURVIVAL_BASE_URL === 'string' && root.IGS_SURVIVAL_BASE_URL.trim()
-            ? root.IGS_SURVIVAL_BASE_URL.trim().replace(/\/+$/, '')
-            : '';
+    function isRuntimePointer(value, source) {
+        return typeof value?.version === 'string' && /^\d+\.\d+\.\d+$/.test(value.version)
+            && typeof value.ref === 'string' && /^[a-f0-9]{40}$/.test(value.ref)
+            && (source === 'storage'
+                ? Object.keys(value).length === 2
+                : typeof value.notes === 'string' && [...value.notes].length <= 120 && typeof value.reimport === 'boolean');
+    }
+
+    function isNewerVersion(version, current) {
+        const next = version.split('.').map(BigInt);
+        const prev = current.split('.').map(BigInt);
+        for (let i = 0; i < next.length; i++) {
+            if (next[i] !== prev[i]) return next[i] > prev[i];
+        }
+        return false;
+    }
+
+    function saveRuntime({ version, ref }) {
+        try {
+            root.localStorage.setItem(ADOPTED_RUNTIME_KEY, JSON.stringify({ version, ref }));
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    function selectRuntime() {
+        try {
+            const saved = JSON.parse(root.localStorage.getItem(ADOPTED_RUNTIME_KEY));
+            if (isRuntimePointer(saved, 'storage') && isNewerVersion(saved.version, RUNTIME_VERSION)) return saved;
+        } catch { /* 存储不可用或记录损坏，不影响卡内版本启动。 */ }
+        const bundled = { version: RUNTIME_VERSION, ref: RUNTIME_REF };
+        saveRuntime(bundled);
+        return bundled;
+    }
+
+    async function checkRuntimeUpdate(currentVersion) {
+        const path = `latest.json?t=${Date.now()}`;
+        const urls = [
+            `${RAW_PROXY_PREFIXES[0]}https://raw.githubusercontent.com/${RUNTIME_REPO}/main/${path}`,
+            `https://cdn.jsdelivr.net/gh/${RUNTIME_REPO}@main/${path}`,
+        ];
+        try {
+            updateController = new root.AbortController();
+            const { signal } = updateController;
+            const requests = urls.map(async url => {
+                const response = await root.fetch(url, { credentials: 'omit', signal });
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                const pointer = await response.json();
+                if (!isRuntimePointer(pointer, 'latest')) throw new Error('无效的版本指针');
+                return pointer;
+            });
+            const latest = await withTimeout(Promise.any(requests), 3000, 'latest.json');
+            if (!leftPage && isNewerVersion(latest.version, currentVersion)) showRuntimeUpdate(latest);
+        } catch { /* 后台检查失败时静默，不改变本次启动版本。 */ }
+        finally { updateController?.abort(); }
+    }
+
+    function showRuntimeUpdate(latest) {
+        if (doc.getElementById(UPDATE_CARD_ID)) return;
+        const card = doc.createElement('aside');
+        card.id = UPDATE_CARD_ID;
+        card.setAttribute('aria-live', 'polite');
+        card.innerHTML = `<style>
+#${UPDATE_CARD_ID} {
+  position: fixed; z-index: 2147483646; right: max(16px, 3vw); top: max(84px, 10vh);
+  box-sizing: border-box; width: min(320px, 100vw - 32px); padding: 16px 18px 6px;
+  border: none; border-radius: 6px; background: rgba(12,13,16,.72); backdrop-filter: blur(18px);
+  box-shadow: 0 8px 28px rgba(0,0,0,.18); color: #eceae4; pointer-events: none;
+  font: 14px/1.65 'PingFang SC','Microsoft YaHei UI',sans-serif; letter-spacing: .04em;
+  overflow-wrap: anywhere; text-wrap: balance; text-align: left;
+}
+#${UPDATE_CARD_ID} div { display: flex; justify-content: flex-end; gap: 16px; margin-top: 4px; }
+#${UPDATE_CARD_ID} button {
+  appearance: none; background: transparent; border: none; box-shadow: none; outline: 0;
+  padding: 0; min-width: 44px; min-height: 44px; color: inherit; font: inherit; letter-spacing: .1em;
+  cursor: pointer; pointer-events: auto;
+}
+#${UPDATE_CARD_ID} button + button { color: rgba(236,234,228,.64); }
+#${UPDATE_CARD_ID} button:is(:hover,:focus-visible) { color: #eceae4; text-shadow: 0 0 6px rgba(236,234,228,.38); }
+@media (max-width: 640px) {
+  #${UPDATE_CARD_ID} {
+    top: auto; bottom: max(16px, env(safe-area-inset-bottom)); width: min(216px, 46vw);
+    padding: 12px 14px 4px; font-size: 13px;
+  }
+}
+</style><span></span><div></div>`;
+        const message = card.querySelector('span');
+        message.textContent = latest.reimport
+            ? `${latest.version} 改动了角色卡内容，请重新导入角色卡`
+            : `发现新版本 ${latest.version} · ${latest.notes}`;
+        function addButton(label, onClick) {
+            const button = doc.createElement('button');
+            button.type = 'button';
+            button.textContent = label;
+            button.addEventListener('click', onClick);
+            card.querySelector('div').appendChild(button);
+        }
+        if (!latest.reimport) {
+            addButton('更新', () => {
+                if (saveRuntime(latest)) root.location.reload();
+                else message.textContent = '无法保存版本，请允许本地存储后重试';
+            });
+        }
+        addButton(latest.reimport ? '知道了' : '稍后', () => card.remove());
+        doc.body.appendChild(card);
+    }
+
+    function buildCandidateSources(ref, customBase) {
         if (customBase) {
             return [{ mode: 'direct', host: '', base: customBase }];
         }
@@ -532,9 +643,9 @@
         const list = orderedHosts.map((host) => ({
             mode: 'direct',
             host,
-            base: `https://${host}/gh/${RUNTIME_REPO}@${RUNTIME_REF}`,
+            base: `https://${host}/gh/${RUNTIME_REPO}@${ref}`,
         }));
-        const rawBase = `https://raw.githubusercontent.com/${RUNTIME_REPO}/${RUNTIME_REF}`;
+        const rawBase = `https://raw.githubusercontent.com/${RUNTIME_REPO}/${ref}`;
         for (const prefix of RAW_PROXY_PREFIXES) {
             list.push({
                 mode: 'blob',
@@ -773,7 +884,10 @@
         };
         bootUi.acquire('igs', root[DB_LOADER_KEY]?.loading ? (root[DB_LOADER_KEY].stage || '正在同步数据库核心…') : '正在载入运行环境…', 12);
 
-        const candidates = buildCandidateSources();
+        const customBase = typeof root.IGS_SURVIVAL_BASE_URL === 'string'
+            ? root.IGS_SURVIVAL_BASE_URL.trim().replace(/\/+$/, '') : '';
+        const selected = customBase ? null : selectRuntime();
+        const candidates = buildCandidateSources(selected?.ref, customBase);
         const bundleName = root.IGS_DEBUG === true ? 'igs-survival.bundle.debug.js' : 'igs-survival.bundle.js';
         const cssCandidates = candidates.filter((c) => c.mode === 'direct').map((c) => `${c.base}/igs-survival.bundle.css`);
         // 生产 bundle 默认在 import 时自启动；宿主接管时须等零层挂载后再显式启动。
@@ -781,7 +895,9 @@
         root.IGS_AUTO_BOOTSTRAP = false;
         let runtime;
         try {
-            [runtime] = await Promise.all([loadRuntimeModule(candidates, bundleName), loadRuntimeCss(cssCandidates)]);
+            const loading = Promise.all([loadRuntimeModule(candidates, bundleName), loadRuntimeCss(cssCandidates)]);
+            if (selected) void checkRuntimeUpdate(selected.version);
+            [runtime] = await loading;
         } finally {
             if (previousAutoBoot === undefined) delete root.IGS_AUTO_BOOTSTRAP;
             else root.IGS_AUTO_BOOTSTRAP = previousAutoBoot;
