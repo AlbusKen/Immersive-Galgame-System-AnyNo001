@@ -1,5 +1,6 @@
 import { TIME_SLOTS } from '../../survival/clock.js';
 import { activeSpire, resolveDestinationById } from '../../survival/expedition-planner.js';
+import { tacticalHp } from '../../survival/survivor-engine.js';
 import { checkSpireLoad, spireWeight, SPIRE_LOAD_LIMIT, computeExpeditionCarryState, computeExtractionAmbushChance, isSpireDowned } from '../../survival/spire-map-engine.js';
 import { spireRoomEvent } from '../../survival/spire-events.js';
 import { getSkillStatLabel } from '../../survival/camp-skill-check.js';
@@ -304,8 +305,7 @@ function deckChoice(mode, card, index) {
 function memberRow(member, portrait) {
     const down = isSpireDowned(member);
     const max = Math.max(1, Math.round(Number(member.maxHp) || 100));
-    const current = Number.isFinite(member.hp) ? member.hp : max * (1 - (member.injury || 0) / 100);
-    const hp = down ? 0 : Math.min(max, Math.max(0, Math.round(current)));
+    const hp = down ? 0 : tacticalHp(member, max, 'expedition');
     const stamina = Math.min(100, Math.max(0, Math.round(member.stamina ?? 100)));
     const injury = describeInjuryTier(Math.max(member.injury || 0, 100 - 100 * hp / max));
     const severe = member.wounds?.some(w => /重伤|重度|重创/.test(w.label || w) || ['heavy', 'severe'].includes(w.severity));

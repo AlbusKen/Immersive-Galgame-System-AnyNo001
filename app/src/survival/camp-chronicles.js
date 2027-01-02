@@ -1,6 +1,7 @@
 // 程序账本：记录、投影与分层淘汰。纪要召回由数据库负责。
 import { isLedgerCovered, participantNames } from './camp-ledger-compression.js';
-import { revealsPrivateRole } from './camp-intrigue-engine.js';
+// 内斗引擎也会写账本；打包时须在调用处读取导出，避免循环初始化期间提前解构。
+import * as intrigue from './camp-intrigue-engine.js';
 
 export const MEMORY_RECALL_COUNT = 30;
 export const MEMORY_RECALL_RECENT_TURNS = 2;
@@ -19,7 +20,7 @@ export function personalLedgerExperience(state, entry, id) {
         : Array.isArray(entry.participants) && (entry.participants.includes(id) || (npc.name && entry.participants.includes(npc.name)));
     if (!attended) return { attended: false };
     const text = uniqueStrings([entry.title, entry.overview, entry.details, !entry.overview && entry.summary]).join('；');
-    return { attended: true, text: revealsPrivateRole(text) ? '' : text };
+    return { attended: true, text: intrigue.revealsPrivateRole(text) ? '' : text };
 }
 
 // 只按天稳定排序，同日沿用账本顺序。压缩批次只投一次，保留参与人、经过与影响。

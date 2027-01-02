@@ -162,6 +162,20 @@ function loadSurvivalBundle() {
     return compileFunction(`${modules.replaceAll('import.meta.url', 'bundleUrl')}\nreturn __igsRequire;`, ['bundleUrl'])(debug.href);
 }
 
+test('survival bundle: 废土遭遇导演能召回亲历账本并过滤隐秘身份', () => {
+    const fromBundle = loadSurvivalBundle();
+    // 按正式入口的顺序初始化，不能先加载账本，否则会掩盖循环依赖的解构时机。
+    fromBundle('src/index-survival.js');
+    const { expeditionMemory } = fromBundle('src/survival/camp-event-director.js');
+    const seen = { day: 1, title: '街区警务站', participants: ['lead'] };
+    const state = {
+        clock: { day: 1 },
+        survivors: { byId: { lead: { name: '林野' } } },
+        chronicles: [seen, { ...seen, title: '发现内鬼' }],
+    };
+    assert.deepEqual(expeditionMemory(state, ['lead']).state.chronicles, [seen]);
+});
+
 test('survival DLC stub: syncDlcFx returns an array', () => {
     assert.ok(Array.isArray(dlcModsStub.syncDlcFx()));
 });

@@ -746,7 +746,7 @@ function survivalVictorySummaryHtml(f) {
     if (!chips.length) return '';
     return `<div class="igs-combat-row igs-combat-survival-summary" data-survival-victory-summary="1"><span class="igs-combat-label">本场收益</span>${chips.join('')}</div>`;
 }
-// 结算的战利品区：读取中 / 读取失败只出状态行；读到后出牌，选定后才出重新抽取（积分不足置灰，不能重抽时不出按钮）。没有 offer（status none）时不出。
+// 生存版仅在选定前重抽；原版保留选定后重抽。积分不足置灰，不能重抽时不出按钮。
 function lootHtml(v) {
     const f = v.flip;
     if (!f || f.status === 'none') return '';
@@ -758,7 +758,8 @@ function lootHtml(v) {
     // 自己翻开神话：其余牌多停一拍再翻（样式层按 data-pause 加延迟）。
     const pause = f.cards.some((c) => struck.has(c.position) && c.slot?.rarity === 'mythic');
     const r = f.reroll;
-    const reroll = f.done && r && (r.available || r.reason === 'combat-points-insufficient')
+    const survival = v.end?.outcome === 'victory' && Boolean(f.survivalSummary);
+    const reroll = (survival ? !f.done : f.done) && r && (r.available || r.reason === 'combat-points-insufficient')
         ? btn('reroll', r.cost > 0 ? `重抽·${r.cost}积分` : '重抽·免费', { disabled: pending || !r.available, full: r.cost > 0 ? `重新抽取（消耗${r.cost}积分）` : '重新抽取（免费）' }) : '';
     const chosenSlot = f.done ? f.cards.find((c) => c.chosen)?.slot : null;
     const count = chosenSlot ? rewardCardChoices(chosenSlot).length : 0;
@@ -772,7 +773,6 @@ function lootHtml(v) {
         : (f.card === 'skip' ? '已跳过' : '跳过');
     const skip = count && (!single || singlePending) ? btn('pick-card', skipLabel, { id: 'skip', disabled: pending }) : '';
     const tools = `${accept}${skip}${reroll}${purgeButton(f, pending)}${upgradeButton(f, pending)}`;
-    const survival = v.end?.outcome === 'victory' && Boolean(f.survivalSummary);
     const inlineDecision = survival && singlePending && f.needCard === true;
     const choices = lootChoicesHtml(f, pending, singlePending ? tools : '', inlineDecision);
     const details = inlineDecision ? choices + traitSourceHtml(f) : traitSourceHtml(f) + choices;

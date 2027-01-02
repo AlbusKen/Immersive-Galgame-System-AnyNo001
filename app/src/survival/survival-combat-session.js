@@ -34,7 +34,7 @@ import { checkSpireLoad } from './spire-map-engine.js';
 import { spireBagItem, buildSurvivalCombatLedgerEntries, buildSurvivalFlipContext, computeSurvivalVictorySpoils } from './survival-combat-rewards.js';
 import { RECIPES } from './industry-engine.js';
 import { mergeUnifiedTacticalBag, UNIFIED_TACTICAL_ITEM_DEFS } from './camp-arsenal.js';
-import { buildAllyBondPassive, buildSurvivorSkillCharacter, deriveDefaultAbilities } from './survivor-engine.js';
+import { buildAllyBondPassive, buildSurvivorSkillCharacter, deriveDefaultAbilities, tacticalHp } from './survivor-engine.js';
 import { buildAllySpecialtyCombatPassive } from './specialty-bonuses.js';
 
 const AUTO_STEP_LIMIT = 400;
@@ -292,22 +292,13 @@ function buildProtagonistKit(protagonist, spec) {
     };
 }
 
-function startingHp(survivor, maxHp, kind) {
-    // 已回写的剩余生命含战损，不再按伤势标签重复扣血。旧档仍走原伤势估算。
-    if (kind === 'expedition' && Number.isFinite(survivor?.hp) && survivor.hp > 0) {
-        return clamp(Math.round(survivor.hp), 1, maxHp);
-    }
-    const woundPenalty = Math.min(Math.round(maxHp * 0.35), (survivor?.wounds?.length || 0) * 8);
-    return Math.max(Math.round(maxHp * 0.45), maxHp - woundPenalty);
-}
-
 function buildAllySkillUnit(survivor, index, defenseBonus = 0, kind = 'expedition', maxHpBonus = 0) {
     const built = buildSurvivorSkillCharacter({ ...survivor, status: 'member' });
     const profile = built.ok ? built.profile : null;
     const id = safeUnitId(profile?.id || `ally_${index + 1}`, `ally_${index + 1}`);
     const baseMaxHp = clamp(Number(profile?.base?.hp) || 58, 36, 130);
     const maxHp = clamp(baseMaxHp + Math.max(0, Math.round(Number(maxHpBonus) || 0)), 36, 180);
-    const hp = startingHp(survivor, maxHp, kind);
+    const hp = tacticalHp(survivor, maxHp, kind);
     const passives = Array.isArray(profile?.passives) ? profile.passives.map((p) => ({ ...p })) : [];
     const specialty = buildAllySpecialtyCombatPassive(survivor, built.tacticalPassives);
     if (specialty) passives.push(specialty);
@@ -583,7 +574,7 @@ export function buildSurvivalCombatSetup({
         ? clamp(Math.round(Number(ledgerStats?.hp) || 80), 40, 240)
         : clamp(Math.round(62 + con * 2.4), 60, 120);
     const maxHp = clamp(baseHeroMaxHp + totalHeroHpBonus, 40, 280);
-    const hp = startingHp(protagonist, maxHp, kind);
+    const hp = tacticalHp(protagonist, maxHp, kind);
     const speed = useLedgerHero
         ? clamp(Math.round(Number(ledgerStats?.speed) || 100), 50, 200)
         : clamp(Math.round(88 + dex * 2.2), 80, 150);
@@ -1091,17 +1082,18 @@ export function createSurvivalCombatSession(config = {}) {
 
     function viewOfFlip(ctx) {
         if (!ctx) return { status: 'none' };
-        const rerollCost = Number.isFinite(Number(ctx.rerollCost))
-            ? Number(ctx.rerollCost)
-            : SURVIVAL_POINTS_ECONOMY.pricing.reroll;
-        const view = flipView(
-            ctx.offer,
-            ctx.pick,
-            { points: ctx.points, payer: ctx.payer, locked: committed, free: ctx.freeReroll === true, rerollCost },
-            ctx.purge,
-            ctx.upgrade,
-        );
+        const view = flipView(ctx.offer, ctx.pick, rerollOptions(ctx), ctx.purge, ctx.upgrade);
         return ctx.victorySummary ? { ...view, survivalSummary: ctx.victorySummary } : view;
+    }
+
+    function rerollOptions(ctx) {
+        return {
+            points: ctx.points,
+            payer: ctx.payer,
+            locked: committed || ctx.pick.choice !== null,
+            free: ctx.freeReroll === true,
+            rerollCost: Number.isFinite(Number(ctx.rerollCost)) ? Number(ctx.rerollCost) : SURVIVAL_POINTS_ECONOMY.pricing.reroll,
+        };
     }
 
     function ensureVictoryFlipContext(battleState) {
@@ -1155,12 +1147,7 @@ export function createSurvivalCombatSession(config = {}) {
     const flip = (index) => updateFlip((ctx) => flipCard(ctx.offer, ctx.pick, index));
     const choose = (index) => updateFlip((ctx) => chooseCard(ctx.offer, ctx.pick, index));
     const pickCard = (value) => updateFlip((ctx) => pickCardChoice(ctx.offer, ctx.pick, value));
-    const reroll = () => updateFlip((ctx) => rerollPick(ctx.offer, ctx.pick, {
-        points: ctx.points,
-        payer: ctx.payer,
-        free: ctx.freeReroll === true,
-        rerollCost: Number.isFinite(Number(ctx.rerollCost)) ? Number(ctx.rerollCost) : SURVIVAL_POINTS_ECONOMY.pricing.reroll,
-    }));
+    const reroll = () => updateFlip(ctx => rerollPick(ctx.offer, ctx.pick, rerollOptions(ctx)));
     function state() {
         return {
             ...current,
