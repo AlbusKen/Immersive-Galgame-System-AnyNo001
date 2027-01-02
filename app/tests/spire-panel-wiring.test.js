@@ -419,6 +419,18 @@ test('第05层预取 scope-changed 只按当前存档重投已生成的正文，
     assert.equal(ctx.api.spirePanel.isOpen(), false);
 });
 
+test('第05层踏入废土遭遇：导演出题写入 prefetch，事件窗展示同一道题', async t => {
+    const ctx = runtime(t, beforeThirdFloor());
+    await walkToStory(ctx, false);
+    await until(() => ctx.doc.querySelector('.story-choice, [data-spire-action="retry"]'));
+    const body = ctx.doc.querySelector('.room-body')?.textContent;
+    assert.equal(ctx.doc.querySelector('[data-spire-action="retry"]'), null, body);
+    const { prefetch } = (await ctx.api.replayCampWithDrafts()).preview.expeditions.byId.run;
+    assert.equal(ctx.calls.filter(c => c.key === 'spire-event-director').length, 1);
+    assert.deepEqual([...ctx.doc.querySelectorAll('.story-choice span')].map(el => el.textContent),
+        prefetch.event.choices.map(choice => choice.label));
+});
+
 test('第05层导演失败不放行，原地重试仍由导演出题，不改走模板奇遇', async t => {
     const ctx = runtime(t, beforeThirdFloor());
     storyModels(ctx);
