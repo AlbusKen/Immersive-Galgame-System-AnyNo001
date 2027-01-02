@@ -3,8 +3,8 @@
     'use strict';
 
     const RUNTIME_REPO = 'AlbusKen/igs-survival-runtime';
-    const RUNTIME_REF = '67ec3b0bb969abebbb234b96e89157abd3610fa5';
-    const RUNTIME_VERSION = '0.47.0';
+    const RUNTIME_REF = 'a063b428d01e3d748188b7ee222d77e292f25cb6';
+    const RUNTIME_VERSION = '0.48.0';
     const JSD_MIRROR_HOSTS = [
         'cdn.jsdmirror.com',
         'jsd.onmicrosoft.cn',
