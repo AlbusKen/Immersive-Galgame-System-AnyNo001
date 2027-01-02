@@ -64,7 +64,7 @@ export function createLedgerCompressionRunner({ getContext, getApi, logicalSourc
         for (let attempt = 0; attempt < 2 && job.alive(); attempt++) {
             const messages = ledgerMessages(table.recent,
                 attempt ? '上次格式或字数不符，请严格遵守 JSON 字段和字数限制。' : '');
-            if (people.length) messages[0].content += `\n本批人物：${people.map(npcPromptName).join('、')}。`;
+            if (people.length) messages[1].content += `\n本批人物：${people.map(npcPromptName).join('、')}。`;
             const text = await secondaryLlm.request({ messages, recall }, {
                 leaseKey: 'survival-ledger-compression', shouldStart: job.alive,
             });
