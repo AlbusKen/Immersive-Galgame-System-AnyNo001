@@ -777,7 +777,7 @@ test('T24 / T23 / T21 / T14 / T07 / T18: remedy fallback targeting, 0% durabilit
         expAdvBtn.click();
         await new Promise((r) => setTimeout(r, 20));
         const loaded = await ds2.load(sc2);
-        assert.equal(loaded.draft?.items?.[0]?.op?.op, 'clock', 'T14: clicking expedition advance enqueues clock op');
+        assert.deepEqual(loaded.draft.items.map(item => item.op.op), ['clock-mode', 'clock'], 'T14: clicking expedition advance enqueues clock op');
     } finally {
         panel2.destroy();
         dom2.window.close();

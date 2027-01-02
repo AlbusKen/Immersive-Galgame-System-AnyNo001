@@ -2581,24 +2581,25 @@ export function createCampPanel({
         }
     }
 
-    async function enqueueDraftOp(op, successText, options) {
-        const before = lastView?.preview?.clock;
-        const saved = await flushRealtimeMinutes();
-        if (!saved.ok) return saved;
-        if (op.op === 'clock' && before) {
-            const clock = lastView.preview.clock;
-            // 点击到入账之间若恰好越界，仍只推进到按钮原本指向的时刻。
-            const advance = op.advance - (clock.totalSlots - before.totalSlots);
-            if (advance <= 0) return saved;
-            op = { ...op, advance };
-            successText = `${op.reason}（+${hoursTo(clock, advance)} 小时）`;
+    async function enqueueDraftOp(op, successText, { silentError = false } = {}) {
+        const clockEntry = op.op === 'clock-tick' || op.op === 'clock-mode';
+        if (!clockEntry) {
+            const before = lastView?.preview?.clock;
+            flushRealtimeMinutes();
+            // 无待入账分钟时同步进入草稿存储，保留按钮防重入的原有时序。
+            if (rtWrite) {
+                const saved = await rtWrite;
+                if (!saved.ok) return saved;
+            }
+            if (op.op === 'clock' && before) {
+                const clock = lastView.preview.clock;
+                // 点击到入账之间若恰好越界，仍只推进到按钮原本指向的时刻。
+                const advance = clock === before ? op.advance : op.advance - (clock.totalSlots - before.totalSlots);
+                if (advance <= 0) return { ok: true };
+                op = { ...op, advance };
+                successText = `${op.reason}（+${hoursTo(clock, advance)} 小时）`;
+            }
         }
-        const result = await appendDraftOp(op, successText, options);
-        if (result.ok && anchorMs !== null && !pendingMinutes) resetRealtimeAnchor();
-        return result;
-    }
-
-    async function appendDraftOp(op, successText, { silentError = false } = {}) {
         if (!lastView || !lastView.ok || !lastView.scope) {
             if (!silentError) showToast('营地快照尚未就绪', 'bad');
             return { ok: false, reason: 'camp-view-not-ready' };
@@ -2638,6 +2639,7 @@ export function createCampPanel({
             if (!silentError) showToast(error?.message || (rejection ? '操作被规则拒收' : '营地刷新失败'), 'bad');
             return { ok: false, reason: error?.reason, message: error?.message };
         }
+        if (!clockEntry && anchorMs !== null && !pendingMinutes) resetRealtimeAnchor();
         if (successText) showToast(successText, 'info');
         return { ok: true, id: res.id };
     }
@@ -8234,12 +8236,12 @@ export function createCampPanel({
         return rtWrite;
 
         async function commitClock() {
-            if (switching) return appendDraftOp({ v: 1, op: 'clock-mode', mode: 'minute' });
+            if (switching) return enqueueDraftOp({ v: 1, op: 'clock-mode', mode: 'minute' });
             const scopeKey = resolveRtScopeKey(lastView);
             while (pendingMinutes > 0) {
                 const queue = lastView.preview.camp.workQueue || [];
                 const minutes = pendingMinutes;
-                const result = await appendDraftOp({ v: 1, op: 'clock-tick', minutes });
+                const result = await enqueueDraftOp({ v: 1, op: 'clock-tick', minutes });
                 if (!result.ok || !isOpen || destroyed || resolveRtScopeKey(lastView) !== scopeKey) return result;
                 const next = lastView.preview;
                 const completed = queue.findLast(job => job.status === 'running'

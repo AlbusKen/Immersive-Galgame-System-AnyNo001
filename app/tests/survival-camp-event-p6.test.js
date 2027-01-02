@@ -1864,7 +1864,7 @@ test('FX1-B1: mismatched narrative tag leaves linked event active; failed fallba
     await logicalSource.read();
     const realStore = createDraftsStore({ indexedDB: null });
     let attempts = 0;
-    const store = { ...realStore, enqueueOp: (...args) => ++attempts === 1
+    const store = { ...realStore, enqueueOp: (...args) => args[1].op === 'event-resolve' && ++attempts === 1
         ? Promise.resolve({ ok: false, reason: 'narrative-write-failure' }) : realStore.enqueueOp(...args) };
     const igs = bootstrapIGS({ global: win, igsUi: createFakeIgsUi(), indexedDB: null,
         draftsStore: store, segmentRunner: runner, logicalSource, survivalConfig: getConfig(),

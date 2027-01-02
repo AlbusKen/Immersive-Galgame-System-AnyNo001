@@ -120,7 +120,9 @@ test('零层为空仍从草稿恢复；草稿读取失败不能被当成空档',
     failed = false;
     doc.querySelector('[data-welcome-retry]').click();
     await until(campOpen);
-    assert.deepEqual(await store.load(scope), saved);
+    const { draft } = await store.load(scope);
+    assert.deepEqual(draft.items.slice(0, 1), saved.draft.items);
+    assert.deepEqual(draft.items.slice(1).map(item => item.op), [{ v: 1, op: 'clock-mode', mode: 'minute' }]);
 });
 
 test('已建营时单条草稿损坏不锁档，其他草稿仍参与回放，继续可回营', async t => {
