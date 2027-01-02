@@ -2228,8 +2228,8 @@ export function bootstrapIGS(options = {}) {
         for (let attempt = 1; current() && result.phase === SEGMENT_PHASES.FAILED; attempt++) {
             if (attempt === 3) {
                 const scope = logicalSource.getCached();
-                const saved = await draftsStore.enqueueOp(scope, { v: 1, op: 'event-demote', eventId: id }, { source: 'event-director' });
-                if (current() && saved.ok) segmentRunner.clearRecord(id);
+                await draftsStore.enqueueOp(scope, { v: 1, op: 'event-demote', eventId: id }, { source: 'event-director' });
+                if (current()) segmentRunner.clearRecord(id);
                 return;
             }
             result = await segmentRunner.retry(id);

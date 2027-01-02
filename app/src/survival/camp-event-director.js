@@ -430,7 +430,8 @@ export function selectDirectorType(state, radio = false) {
     for (const select of eventTypes) {
         const type = select(state, radio);
         if (!type) continue;
-        if (!radio && (type.profile === 'camp' || type.profile === 'recruit')) type.important = majorEventDue(state);
+        if (type.profile === 'recruit') type.important = false;
+        else if (!radio && type.profile === 'camp') type.important = majorEventDue(state);
         return type;
     }
 }

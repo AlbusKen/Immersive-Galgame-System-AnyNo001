@@ -66,6 +66,13 @@ test('旧档从零开始，只在气泡落地后计数；达到阈值后同一�
     assert.deepEqual(replay.events.byId[history.at(-1).eventId].choices, history.at(-1).choices);
 });
 
+test('达到重要阈值的早期招募仍作为普通题计数', () => {
+    const state = replayJournal([firstTurn()], config);
+    state.clock.day = 2;
+    Object.assign(state.events, { ordinaryCount: 3, majorThreshold: 3 });
+    assert.deepEqual(selectDirectorType(state), { profile: 'recruit', important: false });
+});
+
 test('指纹仅随名单、阵亡、重伤和营长离营变化', () => {
     const state = replayJournal([firstTurn()], config);
     const before = majorEventFingerprint(state);
@@ -80,7 +87,7 @@ test('指纹仅随名单、阵亡、重伤和营长离营变化', () => {
     assert.notEqual(majorEventFingerprint(state), before);
 });
 
-async function harness(t, { failed = false, guide = false, withDraft = false } = {}) {
+async function harness(t, { failed = false, guide = false, withDraft = false, rejectDemotion = false } = {}) {
     const dom = new JSDOM('<div id="chat"></div><div id="igs-overlay" class="open"><div id="igs-ctrl-bar"></div><div id="igs-bg"></div></div>', { url: 'http://localhost/' });
     const win = dom.window;
     if (!guide) win.localStorage.setItem(CAMP_GUIDE_STORAGE_KEY, '1');
@@ -112,19 +119,21 @@ async function harness(t, { failed = false, guide = false, withDraft = false } =
     };
     const logicalSource = createLogicalChatSource(() => api);
     await logicalSource.read();
+    let render;
     const igs = bootstrapIGS({ global: win, indexedDB: null, logicalSource, survivalConfig: config,
         igsUi: { openReader(payload) { readers.push(payload); return { ok: true }; }, closeReader() {},
             getState: () => ({ activeReader: readers.length ? { mode: 'web' } : null }), refreshCurrentScene() {}, destroy() {} },
-        campEventDirector: {}, campChatterDirector: {}, autoAttachExplorationPill: false,
+        campEventDirector: { subscribe(fn) { render = fn; } }, campChatterDirector: {}, autoAttachExplorationPill: false,
         autoAttachCampLauncher: false, autoEnterSurvivalUi: false, startupDelayMs: 60000 });
     t.after(async () => { await igs.shutdown(); win.close(); });
     const panel = igs.campPanel;
+    if (rejectDemotion) t.mock.method(igs.draftsStore, 'enqueueOp', async () => ({ ok: false }), { times: 1 });
     if (withDraft) {
         const view = await panel.refresh();
         assert.ok((await igs.draftsStore.enqueueOp(view.scope, spawn)).ok);
     } else await panel.refresh();
     await until(() => previews.length);
-    return { igs, panel, win, doc: win.document, previews, commits, readers, turns,
+    return { igs, panel, win, doc: win.document, previews, commits, readers, turns, render,
         runner: igs.segmentRunner, rec: () => igs.segmentRunner.getState(id) };
 }
 
@@ -229,7 +238,7 @@ test('scope-changed 不去掉期望值重投，释放锁并重写', async t => {
     assert.equal(h.commits.length, 1);
 });
 
-test('普通提交失败释放开演占用，不触发预写降级', async t => {
+test('开演提交失败释放占用，连续重绘不重试，刷新后才重试一次', async t => {
     const h = await harness(t);
     await h.igs.openCampMain();
     h.previews[0].finish();
@@ -239,6 +248,21 @@ test('普通提交失败释放开演占用，不触发预写降级', async t => 
     assert.equal(h.rec().segments[0].committed, false);
     assert.equal(h.previews.length, 1);
     assert.equal(h.turns.length, 1);
+    for (let i = 0; i < 3; i++) h.render();
+    await delay(0);
+    assert.equal(h.commits.length, 1);
+    await h.panel.refresh();
+    await until(() => h.commits.length === 2);
+    assert.equal(h.previews.length, 1);
+});
+
+test('降级草稿保存失败清掉失败段，刷新后能重新预写', async t => {
+    const h = await harness(t, { failed: true, rejectDemotion: true });
+    await until(() => h.previews.length === 3 && !h.rec());
+    assert.equal(h.panel.getState().lastView.preview.events.byId[id].important, true);
+    await h.panel.refresh();
+    await until(() => h.previews.length === 6 && !h.rec());
+    assert.equal(h.commits.length, 0);
 });
 
 test('预写连续失败三次，去掉标记，按原梗概和选项显示气泡', async t => {

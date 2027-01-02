@@ -2003,6 +2003,7 @@ export function createCampPanel({
     let supplyRemedyResId = null; // R21：当前展开补救建议的告急资源
     let lastView = null;
     let majorEvent = null;
+    let failedMajorOpening = null;
     let stickyReplayOptions = {};
     let toastTimer = null;
     let activeToast = null; // { message, tone } — 跨 renderCurrentView 重绘保留当前提示，避免 refresh/render 瞬间抹掉 toast
@@ -11515,14 +11516,19 @@ export function createCampPanel({
             } else {
                 maybeAutoStartOnboardingGuide(lastView);
             }
-            if (majorEvent && onOpenImmersiveEvent && activeTab === 'build' && mapViewMode === 'oil'
+            if (majorEvent && majorEvent !== failedMajorOpening && onOpenImmersiveEvent && activeTab === 'build' && mapViewMode === 'oil'
                 && !drawerOpen && !depotOpen && !controlsOpen && !transition && !pendingChats.size && !pendingDepartIds.has('lead')
                 && !higherPriorityModalActive && !threatArrivalModalHtml && !hasBlockingModalForGuide(lastView)
                 && !onboardingGuide?.isActive?.() && !isMajorOpeningBlocked?.() && !getProtagonistBusyLock(preview)
                 && getEventSegState(majorEvent.id)?.phase === 'segment-ready') {
-                void Promise.resolve(onOpenImmersiveEvent('opening', majorEvent.id)).then(result => {
-                    if (result?.ok === false && !result.discarded) showToast(result.message || '现场展开受阻，请稍后重试', 'bad');
-                }).catch(error => showToast(error?.message || '现场展开受阻，请稍后重试', 'bad'));
+                const opening = majorEvent;
+                const failed = error => {
+                    failedMajorOpening = opening;
+                    showToast(error?.message || '现场展开受阻，请稍后重试', 'bad');
+                };
+                void Promise.resolve(onOpenImmersiveEvent('opening', opening.id)).then(result => {
+                    if (result?.ok === false && !result.discarded) failed(result);
+                }, failed);
             }
         } else {
             camp3d.detach();
@@ -11652,6 +11658,7 @@ export function createCampPanel({
             }
         }
         lastView = view;
+        failedMajorOpening = null;
         // 使用草稿订阅和初次回放已读出的状态；据点未打开时同样预写，不额外查档。
         majorEvent = view?.ok && !view.pendingReadError
             ? Object.values(view.preview?.events?.byId || {}).find(ev => ev.important && ev.status === 'active') : null;
