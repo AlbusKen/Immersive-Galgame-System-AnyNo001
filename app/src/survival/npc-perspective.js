@@ -1,4 +1,5 @@
 // 角色的事实投影：先按来源与在场资格筛选，只提供可直接确认的事实。不能从文本里的姓名推断参加过。
+import { npcPromptName } from './survivor-gender.js';
 import { getBuildingDefsMap } from './camp-engine.js';
 import { activeSquadIds, isDetained, privateCaseDialogue, privateRoleMotive, readCampOrder, revealsPrivateRole } from './camp-intrigue-engine.js';
 import { personalLedgerExperience } from './camp-chronicles.js';
@@ -151,7 +152,7 @@ export function buildNpcPerspectivePacket(state, survivorId, {
             : '你只知道自己亲眼见过和入营后听闻的日常事实；若营长问起你不了解的异常或他人的私事，自然表示不清楚、没在场或反问，绝不凭空编造细节或主动揣测阴谋。',
     ].filter(Boolean);
     return {
-        survivorId: s.id, name: s.name || s.id, roleTitle: s.roleTitle || '幸存者', appearance: s.appearance || s.spriteDesc || '',
+        survivorId: s.id, name: s.name || s.id, promptName: npcPromptName(s), roleTitle: s.roleTitle || '幸存者', appearance: s.appearance || s.spriteDesc || '',
         mood: synthesizeNpcMoodAndStance(state, s, config), whereabouts, memories, publicFacts, blindSpots,
         ...(secretSelf ? { secretSelf } : {}),
         ...(privateCases?.facts.length ? { privateCases } : {}),

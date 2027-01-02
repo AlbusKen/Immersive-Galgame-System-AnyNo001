@@ -1,6 +1,8 @@
 // 拼装立绘配方生成器（计划第 14 节 / v3 多脸型与女性胸型配套）：
 // 先锁定性别，再按外貌、种子与套件推荐挑选同轨部件；始终保留 requires / excludes 约束。
 
+import { normalizeSpriteGender } from '../survivor-gender.js';
+export { normalizeSpriteGender };
 import { BASE_TEMPLATE_META, OUTFIT_TEMPLATE_META } from './kits.js';
 import { WASTELAND_V2_MANIFEST } from './wasteland-v2-manifest.js';
 
@@ -26,14 +28,6 @@ function createPrng(seedText) {
         t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
         return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
     };
-}
-
-export function normalizeSpriteGender(raw) {
-    if (typeof raw !== 'string') return null;
-    const value = raw.trim().toLowerCase();
-    if (['masc', 'male', 'm', '男', '男性'].includes(value)) return 'masc';
-    if (['fem', 'female', 'f', '女', '女性'].includes(value)) return 'fem';
-    return null;
 }
 
 export function resolvePartGender(part, layerId = '') {

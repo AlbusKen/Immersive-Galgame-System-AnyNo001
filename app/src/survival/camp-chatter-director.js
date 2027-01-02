@@ -335,7 +335,7 @@ export function buildChatterPromptMessages({ state, config = null, threatHud = g
         const p = buildNpcPerspectivePacket(state, s.id, { config, ambient: true });
         const bonds = present.filter(b => b !== s && npcRelationship(s, b)).map(b => `${b.name}是${npcRelationship(s, b)}`);
         const tone = p.secretSelf ? '措辞略有保留，和平常一样，不表现紧张。' : '';
-        return [`- id="${s.id}" ${p.name}（${p.roleTitle}）`, p.mood, tone, ...bonds,
+        return [`- id="${s.id}" ${p.promptName}（${p.roleTitle}）`, p.mood, tone, ...bonds,
             p.whereabouts[0], ...p.publicFacts, ...p.blindSpots.slice(0, -1)].join('；');
     }).join('\n');
 

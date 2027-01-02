@@ -4,7 +4,7 @@
 import { composeSprite } from './composer.js';
 import { buildSpriteCacheKey } from './cache.js';
 import { isLegacyWastelandKit } from './kit-loader.js';
-import { normalizeSpriteGender, rollRecipe, sanitizeRecipeGender } from './recipe.js';
+import { inferGenderFromText, normalizeSpriteGender, rollRecipe, sanitizeRecipeGender } from './recipe.js';
 
 export function createSurvivalSpriteProvider({
     kits = new Map(),
@@ -90,6 +90,8 @@ export function createSurvivalSpriteProvider({
             const diagnostics = [];
             return { recipe: sanitizeRecipeGender(kit, saved, gender, { diagnostics }), diagnostics };
         }
+        // 文本先创建的同伴没有性别线索时保持剪影，不随机决定性别。
+        if (surv && surv.id !== 'lead' && !gender && !inferGenderFromText(ctx?.appearanceText || surv.appearance)) return null;
         return rollRecipe(kit, {
             gender,
             seed: surv?.id || String(character || 'anon'),
@@ -128,7 +130,9 @@ export function createSurvivalSpriteProvider({
             };
         }
 
-        const { recipe, diagnostics } = resolveRecipe(kit, character, ctx, surv, saved);
+        const resolved = resolveRecipe(kit, character, ctx, surv, saved);
+        if (!resolved) return { ok: true, character, mood, url: fallbackSilhouette, source: 'silhouette', diagnostics: [] };
+        const { recipe, diagnostics } = resolved;
 
         const wounds = Array.isArray(ctx?.wounds) ? ctx.wounds : (Array.isArray(surv?.wounds) ? surv.wounds : []);
         const cacheKey = buildSpriteCacheKey({
@@ -201,7 +205,9 @@ export function createSurvivalSpriteProvider({
             return { url: fallbackSilhouette, character, mood, source: 'silhouette', reason: '' };
         }
 
-        const { recipe } = resolveRecipe(kit, character, ctx, surv, saved);
+        const resolved = resolveRecipe(kit, character, ctx, surv, saved);
+        if (!resolved) return { url: fallbackSilhouette, character, mood, source: 'silhouette', reason: '' };
+        const { recipe } = resolved;
         const wounds = Array.isArray(ctx?.wounds) ? ctx.wounds : (Array.isArray(surv?.wounds) ? surv.wounds : []);
         const cacheKey = buildSpriteCacheKey({ kitId: kit.kitId, kitVersion: kit.kitVersion, recipe, mood, wounds });
         const recipeKey = buildSpriteCacheKey({ kitId: kit.kitId, kitVersion: kit.kitVersion, recipe, mood: '', wounds });

@@ -214,7 +214,7 @@ export function createCampNpcInteraction({
         ].join('\n');
         const current = [
             '【你是谁与当下心境】',
-            `你是末日避难所的${p.name}，${p.roleTitle}。正在和营长单独交谈。`, p.appearance, p.mood,
+            `你是末日避难所的${p.promptName}，${p.roleTitle}。正在和营长单独交谈。`, p.appearance, p.mood,
             '【你确实知道的事】', ...p.whereabouts, ...p.publicFacts,
             p.secretSelf && `仅供你自己把握，绝不能直接说出口：${p.secretSelf}`,
             p.secretSelf && '绝不无故自爆，不演眼神慌乱。冷静圆谎、转移话题或反问试探；只有营长精准戳中实质矛盾并步步紧逼时才露出言辞破绽或情绪裂隙。',

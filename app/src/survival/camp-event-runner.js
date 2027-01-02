@@ -1,6 +1,7 @@
 // 营地沉浸事件提示词构造、预选项确定性结算与结局摘要/回执提取工具（纯逻辑，严禁导入 visual / host / core）。
 // 多段状态机与持久化已统一迁至 immersive-segment-runner.js。
 
+import { npcPromptName } from './survivor-gender.js';
 import { SURVIVAL_FAVOR_LEVELS } from './format-input-prompt.js';
 import { parseBodySurvivalTags } from './turn-journal/replay.js';
 import { stripCotBlocks } from './logical-message-view.js';
@@ -401,7 +402,9 @@ export function buildMajorEventOpening({ state, event }) {
         event.storyLead !== event.summary && event.storyLead].filter(Boolean).join('\n');
     const content = [
         `第${state.clock.day}天·${state.clock.slotName || '白天'}，据点「${state.camp.name}」。`,
-        `在营人员：${campResidents(state).filter(s => !s.dead).map(s => s.name).join('、')}。不得虚构同伴。`,
+        `在营人员：${campResidents(state).filter(s => !s.dead).map(npcPromptName).join('、')}。不得虚构同伴。`,
+        ...Object.values(state.survivors?.byId || {}).filter(s => s.status === 'wild' && (s.id === event.npcId || s.name === event.npcName))
+            .map(s => `涉事访客：${npcPromptName(s)}。`),
         `现场可能的处置：${event.choices.map(c => c.label).join('、')}。这些均尚未发生。`,
         '用户消息是场景引导，不是营长的行动。只写现场开篇，停在需要营长抉择处，不替营长做决定。',
         '展现涉事各方的立场和现场反应。不要结算、检定或输出选择标签，选项由程序提供。',
@@ -426,7 +429,7 @@ export function buildImmersiveEventOpeningPrompt({ state, config = null, linkedE
     const camp = state?.camp || {};
     const members = Object.values(state?.survivors?.byId || {})
         .filter((s) => s && s.id !== 'lead' && (s.status === 'member' || s.status === 'wild'));
-    const npcList = members.map((s) => `${s.name}（${s.roleTitle || '成员'}，好感${s.dims?.好感 ?? 0}${s.injury > 0 ? `，伤势${s.injury}` : ''}）`).join('、');
+    const npcList = members.map((s) => `${npcPromptName(s)}（${s.roleTitle || '成员'}，好感${s.dims?.好感 ?? 0}${s.injury > 0 ? `，伤势${s.injury}` : ''}）`).join('、');
     const threatHud = getThreatHudView(state);
     const activeThreat = state?.threat?.active;
     const clueHook = (activeThreat && activeThreat.status !== 'resolved' && activeThreat.intelLevel < (activeThreat.maxIntel || 3))
@@ -485,7 +488,7 @@ export function buildImmersiveEventSegmentPrompt({
     const members = Object.values(state?.survivors?.byId || {})
         .filter((s) => s && s.id !== 'lead' && (s.status === 'member' || s.status === 'wild'));
     const npcLine = members.length
-        ? members.map((s) => `${s.name}（${s.roleTitle || '成员'}，好感${s.dims?.好感 ?? 0}）`).join('、')
+        ? members.map((s) => `${npcPromptName(s)}（${s.roleTitle || '成员'}，好感${s.dims?.好感 ?? 0}）`).join('、')
         : '仅营长一人留守（其余同伴均不在场，严禁安排已离队或阵亡角色出场）';
     const res = camp.resources || {};
     const resLine = `口粮${Math.floor(Number(res.food) || 0)}、净水${Math.floor(Number(res.water) || 0)}、木材${Math.floor(Number(res.wood) || 0)}、废铁${Math.floor(Number(res.scrap) || 0)}、药品${Math.floor(Number(res.medicine ?? res.meds) || 0)}、电力${Math.floor(Number(res.power) || 0)}`;

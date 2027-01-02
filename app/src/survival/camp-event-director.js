@@ -1,6 +1,7 @@
 // 调度仅发生在客户端；每次出题独立提交一条可重放操作。
 // - 严禁导入 visual / host / core。
 
+import { npcPromptName, survivalGenderLabel } from './survivor-gender.js';
 import { getWeatherForDay } from './grid-thermal-engine.js';
 import { activeSquadIds, formatPrivateIntrigue, isDetained } from './camp-intrigue-engine.js';
 import { majorEventDue, planEventCallback } from './camp-events.js';
@@ -490,7 +491,7 @@ export function buildDirectorPromptMessages({
         const quest = s.personalQuest?.title ? `，心愿「${s.personalQuest.title}」(${s.personalQuest.completed ? '已达成' : '未达成'})` : '';
         const mastery = s.masterTitle || s.mastery?.title || s.specialization || '';
         const masterStr = mastery ? `，工种大师:${mastery}` : '';
-        return `- ${s.name}（${s.roleTitle || '幸存者'}，好感${s.dims?.好感 ?? 0}，信任${s.dims?.信任 ?? 0}${wounds}${quest}${masterStr}）`;
+        return `- ${npcPromptName(s)}（${s.roleTitle || '幸存者'}，好感${s.dims?.好感 ?? 0}，信任${s.dims?.信任 ?? 0}${wounds}${quest}${masterStr}）`;
     });
 
     const pendingRaids = Object.values(state?.raids?.byId || {})
@@ -506,7 +507,7 @@ export function buildDirectorPromptMessages({
         '你是末日生存策略游戏《末日求生卡》的幕后「事件导演」。',
         ...(type.important ? ['本次是重要事件：让矛盾牵涉更多在营人员，突出各方立场和艰难取舍。剧情分量更重，数值上限和结算规则不变。'] : []),
         '1. 参考纪要里的真实人物、伤势、承诺或物资短板，写出画面感与角色台词，拒绝空洞泛泛模板；若据点已建成玩家自创设施（如 KTV/酒坊/澡堂等）、面临电网过载/极端气候/高噪音，或已接入聚落商队、工种大师、前哨补给线与奇迹工程，应优先围绕这些真实元素自然取材（如设施烧保险丝、噪音引怪、商队密约或奇迹施工难题）。',
-        '2. 严禁虚构不在「当前在营同伴」名单里的营地成员；若事件涉及具体在营同伴，npcName 必须与名单姓名完全一致，否则留空串。',
+        '2. 严禁虚构不在「当前在营同伴」名单里的营地成员；若事件涉及具体在营同伴，npcName 只填姓名，不含性别括注，必须与名单姓名完全一致，否则留空串。',
         ...(quest ? [] : [EVENT_FORMAT]), rules.text,
     ].join('\n');
 
@@ -615,14 +616,16 @@ function spireRequest({ place, biome, squad, recall }, node, important) {
         messages: [
             { role: 'system', content: `为远征小队写尖塔剧情房奇遇，只用当前小队。${emphasis}${EVENT_FORMAT}\n${rules.text}` },
             { role: 'user', content: JSON.stringify({ place, biome, floor: node.floor, title: node.title, flavor: node.flavor,
-                squad: squad.map(({ id, name }) => ({ id, name })), resources: rules.resources, itemCatalog: rules.craftItems }) },
+                squad: squad.map(s => ({ id: s.id, name: s.name, gender: survivalGenderLabel(s) || undefined })),
+                resources: rules.resources, itemCatalog: rules.craftItems }) },
         ],
     };
 }
 
 // 紧急无线电没有随机事件和结算代码；只向副模型提供可见事实和可选来电人。
 function alertRequest(state, { facts, members }) {
-    const user = JSON.stringify({ ...facts, members });
+    const user = JSON.stringify({ ...facts, members: members.map(({ id, name }) =>
+        ({ id, name, gender: survivalGenderLabel(state.survivors.byId[id]) || undefined })) });
     const names = members.map(m => m.name);
     return {
         messages: [{ content: `${RADIO_INSTRUCTION}据点告急，从 members 选一人以第一人称简短求援。只按已知事实，不猜测不明来敌身份，不写结果。只输出 JSON 对象：speakerId、message。` },
@@ -879,7 +882,7 @@ export function createCampEventDirector({
                 return `${l.label || l.id}(耐久${dur}%)`;
             });
         const members = listPresentNpcs(state);
-        const presentNames = members.map((s) => `${s.name}(${s.roleTitle || '成员'})`);
+        const presentNames = members.map((s) => `${npcPromptName(s)}(${s.roleTitle || '成员'})`);
         const pastTitles = (state.threat?.history || []).slice(-6).map((h) => h.title).filter(Boolean);
         const messages = [
             {

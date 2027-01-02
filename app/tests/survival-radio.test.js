@@ -476,7 +476,7 @@ for (const mode of ['choice', 'custom', 'timeout']) {
                 dbAssist: { plot: false, hybridRecall: true, hybridRecallCount: 30 },
                 turnPrompts: [{
                     id: 'igs-radio-reply', position: 'system', role: 'system',
-                    content: `你是老陶，地点：${call.source}，在场成员仅有老陶。按营长指令收束这次来电。只返回 JSON：{"reply":"第一人称简短回电，不加姓名","ending":"结局结果栏，写清人物、所得、代价或伤势"}。不写标签、选项或结算代码。`,
+                    content: `你是老陶，地点：${call.source}，在场成员仅有老陶（男）。按营长指令收束这次来电。只返回 JSON：{"reply":"第一人称简短回电，不加姓名","ending":"结局结果栏，写清人物、所得、代价或伤势"}。不写标签、选项或结算代码。`,
                 }],
             });
             if (mode === 'custom') {
@@ -532,7 +532,7 @@ test('委派小队时段命中：只召回本队与主角，队长来电，三�
         assert.deepEqual(req.recall.entities, ['老陶', '林野', exp.destName]);
         assert.deepEqual(req.recall.state.chronicles, state.chronicles.slice(0, 2));
         assert.doesNotMatch(JSON.stringify(req), /内鬼|暗线|留守人员|阿九/);
-        assert.deepEqual(JSON.parse(req.messages[1].content).squad, [{ id: 'm1', name: '老陶' }]);
+        assert.deepEqual(JSON.parse(req.messages[1].content).squad, [{ id: 'm1', name: '老陶', gender: '男' }]);
     }
     assert.equal(ops.length, 1);
     const [op] = ops;
@@ -621,7 +621,7 @@ test('编码三次失败不加草稿、不落账；放弃回到来电，重试�
         assert.doesNotMatch(JSON.stringify(req), /留守记录|内鬼|暗线|hiddenRoles|dbAssist/);
         assertDirectorLore(req, scans.at(-1));
         assert.deepEqual(Object.keys(req).sort(), ['messages', 'recall']);
-        assert.match(req.messages[0].content, /在场成员仅有老陶。.*简短回电.*结局结果栏/);
+        assert.match(req.messages[0].content, /在场成员仅有老陶（男）。.*简短回电.*结局结果栏/);
         assert.equal(req.messages[2].content, '路上有倒木。\n倒木挡道，怎么处理？\n我的回话：搬开倒木');
         for (const { req } of calls.slice(1)) assert.doesNotMatch(JSON.stringify(req), /灰雾笼罩废土|码头有暗礁|世界设定参考|"messages"/);
         assert.equal(scans.length, action === 'abandon' ? 1 : 2);
