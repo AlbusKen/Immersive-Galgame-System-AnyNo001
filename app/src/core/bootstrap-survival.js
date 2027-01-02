@@ -43,6 +43,7 @@ import { createWorldClockSync } from '../survival/world-clock-sync.js';
 import {
     buildImmersiveEventOpeningPrompt,
     buildMajorEventOpening,
+    buildMajorSpireOpening,
     majorEventFingerprint,
     segmentPacingGuide,
     CONCLUSION_NARRATIVE,
@@ -1382,11 +1383,12 @@ export function bootstrapIGS(options = {}) {
             const epoch = welcomeChatEpoch;
             const snap = logicalSource.getCached() || await logicalSource.read({ force: false }).catch(() => null);
             const majorOpening = record.meta?.important && segmentIndex === 1;
-            const view = majorOpening ? campPanel.getState().lastView : publicApi && typeof publicApi.replayCampWithDrafts === 'function'
+            const spire = record.meta?.spire;
+            const view = majorOpening ? (spire ? spireOpening.view : campPanel.getState().lastView)
+                : publicApi && typeof publicApi.replayCampWithDrafts === 'function'
                 ? await publicApi.replayCampWithDrafts().catch(() => null)
                 : null;
             if (epoch !== welcomeChatEpoch) return { ok: false, reason: 'scope-changed' };
-            const spire = record.meta?.spire;
             const expedition = kind === 'expedition' ? view?.preview?.expeditions?.byId?.[spire?.expId || id] : null;
             let spireMemory;
             if (spire) {
@@ -1409,11 +1411,13 @@ export function bootstrapIGS(options = {}) {
                         `队伍现状：${JSON.stringify(team)}；已知战损：${JSON.stringify(reports)}；已走路线：${expedition.nodes.map(n => n.title).join('、')}。`,
                         `已知缴获：${JSON.stringify(expedition.bagLoot)}，${expedition.bagItems.map(i => i.name).join('、')}。此前决断：${(expedition.storyLogs || []).join('；')}。`,
                         '只写此处的沉浸式正文，尊重伤亡和行动，不编造途中变化，不复述或重复发放已有物资，不自行返营或推进时间。',
+                        ...(majorOpening ? [] : [
                         '正文已经发生的所得照常写 [surv:res|资源|+N/-N]、[igs-fx:item|获得|名称|描述|类别|稀有度]，结伴写 [surv:companion|姓名|职业身份|外貌简述]。',
                         '选项和结局结果栏只写新后果的文案，不写数值、代码或标签，不重复正文已标记的所得，不把尚未选择的结果提前记入正文。',
                         segmentPacingGuide('spire', segmentIndex, action),
                         segmentIndex > 1 ? `结案时正文照常写出完整结局，文末输出 [surv:exp-return|${id}|${CONCLUSION_NARRATIVE}]，不再给选项。` : '',
                         `需要选择时文末输出 [surv:event-choices|地名|探险|settle::抉择::做法::预写结果|settle::绕行::做法::预写结果|settle::交换::做法::预写结果]。按情境改写。${EVENT_COMBAT_RULE}`,
+                        ]),
                     ].join('\n'),
                 }];
                 if (recalled?.text.trim()) turnPrompts.push({
@@ -1492,7 +1496,9 @@ export function bootstrapIGS(options = {}) {
                 ok: true,
                 body: String(previewRes.body),
                 ...(majorOpening && {
-                    choices: view.preview.events.byId[id].choices.map(({ id, label, desc }) => ({
+                    choices: spire ? expedition.prefetch.event.choices.map(({ id, label, desc, outcomeText, cost, effects }) => ({
+                        id, label, desc, type: 'settle', presetOutcome: outcomeText, settlement: { cost, effects },
+                    })) : view.preview.events.byId[id].choices.map(({ id, label, desc }) => ({
                         id, label, desc, type: 'settle', linkedChoiceId: id,
                     })),
                 }),
@@ -1560,7 +1566,16 @@ export function bootstrapIGS(options = {}) {
             };
             const scopeChanged = () => ({ ok: false, code: 'scope-changed', message: '剧情存档已变化，可重试或略过继续' });
             if ((spire || checkId || majorFingerprint) && (state.destroyed || originScope !== resolveSyncScopeKey() || !segmentRunner.getState(id))) return scopeChanged();
-            if (majorFingerprint) {
+            if (majorFingerprint && spire) {
+                if (expectedSessionId !== commitScope.sessionId || expectedBranchId !== commitScope.branchId) return scopeChanged();
+                const preview = cachedHudPreview;
+                const exp = preview?.expeditions.byId[spire.expId];
+                if (exp?.status !== 'active' || exp.pendingStory?.nodeId !== spire.nodeId || preview.gameOver?.gameOver
+                    || !exp.prefetch?.event?.important) return { ok: false, code: 'spire-story-mismatch' };
+                if (majorFingerprint !== computeSpireTeamFingerprint(preview, exp)) {
+                    return { ok: false, code: 'major-event-stale' };
+                }
+            } else if (majorFingerprint) {
                 const preview = campPanel.getState().lastView?.preview;
                 const event = preview?.events?.byId?.[id];
                 if (!event?.important || event.status !== 'active' || majorFingerprint !== majorEventFingerprint(preview)) {
@@ -2065,6 +2080,53 @@ export function bootstrapIGS(options = {}) {
     }
 
     const storyKey = (exp, nodeId) => `spire_${exp.expId}_${nodeId}`;
+    // 同一趟亲征只有一个预取目标。草稿订阅和踏入共享这次预写（含重试），不轮询、不再读档。
+    let spireOpening = null;
+    function prepareSpireOpening(view, exp) {
+        const { targetNodeId: nodeId, event } = exp.prefetch;
+        const id = storyKey(exp, nodeId);
+        const scope = resolveSyncScopeKey();
+        if (spireOpening?.id === id && spireOpening.scope === scope) return spireOpening.flight;
+        const opening = spireOpening = { id, scope, view };
+        opening.flight = pregenerateMajorEvent(view, event, exp).finally(() => {
+            if (spireOpening === opening) spireOpening = null;
+        });
+        return opening.flight;
+    }
+
+    async function enterMajorRoom(key, signal, config) {
+        const scope = resolveSyncScopeKey();
+        let attempts = 0;
+        if (segmentRunner.getState(key)?.phase === SEGMENT_PHASES.SEGMENT_READY) {
+            const result = await openImmersiveCampEvent('opening', key, signal);
+            if (!result.discarded) return result;
+            attempts++;
+        }
+        // 遮罩接管后地图会关闭并取消原来的 request，后续改由阅读器作用域守卫。
+        const opened = await openSpireWaiting(key);
+        if (!opened.ok) return opened;
+        const reading = () => readerEvent?.id === key && !state.destroyed && scope === resolveSyncScopeKey();
+        // 每次踏入只允许在首次丢弃后自动重写一次；手动重试重新进图。
+        let result;
+        for (; attempts < 2; attempts++) {
+            const run = activeSpire(cachedHudPreview);
+            const prepared = await prepareSpireOpening({ preview: cachedHudPreview, scope: cachedHudScope, config }, run);
+            if (!reading()) return { ok: false, reason: 'aborted' };
+            if (prepared?.demoted) {
+                survivalIgsHud.setEventStageOverlay(null);
+                app.igsUi.closeReader?.();
+                return openSpireMap();
+            }
+            if (!prepared?.ok) {
+                showSegmentFailure(key, prepared, () => openSpireMap());
+                return prepared;
+            }
+            result = await openImmersiveCampEvent('next', key);
+            if (!result.discarded || !reading()) return result;
+        }
+        showSegmentFailure(key, result, () => openSpireMap());
+        return result;
+    }
 
     function clearSpireStories() {
         for (const rec of segmentRunner.listActive()) {
@@ -2087,9 +2149,12 @@ export function bootstrapIGS(options = {}) {
     }
 
     // 预取由导演的时段观察器发起。房间只等通知，不轮询回放；手动重试仍走同一导演。
-    async function enterSpireStory(exp, node, signal, retry) {
+    async function enterSpireStory(exp, node, signal, retry, config) {
         const key = storyKey(exp, node.id);
         const record = segmentRunner.getState(key);
+        if (exp.prefetch?.event?.important && !record?.engaged) {
+            return enterMajorRoom(key, signal, config);
+        }
         if (record) {
             if (record.phase === SEGMENT_PHASES.FAILED) return openSpireWaiting(key, record);
             return openImmersiveCampEvent('opening', key, signal);
@@ -2124,7 +2189,10 @@ export function bootstrapIGS(options = {}) {
             return event ? { ok: true, event } : { ok: false, message: '废土遭遇生成失败' };
         }
         try {
-            return await Promise.race([readQuestion(), deadline]);
+            const result = await Promise.race([readQuestion(), deadline]);
+            return result.event?.important && current()
+                ? enterMajorRoom(key, signal, config)
+                : result;
         } finally {
             unsubscribe?.();
             clearTimer(timer);
@@ -2213,27 +2281,32 @@ export function bootstrapIGS(options = {}) {
         return turns[turns.length - 1] || null;
     }
 
-    async function pregenerateMajorEvent(view, event) {
-        const { id } = event;
+    async function pregenerateMajorEvent(view, event, exp = null) {
+        const spire = exp && { expId: exp.expId, nodeId: exp.prefetch.targetNodeId };
+        const id = spire ? storyKey(exp, spire.nodeId) : event.id;
+        const kind = spire ? 'expedition' : 'camp-event';
         const originScope = resolveSyncScopeKey();
         const current = () => !state.destroyed && originScope === resolveSyncScopeKey();
         const preview = view.preview;
         if (originScope !== `${view.scope.sessionId}|${view.scope.branchId || 'main'}`) return;
-        let result = await segmentRunner.start('camp-event', id, {
-            ...buildMajorEventOpening({ state: preview, event }), pregenerate: true,
-            title: event.title, badgeLabel: event.badgeLabel,
-            meta: { linkedEventId: id, day: preview.clock.day, kind: event.kind, npcName: event.npcName,
+        let result = await segmentRunner.start(kind, id, {
+            ...(spire ? buildMajorSpireOpening(event) : buildMajorEventOpening({ state: preview, event })),
+            pregenerate: true, title: event.title, badgeLabel: spire ? exp.destName : event.badgeLabel,
+            meta: spire ? { kind, spire, important: true, fingerprint: computeSpireTeamFingerprint(preview, exp) }
+                : { linkedEventId: id, day: preview.clock.day, kind: event.kind, npcName: event.npcName,
                 important: true, fingerprint: majorEventFingerprint(preview) },
         });
         for (let attempt = 1; current() && result.phase === SEGMENT_PHASES.FAILED; attempt++) {
             if (attempt === 3) {
                 const scope = logicalSource.getCached();
-                await draftsStore.enqueueOp(scope, { v: 1, op: 'event-demote', eventId: id }, { source: 'event-director' });
+                const op = spire ? { v: 1, op: 'spire-story-demote', ...spire } : { v: 1, op: 'event-demote', eventId: id };
+                const saved = await draftsStore.enqueueOp(scope, op, { source: 'event-director' });
                 if (current()) segmentRunner.clearRecord(id);
-                return;
+                return { ...saved, demoted: saved.ok };
             }
             result = await segmentRunner.retry(id);
         }
+        return result;
     }
 
     async function startCampEventAction({ linkedEvent, text, view } = {}) {
@@ -2670,7 +2743,8 @@ export function bootstrapIGS(options = {}) {
         const rec = segmentRunner.getState(id);
         survivalIgsHud.setEventStageOverlay({ mode: 'failed', eventId: id, title: rec?.title,
             targetOrdinal: readerEvent.ordinal, error: result?.error || result?.message || result?.reason, onRetry,
-            ...(rec?.meta?.spire ? { spire: true } : { onForceResolve: () => forceResolveImmersiveCampEvent(id) }),
+            ...(rec?.meta?.spire || (result?.discarded && id.startsWith('spire_'))
+                ? { spire: true } : { onForceResolve: () => forceResolveImmersiveCampEvent(id) }),
             onAbandon: () => abandonImmersiveCampEvent(id) });
     }
 
@@ -3260,7 +3334,8 @@ export function bootstrapIGS(options = {}) {
             else if (readerEvent?.ordinal === previous.ordinal) app.igsUi.setSegmentWaiting?.(true);
             return opened;
         }
-        if (cur.meta?.spire) {
+        // 重要开篇只在 openSegment 同步占锁后校验，不能走普通尖塔的预检查与重投。
+        if (cur.meta?.spire && !(cur.meta.important && !cur.engaged)) {
             const { expId, nodeId, fingerprint } = cur.meta.spire;
             const view = await publicApi.replayCampWithDrafts();
             const exp = view.preview?.expeditions?.byId?.[expId];
@@ -3286,6 +3361,7 @@ export function bootstrapIGS(options = {}) {
                 if (cur.meta?.important && !cur.engaged && !invalidated()
                     && ['scope-changed', 'major-event-stale'].includes(reason)) {
                     segmentRunner.clearRecord(targetId);
+                    if (cur.meta.spire) return { ok: false, discarded: true, reason };
                     const view = campPanel.getState().lastView;
                     const event = view?.preview?.events?.byId?.[targetId];
                     if (event?.important && event.status === 'active') void pregenerateMajorEvent(view, event);
@@ -4922,7 +4998,15 @@ export function bootstrapIGS(options = {}) {
         const view = await replayCamp(opts).catch(error => ({ ok: false, reason: error?.message || 'replay-failed' }));
         if (epoch !== welcomeChatEpoch || state.destroyed) return { ok: false, reason: 'scope-changed' };
         if (!opts.config && !opts.cardOverride && view.reason !== 'request-stale') {
-            if (view.ok && !view.pendingReadError) void campEventDirector.advance?.(view);
+            if (view.ok && !view.pendingReadError) {
+                void campEventDirector.advance?.(view);
+                const exp = activeSpire(view.preview);
+                const target = exp?.prefetch;
+                if (target?.event?.important && exp.currentFloor < target.targetFloor
+                    && !segmentRunner.getState(storyKey(exp, target.targetNodeId))) {
+                    void prepareSpireOpening(view, exp);
+                }
+            }
             entryView = {
                 ok: view.ok, scope: view.scope, campUnlocked: view.campUnlocked, reason: view.reason,
                 pendingReadError: view.pendingReadError,

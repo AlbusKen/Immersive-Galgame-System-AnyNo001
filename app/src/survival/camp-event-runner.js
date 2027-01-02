@@ -409,6 +409,17 @@ export function buildMajorEventOpening({ state, event }) {
     return { playerText, turnPrompts: [{ id: 'igs-survival-major-opening', position: 'system', role: 'system', content }] };
 }
 
+export function buildMajorSpireOpening(event) {
+    const playerText = [`【尖塔重要剧情房·开篇】${event.title}`, event.summary,
+        event.storyLead !== event.summary && event.storyLead].filter(Boolean).join('\n');
+    const content = [
+        `现场可能的处置：${event.choices.map(c => c.label).join('、')}。这些均尚未发生。`,
+        '用户消息是场景引导，不是主角行动。只写现场开篇，停在需要抉择处，不替主角做决定。',
+        '呈现小队成员的反应和眼前的困境。不要结算、检定或输出选择标签，选项由程序提供。',
+    ].join('\n');
+    return { playerText, turnPrompts: [{ id: 'igs-survival-spire-opening', position: 'system', role: 'system', content }] };
+}
+
 export function buildImmersiveEventOpeningPrompt({ state, config = null, linkedEvent = null } = {}) {
     const day = Number(state?.clock?.day) || 1;
     const slotName = state?.clock?.slotName || '白天';

@@ -6,7 +6,7 @@ import { activeSquadIds, formatPrivateIntrigue, isDetained } from './camp-intrig
 import { majorEventDue, planEventCallback } from './camp-events.js';
 import { listAwayAlerts, listPendingRadioCalls } from './radio-engine.js';
 import { personalLedgerExperience } from './camp-chronicles.js';
-import { resolveDestinationById } from './expedition-planner.js';
+import { resolveDestinationById, spireMajorDue } from './expedition-planner.js';
 import { shouldTriggerSpirePrefetch } from './spire-map-engine.js';
 import { sanitizeQuestSpec, settlementRules, validateEventSettlements } from './event-settlement-rules.js';
 import { listUnlockedZones } from './zone-map-engine.js';
@@ -607,12 +607,13 @@ export async function buildDirectorMessages({ system, user, description, resolve
     return { ok: true, messages };
 }
 
-function spireRequest({ place, biome, squad, recall }, node) {
+function spireRequest({ place, biome, squad, recall }, node, important) {
     const rules = settlementRules('spire');
+    const emphasis = important ? '这是重要剧情房：突出队员之间的立场和艰难取舍，加重剧情分量，数值上限和结算规则不变。' : '';
     return {
         recall,
         messages: [
-            { role: 'system', content: `为远征小队写尖塔剧情房奇遇，只用当前小队。${EVENT_FORMAT}\n${rules.text}` },
+            { role: 'system', content: `为远征小队写尖塔剧情房奇遇，只用当前小队。${emphasis}${EVENT_FORMAT}\n${rules.text}` },
             { role: 'user', content: JSON.stringify({ place, biome, floor: node.floor, title: node.title, flavor: node.flavor,
                 squad: squad.map(({ id, name }) => ({ id, name })), resources: rules.resources, itemCatalog: rules.craftItems }) },
         ],
@@ -704,11 +705,12 @@ export function createCampEventDirector({
         const room = channel === 'room';
         const radio = channel === 'spire';
         const type = alert || room ? { profile: 'spire' } : selectDirectorType(state, radio);
+        if (room && exp.spire) type.important = spireMajorDue(state);
         const quest = type.profile === 'quest' ? questLists(state, config) : null;
         const trip = room ? expeditionRecall(state, config, exp, node) : null;
         const scope = resolveScopeKey();
         const current = () => enabled && scope === resolveScopeKey() && shouldStart();
-        const { messages: [system, user], recall } = alert ? alertRequest(state, alert) : room ? spireRequest(trip, node) : {
+        const { messages: [system, user], recall } = alert ? alertRequest(state, alert) : room ? spireRequest(trip, node, type.important) : {
             messages: buildDirectorPromptMessages({ state, config, type, radio, quest,
                 recentTitles: Object.values(state.events?.byId || {}).map(e => e.title) }),
             recall: directorRecall(state, config, type.plan),

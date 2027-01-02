@@ -2,6 +2,7 @@
 // 严禁导入 visual、host、core；全部节点规划与代行结算均为纯函数，重放严格确定。
 
 import { SURVIVAL_FAVOR_LEVELS } from './format-input-prompt.js';
+import { createSeededRng } from './seeded-rng.js';
 import { applyCampAssign, applyResourceChange, getBuildingDefsMap, getResourceDefsMap } from './camp-engine.js';
 import { applyCampDeputyOp, isDetained, isProtagonistAway } from './camp-intrigue-engine.js';
 import { isUnderTreatment } from './injury-care.js';
@@ -1503,17 +1504,45 @@ function chooseSpireRoom(state, config, exp, { nodeId, optionId }, advanceSlot) 
     return { ok: true, node };
 }
 
+// 每趟亲征只有两间剧情房，轮次随存档跨远征延续，与营地事件无关。
+function spireMajorThreshold(state, round = 'first') {
+    return createSeededRng(`${state.startConfig?.seed || 'default'}|spire-major|${round}`).int(2, 3);
+}
+
+export function spireMajorDue(state) {
+    const { storyCount = 0, storyThreshold = spireMajorThreshold(state) } = state.expeditions;
+    return storyCount >= storyThreshold;
+}
+
 export function applySpireOp(state, config, op, advanceSlot) {
     const exp = state.expeditions.byId[op.expId];
     if (!exp?.spire || exp.status !== 'active') return { ok: false, reason: 'spire-not-active' };
-    if (op.op === 'spire-story-spawn') {
+    if (op.op === 'spire-story-spawn' || op.op === 'spire-story-demote') {
         const target = exp.prefetch;
         if (target?.targetNodeId !== op.nodeId || exp.currentFloor > target.targetFloor
             || (exp.currentFloor === target.targetFloor && exp.pendingStory?.nodeId !== op.nodeId)) {
             return { ok: false, reason: 'spire-story-mismatch' };
         }
+        const trips = state.expeditions;
+        if (op.op === 'spire-story-demote') {
+            if (!target.event) return { ok: false, reason: 'spire-story-mismatch' };
+            if (target.event.important) {
+                delete target.event.important;
+                trips.storyCount++;
+            }
+            return { ok: true };
+        }
         // 剧情题目与预取目标同寿命；晚于入房的回包也只写该房间，不触发移动或结算。
-        target.event ??= structuredClone(op);
+        if (target.event) return { ok: true };
+        target.event = structuredClone(op);
+        // 旧题没有档位，重放时不补计；同一房间只在首次落题推进。
+        if (op.important) {
+            trips.storyCount = 0;
+            trips.storyThreshold = spireMajorThreshold(state, `${exp.expId}|${op.nodeId}`);
+        } else if (op.important === false) {
+            trips.storyCount = (trips.storyCount ?? 0) + 1;
+            trips.storyThreshold ??= spireMajorThreshold(state);
+        }
         return { ok: true };
     }
     if (op.op === 'spire-discard' && !exp.pendingAmbush && !exp.pendingEncounter) return discardSpire(exp, op);
