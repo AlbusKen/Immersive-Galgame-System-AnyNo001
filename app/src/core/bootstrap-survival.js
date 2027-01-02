@@ -69,7 +69,7 @@ import { SURVIVAL_POINTS_ECONOMY } from '../combat/points.js';
 import { buildSurvivorRelationshipProfile, buildSurvivorSkillCharacter, isPromptExampleGhostSurvivor, joinSurvivorNarrativeTable } from '../survival/survivor-engine.js';
 import { buildRaidCombatEncounter, CAMP_EDICTS, listPendingRaids } from '../survival/edict-raid-engine.js';
 import { planSpireStories } from '../survival/spire-events.js';
-import { resolveDestinationById, activeSpire, applySpireLlmCardNames, planDepartureSpire, buildLedExpeditionDepartPrompt, buildLedExpeditionCommandPrompt, formatExpeditionScopedBrief, getAvailableDestinations } from '../survival/expedition-planner.js';
+import { resolveDestinationById, activeSpire, applySpireLlmCardNames, planDepartureSpire, departureEnemyGroups, buildLedExpeditionDepartPrompt, buildLedExpeditionCommandPrompt, formatExpeditionScopedBrief, getAvailableDestinations } from '../survival/expedition-planner.js';
 import { computeExpeditionCarryState, computeSpireTeamFingerprint, isSpireDowned } from '../survival/spire-map-engine.js';
 import { listUnlockedQuestDestinations } from '../survival/quest-chain-engine.js';
 import { inferGenderFromText, normalizeSpriteGender } from '../survival/sprite/recipe.js';
@@ -89,7 +89,7 @@ import { createProtagonistCreatorPanel } from '../visual/survival/protagonist-cr
 import { createSurvivalWelcomePanel } from '../visual/survival/welcome-panel.js';
 import { createLandscapeFullscreen } from '../visual/survival/landscape-fullscreen.js';
 import { buildStoryCombatEncounter, createSurvivalIgsHud, deriveActiveSystemQuest, extractPendingStoryCombat, IGS_HUD_STYLE_ID } from '../visual/survival/survival-igs-hud.js';
-import { createSurvivalCombatHost, SURVIVAL_COMBAT_HOST_ID } from '../visual/survival/survival-combat-host.js';
+import { createSurvivalCombatHost, requestExpeditionEnemies, SURVIVAL_COMBAT_HOST_ID } from '../visual/survival/survival-combat-host.js';
 import { activeSquadIds } from '../survival/camp-presence.js';
 import { createSurvivalAudioController } from '../visual/survival/survival-audio-controller.js';
 import { resolveSpriteAsset } from '../scene/asset-match.js';
@@ -612,6 +612,29 @@ function notifyOpenFailure(globalObject, reason) {
     console.warn('[IGS Survival] 打开阅读器失败：', reason);
     const toastr = globalObject && globalObject.toastr;
     if (toastr && typeof toastr.warning === 'function') toastr.warning(text, 'IGS 生存版');
+}
+
+// 同一个截止时间；各请求在取消时自行结束，迟到的响应不再触碰草稿。
+export async function planExpeditionContents({ expId, state, dest, spireMap, llm, current }) {
+    const groups = departureEnemyGroups(expId, spireMap);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20000);
+    try {
+        const [stories, ...results] = await Promise.allSettled([
+            planSpireStories(llm, dest, current, undefined, state),
+            ...groups.map((nodes, i) => nodes.length && requestExpeditionEnemies({
+                llm, state, nodes, current, signal: controller.signal, leaseKey: `expedition-enemies-${'abc'[i]}`,
+            })),
+        ]);
+        const pregenEnemies = {};
+        for (const result of results) {
+            if (result.status === 'fulfilled' && result.value) Object.assign(pregenEnemies, result.value);
+        }
+        return {
+            ...(stories.value ? { spireStories: stories.value } : {}),
+            ...(Object.keys(pregenEnemies).length ? { pregenEnemies } : {}),
+        };
+    } finally { clearTimeout(timer); }
 }
 
 // 只保留实体的角色卡资料；主角档案由 readStoryContext 统一提供。
@@ -3640,13 +3663,15 @@ export function bootstrapIGS(options = {}) {
                 if (!preview?.camp) return { ok: false, reason: 'camp-view-not-ready' };
                 const dest = resolveDestinationById(preview, resolveActiveSurvivalConfig().config, op.destId);
                 const carriedSupplies = op.carriedSupplies || expeditionSupplies(preview.camp, op.squad);
-                const naming = dest && planSpireLlmCardNames({
-                    ...planDepartureSpire(preview, dest, `${scope.sessionId}|${op.expId}`),
-                    state: preview, biome: dest.biome, destName: dest.name, llm: secondaryLlm,
+                const plan = dest && planDepartureSpire(preview, dest, `${scope.sessionId}|${op.expId}`);
+                const naming = plan && planSpireLlmCardNames({
+                    ...plan, state: preview, biome: dest.biome, destName: dest.name, llm: secondaryLlm,
                 });
-                const spireStories = dest && await planSpireStories(secondaryLlm, dest, current, undefined, preview);
+                const contents = dest && await planExpeditionContents({
+                    expId: op.expId, state: preview, dest, spireMap: plan.spireMap, llm: secondaryLlm, current,
+                });
                 if (!current()) return { ok: false, reason: 'scope-changed' };
-                op = { ...op, spire: true, carriedSupplies, ...(spireStories ? { spireStories } : {}) };
+                op = { ...op, spire: true, carriedSupplies, ...contents };
                 const result = await draftsStore.enqueueOp(scope, op, meta);
                 if (result.ok && naming) void naming.then(cards => acceptSpireNames(cards, scope, op, current)).catch(() => {});
                 return result;
