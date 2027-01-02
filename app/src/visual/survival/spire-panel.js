@@ -469,6 +469,14 @@ export function createSpirePanel({
           </section></div>`;
     }
 
+    function focusChosenNode() {
+        if (!isOpen()) return;
+        const map = root.querySelector('.map');
+        const chosen = map?.querySelector('.chosen');
+        // 横竖屏的地图高度不同，不能沿用上个视口的滚动像素。
+        if (chosen) map.scrollTop = chosen.offsetTop - map.clientHeight * .66;
+    }
+
     function render(focus = false) {
         const frame = ++paint;
         const scroll = root.querySelector('.map')?.scrollTop || 0;
@@ -537,8 +545,8 @@ export function createSpirePanel({
             art.onerror = null;
             art.src = resolveDestinationBgSpec(resolveDestinationById(state, config, exp.destId) || { name: exp.destName }).url;
         };
-        const map = root.querySelector('.map');
-        map.scrollTop = focus ? (root.querySelector('.chosen')?.offsetTop || 0) - map.clientHeight * .66 : scroll;
+        if (focus) focusChosenNode();
+        else root.querySelector('.map').scrollTop = scroll;
         root.querySelector('.team').scrollTop = teamScroll;
         if (overlay) {
             for (const el of root.querySelectorAll('.top,.team,.map,.right')) el.inert = true;
@@ -722,6 +730,7 @@ export function createSpirePanel({
             }
             root = doc.createElement('div');
             root.id = ROOT;
+            global.addEventListener?.('resize', focusChosenNode);
             root.addEventListener('click', handleClick);
             root.addEventListener('input', event => {
                 if (!event.target.matches('.story-input input')) return;
@@ -752,6 +761,7 @@ export function createSpirePanel({
     function destroy() {
         destroyed = true;
         close();
+        global.removeEventListener?.('resize', focusChosenNode);
         root?.removeEventListener('click', handleClick);
         root?.remove();
         root = null;

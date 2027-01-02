@@ -87,6 +87,7 @@ import { requestSquadEvent } from '../survival/radio-director.js';
 import { encodeEventSettlements } from '../survival/event-settlement-encoder.js';
 import { createProtagonistCreatorPanel } from '../visual/survival/protagonist-creator.js';
 import { createSurvivalWelcomePanel } from '../visual/survival/welcome-panel.js';
+import { createLandscapeFullscreen } from '../visual/survival/landscape-fullscreen.js';
 import { buildStoryCombatEncounter, createSurvivalIgsHud, deriveActiveSystemQuest, extractPendingStoryCombat, IGS_HUD_STYLE_ID } from '../visual/survival/survival-igs-hud.js';
 import { createSurvivalCombatHost, SURVIVAL_COMBAT_HOST_ID } from '../visual/survival/survival-combat-host.js';
 import { activeSquadIds } from '../survival/camp-presence.js';
@@ -3656,7 +3657,7 @@ export function bootstrapIGS(options = {}) {
     let readerSubmissions = 0;
     const campPanel = options.campPanel || createCampPanel({
         global: globalObject,
-        onReturnToTavern: () => publicApi.openWelcome(),
+        onReturnToTavern: returnToTavern,
         autoAttachCampLauncher: options.autoAttachCampLauncher !== false,
         logicalSource,
         draftsStore: expeditionDrafts,
@@ -4842,9 +4843,21 @@ export function bootstrapIGS(options = {}) {
             }
             clearReaderStage();
             if (state.destroyed || pendingProtagonist) return;
-            publicApi.openWelcome();
+            returnToTavern();
         },
     });
+
+    const fullscreen = createLandscapeFullscreen({
+        global: globalObject,
+        isSurvivalUiOpen: () => isReaderCurrentlyOpen() || campPanel.getState?.()?.open
+            || spirePanel.isOpen?.() || survivalCombatHost.getState?.()?.open
+            || globalObject.document?.getElementById?.(EXPEDITION_PANEL_ROOT_ID)?.dataset?.open === '1',
+    });
+
+    function returnToTavern() {
+        void fullscreen.exitFullscreen();
+        return publicApi.openWelcome();
+    }
 
     survivalAudioController = createSurvivalAudioController({
         global: globalObject,
@@ -6412,6 +6425,7 @@ export function bootstrapIGS(options = {}) {
         close(offLogicalSource);
         close(detachZeroLayerInputTransform);
         close(() => pendingNativePackedBatches.clear());
+        close(fullscreen.destroy);
         close(() => survivalAudioController.destroy());
         close(() => survivalCombatHost.destroy?.());
         close(() => survivalIgsHud.destroy?.());
