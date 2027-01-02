@@ -37,6 +37,32 @@ function replay(ops, body) {
     return state;
 }
 
+test('旧档无时间标签的正文回合在归队当日评估个人心愿（e03210f2）', () => {
+    const cfg = buildSampleSurvivalConfig();
+    cfg.starterMembers = [{ id: 'hunter', name: '阿青', roleTitle: '猎人' }];
+    const home = formatTurnBlock({ batchId: 'b_mc_1', ops: [
+        start[0], start[1],
+        { v: 1, op: 'expedition-depart', expId: 'run', leader: 'lead', squad: ['lead', 'hunter'], destId: cfg.destinations[0].id },
+        { v: 1, op: 'expedition-return', expId: 'run', outcome: 'returned' },
+    ] });
+    // 第二回合才跨日，避免整个账本结束时的末次评估掩盖上一回合漏算。
+    const tomorrow = formatTurnBlock({ batchId: 'b_mc_2', ops: [jump(4)] });
+    const state = replayJournal([
+        { turnId: 't1', parentTurnId: null, ordinal: 1, input: home.block, body: '猎人回来了。' },
+        { turnId: 't2', parentTurnId: 't1', ordinal: 2, input: tomorrow.block, body: '天亮了。' },
+    ], cfg, handlers);
+    assert.deepEqual(state.rejectedOps, []);
+    assert.equal(state.clock.mode, 'slot');
+    assert.equal(state.clock.day, 2);
+    const hunter = state.survivors.byId.hunter;
+    assert.equal(hunter.personalQuest.id, 'pq_hunter_expedition_together');
+    assert.equal(hunter.personalQuest.completed, true);
+    assert.equal(hunter.personalQuest.completedDay, 1);
+    assert.equal(hunter.abilities.dex, 11);
+    assert.deepEqual(hunter.dims, { 好感: 22, 信任: 20, 愧疚: 0 });
+    assert.deepEqual(state.ledgerFloors.map(floor => floor.through), [3, 3]);
+});
+
 test('旧档多日施工、作业、威胁及日结保持 e03210f2 数值', () => {
     const ops = [...build, soup, jump(3)];
     const night = replay(ops);
@@ -60,7 +86,7 @@ test('14:00 开工，18:00 完成 4/24，跨日后下一节点精确竣工并释
     assert.equal(lot(dusk).project.progress, 4 / 24);
     const dawn = replay([...ops, next]);
     assert.equal(lot(dawn).project.progress, 16 / 24);
-    assert.equal(advanceToNextMilestone(dawn).minutes, 480);
+    assert.equal(advanceToNextMilestone(dawn, { orderMult: 1 }).minutes, 480);
     const almost = replay([...ops, next, tick(479)]);
     assert.equal(computeRealtimeMinutes({ state: almost, elapsedMs: 1000 }).minutes, 1);
     assert.equal(lot(almost).project.progress, 1439 / 1440);
@@ -176,9 +202,9 @@ test('秩序低时走表和下一节点以同一工效向上取整，缺员不�
     const project = lot(state).project;
     project.progress = 0.9;
     const minutes = Math.ceil(0.1 * 1440 / 0.65);
-    assert.equal(advanceToNextMilestone(state).minutes, minutes);
+    assert.equal(advanceToNextMilestone(state, { orderMult: 0.65 }).minutes, minutes);
     assert.equal(computeRealtimeMinutes({ state, elapsedMs: 120000 }).minutes, minutes);
     project.requiredWorkers = 2;
     assert.equal(computeRealtimeMinutes({ state, elapsedMs: 120000 }).stoppedBy, 'idle');
-    assert.equal(advanceToNextMilestone(state).milestoneKind, 'dawn');
+    assert.equal(advanceToNextMilestone(state, { orderMult: 0.65 }).milestoneKind, 'dawn');
 });

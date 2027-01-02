@@ -7,22 +7,19 @@
 // 5. 根据当前时段与段内进度连续计算四段阳光光影（清晨→白天→黄昏→夜晚）。
 // 严禁导入 visual / host / core。
 
-import { buildTiming, MINUTES_PER_DAY, MINUTES_PER_SLOT, minutesToBoundary, minutesToCompletion, SLOTS_PER_DAY, workMinutesLeft } from './clock.js';
+import {
+    buildTiming, formatDurationMmSs, formatSlotsAndRealTime, MINUTES_PER_DAY, MINUTES_PER_SLOT,
+    minutesToBoundary, minutesToCompletion, SLOTS_PER_DAY, workMinutesLeft,
+} from './clock.js';
+import { computeOrderEfficiencyMult, isProtagonistAway } from './camp-intrigue-engine.js';
 import { DEFAULT_REALTIME_DAY_MS, clampRealtimeDayMs } from './world-clock-sync.js';
+
+export { formatDurationMmSs, formatSlotsAndRealTime };
 
 export const REALTIME_ANCHOR_STORAGE_PREFIX = 'igs_surv_rt_clock_anchor_v1:';
 
 function clamp(v, lo, hi) {
     return Math.min(hi, Math.max(lo, v));
-}
-
-export function formatDurationMmSs(ms) {
-    const totalSec = Math.max(0, Math.ceil((Number(ms) || 0) / 1000));
-    const hrs = Math.floor(totalSec / 3600);
-    const mins = Math.floor((totalSec % 3600) / 60);
-    const secs = totalSec % 60;
-    const pad = (n) => String(n).padStart(2, '0');
-    return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
 }
 
 // 24 小时游戏时计换算：4 时段 = 24 小时（清晨 06:00 → 正午 12:00 → 黄昏 18:00 → 深夜 00:00 → 次日 06:00）
@@ -61,34 +58,6 @@ export function computeGameClock24h(clock = {}) {
     };
 }
 
-export function formatSlotsAndRealTime(slots, dayMs = DEFAULT_REALTIME_DAY_MS) {
-    const safeSlots = Math.max(0, Number(slots) || 0);
-    const slotMs = clampRealtimeDayMs(dayMs) / SLOTS_PER_DAY;
-    const totalHours = Math.round(safeSlots * 6 * 10) / 10;
-    const days = Math.floor(totalHours / 24);
-    const remHours = Math.round((totalHours - days * 24) * 10) / 10;
-    let gameText;
-    if (days > 0) {
-        gameText = remHours > 0 ? `${days}天${remHours}小时` : `${days}天`;
-    } else if (totalHours >= 1) {
-        gameText = `${totalHours}小时`;
-    } else {
-        gameText = `${Math.max(15, Math.round(totalHours * 60))}分钟`;
-    }
-    const realText = formatDurationMmSs(safeSlots * slotMs);
-    const realRemainText = `现实剩余 ${realText}`;
-    return {
-        slots: safeSlots,
-        days,
-        remSlots: Math.ceil(safeSlots) % SLOTS_PER_DAY,
-        totalHours,
-        gameText,
-        realText,
-        realRemainText,
-        realMs: Math.round(safeSlots * slotMs),
-    };
-}
-
 // 盘点当前营地所有「正在运行、应驱动现实时间推进」的活跃项目
 export function listActiveRealtimeProjects(state, dayMs = DEFAULT_REALTIME_DAY_MS) {
     const cleanDayMs = clampRealtimeDayMs(dayMs);
@@ -96,13 +65,14 @@ export function listActiveRealtimeProjects(state, dayMs = DEFAULT_REALTIME_DAY_M
     const tasks = [];
     const byMinute = state?.clock?.mode === 'minute';
     const camp = state?.camp;
+    const orderMult = byMinute ? computeOrderEfficiencyMult(camp, isProtagonistAway(state)) : null;
 
     // 1. 有工人值守的建造 / 升级工程（1 游戏日 = 4 时段 = dayMs，按 buildPower 精确折算剩余工期）
     for (const lot of Object.values(camp?.lots || {})) {
         const proj = lot?.project;
         if (!proj) continue;
         if (byMinute) {
-            const timing = buildTiming(state, proj);
+            const timing = buildTiming(proj, orderMult);
             if (!timing) continue;
             const remainingSlots = timing.minutes / MINUTES_PER_SLOT;
             const progressRatio = proj.progress / proj.buildDays;
@@ -195,7 +165,8 @@ export function computeRealtimeMinutes({ state, pendingMinutes = 0, elapsedMs, d
     if (trips.some(exp => exp.mode === 'led')) return stop('lead-expedition');
     const threat = state.threat?.active;
     if (threat?.status === 'arrived') return stop('threat-due');
-    const completion = minutesToCompletion(state);
+    const orderMult = computeOrderEfficiencyMult(state.camp, isProtagonistAway(state));
+    const completion = minutesToCompletion(state, orderMult);
     if (completion === Infinity && !trips.some(exp => exp.mode === 'delegated')) return stop('idle');
     const boundary = minutesToBoundary(state.clock);
     const limit = Math.min(boundary, completion) - pendingMinutes;

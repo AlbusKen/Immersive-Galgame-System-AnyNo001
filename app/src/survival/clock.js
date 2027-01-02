@@ -3,9 +3,7 @@
 // - 默认每逻辑回合不推进时间；只有 clock / clock-tick op、外出节点耗时、[surv:time] 标签会推进；
 // - [surv:time|+N段|原因]：单回合累计最多前进 2 段，只能前进，负数/0/倒退一律拒收并记诊断。
 
-// 营令模块经威胁 HUD 也会加载时钟。打包器将具名导入转为立即解构，
-// 保留模块引用，等计算施工力时才取已完成初始化的营令规则。
-import * as campOrder from './camp-intrigue-engine.js';
+import { DEFAULT_REALTIME_DAY_MS, clampRealtimeDayMs } from './world-clock-sync.js';
 
 export const TIME_SLOTS = Object.freeze(['清晨', '白天', '黄昏', '夜晚']);
 export const SLOTS_PER_DAY = TIME_SLOTS.length;
@@ -62,6 +60,43 @@ export function formatClock(clock) {
     return `第 ${day} 天 · ${TIME_SLOTS[slot]}`;
 }
 
+export function formatDurationMmSs(ms) {
+    const totalSec = Math.max(0, Math.ceil((Number(ms) || 0) / 1000));
+    const hrs = Math.floor(totalSec / 3600);
+    const mins = Math.floor((totalSec % 3600) / 60);
+    const secs = totalSec % 60;
+    const pad = (n) => String(n).padStart(2, '0');
+    return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
+}
+
+export function formatSlotsAndRealTime(slots, dayMs = DEFAULT_REALTIME_DAY_MS) {
+    const safeSlots = Math.max(0, Number(slots) || 0);
+    const slotMs = clampRealtimeDayMs(dayMs) / SLOTS_PER_DAY;
+    const totalHours = Math.round(safeSlots * 6 * 10) / 10;
+    const days = Math.floor(totalHours / 24);
+    const remHours = Math.round((totalHours - days * 24) * 10) / 10;
+    let gameText;
+    if (days > 0) {
+        gameText = remHours > 0 ? `${days}天${remHours}小时` : `${days}天`;
+    } else if (totalHours >= 1) {
+        gameText = `${totalHours}小时`;
+    } else {
+        gameText = `${Math.max(15, Math.round(totalHours * 60))}分钟`;
+    }
+    const realText = formatDurationMmSs(safeSlots * slotMs);
+    const realRemainText = `现实剩余 ${realText}`;
+    return {
+        slots: safeSlots,
+        days,
+        remSlots: Math.ceil(safeSlots) % SLOTS_PER_DAY,
+        totalHours,
+        gameText,
+        realText,
+        realRemainText,
+        realMs: Math.round(safeSlots * slotMs),
+    };
+}
+
 // 逻辑日清晨 06:00 开始，沿用夜晚 → 清晨时结算上一日的约定。
 export function advanceClockMinutes(clock, minutes, { reason = '', source = 'clock' } = {}) {
     const base = normalizeClock(clock);
@@ -114,9 +149,8 @@ export function hasBuildWorkers(project) {
     return !(required > 0 && workers < required);
 }
 
-export function buildTiming(state, project) {
+export function buildTiming(project, orderMult) {
     if (project?.status !== 'building' || !hasBuildWorkers(project) || !(project.buildPower > 0)) return null;
-    const orderMult = campOrder.computeOrderEfficiencyMult(state.camp, campOrder.isProtagonistAway(state));
     const rate = Math.round(project.buildPower * orderMult * POWER_SCALE);
     const done = Math.round(project.progress * DAY_UNITS);
     const total = Math.round(project.buildDays * DAY_UNITS);
@@ -135,10 +169,10 @@ export function canMergeTicks(prev, op) {
     return op.op === 'clock-tick' && prev?.op === 'clock-tick' && prev.minutes + op.minutes <= MINUTES_PER_DAY;
 }
 
-export function minutesToCompletion(state) {
+export function minutesToCompletion(state, orderMult) {
     let earliest = Infinity;
     for (const lot of Object.values(state.camp?.lots || {})) {
-        const timing = buildTiming(state, lot?.project);
+        const timing = buildTiming(lot?.project, orderMult);
         if (timing) earliest = Math.min(earliest, timing.minutes);
     }
     for (const job of state.camp?.workQueue || []) {
@@ -148,7 +182,8 @@ export function minutesToCompletion(state) {
 }
 
 // 推进至下一关键节点（纯函数计算）：自动查找最近一项施工竣工 / 跨日清晨 / 外派返程 / 作业完成 / 威胁抵近 / 事件到期
-export function advanceToNextMilestone(state, { maxSlots = 16 } = {}) {
+// 分钟模式的调用者提供当前营令工效，与施工结算使用同一个倍率。
+export function advanceToNextMilestone(state, { maxSlots = 16, orderMult } = {}) {
     const base = normalizeClock(state?.clock);
     const cap = Math.max(1, Math.min(64, Math.floor(Number(maxSlots) || 16)));
     const byMinute = base.mode === 'minute';
@@ -173,7 +208,7 @@ export function advanceToNextMilestone(state, { maxSlots = 16 } = {}) {
         if (!proj || proj.status !== 'building') continue;
         const label = `设施竣工：${proj.buildingId}（${lot.label || lot.id}）`;
         if (byMinute) {
-            const timing = buildTiming(state, proj);
+            const timing = buildTiming(proj, orderMult);
             if (timing) candidates.push({ minutes: timing.minutes, kind: 'build-complete', label });
             continue;
         }

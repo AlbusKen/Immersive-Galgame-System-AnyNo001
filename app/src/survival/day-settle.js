@@ -143,11 +143,11 @@ function recordBuildChronicle(state, bDefs, comp, nextDay, slotName, slotIndex) 
     });
 }
 
-export function advanceBuildMinutes(state, config, minutes) {
+export function advanceBuildMinutes(state, config, minutes, orderMult) {
     const completed = [];
     for (const [lotId, lot] of Object.entries(state.camp.lots)) {
         const proj = lot?.project;
-        const timing = buildTiming(state, proj);
+        const timing = buildTiming(proj, orderMult);
         if (!timing) continue;
         if (minutes < timing.minutes) proj.progress = timing.progressAfter(minutes);
         else completed.push(completeBuild(lotId, lot, proj));

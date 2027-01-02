@@ -8,7 +8,7 @@ import { validateEventSettlements } from '../event-settlement-rules.js';
 import { eventVisitorId, parseEventCheckParts, parseEventRecruitParts, validateOp } from './ops-schema.js';
 import {
     advanceCampOrderBySlots, applyCampDeputyOp, applyCampIntrigueActionOp, checkAwayDisobedience,
-    applyCaseDiscoverOp, applyCaseResolveOp, clearMemberIntrigue, createCampIntrigue, isProtagonistAway, registerCampRecruits, revealsPrivateRole, validChatClue,
+    applyCaseDiscoverOp, applyCaseResolveOp, clearMemberIntrigue, computeOrderEfficiencyMult, createCampIntrigue, isProtagonistAway, registerCampRecruits, revealsPrivateRole, validChatClue,
 } from '../camp-intrigue-engine.js';
 import { stripCotBlocks } from '../logical-message-view.js';
 import {
@@ -1319,11 +1319,12 @@ function settleClockAdvance(state, step, reason, context) {
     let index = 0;
     while (remaining > 0) {
         const toBoundary = minutesToBoundary(state.clock);
-        const minutes = Math.min(remaining, toBoundary, minutesToCompletion(state));
+        const orderMult = computeOrderEfficiencyMult(state.camp, isProtagonistAway(state));
+        const minutes = Math.min(remaining, toBoundary, minutesToCompletion(state, orderMult));
         const boundary = minutes === toBoundary;
         state.clock = boundary ? step.crossedBoundaries[index++]
             : minutes === remaining ? step.clock : advanceClockMinutes(state.clock, minutes).clock;
-        const builds = advanceBuildMinutes(state, config, minutes);
+        const builds = advanceBuildMinutes(state, config, minutes, orderMult);
         for (const done of builds) {
             transitionProjectWorkersOnComplete(state.camp, done.lotId, config, {
                 survivors: state.survivors, expeditions: state.expeditions,
@@ -1618,7 +1619,10 @@ function applySingleOpToState(state, op, ctx, { config, fullConfig, sessionId, g
                 state.clock = spRes.clock;
             }
             if (op.advanceToMilestone === true) {
-                const ms = advanceToNextMilestone(state, { maxSlots: op.maxSlots || 16 });
+                const ms = advanceToNextMilestone(state, {
+                    maxSlots: op.maxSlots || 16,
+                    orderMult: state.clock.mode === 'minute' ? computeOrderEfficiencyMult(state.camp, isProtagonistAway(state)) : null,
+                });
                 if (!ms.ok) return ms;
                 if (state.clock.mode === 'minute') {
                     return settleClockAdvance(state, ms, ms.note, { config, sessionId, getAbilityScore, campCtx });
@@ -2455,7 +2459,7 @@ function replayJournalFacts(lineageOrTurns, config, handlers) {
                 const reason = timeOutcome.applied?.map(tag => tag.note).join(' ') ?? timeOutcome.note;
                 settleClockAdvance(state, timeOutcome, reason, { config, sessionId, getAbilityScore, entry });
             }
-
+            evaluatePersonalQuests(state);
             // 序章未建营回合推进：每回合扣减随身口粮并累加饥饿度（含断粮扣体/扣士气与警示）
             const hasTurnActivity = Boolean(
                 String(entry.body || '').trim()

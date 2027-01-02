@@ -13,8 +13,7 @@ import { isUnderTreatment } from './injury-care.js';
 import { resolveProtagonistStatScore, runCampSkillCheck } from './camp-skill-check.js';
 import { resolveSurvivorSpecialties } from './specialty-bonuses.js';
 import { appendChronicleEntry } from './camp-chronicles.js';
-import { MINUTES_PER_SLOT, workMinutesLeft } from './clock.js';
-import { formatSlotsAndRealTime } from './realtime-clock-engine.js';
+import { formatSlotsAndRealTime, MINUTES_PER_SLOT, workMinutesLeft } from './clock.js';
 import { DEFAULT_REALTIME_DAY_MS } from './world-clock-sync.js';
 
 export const THREAT_ARCHETYPES = Object.freeze({
