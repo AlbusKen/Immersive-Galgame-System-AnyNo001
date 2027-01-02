@@ -614,13 +614,13 @@ function notifyOpenFailure(globalObject, reason) {
 }
 
 // 同一个截止时间；各请求在取消时自行结束，迟到的响应不再触碰草稿。
-export async function planExpeditionContents({ op, state, config, dest, seed, spireMap, llm, current }) {
-    const groups = departureEnemyGroups({ op, state, config, dest, seed, spireMap });
+export async function planExpeditionContents({ expId, state, dest, spireMap, llm, current }) {
+    const groups = departureEnemyGroups(expId, spireMap);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 20000);
     try {
         const [stories, ...results] = await Promise.allSettled([
-            spireMap && planSpireStories(llm, dest, current, undefined, state),
+            planSpireStories(llm, dest, current, undefined, state),
             ...groups.map((nodes, i) => nodes.length && requestExpeditionEnemies({
                 llm, state, nodes, current, signal: controller.signal, leaseKey: `expedition-enemies-${'abc'[i]}`,
             })),
@@ -3660,19 +3660,17 @@ export function bootstrapIGS(options = {}) {
                 if (!current()) return { ok: false, reason: 'scope-changed' };
                 const preview = readCachedSurvivalPreview();
                 if (!preview?.camp) return { ok: false, reason: 'camp-view-not-ready' };
-                const { config } = resolveActiveSurvivalConfig();
-                const dest = resolveDestinationById(preview, config, op.destId);
-                const seed = `${scope.sessionId}|${op.expId}`;
-                if (op.spire !== false) op = { ...op, spire: true, carriedSupplies: op.carriedSupplies || expeditionSupplies(preview.camp, op.squad) };
-                const plan = dest && op.spire && planDepartureSpire(preview, dest, seed);
+                const dest = resolveDestinationById(preview, resolveActiveSurvivalConfig().config, op.destId);
+                const carriedSupplies = op.carriedSupplies || expeditionSupplies(preview.camp, op.squad);
+                const plan = dest && planDepartureSpire(preview, dest, `${scope.sessionId}|${op.expId}`);
                 const naming = plan && planSpireLlmCardNames({
                     ...plan, state: preview, biome: dest.biome, destName: dest.name, llm: secondaryLlm,
                 });
                 const contents = dest && await planExpeditionContents({
-                    op, state: preview, config, dest, seed, spireMap: plan?.spireMap, llm: secondaryLlm, current,
+                    expId: op.expId, state: preview, dest, spireMap: plan.spireMap, llm: secondaryLlm, current,
                 });
                 if (!current()) return { ok: false, reason: 'scope-changed' };
-                op = { ...op, ...contents };
+                op = { ...op, spire: true, carriedSupplies, ...contents };
                 const result = await draftsStore.enqueueOp(scope, op, meta);
                 if (result.ok && naming) void naming.then(cards => acceptSpireNames(cards, scope, op, current)).catch(() => {});
                 return result;

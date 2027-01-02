@@ -1124,12 +1124,11 @@ export function applyExpeditionDepart(state, config, op, ctx = {}) {
             const rooms = record.spireMap.floors.flat().filter(n => n.kind === 'event');
             op.spireStories.slice(0, rooms.length).forEach((story, i) => { rooms[i].story = story; });
         }
-    }
-
-    if (op.pregenEnemies) {
-        for (const node of expeditionEnemyNodes(record)) {
-            const enemies = op.pregenEnemies[enemyNodeId(node)];
-            if (enemies) node.enemies = enemies;
+        if (op.pregenEnemies) {
+            for (const node of spireEnemyNodes(record.spireMap)) {
+                const enemies = op.pregenEnemies[node.id];
+                if (enemies) node.enemies = enemies;
+            }
         }
     }
 
@@ -1246,27 +1245,20 @@ function spireEncounter(state, exp, node, combat = null) {
         nodeId: node.id, threat: node.threat || enemy.danger * 10 };
 }
 
-function expeditionEnemyNodes({ spireMap, nodes }) {
-    return spireMap ? spireMap.floors.flat().filter(n => n.threat) : nodes.filter(n => n.kind === 'enemy');
+function spireEnemyNodes(spireMap) {
+    return spireMap.floors.flat().filter(n => n.threat);
 }
 
-const enemyNodeId = node => node.id ?? `n${node.index}`;
-
 // 只规划确定的遭遇；剧情战和撤离伏击尚未发生。尖塔走到第 N 层时路线索引为 N-1。
-export function departureEnemyGroups({ op, state, config, dest, seed, spireMap }) {
-    const plan = spireMap ? { spireMap } : planExpedition(dest, [...new Set([op.leader, ...op.squad])],
-        state.clock, seed, config?.spriteKit?.id, { state });
-    const nodes = expeditionEnemyNodes(plan);
+export function departureEnemyGroups(expId, spireMap) {
     const groups = [[], [], []];
-    const ring = Number(dest.ring);
-    const biome = spireMap?.biome || dest.biome || state.camp.biome || 'urban_ruin';
-    nodes.forEach((node, i) => {
-        const group = spireMap ? (node.floor <= 4 ? 0 : node.floor <= 7 ? 1 : 2)
-            : Math.floor(i * Math.min(3, nodes.length) / nodes.length);
-        const enemy = spireMap ? spireEnemy({ seed, expId: op.expId }, { ...node, index: node.floor - 1 }) : node;
-        groups[group].push({ nodeId: enemyNodeId(node), encounterTitle: node.title, combatId: enemy.combatId,
-            enemyName: enemy.enemyName, enemyThreat: node.threat || 18, ring: [1, 2, 3].includes(ring) ? ring : 1, biome });
-    });
+    const { seed, ring, biome } = spireMap;
+    for (const node of spireEnemyNodes(spireMap)) {
+        const group = node.floor <= 4 ? 0 : node.floor <= 7 ? 1 : 2;
+        const { combatId, enemyName } = spireEnemy({ seed, expId }, { ...node, index: node.floor - 1 });
+        groups[group].push({ nodeId: node.id, encounterTitle: node.title, combatId, enemyName,
+            enemyThreat: node.threat, ring: [1, 2, 3].includes(ring) ? ring : 1, biome });
+    }
     return groups;
 }
 

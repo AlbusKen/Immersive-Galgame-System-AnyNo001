@@ -26,11 +26,12 @@ function answer({ user }, { leaseKey }) {
         slots.map(({ tier }, i) => ({ name: `灰影${nodeId}-${i}`, templateCode: templates[tier][0][0],
             portraitId: portraits[i].portraitId, hp: 999 }))])));
 }
-async function prepare(request = answer, op = depart, state = replay()) {
+async function prepare(request = answer) {
+    const op = depart, state = replay();
     const dest = resolveDestinationById(state, config, op.destId);
     const seed = `${scope.sessionId}|${op.expId}`;
-    const spireMap = op.spire ? planDepartureSpire(state, dest, seed).spireMap : null;
-    return { ...op, ...await bootstrap.planExpeditionContents({ op, state, config, dest, seed, spireMap,
+    const { spireMap } = planDepartureSpire(state, dest, seed);
+    return { ...op, ...await bootstrap.planExpeditionContents({ expId: op.expId, state, dest, spireMap,
         llm: { request }, current: () => true }) };
 }
 function combat(t) {
@@ -59,23 +60,56 @@ function enter(state, node) {
     return exp.pendingEncounter;
 }
 
-test('PG1-1 尖塔全区和普通敌节点入账，开战零单场请求', async t => {
+test('PG1-1 尖塔普通战与精英战全区入账，开战零单场请求', async t => {
     const fight = combat(t);
-    for (const spire of [true, false]) {
-        const op = await prepare(answer, { ...depart, spire });
-        assert.ok(validateOp(op).ok);
+    const op = await prepare();
+    assert.ok(validateOp(op).ok);
+    const nodes = threats(replay(op).expeditions.byId.run3);
+    assert.deepEqual(Object.keys(op.pregenEnemies), nodes.map(n => n.id));
+    for (const node of nodes) {
+        assert.deepEqual(node.enemies, op.pregenEnemies[node.id]);
+        assert.ok(node.enemies.every(e => !('hp' in e) && e.templateCode && e.portraitId));
+    }
+    for (const kind of ['combat', 'elite']) {
         const state = replay(op);
-        const exp = state.expeditions.byId.run3;
-        const nodes = spire ? threats(exp) : exp.nodes.filter(n => n.kind === 'enemy');
-        assert.deepEqual(Object.keys(op.pregenEnemies), nodes.map(n => n.id ?? `n${n.index}`));
-        for (const node of nodes) {
-            assert.deepEqual(node.enemies, op.pregenEnemies[node.id ?? `n${node.index}`]);
-            assert.ok(node.enemies.every(e => !('hp' in e) && e.templateCode && e.portraitId));
-        }
-        if (spire) enter(state, nodes[0]);
-        assert.deepEqual((await fight.open(state)).map(e => e.name), nodes[0].enemies.map(e => e.name));
+        const node = nodes.find(n => n.kind === kind);
+        enter(state, node);
+        assert.deepEqual((await fight.open(state)).map(e => e.name), node.enemies.map(e => e.name));
     }
     assert.equal(fight.request.mock.callCount(), 0);
+});
+
+test('PG1-A1 旧普通探险仅回放，不接受尖塔或虚构普通节点预生成', () => {
+    const { spire, ...legacy } = depart;
+    assert.ok(validateOp(legacy).ok);
+    assert.ok(replay(legacy).expeditions.byId.run3.nodes.some(n => n.kind === 'enemy'));
+    for (const key of ['n0', 'f1_0']) {
+        assert.equal(validateOp({ ...legacy, pregenEnemies: { [key]: [{ name: '巡路人' }] } }).field, 'pregenEnemies');
+    }
+});
+
+test('PG1-A2 第三环最大组 5 节点 8 槽按节点分配预算，接收超过 8000 字符的合法回复', async () => {
+    const state = replay();
+    const op = { ...depart, expId: 'run2' };
+    const dest = { ...resolveDestinationById(state, config, op.destId), ring: 3, biome: 'urban_ruin' };
+    const seed = `${scope.sessionId}|${op.expId}`;
+    const { spireMap } = planDepartureSpire(state, dest, seed);
+    let budget, nodes, raw;
+    const llm = { request(prompt, opts) {
+        if (opts.leaseKey !== group(1)) return answer(prompt, opts);
+        budget = opts.max_tokens;
+        nodes = JSON.parse(prompt.user).nodes;
+        const result = JSON.parse(answer(prompt, opts));
+        for (const squad of Object.values(result)) squad.forEach((e, i) => { e.name = '魇'.repeat(23) + i; });
+        // 转义中文并带格式化空白，覆盖旧的整批字符上限。
+        raw = JSON.stringify(result).replaceAll('魇', '\\u9b47').padEnd(8001);
+        return raw;
+    } };
+    const contents = await bootstrap.planExpeditionContents({ expId: op.expId, state, dest, spireMap, llm, current: () => true });
+    assert.equal(nodes.length, 5);
+    assert.equal(nodes.reduce((n, node) => n + node.count, 0), 8);
+    assert.equal(budget, 900 * nodes.length);
+    for (const { nodeId } of nodes) assert.equal(contents.pregenEnemies[nodeId][0].name, JSON.parse(raw)[nodeId][0].name);
 });
 
 test('PG1-1 撤离伏击复用楼层索引但不复用已打完的守卫', async t => {
@@ -134,26 +168,24 @@ for (const timeout of [false, true]) test(`PG1-3 B组${timeout ? '超时' : '失
     assert.equal((await fight.open(state))[0].name, '临阵0');
     assert.equal(fight.request.mock.callCount(), 1);
     assert.equal(fight.request.mock.calls[0].arguments[1].leaseKey, 'survival-enemies');
+    assert.equal(fight.request.mock.calls[0].arguments[1].max_tokens, 900);
 });
 
 test('PG1-4 可选字段仅改命中节点与操作记录，去除后逐字段还原旧账本', () => {
-    for (const spire of [true, false]) {
-        const op = { ...depart, spire };
-        const key = spire ? 'f1_0' : 'n0';
-        const enemies = [{ name: '巡路人' }];
-        const next = { ...op, pregenEnemies: { [key]: enemies } };
-        assert.ok(validateOp(next).ok);
-        const state = replay(next);
-        const exp = state.expeditions.byId.run3;
-        const node = spire ? exp.spireMap.floors[0][0] : exp.nodes[0];
-        assert.deepEqual(node.enemies, enemies);
-        delete node.enemies;
-        delete state.expeditions.ops[0].pregenEnemies;
-        assert.deepEqual(state, replay(op));
-        for (const invalid of [{ nope: enemies }, { [key]: [] }, { [key]: Array(4).fill(enemies[0]) },
-            { [key]: [{ name: ' ' }] }, { [key]: [{ name: '界'.repeat(25) }] }, { [key]: [{ name: '甲', hp: 123 }] }]) {
-            assert.equal(validateOp({ ...op, pregenEnemies: invalid }).field, 'pregenEnemies');
-        }
+    const enemies = [{ name: '巡路人' }];
+    const next = { ...depart, pregenEnemies: { f1_0: enemies } };
+    assert.ok(validateOp(next).ok);
+    const state = replay(next);
+    const node = state.expeditions.byId.run3.spireMap.floors[0][0];
+    assert.deepEqual(node.enemies, enemies);
+    delete node.enemies;
+    delete state.expeditions.ops[0].pregenEnemies;
+    assert.deepEqual(state, replay(depart));
+    assert.ok(validateOp({ ...depart, pregenEnemies: { f10_2: enemies } }).ok);
+    for (const invalid of [{ n0: enemies }, { f0_0: enemies }, { f11_0: enemies }, { f1_3: enemies },
+        { f1_0: [] }, { f1_0: Array(4).fill(enemies[0]) }, { f1_0: [{ name: ' ' }] },
+        { f1_0: [{ name: '界'.repeat(25) }] }, { f1_0: [{ name: '甲', hp: 123 }] }]) {
+        assert.equal(validateOp({ ...depart, pregenEnemies: invalid }).field, 'pregenEnemies');
     }
 });
 

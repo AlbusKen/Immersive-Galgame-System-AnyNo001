@@ -149,13 +149,16 @@ async function requestEnemyPlans({ llm, state, plans, leaseKey, signal, current 
             + '从 portraits 中按中文标签为每个敌人选择最贴切的 portraitId，同队不得重复。',
         user: JSON.stringify({ ring, biome, ...(batch ? { nodes } : nodes[0]), portraits: SURVIVAL_ENEMY_PORTRAIT_OPTIONS }),
     };
-    const opts = { signal, shouldStart: () => !signal.aborted && (!current || current()), leaseKey, max_tokens: 900 };
+    // 每个实际请求的节点沿用原单场预算（单场 plans.length === 1）。
+    const maxTokens = 900 * plans.length;
+    const maxChars = 8000 * plans.length;
+    const opts = { signal, shouldStart: () => !signal.aborted && (!current || current()), leaseKey, max_tokens: maxTokens };
     let cancel;
     const aborted = new Promise(resolve => { cancel = () => resolve(null); });
     signal.addEventListener('abort', cancel, { once: true });
     try {
         const raw = await Promise.race([aborted, typeof llm === 'function' ? llm(prompt, opts) : llm.request(prompt, opts)]);
-        if (!raw || signal.aborted || raw.length > 8000) return null;
+        if (!raw || signal.aborted || raw.length > maxChars) return null;
         const reply = typeof raw === 'string' ? JSON.parse(raw) : raw;
         const result = {};
         for (const { plan, nodeId } of plans) {
@@ -867,10 +870,10 @@ export function createSurvivalCombatHost({
         for (const [i, slot] of enemyPlan.slots.entries()) if (registered[i]) slot.survivor = registered[i];
         // 预生成仅是名称与外观提案，不能作为明确名单改变预算；战术包仍按开战槽位截取或追加腐尸。
         const run = kind === 'expedition' && !fixedSurvivor && !enemyList?.length
-            && Object.values(survivalState?.expeditions?.byId || {}).find(e => e.pendingEncounter?.combatId === combatId);
+            && Object.values(survivalState?.expeditions?.byId || {}).find(e => e.spire && e.pendingEncounter?.combatId === combatId);
         // 撤离伏击也指向当前层，但没有守卫的 nodeId，不能误用上一战的提案。
         const node = run?.nodes?.[run.pendingEncounter.nodeIndex];
-        const prepared = node && (run.spire ? node.id === run.pendingEncounter.nodeId : node.combatId === combatId) ? node.enemies : null;
+        const prepared = node && node.id === run.pendingEncounter.nodeId ? node.enemies : null;
         const llmEnemies = prepared ?? (generate
             ? await requestSurvivalEnemies({ llm, state: survivalState, plan: enemyPlan, encounterTitle, signal }) : null);
         if (signal.aborted) return { ok: false, reason: 'request-stale' };

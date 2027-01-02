@@ -160,8 +160,8 @@ export function distinctEnemyNames(enemies) {
     return new Set(enemies.map(e => e.name.trim())).size === enemies.length;
 }
 
-function validPregenEnemies(value, spire) {
-    const id = spire ? /^f(?:[1-9]|10)_[0-2]$/ : /^n[0-3]$/;
+function validPregenEnemies(value) {
+    const id = /^f(?:[1-9]|10)_[0-2]$/;
     return isPlainObject(value) && Object.entries(value).every(([key, enemies]) =>
         id.test(key) && Array.isArray(enemies) && enemies.length >= 1 && enemies.length <= 3
         && validEnemyNames(enemies) && distinctEnemyNames(enemies)
@@ -406,7 +406,7 @@ const BASE_OP_SPECS = Object.freeze({
             if (!isNonEmptyString(raw.destId, 64)) return 'destId';
             if (raw.spire !== undefined && typeof raw.spire !== 'boolean') return 'spire';
             if (raw.spireStories !== undefined && (!raw.spire || raw.leader !== 'lead' || !validSpireStories(raw.spireStories))) return 'spireStories';
-            if (raw.pregenEnemies !== undefined && (raw.leader !== 'lead' || !validPregenEnemies(raw.pregenEnemies, raw.spire))) return 'pregenEnemies';
+            if (raw.pregenEnemies !== undefined && (!raw.spire || raw.leader !== 'lead' || !validPregenEnemies(raw.pregenEnemies))) return 'pregenEnemies';
             if (raw.carriedSupplies !== undefined && !isSpireBundle(raw.carriedSupplies)) return 'carriedSupplies';
             return null;
         },
