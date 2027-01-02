@@ -64,14 +64,33 @@ test('已授权：没有数据库时仍挂载宿主遮罩并锁定开始按钮',
     assert.equal(byId('startBtn').disabled, true);
 });
 
+test('旧版授权只记录角色名：数据库未挂载时正常显示加载遮罩', async t => {
+    const { byId } = mount(t, { enabled: ['灰烬纪元'] });
+    await setImmediate();
+    assert.equal(byId('scriptAuth').hidden, true);
+    assert.ok(byId('igs-survival-boot-overlay'));
+    assert.equal(byId('startBtn').disabled, true);
+});
+
+test('数据库已挂载：授权列表尚未同步也不阻断开局', async t => {
+    const snapshot = async () => ({ ok: true, value: { status: 'published', turns: [] } });
+    const { byId } = mount(t, { snapshot });
+    await setImmediate();
+    assert.equal(byId('scriptAuth').hidden, true);
+    assert.equal(byId('zlBadge').textContent, 'ARCHIVE // READY');
+});
+
 test('宿主原生询问窗确认后重新读取授权，放行正常开局', async t => {
     const snapshot = t.mock.fn(async () => ({ ok: true, value: { status: 'published', turns: [] } }));
-    const { byId, ctx, win } = mount(t, { snapshot });
+    const { byId, ctx, win } = mount(t);
     win.IGS = { openWelcome: t.mock.fn() };
     await setImmediate();
     assert.equal(byId('scriptAuth').hidden, false);
-    assert.equal(snapshot.mock.callCount(), 0);
     ctx.extensionSettings.tavern_helper = { script: { enabled: { characters: [avatar] } } };
+    await setTimeout(320);
+    assert.equal(byId('scriptAuth').hidden, true);
+    assert.ok(byId('igs-survival-boot-overlay'));
+    win.AutoCardUpdaterAPI = { zeroLayer: { getSnapshot: snapshot } };
     await setTimeout(320);
     assert.equal(byId('scriptAuth').hidden, true);
     assert.equal(byId('setupSection').classList.contains('surv-hidden'), false);
