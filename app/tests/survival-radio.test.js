@@ -532,7 +532,7 @@ test('委派小队时段命中：只召回本队与主角，队长来电，三�
         assert.deepEqual(req.recall.entities, ['老陶', '林野', exp.destName]);
         assert.deepEqual(req.recall.state.chronicles, state.chronicles.slice(0, 2));
         assert.doesNotMatch(JSON.stringify(req), /内鬼|暗线|留守人员|阿九/);
-        assert.deepEqual(JSON.parse(req.messages[1].content).squad, [{ id: 'm1', name: '老陶' }]);
+        assert.deepEqual(JSON.parse(req.messages[1].content).squad, [{ id: 'm1', name: '老陶', gender: '男' }]);
     }
     assert.equal(ops.length, 1);
     const [op] = ops;

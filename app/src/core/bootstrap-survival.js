@@ -1413,7 +1413,7 @@ export function bootstrapIGS(options = {}) {
                         `已知缴获：${JSON.stringify(expedition.bagLoot)}，${expedition.bagItems.map(i => i.name).join('、')}。此前决断：${(expedition.storyLogs || []).join('；')}。`,
                         '只写此处的沉浸式正文，尊重伤亡和行动，不编造途中变化，不复述或重复发放已有物资，不自行返营或推进时间。',
                         ...(majorOpening ? [] : [
-                        '正文已经发生的所得照常写 [surv:res|资源|+N/-N]、[igs-fx:item|获得|名称|描述|类别|稀有度]。',
+                        '正文已经发生的所得照常写 [surv:res|资源|+N/-N]、[igs-fx:item|获得|名称|描述|类别|稀有度]，结伴写 [surv:companion|姓名|职业身份|外貌简述|性别]。',
                         '选项和结局结果栏只写新后果的文案，不写数值、代码或标签，不重复正文已标记的所得，不把尚未选择的结果提前记入正文。',
                         segmentPacingGuide('spire', segmentIndex, action),
                         segmentIndex > 1 ? `结案时正文照常写出完整结局，文末输出 [surv:exp-return|${id}|${CONCLUSION_NARRATIVE}]，不再给选项。` : '',

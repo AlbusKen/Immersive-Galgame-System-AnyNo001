@@ -102,7 +102,7 @@ test('生存版主角身份单点权威：绝不插入酒馆 user 幽灵，正�
             parentTurnId: null,
             ordinal: 1,
             input: startInput,
-            body: '[igs-scene:旧国道废墟|清晨|灰烬阴天]\n[igs-char:林野|冷静|先清点随身口粮，再往前探路。]\n[surv:companion|陶青山|机械师|五十岁灰发机修技师，戴着护目镜]',
+            body: '[igs-scene:旧国道废墟|清晨|灰烬阴天]\n[igs-char:林野|冷静|先清点随身口粮，再往前探路。]\n[surv:companion|陶青山|机械师|五十岁灰发机修技师，戴着护目镜|男]',
         },
     ];
 
@@ -471,7 +471,7 @@ test('自建林野：回放拒绝完整人设与占位标签；正常机械师�
                 `[surv:companion|陈默|流浪机械师|${persona}]`,
                 `[surv:companion|借名者|流浪机械师|外貌：${persona}]`,
                 ...emptyNames.map(name => `[surv:companion|${name}|拾荒者|戴着护目镜]`),
-                '[surv:companion|周诚|流浪机械师|戴着护目镜]',
+                '[surv:companion|周诚|流浪机械师|戴着护目镜|男]',
                 '[surv:companion|林野|退役工兵|与主角同名标签应拦截]',
                 '[surv:companion|姓名|机械师|戴着护目镜]',
             ].join('\n'),

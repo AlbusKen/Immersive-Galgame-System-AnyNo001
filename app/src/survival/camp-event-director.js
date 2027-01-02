@@ -1,7 +1,7 @@
 // 调度仅发生在客户端；每次出题独立提交一条可重放操作。
 // - 严禁导入 visual / host / core。
 
-import { npcPromptName } from './survivor-gender.js';
+import { npcPromptName, survivalGenderLabel } from './survivor-gender.js';
 import { getWeatherForDay } from './grid-thermal-engine.js';
 import { activeSquadIds, formatPrivateIntrigue, isDetained } from './camp-intrigue-engine.js';
 import { majorEventDue, planEventCallback } from './camp-events.js';
@@ -616,14 +616,16 @@ function spireRequest({ place, biome, squad, recall }, node, important) {
         messages: [
             { role: 'system', content: `为远征小队写尖塔剧情房奇遇，只用当前小队。${emphasis}${EVENT_FORMAT}\n${rules.text}` },
             { role: 'user', content: JSON.stringify({ place, biome, floor: node.floor, title: node.title, flavor: node.flavor,
-                squad: squad.map(({ id, name }) => ({ id, name })), 队员: squad.map(npcPromptName), resources: rules.resources, itemCatalog: rules.craftItems }) },
+                squad: squad.map(s => ({ id: s.id, name: s.name, gender: survivalGenderLabel(s) || undefined })),
+                resources: rules.resources, itemCatalog: rules.craftItems }) },
         ],
     };
 }
 
 // 紧急无线电没有随机事件和结算代码；只向副模型提供可见事实和可选来电人。
 function alertRequest(state, { facts, members }) {
-    const user = JSON.stringify({ ...facts, members, 留守人员: members.map(m => npcPromptName(state.survivors.byId[m.id])) });
+    const user = JSON.stringify({ ...facts, members: members.map(({ id, name }) =>
+        ({ id, name, gender: survivalGenderLabel(state.survivors.byId[id]) || undefined })) });
     const names = members.map(m => m.name);
     return {
         messages: [{ content: `${RADIO_INSTRUCTION}据点告急，从 members 选一人以第一人称简短求援。只按已知事实，不猜测不明来敌身份，不写结果。只输出 JSON 对象：speakerId、message。` },
