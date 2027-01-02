@@ -560,10 +560,11 @@ const BASE_OP_SPECS = Object.freeze({
     'event-spawn': {
         allowed: [
             'v', 'op', 'eventId', 'day', 'expiresDay', 'kind', 'badgeLabel', 'title', 'summary', 'storyLead', 'memoryHook', 'continuation',
-            'continuationType', 'visitorName', 'earlyRecruit',
+            'continuationType', 'visitorName', 'earlyRecruit', 'important',
             'anchorType', 'anchorId', 'npcId', 'npcName', 'xPct', 'yPct', 'aiGenerated', 'choices', 'onIgnore',
         ],
         validate(raw) {
+            if (raw.important !== undefined && (raw.op !== 'event-spawn' || raw.continuation || typeof raw.important !== 'boolean')) return 'important';
             if (raw.continuation !== undefined && raw.continuation !== true) return 'continuation';
             if (raw.continuationType !== undefined && (!raw.continuation || !isNonEmptyString(raw.continuationType, 16))) return 'continuationType';
             if (raw.visitorName !== undefined && (!raw.continuation || !isNonEmptyString(raw.visitorName, 32))) return 'visitorName';
@@ -1176,6 +1177,7 @@ const gearInstanceSpec = {
 };
 const OP_SPECS = Object.freeze({
     ...BASE_OP_SPECS,
+    'event-demote': BASE_OP_SPECS['event-ignore'],
     'radio-spawn': {
         allowed: [...BASE_OP_SPECS['event-spawn'].allowed, 'context', 'expId', 'speakerId', 'message'],
         validate(raw) {

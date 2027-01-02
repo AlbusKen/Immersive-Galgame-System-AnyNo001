@@ -262,6 +262,7 @@ export function createImmersiveSegmentRunner({
     let manualScope = normalizeScopeInput({ sessionId, branchId });
     let loadedScopeKey = null;
     let records = {};
+    let openingMajor = null;
     // 楼层可从目录、内嵌阅读器直接打开；在读档/提交时登记归属，翻页不扫描历史记录。
     const segmentOrdinals = new Map();
     let loadError = null;
@@ -317,7 +318,7 @@ export function createImmersiveSegmentRunner({
 
     function computeLockInfo(recordMap) {
         for (const rec of Object.values(recordMap || {})) {
-            if (!rec || rec.engaged !== true) continue;
+            if (!rec || (rec.engaged !== true && rec !== openingMajor)) continue;
             if (rec.phase === SEGMENT_PHASES.IDLE || rec.phase === SEGMENT_PHASES.RESOLVED) continue;
             return {
                 id: rec.id,
@@ -357,7 +358,8 @@ export function createImmersiveSegmentRunner({
                 v: 1,
                 scopeKey,
                 updatedAt: nowMs(),
-                records: recordMap,
+                // 未开演的重要事件只保存导演题目；即使其他段同时保存，也不带出预写正文。
+                records: Object.fromEntries(Object.entries(recordMap).filter(([, rec]) => !rec?.meta?.important || rec.engaged)),
             };
             storage.setItem(key, JSON.stringify(envelope));
             lastStorageWriteError = null;
@@ -828,8 +830,10 @@ export function createImmersiveSegmentRunner({
             const { body: rawBody, meets } = takeEventRecruits(typeof res?.body === 'string' ? res.body : '', checkOp, preview);
             const eventId = rec.meta?.linkedEventId || rec.id;
             // 有人待邀时延后收尾，即使模型误附结案也不能在玩家选择前自动结案。
-            const story = checkOp ? eventStoryBody(rawBody, eventId, meets.length > 0) : rawBody;
-            const outcome = parseSegmentOutcome(story, {
+            const majorOpening = rec.meta?.important && requestSpec.stage === 'opening';
+            const story = majorOpening ? eventStoryBody(rawBody) : checkOp ? eventStoryBody(rawBody, eventId, meets.length > 0) : rawBody;
+            // 开篇沿用导演已校验的选项，正文不产生新的结算提议。
+            const outcome = majorOpening ? { choices: res?.choices || [], diagnostics: [] } : parseSegmentOutcome(story, {
                 kind: rec.kind, id: eventId, title: rec.title,
                 allowCheck: !checkOp && !requestSpec.action?.reportId,
             });
@@ -1119,6 +1123,16 @@ export function createImmersiveSegmentRunner({
         const scope = ensureLoaded();
         const rec = records[String(id || '').trim()];
         const source = rec?.segments?.at(-1);
+        if (rec?.meta?.important && !rec.engaged && rec.phase === SEGMENT_PHASES.SEGMENT_READY) {
+            if (openingMajor) return { ok: true, duplicate: true };
+            // 首次真实提交期间同步占锁；成功由 engaged 接手，失败则直接释放。
+            openingMajor = rec;
+            try {
+                return await commitReadySegment(id, opts);
+            } finally {
+                openingMajor = null;
+            }
+        }
         if (!source?.eventCheck && !source?.checkId) return commitReadySegment(id, opts);
         if (openingChecks.has(source) || rec.segmentIndex !== source.segmentIndex) return { ok: true, duplicate: true };
         openingChecks.add(source);
@@ -1222,6 +1236,7 @@ export function createImmersiveSegmentRunner({
                 kind: rec.kind,
                 id: rec.id,
                 segmentIndex: seg.segmentIndex,
+                ...(rec === openingMajor && { majorFingerprint: rec.meta.fingerprint }),
                 reportId: seg.reportId,
                 checkId: seg.checkId,
                 ending: rec.pendingResolution,

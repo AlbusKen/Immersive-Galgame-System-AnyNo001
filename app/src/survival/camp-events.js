@@ -106,7 +106,25 @@ export function getEventChoices(ev) {
 }
 
 export function listActiveSpecialEvents(state) {
-    return Object.values(state?.events?.byId || {}).filter((ev) => ev && ev.status === 'active');
+    return Object.values(state?.events?.byId || {}).filter((ev) => ev && ev.status === 'active' && !ev.important);
+}
+
+function majorThreshold(state, round = 'first') {
+    return createSeededRng(`${state.startConfig?.seed || 'default'}|camp-major|${round}`).int(3, 5);
+}
+
+export function majorEventDue(state) {
+    return (state.events?.ordinaryCount ?? 0) >= (state.events?.majorThreshold ?? majorThreshold(state));
+}
+
+export function applyEventDemoteOp(state, op) {
+    const event = state.events?.byId?.[op.eventId];
+    if (!event) return { ok: false, reason: 'event-not-found' };
+    if (event.important && event.status === 'active') {
+        delete event.important;
+        state.events.ordinaryCount = (state.events.ordinaryCount ?? 0) + 1;
+    }
+    return { ok: true, event };
 }
 
 // 仅处理成功结案的新楼层。旧日志没有结案回执，绝不根据已有纪要补造往事。
@@ -641,6 +659,7 @@ export function applyEventSpawnOp(state, op, ctx = {}) {
     const record = {
         id: op.eventId,
         day: targetDay,
+        ...(op.important && { important: true }),
         expiresDay: explicitExpiresDay ?? (targetDay + 1),
         kind: eventKind,
         autoPopup: typeof op.autoPopup === 'boolean' ? op.autoPopup : shouldEventAutoPopup(eventKind),
@@ -669,6 +688,17 @@ export function applyEventSpawnOp(state, op, ctx = {}) {
     };
 
     state.events.byId[op.eventId] = record;
+    // 旧日志未记录出题档位，不能把历史气泡补算进新一轮。重复、来电与回调不推进计数。
+    if (!op.continuation && op.important !== undefined) {
+        const events = state.events;
+        if (op.important) {
+            events.ordinaryCount = 0;
+            events.majorThreshold = majorThreshold(state, `${targetDay}|${state.clock?.totalSlots ?? 0}`);
+        } else {
+            events.ordinaryCount = (events.ordinaryCount ?? 0) + 1;
+            events.majorThreshold ??= majorThreshold(state);
+        }
+    }
     if (op.earlyRecruit) state.events.earlyRecruitTriggered = true;
     if (source) redeemCallback(state, source, record);
     recordEventTriggeredHistory(state, record, targetDay);
@@ -737,8 +767,7 @@ function applyIgnoreConsequence(state, config, ev, reasonNote = '') {
 export function settleLeadAwayAutonomousEvents(state, config, { sessionId = 'default', getAbilityScore = null } = {}) {
     if (!state?.events?.byId || !isProtagonistAway(state)) return [];
     const resolved = [];
-    for (const ev of Object.values(state.events.byId)) {
-        if (!ev || ev.status !== 'active') continue;
+    for (const ev of listActiveSpecialEvents(state)) {
         const decision = evaluateAutonomousEventHandling(state, ev, {
             sessionId,
             triggerReason: 'lead-away',
@@ -772,8 +801,7 @@ export function settleExpiredSpecialEvents(state, config, { currentDay = 1, sess
     }
     const settled = [];
     const leadAway = isProtagonistAway(state);
-    for (const ev of Object.values(state.events.byId)) {
-        if (!ev || ev.status !== 'active') continue;
+    for (const ev of listActiveSpecialEvents(state)) {
         if (currentDay <= (ev.expiresDay || ev.day || 1)) continue;
         const decision = evaluateAutonomousEventHandling(state, ev, {
             sessionId,

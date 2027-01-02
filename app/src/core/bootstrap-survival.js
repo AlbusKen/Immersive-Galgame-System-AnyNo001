@@ -42,6 +42,8 @@ import { compileInitialCampTerrain } from '../survival/region-compiler.js';
 import { createWorldClockSync } from '../survival/world-clock-sync.js';
 import {
     buildImmersiveEventOpeningPrompt,
+    buildMajorEventOpening,
+    majorEventFingerprint,
     segmentPacingGuide,
     CONCLUSION_NARRATIVE,
     buildImmersiveEventSegmentPrompt,
@@ -75,7 +77,7 @@ import { createSurvivalSpriteProvider } from '../survival/sprite/provider.js';
 import { createSpriteKitRegistry, isLegacyWastelandKit } from '../survival/sprite/kit-loader.js';
 import { buildTuku1TransitionKit, buildWastelandV1Kit, buildWastelandV2Kit, buildWastelandV3Kit } from '../survival/sprite/kits.js';
 import { createSpriteEditorPanel } from '../visual/survival/sprite-editor-panel.js';
-import { createExpeditionPanel, expeditionSupplies } from '../visual/survival/expedition-panel.js';
+import { createExpeditionPanel, expeditionSupplies, EXPEDITION_PANEL_ROOT_ID } from '../visual/survival/expedition-panel.js';
 import { createSpirePanel } from '../visual/survival/spire-panel.js';
 import { createRadioPanel } from '../visual/survival/radio-panel.js';
 import { listAwayAlerts } from '../survival/radio-engine.js';
@@ -1379,7 +1381,8 @@ export function bootstrapIGS(options = {}) {
             }
             const epoch = welcomeChatEpoch;
             const snap = logicalSource.getCached() || await logicalSource.read({ force: false }).catch(() => null);
-            const view = publicApi && typeof publicApi.replayCampWithDrafts === 'function'
+            const majorOpening = record.meta?.important && segmentIndex === 1;
+            const view = majorOpening ? campPanel.getState().lastView : publicApi && typeof publicApi.replayCampWithDrafts === 'function'
                 ? await publicApi.replayCampWithDrafts().catch(() => null)
                 : null;
             if (epoch !== welcomeChatEpoch) return { ok: false, reason: 'scope-changed' };
@@ -1488,6 +1491,11 @@ export function bootstrapIGS(options = {}) {
             return {
                 ok: true,
                 body: String(previewRes.body),
+                ...(majorOpening && {
+                    choices: view.preview.events.byId[id].choices.map(({ id, label, desc }) => ({
+                        id, label, desc, type: 'settle', linkedChoiceId: id,
+                    })),
+                }),
                 ...(spire && {
                     settlementLists: { profile: 'spire', participants: expedition.squad, resources: view.config.resources },
                     separateEnding: code => separateSpireEnding(code, previewRes.body, view),
@@ -1504,7 +1512,7 @@ export function bootstrapIGS(options = {}) {
                 branchId: previewRes.branchId || snap?.branchId || 'default',
             };
         },
-        commitSegment: async ({ kind, id, segmentIndex, input, body, markerId, expectedSessionId, expectedBranchId, reportId, checkId, ending }) => {
+        commitSegment: async ({ kind, id, segmentIndex, input, body, markerId, expectedSessionId, expectedBranchId, reportId, checkId, ending, majorFingerprint }) => {
             const api = globalObject && globalObject.AutoCardUpdaterAPI;
             if (!api || typeof api.commitZeroLayerPreparedTurn !== 'function') {
                 return { ok: false, code: 'commit-api-unavailable', message: '零层回写接口不可用' };
@@ -1516,8 +1524,8 @@ export function bootstrapIGS(options = {}) {
             // 普通结案也要先发布派发草稿，否则正文回放时还没有对应的地图事件。
             const hasProposal = kind === 'camp-event' && parseBodySurvivalTags(body)
                 .some(tag => tag.kind === 'event-resolve' && tag.parts.length > 2);
-            const firstCustom = kind === 'camp-event' && segmentIndex === 1 && input && segmentRunner.getState(id)?.meta?.linkedEventId === id;
-            if (kind === 'expedition' || reportId || checkId || hasProposal || ending?.settlement || firstCustom) {
+            const firstLinked = kind === 'camp-event' && segmentIndex === 1 && input && segmentRunner.getState(id)?.meta?.linkedEventId === id;
+            if (kind === 'expedition' || reportId || checkId || hasProposal || ending?.settlement || firstLinked) {
                 const snap = await logicalSource.read({ force: true });
                 if (!snap.ok) return { ok: false, reason: 'expedition-snapshot-unavailable' };
                 pending = await collectPendingDraftsForSnapshot(draftsStore, snap);
@@ -1551,7 +1559,14 @@ export function bootstrapIGS(options = {}) {
                 markerId: markerId || `commit_${id}_s${segmentIndex}`,
             };
             const scopeChanged = () => ({ ok: false, code: 'scope-changed', message: '剧情存档已变化，可重试或略过继续' });
-            if ((spire || checkId) && (state.destroyed || originScope !== resolveSyncScopeKey() || !segmentRunner.getState(id))) return scopeChanged();
+            if ((spire || checkId || majorFingerprint) && (state.destroyed || originScope !== resolveSyncScopeKey() || !segmentRunner.getState(id))) return scopeChanged();
+            if (majorFingerprint) {
+                const preview = campPanel.getState().lastView?.preview;
+                const event = preview?.events?.byId?.[id];
+                if (!event?.important || event.status !== 'active' || majorFingerprint !== majorEventFingerprint(preview)) {
+                    return { ok: false, code: 'major-event-stale' };
+                }
+            }
             let committed;
             try {
                 committed = await api.commitZeroLayerPreparedTurn({
@@ -1564,7 +1579,7 @@ export function bootstrapIGS(options = {}) {
                 committed = scopeChanged();
             }
             if (committed?.ok === false && (committed.code || committed.reason) === 'scope-changed') {
-                if (checkId) return scopeChanged();
+                if (checkId || majorFingerprint) return scopeChanged();
                 if (id.startsWith('spire_')) {
                     // 只允许预取的旧期望值失效；真正切档、换节点或草稿所在楼层变更不能重投。
                     const view = await publicApi.replayCampWithDrafts({ force: true });
@@ -2196,6 +2211,29 @@ export function bootstrapIGS(options = {}) {
         const turns = Array.isArray(snap?.turns) ? snap.turns : [];
         if (!turns.length) return null;
         return turns[turns.length - 1] || null;
+    }
+
+    async function pregenerateMajorEvent(view, event) {
+        const { id } = event;
+        const originScope = resolveSyncScopeKey();
+        const current = () => !state.destroyed && originScope === resolveSyncScopeKey();
+        const preview = view.preview;
+        if (originScope !== `${view.scope.sessionId}|${view.scope.branchId || 'main'}`) return;
+        let result = await segmentRunner.start('camp-event', id, {
+            ...buildMajorEventOpening({ state: preview, event }), pregenerate: true,
+            title: event.title, badgeLabel: event.badgeLabel,
+            meta: { linkedEventId: id, day: preview.clock.day, kind: event.kind, npcName: event.npcName,
+                important: true, fingerprint: majorEventFingerprint(preview) },
+        });
+        for (let attempt = 1; current() && result.phase === SEGMENT_PHASES.FAILED; attempt++) {
+            if (attempt === 3) {
+                const scope = logicalSource.getCached();
+                const saved = await draftsStore.enqueueOp(scope, { v: 1, op: 'event-demote', eventId: id }, { source: 'event-director' });
+                if (current() && saved.ok) segmentRunner.clearRecord(id);
+                return;
+            }
+            result = await segmentRunner.retry(id);
+        }
     }
 
     async function startCampEventAction({ linkedEvent, text, view } = {}) {
@@ -3244,6 +3282,15 @@ export function bootstrapIGS(options = {}) {
             if (openRes?.duplicate) return openRes;
             outcomeFlight = openRes?.outcomeFlight;
             if (!openRes || openRes.ok === false) {
+                const reason = openRes?.error?.code || openRes?.reason;
+                if (cur.meta?.important && !cur.engaged && !invalidated()
+                    && ['scope-changed', 'major-event-stale'].includes(reason)) {
+                    segmentRunner.clearRecord(targetId);
+                    const view = campPanel.getState().lastView;
+                    const event = view?.preview?.events?.byId?.[targetId];
+                    if (event?.important && event.status === 'active') void pregenerateMajorEvent(view, event);
+                    return { ok: false, discarded: true, reason };
+                }
                 if (mode === 'next' && !invalidated()) {
                     app.igsUi.setSegmentWaiting?.(false);
                     showSegmentFailure(targetId, openRes, () => openImmersiveCampEvent('next', targetId));
@@ -3518,6 +3565,7 @@ export function bootstrapIGS(options = {}) {
             return draftsStore.enqueueOp(scope, op, meta);
         },
     };
+    let readerSubmissions = 0;
     const campPanel = options.campPanel || createCampPanel({
         global: globalObject,
         autoAttachCampLauncher: options.autoAttachCampLauncher !== false,
@@ -3540,6 +3588,10 @@ export function bootstrapIGS(options = {}) {
         worldClockSync,
         segmentRunner,
         onStartCampEventAction: startCampEventAction,
+        onPrepareMajorEvent: pregenerateMajorEvent,
+        isMajorOpeningBlocked: () => readerSubmissions > 0 || radioPanel.isOpen?.() || spirePanel.isOpen?.()
+            || survivalCombatHost.getState?.()?.open
+            || globalObject.document?.getElementById?.(EXPEDITION_PANEL_ROOT_ID)?.dataset?.open === '1',
         onOpenImmersiveEvent: openImmersiveCampEvent,
         onRetryImmersiveEvent: retryImmersiveCampEvent,
         onForceResolveImmersiveEvent: forceResolveImmersiveCampEvent,
@@ -4154,6 +4206,15 @@ export function bootstrapIGS(options = {}) {
             try { globalObject?.toastr?.info?.(msg, '主角忙碌中'); } catch { /* ignore */ }
             return { ok: false, reason: 'protagonist-locked-by-event', lock: segLock, message: msg };
         }
+        readerSubmissions++;
+        try {
+            return await submitFreeReaderInput(text);
+        } finally {
+            readerSubmissions--;
+        }
+    }
+
+    async function submitFreeReaderInput(text) {
         let view = null;
         try { view = await publicApi.replayCampWithDrafts(); } catch { view = null; }
         const auth = view?.ok ? (view.preview || view.authoritative) : readCachedSurvivalPreview();
