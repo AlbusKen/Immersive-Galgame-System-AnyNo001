@@ -1344,7 +1344,8 @@ export function createSurvivalWelcomePanel({
         const btn = root.querySelector('.igs-wlc-start-btn');
         const error = root.querySelector('[data-welcome-error]');
         btn.removeAttribute(`data-welcome-${entry}`);
-        entry = view === null ? 'loading' : view?.ok === false ? 'retry' : view?.campUnlocked ? 'continue' : 'start';
+        const canContinue = view?.ok && (view.campUnlocked || view.preview?.started || view.preview?.protagonist);
+        entry = view === null ? 'loading' : view?.ok === false ? 'retry' : canContinue ? 'continue' : 'start';
         btn.setAttribute(`data-welcome-${entry}`, '');
         btn.disabled = entry === 'loading';
         btn.querySelector('span').textContent = { loading: '读取中', retry: '重试', continue: '继续', start: '开始求生' }[entry];

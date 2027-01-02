@@ -70,7 +70,7 @@ async function until(fn) {
     assert.fail(`未完成：${fn}`);
 }
 
-async function runtime(t, { important = true, stale = false, rejectScope = false, fail = false } = {}) {
+async function runtime(t, { important = true, stale = false, rejectScope = false, fail = false, igsUi } = {}) {
     const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://localhost/' });
     const win = dom.window, doc = win.document;
     const scope = { sessionId: 'spire', branchId: 'main' };
@@ -81,7 +81,8 @@ async function runtime(t, { important = true, stale = false, rejectScope = false
     win.AutoCardUpdaterAPI = {
         async submitZeroLayerConcurrent(input, opts) {
             const gate = Promise.withResolvers();
-            previews.push({ input, opts, finish: (body = '桥上传来呼救声。') => gate.resolve({ ok: true, body, ...scope }) });
+            previews.push({ input, opts, finish: (body = '桥上传来呼救声。') => gate.resolve({ ok: true, body, ...scope }),
+                fail: () => gate.resolve({ ok: false, code: 'preview-empty' }) });
             return fail ? { ok: false, code: 'preview-empty' } : gate.promise;
         },
         async commitZeroLayerPreparedTurn(data) {
@@ -117,7 +118,7 @@ async function runtime(t, { important = true, stale = false, rejectScope = false
         return advance(view);
     };
     const api = bootstrapSurvivalIGS({ global: win, indexedDB: null, startupDelayMs: 0, autoAttachMagicWand: false,
-        survivalConfig: config, autoAttachExplorationPill: false, campEventDirector: director,
+        survivalConfig: config, autoAttachExplorationPill: false, campEventDirector: director, igsUi,
         survivalIgsHud: { setEventStageOverlay(value) { overlays.push(value); }, showOutcomeModal() {}, async refresh() {} },
     });
     api.openViewerFromMessage = async ordinal => { readers.push(ordinal); return { ok: true }; };
@@ -212,6 +213,21 @@ test('宿主持续拒绝作用域：每次踏入只自动重写一次，停在�
     await h.api.replayCampWithDrafts();
     await delay(0);
     assert.deepEqual([h.previews.length, h.commits.length, h.turns.length], [2, 2, 1]);
+});
+
+test('尖塔已进入等待舞台后降级，静默关闭阅读器回地图而非欢迎页', async t => {
+    const closeReader = t.mock.fn();
+    const h = await runtime(t, { igsUi: { closeReader, getState: () => ({}) } });
+    await h.advanceRoom();
+    await until(() => h.overlay()?.mode === 'waiting');
+    for (let i = 0; i < 3; i++) {
+        await until(() => h.previews[i]);
+        h.previews[i].fail();
+    }
+    await until(() => h.doc.querySelector('.story-choice'));
+    assert.equal(closeReader.mock.callCount(), 1);
+    assert.equal(closeReader.mock.calls[0].arguments[0]?.silent, true);
+    assert.equal(h.doc.querySelector('[data-welcome-continue]'), null);
 });
 
 for (const fail of [true, false]) test(fail ? '三次失败降级，题目、选项和降级可重放' : '普通房只展示事件窗，不预写', async t => {

@@ -1616,6 +1616,7 @@ export function createCampPanel({
     draftsStore = null,
     replayCampWithDrafts = null,
     autoAttachCampLauncher = false,
+    onReturnToTavern = null,
     getAbilityScore = null,
     spriteProvider = null,
     spriteEditor = null,
@@ -3291,7 +3292,10 @@ export function createCampPanel({
                 renderCurrentView();
                 return;
             }
-            if (event.target === root) close();
+            if (event.target === root) {
+                close();
+                onReturnToTavern?.();
+            }
             return;
         }
 
@@ -4681,6 +4685,7 @@ export function createCampPanel({
 
         if (action === 'close') {
             close();
+            if (primaryMode && target.closest('.igs-camp-tools-body')) onReturnToTavern?.();
             return;
         }
         if (action === 'interact-close') {

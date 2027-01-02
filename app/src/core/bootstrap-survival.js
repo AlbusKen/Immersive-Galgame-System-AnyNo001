@@ -1687,7 +1687,7 @@ export function bootstrapIGS(options = {}) {
                 if (!exp || view.preview.gameOver?.gameOver) {
                     clearSpireStories();
                     survivalIgsHud.setEventStageOverlay(null);
-                    app?.igsUi?.closeReader?.();
+                    closeReaderForTransition();
                     if (view.preview.gameOver?.gameOver) return openSpireMap(view);
                     spirePanel.close();
                     return campPanel.open({ primaryMode: true, tab: 'build' });
@@ -2115,7 +2115,7 @@ export function bootstrapIGS(options = {}) {
             if (!reading()) return { ok: false, reason: 'aborted' };
             if (prepared?.demoted) {
                 survivalIgsHud.setEventStageOverlay(null);
-                app.igsUi.closeReader?.();
+                closeReaderForTransition();
                 return openSpireMap();
             }
             if (!prepared?.ok) {
@@ -2668,7 +2668,7 @@ export function bootstrapIGS(options = {}) {
             };
 
             const openCampRes = await campPanel?.open?.({ primaryMode: true, outcomeModal }).catch(() => ({ ok: false }));
-            try { app?.igsUi?.closeReader?.(); } catch { /* ignore */ }
+            try { closeReaderForTransition(); } catch { /* ignore */ }
             if (openCampRes && openCampRes.ok !== false && campPanel?.getState?.()?.open) {
                 campPanel.showEventOutcomeModal?.(outcomeModal);
             } else {
@@ -2698,9 +2698,8 @@ export function bootstrapIGS(options = {}) {
             ? segmentRunner.submitCustomAction(rec.id, String(action.text || action.label || '').trim(), opts)
             : segmentRunner.chooseOption(rec.id, matchedChoice || { ...action, type: 'advance' }, opts);
         if (rec.kind === 'camp-event' && !rec.meta?.spire && isCustom && !action.reportId) {
-            readerEvent = null;
             survivalIgsHud.setEventStageOverlay(null);
-            app.igsUi.closeReader?.();
+            closeReaderForTransition();
             await campPanel.open({ primaryMode: true, tab: 'build' });
             return flight;
         }
@@ -2708,6 +2707,18 @@ export function bootstrapIGS(options = {}) {
     }
 
     let readerEvent = null;
+
+    function clearReaderStage() {
+        readerEvent = null;
+        survivalIgsHud?.setReaderLastPage?.(false);
+        survivalAudioController?.refresh();
+    }
+
+    // 内部换场不触发退出入口，但仍要释放事件楼层，允许后续回合刷新。
+    function closeReaderForTransition(opts) {
+        app?.igsUi?.closeReader?.({ ...opts, silent: true });
+        clearReaderStage();
+    }
 
     function isEventSegmentFloor(messageId, turnId) {
         const ordinal = Number(messageId);
@@ -2825,7 +2836,7 @@ export function bootstrapIGS(options = {}) {
         const resourceNames = new Map(config.resources.map((resource) => [resource.id, resource.name]));
         if (exp.spire) {
             survivalIgsHud.setEventStageOverlay(null);
-            app?.igsUi?.closeReader?.();
+            closeReaderForTransition();
             if (preview.gameOver?.gameOver) return openSpireMap(settlement);
             if (exp.status === 'active') await openSpireMap(settlement);
             else await campPanel.open({ primaryMode: true, tab: 'build' });
@@ -2863,7 +2874,7 @@ export function bootstrapIGS(options = {}) {
         };
         survivalIgsHud.setEventStageOverlay(null);
         void Promise.resolve(campPanel?.open?.({ primaryMode: true, outcomeModal })).then((openRes) => {
-            try { app?.igsUi?.closeReader?.(); } catch { /* ignore */ }
+            try { closeReaderForTransition(); } catch { /* ignore */ }
             if (openRes && openRes.ok !== false && campPanel?.getState?.()?.open) {
                 campPanel.showEventOutcomeModal?.(outcomeModal);
             } else {
@@ -2950,7 +2961,7 @@ export function bootstrapIGS(options = {}) {
 
         survivalIgsHud?.setEventStageOverlay?.(null);
         const openCampRes = await campPanel?.open?.({ primaryMode: true, outcomeModal }).catch(() => ({ ok: false }));
-        try { app?.igsUi?.closeReader?.(); } catch { /* ignore */ }
+        try { closeReaderForTransition(); } catch { /* ignore */ }
         if (openCampRes && openCampRes.ok !== false && campPanel?.getState?.()?.open) {
             campPanel.showEventOutcomeModal?.(outcomeModal);
         } else {
@@ -3031,7 +3042,7 @@ export function bootstrapIGS(options = {}) {
 
         survivalIgsHud?.setEventStageOverlay?.(null);
         const openCampRes = await campPanel?.open?.({ primaryMode: true, outcomeModal }).catch(() => ({ ok: false }));
-        try { app?.igsUi?.closeReader?.(); } catch { /* ignore */ }
+        try { closeReaderForTransition(); } catch { /* ignore */ }
         if (openCampRes && openCampRes.ok !== false && campPanel?.getState?.()?.open) {
             campPanel.showEventOutcomeModal?.(outcomeModal);
         } else {
@@ -3157,7 +3168,7 @@ export function bootstrapIGS(options = {}) {
                 }
             }
             try { await campPanel?.open?.({ primaryMode: true, ...(abandonOutcomeModal ? { outcomeModal: abandonOutcomeModal } : {}) }); } catch { /* ignore */ }
-            try { app?.igsUi?.closeReader?.(); } catch { /* ignore */ }
+            try { closeReaderForTransition(); } catch { /* ignore */ }
             try { await campPanel?.refresh?.(); } catch { /* ignore */ }
             if (abandonOutcomeModal && !campPanel?.getState?.()?.open) {
                 presentEventOutcomeModal(abandonOutcomeModal);
@@ -3645,6 +3656,7 @@ export function bootstrapIGS(options = {}) {
     let readerSubmissions = 0;
     const campPanel = options.campPanel || createCampPanel({
         global: globalObject,
+        onReturnToTavern: () => publicApi.openWelcome(),
         autoAttachCampLauncher: options.autoAttachCampLauncher !== false,
         logicalSource,
         draftsStore: expeditionDrafts,
@@ -4008,7 +4020,7 @@ export function bootstrapIGS(options = {}) {
             ? publicApi.openLatestAvailable('web', { skipTitle: true })
             : Promise.resolve({ ok: false, reason: 'public-api-not-ready' })),
         onCloseReader: (closeOpts = {}) => {
-            try { app?.igsUi?.closeReader?.(closeOpts); } catch { /* ignore */ }
+            try { closeReaderForTransition(closeOpts); } catch { /* ignore */ }
             return { ok: true };
         },
         onReloadReader: async () => {
@@ -4317,7 +4329,7 @@ export function bootstrapIGS(options = {}) {
             });
             const scopedBrief = formatExpeditionScopedBrief(auth, { ...activeLedExp, squad: squadIds }, expConfig);
             await campPanel.open({ primaryMode: true, tab: 'build' });
-            try { app?.igsUi?.closeReader?.({ reason: 'expedition-command' }); } catch { /* ignore */ }
+            try { closeReaderForTransition({ reason: 'expedition-command' }); } catch { /* ignore */ }
             void submitBackgroundExpeditionTurn({
                 expId: activeLedExp.expId,
                 playerText: cmdPayload.playerText,
@@ -4824,28 +4836,13 @@ export function bootstrapIGS(options = {}) {
             return list;
         },
         onReaderClosed: ({ mode }) => {
-            if (mode !== 'embedded') {
-                readerEvent = null;
-                survivalIgsHud?.setReaderLastPage?.(false);
+            if (!mode || mode === 'embedded') {
+                survivalAudioController?.refresh();
+                return;
             }
-            survivalAudioController?.refresh();
+            clearReaderStage();
             if (state.destroyed || pendingProtagonist) return;
-            if (!mode || mode === 'embedded') return;
-            const cached = logicalSource.getCached();
-            if (!cached || cached.ok !== true || !Array.isArray(cached.turns) || cached.turns.length < 1) return;
-            const d = globalObject && globalObject.document;
-            if (!resolveZeroLayerCarrierFloor(d)) return;
-            if (embeddedDockTimer) clearTimer(embeddedDockTimer);
-            embeddedDockTimer = setTimer(() => {
-                embeddedDockTimer = null;
-                if (state.destroyed || pendingProtagonist) return;
-                const latest = logicalSource.getCached();
-                if (!latest || latest.ok !== true || !Array.isArray(latest.turns) || latest.turns.length < 1) return;
-                if (isReaderCurrentlyOpen()) return;
-                if (!resolveZeroLayerCarrierFloor(globalObject && globalObject.document)) return;
-                void publicApi?.openLatestAvailable?.('embedded', { skipTitle: true })?.catch?.(() => {});
-            }, 0);
-            embeddedDockTimer?.unref?.();
+            publicApi.openWelcome();
         },
     });
 
@@ -5017,6 +5014,7 @@ export function bootstrapIGS(options = {}) {
             }
             entryView = {
                 ok: view.ok, scope: view.scope, campUnlocked: view.campUnlocked, reason: view.reason,
+                preview: { started: Boolean(view.preview?.started), protagonist: Boolean(view.preview?.protagonist) },
                 pendingReadError: view.pendingReadError,
             };
         }
@@ -5124,7 +5122,6 @@ export function bootstrapIGS(options = {}) {
     let autoEnteredScopeKey = null;
     let autoEnterInFlight = false;
     let autoEnterRetryTimer = null;
-    let embeddedDockTimer = null;
     const attemptedAutoHealKeys = new Set();
     let welcomeChecked = false;
 
@@ -5241,13 +5238,7 @@ export function bootstrapIGS(options = {}) {
             for (const s of Object.values(view.preview?.survivors?.byId || {})) {
                 void spriteProvider.resolveAsync(s.name || s.id, '平和', survivorSpriteContext(s)).catch(() => {});
             }
-            const hasCarrier = Boolean(resolveZeroLayerCarrierFloor(globalObject.document));
-            // 据点不依赖开场白楼层，内嵌阅读器无法挂载也不能阻断恢复。
             if (view.campUnlocked) {
-                if (hasCarrier && snap.turns.length) {
-                    await publicApi.openLatestAvailable('embedded', { skipTitle: true }).catch(() => {});
-                }
-                if (state.destroyed || epoch !== welcomeChatEpoch || pendingProtagonist) return;
                 await campPanel.open({ primaryMode: true });
             } else {
                 openPrologueWhenReady();
@@ -6296,7 +6287,6 @@ export function bootstrapIGS(options = {}) {
             welcomeChecked = false;
             welcomePanel.unmount();
             clearAutoEnterRetry();
-            if (embeddedDockTimer) { clearTimer(embeddedDockTimer); embeddedDockTimer = null; }
             autoEnteredScopeKey = null;
             autoEnterInFlight = false;
             entryView = null;
@@ -6403,7 +6393,6 @@ export function bootstrapIGS(options = {}) {
         close(clearStartupTimer);
         close(clearChatChangedTimer);
         close(clearAutoEnterRetry);
-        close(() => { if (embeddedDockTimer) { clearTimer(embeddedDockTimer); embeddedDockTimer = null; } });
         close(clearSceneAssetsInjectionTimer);
         close(detachChatChangedReinjection);
         close(() => state.metaDigestCleanup?.());
