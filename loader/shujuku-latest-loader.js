@@ -22,7 +22,7 @@
     }
 
     const bootUi = ensureHostBootOverlay(root);
-    root[LOADER_KEY] = {
+    const state = root[LOADER_KEY] = {
         loading: true,
         progress: 6,
         stage: '正在连接数据库仓库…',
@@ -33,25 +33,21 @@
 
     if (window !== root) {
         const cleanupOnLeave = () => {
-            try {
-                if (root[LOADER_KEY]?.loading) {
-                    root[LOADER_KEY].loading = false;
-                }
-                root[BOOT_UI_KEY]?.finish?.('db');
-            } catch { /* ignore */ }
+            if (root[LOADER_KEY] !== state) return;
+            delete root[LOADER_KEY];
+            bootUi.finish('db');
         };
         if (document.featurePolicy?.allowsFeature('unload') !== false) window.addEventListener('unload', cleanupOnLeave, { once: true });
         window.addEventListener('pagehide', cleanupOnLeave, { once: true });
     }
 
     void bootstrapLatestShujuku().catch((error) => {
+        if (root[LOADER_KEY] !== state) return;
         const msg = String(error?.message || error || 'unknown');
-        if (root[LOADER_KEY]) {
-            root[LOADER_KEY].loading = false;
-            root[LOADER_KEY].error = msg;
-            root[LOADER_KEY].stage = '数据库加载失败';
-        }
-        bootUi.fail('db', '龙血玄黄·数据库加载失败，请检查网络后刷新重试');
+        state.loading = false;
+        state.error = msg;
+        state.stage = '龙血玄黄·数据库加载失败，请检查网络后刷新重试';
+        bootUi.fail('db', state.stage);
         console.error('[ACU Bound Loader] 最新仓库版数据库加载失败：', error);
     });
 
@@ -453,10 +449,9 @@
     }
 
     function setLoaderProgress(progress, stage) {
-        if (root[LOADER_KEY]) {
-            root[LOADER_KEY].progress = Math.max(root[LOADER_KEY].progress || 0, Math.min(100, Math.round(progress)));
-            if (stage) root[LOADER_KEY].stage = stage;
-        }
+        if (root[LOADER_KEY] !== state) return;
+        state.progress = Math.max(state.progress, Math.min(100, Math.round(progress)));
+        if (stage) state.stage = stage;
         bootUi.update('db', { progress, stage });
     }
 
@@ -531,11 +526,18 @@
                 const script = document.createElement('script');
                 script.src = blobUrl;
                 script.async = false;
+                const timer = setTimeout(() => {
+                    script.remove();
+                    URL.revokeObjectURL(blobUrl);
+                    reject(new Error('数据库脚本初始化超时'));
+                }, 15000);
                 script.onload = () => {
+                    clearTimeout(timer);
                     URL.revokeObjectURL(blobUrl);
                     resolve();
                 };
                 script.onerror = (err) => {
+                    clearTimeout(timer);
                     URL.revokeObjectURL(blobUrl);
                     reject(err || new Error('script-exec-error'));
                 };
@@ -563,7 +565,8 @@
         } else {
             setLoaderProgress(10, '正在核验数据库最新版本…');
             const ref = await resolveLatestCommitRef();
-            root[LOADER_KEY].ref = ref;
+            if (root[LOADER_KEY] !== state) return;
+            state.ref = ref;
             candidates.push(
                 `https://cdn.jsdmirror.com/gh/${REPO_OWNER}/${REPO_NAME}@${ref}/index.js`,
                 `https://ghproxy.vip/https://raw.githubusercontent.com/${REPO_OWNER}/${REPO_NAME}/${ref}/index.js`,
@@ -581,27 +584,34 @@
         let lastError = null;
         for (let i = 0; i < candidates.length; i += 1) {
             const url = candidates[i];
+            let code;
             try {
                 setLoaderProgress(14, i === 0 ? '正在同步数据库核心…' : `正在切换镜像同步数据库（${i + 1}/${candidates.length}）…`);
-                const code = await fetchTextWithTimeout(url, 25000, (ratio, received) => {
+                code = await fetchTextWithTimeout(url, 25000, (ratio, received) => {
                     const mb = (received / (1024 * 1024)).toFixed(1);
                     setLoaderProgress(14 + ratio * 70, `正在同步数据库核心（${mb} MB）…`);
                 });
-                if (root.__ACU_STAR_DB_III_LOADED__ || root.AutoCardUpdaterAPI) {
-                    root[LOADER_KEY] = { loading: false, progress: 100, skipped: true, url };
-                    bootUi.finish('db');
-                    return;
-                }
-                setLoaderProgress(88, '正在初始化零层数据库…');
-                await executeInScriptContext(code);
-                setLoaderProgress(94, '正在挂载数据库接口…');
-                await waitForAcuApi(6000);
-                root[LOADER_KEY] = { loading: false, loaded: true, progress: 100, stage: '数据库已就绪', url, loadedAt: Date.now() };
+            } catch (err) {
+                if (root[LOADER_KEY] !== state) return;
+                lastError = err;
+                continue;
+            }
+            if (root[LOADER_KEY] !== state) return;
+            if (root.__ACU_STAR_DB_III_LOADED__ || root.AutoCardUpdaterAPI) {
+                root[LOADER_KEY] = { loading: false, progress: 100, skipped: true, url };
                 bootUi.finish('db');
                 return;
-            } catch (err) {
-                lastError = err;
             }
+            setLoaderProgress(88, '正在初始化零层数据库…');
+            await executeInScriptContext(code);
+            // 脚本已执行，不能再从下一个镜像注入第二份，也不能把接口挂载超时算作成功。
+            if (root[LOADER_KEY] !== state) return;
+            setLoaderProgress(94, '正在挂载数据库接口…');
+            if (!await waitForAcuApi(6000)) throw new Error('数据库接口挂载超时');
+            if (root[LOADER_KEY] !== state) return;
+            root[LOADER_KEY] = { loading: false, loaded: true, progress: 100, stage: '数据库已就绪', url, loadedAt: Date.now() };
+            bootUi.finish('db');
+            return;
         }
         throw lastError || new Error('all-cdn-sources-failed');
     }

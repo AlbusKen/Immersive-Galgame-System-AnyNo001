@@ -628,63 +628,97 @@
         return await withTimeout(importModuleInRoot(jsUrl), ATTEMPT_TIMEOUT_MS, jsUrl);
     }
 
-    async function tryEnableBoundDatabaseScript() {
-        const th = root.TavernHelper || (typeof TavernHelper !== 'undefined' ? TavernHelper : null);
-        if (!th || typeof th.updateScriptTreesWith !== 'function') return false;
-        let enabled = false;
-        const walk = (nodes) => {
-            if (!Array.isArray(nodes)) return nodes;
-            return nodes.map((node) => {
-                if (!node || typeof node !== 'object') return node;
-                if (node.type === 'folder' && Array.isArray(node.scripts)) {
-                    return { ...node, scripts: walk(node.scripts) };
-                }
-                if (node.type === 'script' && node.id === BOUND_DB_SCRIPT_ID) {
-                    if (!node.enabled) enabled = true;
-                    return { ...node, enabled: true };
-                }
-                return node;
-            });
-        };
-        try {
-            await th.updateScriptTreesWith(walk, { type: 'character' });
-            return enabled;
-        } catch {
-            return false;
-        }
+    // 独立卡脚本不能 import app；与 db-plugin-guard.js 的 isDatabaseHelperScript 保持一致。
+    function databaseScripts(trees) {
+        return (trees || []).flatMap(node => node?.type === 'folder' ? node.scripts : [node])
+            .filter(s => s?.type === 'script' && (String(s.id || '').trim() === BOUND_DB_SCRIPT_ID
+                || /龙血玄黄|奶[·・.\s]*数据库|AutoCardUpdater|ACU[\s_-]*Star[\s_-]*Database|shujuku/i.test(s.name)));
     }
 
-    // 持续等待数据库挂载（未就绪绝不退出进度条暴露 #0 报错；若缺少数据库且存在绑定脚本则自动启用）
+    async function tryEnableBoundDatabaseScript() {
+        const th = root.TavernHelper || (typeof TavernHelper !== 'undefined' ? TavernHelper : null);
+        if (typeof th?.updateScriptTreesWith !== 'function') throw new Error('酒馆助手不可用');
+        const select = scripts => scripts.find(s => s.id === BOUND_DB_SCRIPT_ID)
+            || scripts.find(s => s.name === '龙血玄黄·数据库（绑定最新仓库版）') || scripts[0];
+        const update = (type, change) => withTimeout(th.updateScriptTreesWith(trees => {
+            change(databaseScripts(trees));
+            return trees;
+        }, { type }), 8000, '更新数据库脚本');
+
+        if (typeof th.getScriptTrees === 'function') {
+            const target = select(databaseScripts(th.getScriptTrees({ type: 'character' })));
+            if (!target) throw new Error('未找到随卡数据库脚本');
+            const isOld = s => s.enabled && s.id !== target.id;
+            for (const type of ['global', 'preset']) {
+                if (!databaseScripts(th.getScriptTrees({ type })).some(isOld)) continue;
+                await update(type, scripts => {
+                    for (const s of scripts) if (isOld(s)) s.enabled = false;
+                });
+                if (leftPage || root.AutoCardUpdaterAPI || root[DB_LOADER_KEY]?.loading) return;
+            }
+        }
+
+        // 酒馆助手按启用列表挂载 iframe；重复写 true 不会重建已启用但未运行的脚本。
+        let restartId;
+        await update('character', scripts => {
+            const target = select(scripts);
+            if (!target) throw new Error('未找到随卡数据库脚本');
+            if (target.enabled && !root.__ACU_STAR_DB_III_LOADED__) restartId = target.id;
+            for (const s of scripts) s.enabled = s === target && !restartId;
+        });
+        if (restartId && !leftPage) await update('character', scripts => {
+            const target = scripts.find(s => s.id === restartId);
+            if (!target) throw new Error('未找到随卡数据库脚本');
+            target.enabled = true;
+        });
+    }
+
+    function stopDatabaseWait(message) {
+        if (!leftPage) {
+            root[INSTANCE_KEY].loading = false;
+            setIgsLoaderProgress(57, message, true);
+        }
+        return false;
+    }
+
     async function waitForDatabaseBeforeBootstrap() {
         if (root.AutoCardUpdaterAPI) return true;
         const startAt = Date.now();
-        let attemptedAutoEnable = false;
-        let enabledAt = 0;
+        let enabledAt = null;
+        let lastStage;
+        let lastProgressAt = startAt;
 
         while (!leftPage) {
             if (root.AutoCardUpdaterAPI) return true;
             const boundState = root[DB_LOADER_KEY];
-            const boundActive = Boolean(boundState && boundState.loading);
             const elapsed = Date.now() - startAt;
-
-            if (boundActive) {
+            if (boundState?.error) return stopDatabaseWait('龙血玄黄·数据库加载失败，请检查网络后刷新重试');
+            if (boundState?.loading) {
+                if (lastStage !== boundState.stage) {
+                    lastStage = boundState.stage;
+                    lastProgressAt = Date.now();
+                }
+                // 单镜像下载限时 25s，最多六个镜像；残留 loading 或挂载无响应也要退出。
+                if (Date.now() - lastProgressAt >= 30000 || elapsed >= 195000) {
+                    return stopDatabaseWait('随卡数据库加载超时，请检查网络后刷新页面');
+                }
                 const dbPct = Number.isFinite(boundState.progress) ? boundState.progress : 35;
                 setIgsLoaderProgress(42 + 0.16 * dbPct, boundState.stage || '正在同步数据库核心…', false);
+            } else if (enabledAt !== null) {
+                if (Date.now() - enabledAt >= 8000) return stopDatabaseWait('已启用随卡数据库，请刷新页面');
+            } else if (elapsed >= AUTO_ENABLE_BOUND_DB_AFTER_MS) {
+                try {
+                    await tryEnableBoundDatabaseScript();
+                } catch (error) {
+                    if (root.AutoCardUpdaterAPI) return true;
+                    return stopDatabaseWait(`启用随卡数据库失败：${error?.message || error}，请刷新页面`);
+                }
+                enabledAt = Date.now();
+                setIgsLoaderProgress(52, '已启用随卡数据库，正在载入…', false);
+                continue;
             } else {
-                if (!attemptedAutoEnable && elapsed >= AUTO_ENABLE_BOUND_DB_AFTER_MS) {
-                    attemptedAutoEnable = true;
-                    const activated = await tryEnableBoundDatabaseScript();
-                    if (activated) {
-                        enabledAt = Date.now();
-                        setIgsLoaderProgress(52, '已启用角色卡绑定数据库，正在载入…', false);
-                    }
-                }
-                if (enabledAt && Date.now() - enabledAt > 8000 && !root[DB_LOADER_KEY]?.loading) {
-                    setIgsLoaderProgress(57, '已自动启用绑定数据库，请刷新页面生效', true);
-                } else {
-                    const eased = 1 - Math.exp(-elapsed / 4500);
-                    setIgsLoaderProgress(42 + eased * 15, '正在等待龙血玄黄·数据库就绪…', false);
-                }
+                const eased = 1 - Math.exp(-elapsed / 4500);
+                setIgsLoaderProgress(42 + eased * 15, '正在等待龙血玄黄·数据库就绪…', false);
             }
             await new Promise((r) => setTimeout(r, 180));
         }
