@@ -4897,11 +4897,22 @@ export function bootstrapIGS(options = {}) {
         welcomeChecked = true;
         const epoch = welcomeChatEpoch;
         const snap = logicalSource.getCached();
-        const cached = entryView && (!entryView.ok || (snap?.ok && entryView.scope.sessionId === snap.sessionId
-            && entryView.scope.branchId === snap.branchId && entryView.scope.headTurnId === (snap.headTurnId ?? null)));
+        const cached = entryView?.ok && snap?.ok && entryView.scope.sessionId === snap.sessionId
+            && entryView.scope.branchId === snap.branchId && entryView.scope.headTurnId === (snap.headTurnId ?? null);
         const result = welcomePanel.open(opts, cached ? forEntry(entryView) : null);
         if (!cached && !state.destroyed) {
-            void Promise.resolve(result).then(() => readEntryView()).then(view => {
+            // An unsuccessful replay has no reliable scope. Never reuse an older successful snapshot either.
+            const force = entryView?.ok === false;
+            void Promise.resolve(result).then(async () => {
+                if (state.destroyed || epoch !== welcomeChatEpoch) return;
+                let view = await readEntryView(force);
+                // The host may still be enabling zero-layer history for the opening message.
+                for (let attempt = 0; attempt < 10 && ['mode-disabled', 'loading', 'not-ready', 'request-stale'].includes(view.reason); attempt++) {
+                    if (state.destroyed || epoch !== welcomeChatEpoch) return;
+                    await new Promise(resolve => setTimer(resolve, attempt < 4 ? 400 : 900));
+                    if (state.destroyed || epoch !== welcomeChatEpoch) return;
+                    view = await readEntryView(true);
+                }
                 if (!state.destroyed && epoch === welcomeChatEpoch) welcomePanel.setEntry(view);
             });
         }
