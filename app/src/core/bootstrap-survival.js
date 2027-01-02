@@ -4901,19 +4901,15 @@ export function bootstrapIGS(options = {}) {
             && entryView.scope.branchId === snap.branchId && entryView.scope.headTurnId === (snap.headTurnId ?? null);
         const result = welcomePanel.open(opts, cached ? forEntry(entryView) : null);
         if (!cached && !state.destroyed) {
-            // An unsuccessful replay has no reliable scope. Never reuse an older successful snapshot either.
+            // 失败回放没有可信作用域，不能沿用更早的成功快照。
             const force = entryView?.ok === false;
             void Promise.resolve(result).then(async () => {
                 if (state.destroyed || epoch !== welcomeChatEpoch) return;
-                let view = await readEntryView(force);
-                // The host may still be enabling zero-layer history for the opening message.
-                for (let attempt = 0; attempt < 10 && ['mode-disabled', 'loading', 'not-ready', 'request-stale'].includes(view.reason); attempt++) {
-                    if (state.destroyed || epoch !== welcomeChatEpoch) return;
-                    await new Promise(resolve => setTimer(resolve, attempt < 4 ? 400 : 900));
-                    if (state.destroyed || epoch !== welcomeChatEpoch) return;
-                    view = await readEntryView(true);
-                }
-                if (!state.destroyed && epoch === welcomeChatEpoch) welcomePanel.setEntry(view);
+                const view = await readEntryView(force);
+                if (state.destroyed || epoch !== welcomeChatEpoch) return;
+                // 初始探测仍在等宿主启用零层时，由快照通知或探测结束更新入口。
+                if (autoEnterRetryTimer && ['mode-disabled', 'loading', 'not-ready'].includes(view.snapshot?.reason)) return;
+                welcomePanel.setEntry(view);
             });
         }
         return result;
@@ -5164,10 +5160,13 @@ export function bootstrapIGS(options = {}) {
     }
 
     function showEntryFailure(view) {
-        if (state.destroyed || options.autoEnterSurvivalUi === false || noChatOpen(globalObject)
+        if (state.destroyed) return;
+        const failure = { ok: false, reason: view?.reason || 'storage-read-failed' };
+        if (welcomePanel.getState().open) return welcomePanel.setEntry(failure);
+        if (options.autoEnterSurvivalUi === false || noChatOpen(globalObject)
             || globalObject.__IGS_SURVIVAL_LOADER__?.loading || globalObject.__IGS_SURVIVAL_BOOT_UI__?.isDismissed?.()) return;
         welcomeChecked = true;
-        welcomePanel.open({}, { ok: false, reason: view?.reason || 'storage-read-failed' });
+        welcomePanel.open({}, failure);
     }
 
     function resolveZeroLayerCarrierFloor(doc) {
@@ -5198,17 +5197,23 @@ export function bootstrapIGS(options = {}) {
     }
 
     const maybeAutoEnterSurvivalIgs = async (snap) => {
-        if (state.destroyed || autoEnterInFlight || globalObject.__IGS_SURVIVAL_LOADER__?.loading) return;
+        if (state.destroyed || autoEnterInFlight) return;
         if (!snap?.ok || !Array.isArray(snap.turns)) return;
+        const refreshWelcome = welcomePanel.getState().open && !entryView?.ok;
+        if (!refreshWelcome && globalObject.__IGS_SURVIVAL_LOADER__?.loading) return;
         const scopeKey = `${snap.sessionId || ''}|${snap.branchId || ''}`;
         const autoEnter = options.autoEnterSurvivalUi !== false && !pendingProtagonist;
-        if (welcomeChecked && (!autoEnter || autoEnteredScopeKey === scopeKey)) return;
+        if (!refreshWelcome && welcomeChecked && (!autoEnter || autoEnteredScopeKey === scopeKey)) return;
         const epoch = welcomeChatEpoch;
         autoEnterInFlight = true;
         try {
             // 欢迎页和自动回营共享同一次判定；零层尚无已发布回合时也要检查草稿。
             const view = await readEntryView();
             if (state.destroyed || epoch !== welcomeChatEpoch) return;
+            if (refreshWelcome) {
+                welcomePanel.setEntry(view);
+                return;
+            }
             if (!view.ok) {
                 if (view.reason !== 'request-stale') showEntryFailure(view);
                 return;

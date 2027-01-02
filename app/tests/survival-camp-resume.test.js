@@ -25,7 +25,11 @@ function fixture(t, { failure, draftsStore, autoEnterSurvivalUi = true } = {}) {
     const snapshot = { ok: true, sessionId: 'camp', branchId: 'main', headTurnId: 't1', status: 'published',
         turns: [{ turnId: 't1', ordinal: 1, input: start.block, body: '火塘仍然亮着。' }] };
     const source = { current: failure || snapshot };
-    const logicalSource = { getCached: () => source.current, read: async () => source.current, subscribe: () => () => {} };
+    const logicalSource = { getCached: () => source.current, read: async () => source.current,
+        subscribe(fn) {
+            eventSource.on('snapshot', fn);
+            return () => eventSource.off('snapshot', fn);
+        } };
     const igs = bootstrapIGS({ global: win, logicalSource, draftsStore, autoEnterSurvivalUi,
         survivalConfig: validateSurvivalConfig(buildSampleSurvivalConfig()).value,
         indexedDB: null, startupDelayMs: 60000 });
@@ -217,14 +221,42 @@ test('欢迎入口：零层先切到新会话、CHAT_CHANGED 尚未到达，不�
 });
 
 test('欢迎入口：新聊天零层尚在自动初始化，快照就绪前不允许开局，就绪后自动更新', async t => {
-    const { igs, doc, source } = fixture(t, { failure: { ok: false, reason: 'mode-disabled' } });
+    const { igs, doc, source, eventSource } = fixture(t, { failure: { ok: false, reason: 'mode-disabled', modeDisabled: true } });
     assert.equal((await igs.replayCampWithDrafts()).reason, 'mode-disabled');
     igs.openWelcome();
     await new Promise(resolve => setImmediate(resolve));
     assert.ok(doc.querySelector('[data-welcome-loading]:disabled'));
     source.current = newChat;
-    await until(() => doc.querySelector('[data-welcome-start]'));
+    eventSource.emit('snapshot', { kind: 'changed', ...newChat });
+    await new Promise(resolve => setImmediate(resolve));
     assertNewGame(doc);
+});
+
+test('欢迎入口：初始探测结束仍未就绪，保留重试和原因', async t => {
+    const { igs, doc } = fixture(t, { failure: { ok: false, reason: 'loading', state: 'waiting' }, autoEnterSurvivalUi: false });
+    const win = doc.defaultView;
+    const schedule = win.setTimeout.bind(win);
+    t.mock.method(win, 'setTimeout', (fn, ms, ...args) => schedule(fn, ms === 400 || ms === 900 ? 0 : ms, ...args));
+    igs.openWelcome();
+    await until(() => doc.querySelector('[data-welcome-retry]'));
+    assert.match(doc.querySelector('[data-welcome-error]').textContent, /loading/);
+    assert.equal(doc.querySelector('[data-welcome-start]'), null);
+});
+
+test('欢迎入口：收到零回合快照仍须核对草稿，读失败时提示原因', async t => {
+    const { igs, doc, source, eventSource } = fixture(t, {
+        failure: { ok: false, reason: 'not-ready', state: 'waiting' },
+        draftsStore: { ...createDraftsStore({ indexedDB: null }), async listScopes() { throw Error('offline'); } },
+    });
+    igs.openWelcome();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(doc.querySelector('[data-welcome-loading]:disabled'));
+    source.current = newChat;
+    eventSource.emit('snapshot', { kind: 'changed', ...newChat });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(doc.querySelector('[data-welcome-retry]'));
+    assert.match(doc.querySelector('[data-welcome-error]').textContent, /draft-list-failed/);
+    assert.equal(doc.querySelector('[data-welcome-start]'), null);
 });
 
 test('欢迎入口：零层就绪后仍读取失败，不允许使用上次成功的空快照开局', async t => {
