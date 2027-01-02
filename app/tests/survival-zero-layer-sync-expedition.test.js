@@ -209,6 +209,7 @@ test('T02-IGS: bootstrap registers ACU zero-layer input transform, packs pending
         draftsStore,
         logicalSource,
         survivalConfig: buildSampleSurvivalConfig(),
+        autoEnterSurvivalUi: false,
         autoAttachExplorationPill: false,
         autoAttachCampLauncher: false,
         startupDelayMs: 60000,
