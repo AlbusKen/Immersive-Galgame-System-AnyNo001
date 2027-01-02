@@ -5,7 +5,7 @@ import { bootstrapSurvivalIGS } from '../src/core/bootstrap-survival.js';
 import { createCampEventDirector } from '../src/survival/camp-event-director.js';
 import { directorReply, emptyDirectorContext } from './survival-director-fixture.js';
 import { validateOp } from '../src/survival/turn-journal/ops-schema.js';
-import { applySpireOp } from '../src/survival/expedition-planner.js';
+import { applyExpeditionDepart, applySpireOp } from '../src/survival/expedition-planner.js';
 import { buildSampleSurvivalConfig, validateSurvivalConfig } from '../src/survival/config/schema.js';
 import { replayWithPendingDrafts } from '../src/survival/turn-journal/replay.js';
 import { computeExpeditionCarryState } from '../src/survival/spire-map-engine.js';
@@ -140,6 +140,35 @@ test('星图、真实行囊、二击选路、急电、撤退和终局', async t 
     await tick();
     assert.equal(exit, 'new');
 });
+
+for (const [label, health, legacy, expected] of [
+    ['数字伤势', { injury: 30 }, false, max => Math.round(max * 0.7)],
+    ['只有伤口', { wounds: [{ label: '轻伤' }] }, false, max => max - 8],
+    ['旧档补建成员', { injury: 30, wounds: ['轻伤'] }, true, max => Math.round(max * 0.7)],
+    ['旧档战损', { injury: 30, hp: 33, maxHp: 82 }, true, () => 33],
+    ['战报回写', { injury: 30, hp: 41, maxHp: 82, wounds: ['轻伤'] }, false, () => 41],
+]) {
+    test(`带伤出发：${label}在尖塔队员行和开战时一致`, async t => {
+        const preview = replay([start]);
+        if (legacy) delete preview.survivors.byId.lead;
+        const profile = legacy ? preview.protagonist : preview.survivors.byId.lead;
+        Object.assign(profile, health);
+        assert.ok(applyExpeditionDepart(preview, config, depart, { sessionId: 'spire' }).ok);
+        const protagonist = preview.survivors.byId.lead;
+        const dom = new JSDOM('<!doctype html><body></body>');
+        const panel = createSpirePanel({ global: dom.window, replayState: () => ({ preview, config }) });
+        t.after(() => { panel.close(); dom.window.close(); });
+        await panel.open();
+        const max = health.maxHp || 100;
+        const row = dom.window.document.querySelector('.member').title;
+        const session = createSurvivalCombatSession({ combatId: 'spire_wounded', kind: 'expedition', protagonist });
+        assert.ok(session.start().ok);
+        const hero = session.state().battle.units.hero;
+        assert.deepEqual([row.endsWith(`${expected(max)} / ${max}`), hero.hp], [true, expected(hero.maxHp)], row);
+        assert.equal(protagonist.hp, health.hp);
+        if (health.wounds) assert.deepEqual(protagonist.wounds, health.wounds);
+    });
+}
 
 test('新旧正文遭遇均能解析，保留空友军列，战报去重', () => {
     const view = { snapshot: { currentBody: '[igs-combat:start|夜袭|狼*2||首领]', headTurnId: 'turn1' } };

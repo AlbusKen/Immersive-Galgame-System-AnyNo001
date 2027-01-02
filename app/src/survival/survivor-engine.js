@@ -450,6 +450,18 @@ function checkGrudgeTransition(state, surv, config, reason = 'grudge-threshold')
     return false;
 }
 
+// 远征战报的剩余生命已经包含战损。未回写时以营地伤势百分比为准，只有伤口的旧档沿用每处扣 8 点。
+export function tacticalHp(member, maxHp, kind) {
+    if (kind === 'expedition') {
+        if (Number.isFinite(member?.hp)) return clamp(Math.round(member.hp), 0, maxHp);
+        if (member?.injury > 0) {
+            return Math.max(1, Math.round(maxHp * (1 - member.injury / 100)));
+        }
+    }
+    const woundPenalty = Math.min(Math.round(maxHp * 0.35), (member?.wounds?.length || 0) * 8);
+    return Math.max(Math.round(maxHp * 0.45), maxHp - woundPenalty);
+}
+
 export function ensureSurvivorRecord(state, survivorId, defaults = {}) {
     if (!state.survivors) state.survivors = createInitialSurvivorsState();
     const id = String(survivorId || '').trim();
@@ -469,8 +481,10 @@ export function ensureSurvivorRecord(state, survivorId, defaults = {}) {
                 愧疚: 0,
             },
             daily: { day: state.clock?.day || 1, gained: {}, dropped: 0 },
-            wounds: [],
-            injury: 0,
+            wounds: Array.isArray(defaults.wounds) ? defaults.wounds.map(w => typeof w === 'string' ? w : { ...w }) : [],
+            injury: clamp(Number(defaults.injury) || 0, 0, 100),
+            ...(Number.isFinite(defaults.hp) ? { hp: defaults.hp } : {}),
+            ...(Number.isFinite(defaults.maxHp) ? { maxHp: defaults.maxHp } : {}),
             stamina: Number.isFinite(Number(defaults.stamina)) ? Number(defaults.stamina) : 100,
             energy: Number.isFinite(Number(defaults.energy)) ? Number(defaults.energy) : 100,
             exhaustionDays: 0,
