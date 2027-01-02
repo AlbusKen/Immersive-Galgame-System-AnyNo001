@@ -4649,7 +4649,7 @@ export function createCampPanel({
             const eventId = target.getAttribute('data-event-id') || getEngagedCampEventRecord()?.id || activeEventModalId || null;
             if (typeof onRetryImmersiveEvent === 'function') {
                 activeEventModalId = null;
-                wait();
+                wait('正在重试…');
                 const res = await onRetryImmersiveEvent(eventId);
                 if (res?.ok === false) showToast(res.message || res.error?.message || '重试失败', 'bad');
             }
