@@ -1,4 +1,4 @@
-// 现游双向同步统一时钟引擎（纯函数 + 作用域锚点）：
+// 现实走表的纯计算；锚点只存在于打开的营地面板。
 // 核心规则（2026-12-03 助手终版裁决）：
 // 1. 现实时间与游戏时间按同一把尺子同步推进（默认 现实 10 分钟 = 游戏 1 整天，即 2 分 30 秒 = 1 时段）；
 // 2. 只有存在「正在进行的项目」（建造/升级且有人手、工坊/反制/抢修/侦查队列、或外出委派搜刮）时，才随现实时间推进；
@@ -15,8 +15,6 @@ import { computeOrderEfficiencyMult, isProtagonistAway } from './camp-intrigue-e
 import { DEFAULT_REALTIME_DAY_MS, clampRealtimeDayMs } from './world-clock-sync.js';
 
 export { formatDurationMmSs, formatSlotsAndRealTime };
-
-export const REALTIME_ANCHOR_STORAGE_PREFIX = 'igs_surv_rt_clock_anchor_v1:';
 
 function clamp(v, lo, hi) {
     return Math.min(hi, Math.max(lo, v));
@@ -180,133 +178,6 @@ export function computeRealtimeMinutes({ state, pendingMinutes = 0, elapsedMs, d
     };
 }
 
-// 核心计算：给定上次 UTC 锚点与当前国际校准 UTC 时间，计算应推进的游戏时段、段内进度与完工项
-// 铁律：主角带队外出探险期间停表锁定（仅随探险剧情推进时间）；无活跃项目 → 0 推进；全部项目完工或威胁归零 → 停表！
-export function computeSyncedRealtimeAdvance({
-    state,
-    anchorUtcMs,
-    nowUtcMs,
-    dayMs = DEFAULT_REALTIME_DAY_MS,
-    carriedSubSlotMs = 0,
-} = {}) {
-    const cleanDayMs = clampRealtimeDayMs(dayMs);
-    const slotMs = cleanDayMs / SLOTS_PER_DAY;
-    const hasActiveLedExpedition = Object.values(state?.expeditions?.byId || {}).some(
-        (e) => e && e.status === 'active' && e.mode === 'led',
-    );
-    if (hasActiveLedExpedition) {
-        const preservedMs = Math.max(0, Math.round(Number(carriedSubSlotMs) || 0));
-        // 主角带队外出探险期间停表锁定，但仍保留各在建/作业项目当前冻结进度，避免界面瞬间清零回 0%
-        const frozenTasks = listActiveRealtimeProjects(state, cleanDayMs).map((t) => {
-            const frozenElapsed = Math.min(t.remainingMs, preservedMs);
-            const remAfter = Math.max(0, t.remainingMs - frozenElapsed);
-            const pct = t.totalMs > 0 ? clamp(1 - remAfter / t.totalMs, 0, 1) : 1;
-            return {
-                ...t,
-                liveRemainingMs: remAfter,
-                liveRemainingText: formatDurationMmSs(remAfter),
-                liveProgressPct: Math.round(pct * 100),
-                doneNow: false,
-                pausedByLeadExpedition: true,
-            };
-        });
-        return {
-            active: false,
-            pausedByLeadExpedition: true,
-            runningCount: frozenTasks.length,
-            tasks: frozenTasks,
-            rawElapsedMs: 0,
-            effectiveElapsedMs: 0,
-            advanceSlots: 0,
-            nextSubSlotMs: preservedMs,
-            subSlotRatio: clamp(preservedMs / slotMs, 0, 0.999),
-            completedQueueJobs: [],
-            stoppedBy: 'lead-expedition',
-            slotMs,
-            dayMs: cleanDayMs,
-        };
-    }
-    const tasks = listActiveRealtimeProjects(state, cleanDayMs);
-
-    if (!tasks.length) {
-        return {
-            active: false,
-            runningCount: 0,
-            tasks: [],
-            rawElapsedMs: 0,
-            effectiveElapsedMs: 0,
-            advanceSlots: 0,
-            nextSubSlotMs: 0,
-            subSlotRatio: 0,
-            completedQueueJobs: [],
-            stoppedBy: 'idle',
-            slotMs,
-            dayMs: cleanDayMs,
-        };
-    }
-
-    const safeAnchor = Number.isFinite(Number(anchorUtcMs)) ? Number(anchorUtcMs) : Number(nowUtcMs) || 0;
-    const safeNow = Math.max(safeAnchor, Number(nowUtcMs) || safeAnchor);
-    const rawElapsedMs = Math.max(0, safeNow - safeAnchor);
-
-    // 停表上限 1：所有正在进行中的项目中最晚结束的那一项（全部做完即停表！）
-    const maxProjectRemainingMs = tasks.reduce((acc, t) => Math.max(acc, t.remainingMs), 0);
-
-    // 停表上限 2：左上角「未知威胁倒计时」归零瞬间自动截断（绝不离线悄无声息炸家！）
-    const activeThreat = state?.threat?.active;
-    const threatCapMs = (activeThreat && activeThreat.status === 'approaching' && Number.isFinite(Number(activeThreat.countdownSlots)))
-        ? Math.max(0, Number(activeThreat.countdownSlots) * slotMs)
-        : Infinity;
-
-    const maxRunnableMs = Math.min(maxProjectRemainingMs, threatCapMs);
-    const effectiveElapsedMs = Math.min(rawElapsedMs, maxRunnableMs);
-
-    let stoppedBy = null;
-    if (rawElapsedMs >= maxRunnableMs && maxRunnableMs >= 0) {
-        stoppedBy = threatCapMs <= maxProjectRemainingMs ? 'threat-due' : 'all-complete';
-    }
-
-    const totalAccumMs = Math.max(0, Number(carriedSubSlotMs) || 0) + effectiveElapsedMs;
-    const advanceSlots = Math.floor(totalAccumMs / slotMs);
-    // 严格保留本时段已走过的游戏分钟数：哪怕短时布防/设施操作刚好完工停表，24小时时计也绝不倒跳回整点！
-    const nextSubSlotMs = Math.round(totalAccumMs % slotMs);
-    const subSlotRatio = clamp(nextSubSlotMs / slotMs, 0, 0.999);
-    const elapsedSlotsFloat = effectiveElapsedMs / slotMs;
-
-    // 找出本轮经过的实时时间内已自然完工的短时作业队列项（30s~90s 无需跨整段即可完工！）
-    const completedQueueJobs = [];
-    const liveTasks = tasks.map((t) => {
-        const remAfter = Math.max(0, t.remainingMs - effectiveElapsedMs);
-        const pct = t.totalMs > 0 ? clamp(1 - remAfter / t.totalMs, 0, 1) : 1;
-        if (t.kind !== 'build' && t.kind !== 'upgrade' && t.kind !== 'expedition' && remAfter <= 50) {
-            completedQueueJobs.push(t.id);
-        }
-        return {
-            ...t,
-            liveRemainingMs: remAfter,
-            liveRemainingText: formatDurationMmSs(remAfter),
-            liveProgressPct: Math.round(pct * 100),
-            doneNow: remAfter <= 50,
-        };
-    });
-
-    return {
-        active: true,
-        runningCount: liveTasks.length,
-        tasks: liveTasks,
-        rawElapsedMs,
-        effectiveElapsedMs,
-        elapsedSlotsFloat,
-        advanceSlots,
-        nextSubSlotMs,
-        subSlotRatio,
-        completedQueueJobs,
-        stoppedBy,
-        slotMs,
-        dayMs: cleanDayMs,
-    };
-}
-
 // 根据当前时段（0..3）与段内进度（0..1）生成四段连续日光与油画氛围光影参数
 export function computeSunlightLighting(slot = 0, subSlotRatio = 0) {
     const safeSlot = Number.isInteger(slot) && slot >= 0 && slot < SLOTS_PER_DAY ? slot : 0;
@@ -365,35 +236,4 @@ export function computeSunlightLighting(slot = 0, subSlotRatio = 0) {
         hearthGlow: Number((0.76 + Math.sin(p * Math.PI) * 0.14).toFixed(2)),
         skyTint: 'rgba(18, 34, 58, 0.30)',
     };
-}
-
-// 作用域持久化：保存当前会话/分支的实时时钟锚点（用于离线重启恢复精确流逝时间）
-export function loadRealtimeAnchor(scopeKey, storage = globalThis?.localStorage) {
-    try {
-        if (!storage || typeof storage.getItem !== 'function') return null;
-        const raw = storage.getItem(`${REALTIME_ANCHOR_STORAGE_PREFIX}${String(scopeKey || 'default')}`);
-        if (!raw) return null;
-        const parsed = JSON.parse(raw);
-        if (!Number.isFinite(Number(parsed?.anchorUtcMs))) return null;
-        return {
-            anchorUtcMs: Number(parsed.anchorUtcMs),
-            carriedSubSlotMs: Math.max(0, Number(parsed.carriedSubSlotMs) || 0),
-            lastTotalSlots: Number(parsed.lastTotalSlots) || 0,
-            wasActive: Boolean(parsed.wasActive),
-        };
-    } catch {
-        return null;
-    }
-}
-
-export function saveRealtimeAnchor(scopeKey, data, storage = globalThis?.localStorage) {
-    try {
-        if (!storage || typeof storage.setItem !== 'function') return;
-        storage.setItem(`${REALTIME_ANCHOR_STORAGE_PREFIX}${String(scopeKey || 'default')}`, JSON.stringify({
-            anchorUtcMs: Number(data?.anchorUtcMs) || 0,
-            carriedSubSlotMs: Math.max(0, Number(data?.carriedSubSlotMs) || 0),
-            lastTotalSlots: Number(data?.lastTotalSlots) || 0,
-            wasActive: Boolean(data?.wasActive),
-        }));
-    } catch { /* ignore */ }
 }

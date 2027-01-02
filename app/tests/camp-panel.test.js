@@ -218,7 +218,7 @@ test('camp panorama keeps five supplies, folds the depot, and limits the roster 
             assert.equal(parseFloat(dom.window.getComputedStyle(goal).borderLeftWidth) || 0, 0);
         }
         assert.doesNotMatch(CAMP_PANEL_CSS, /\.(?:igs-phase-goal|igs-camp-objectives)::before\s*\{/);
-        assert.equal(get('.igs-advance').textContent, '推进时段');
+        assert.equal(get('.igs-advance').textContent, '休整至白天 (+6.0h)');
         assert.match(CAMP_PANEL_CSS, /button\.igs-advance\s*\{[^}]*18\.5px/);
         assert.equal(get('.igs-advance img, .igs-camp-orders img'), null);
         get('[data-camp-action="switch-zone"][data-zone-id="kiln_yard"]').click();

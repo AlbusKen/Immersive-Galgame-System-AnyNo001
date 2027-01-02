@@ -65,21 +65,18 @@ import {
 import { getRegionTraitDefs, RING_BUDGET_CONFIG } from '../../survival/region-compiler.js';
 import { createRegionDirector } from '../../survival/region-director.js';
 import { ensureSurvivorVitals, getSurvivorVitalTier } from '../../survival/survivor-vitals.js';
-import { TIME_SLOTS } from '../../survival/clock.js';
+import { MINUTES_PER_DAY, TIME_SLOTS, minutesToBoundary } from '../../survival/clock.js';
 import { CAMP_EDICTS, getEdictDef, listPendingRaids, previewRaidAutoDefense } from '../../survival/edict-raid-engine.js';
 import { stripThinkBlocksForReader } from '../../survival/logical-message-view.js';
 import {
     createWorldClockSync,
-    DEFAULT_REALTIME_DAY_MS,
-    REALTIME_DAY_MS_PRESETS,
 } from '../../survival/world-clock-sync.js';
 import {
     computeGameClock24h,
-    computeSyncedRealtimeAdvance,
+    computeRealtimeMinutes,
+    listActiveRealtimeProjects,
     formatDurationMmSs,
     formatSlotsAndRealTime,
-    loadRealtimeAnchor,
-    saveRealtimeAnchor,
 } from '../../survival/realtime-clock-engine.js';
 import { getBuildingUseView } from '../../survival/building-use-engine.js';
 import { isUnderTreatment, treatmentJob } from '../../survival/injury-care.js';
@@ -1121,7 +1118,19 @@ function formatNumber(n) {
     return Number.isInteger(clean) ? String(clean) : String(clean);
 }
 
-// Wave 2：计算显式深休整（+6h）当前体/精恢复加成（与 replay.js 阶段 2.3 完全同口径）
+function hoursTo(clock, slots) {
+    return (Math.round(minutesToBoundary(clock, slots) / 6) / 10).toFixed(1);
+}
+
+function restLabel(clock) {
+    return `休整至${TIME_SLOTS[(clock.slot + 1) % TIME_SLOTS.length]} (+${hoursTo(clock, 1)}h)`;
+}
+
+function endDayLabel(clock) {
+    return `结束今日 (+${hoursTo(clock, TIME_SLOTS.length - clock.slot)}h)`;
+}
+
+// 显式深休整的体精奖励仍由回放在跨段时发放。
 export function describeDeepRestRecovery(camp) {
     const memberCount = Number(camp?.memberCount) || 1;
     const beds = Number(camp?.beds) || 0;
@@ -1141,7 +1150,7 @@ export function describeDeepRestRecovery(camp) {
         staminaGain,
         energyGain,
         shortHint: `${condLabel} 体+${staminaGain}/精+${energyGain}`,
-        detailHint: `全员深休整 +6h（${condLabel}：体力 +${staminaGain} / 精力 +${energyGain}）`,
+        detailHint: `全员深休整（${condLabel}：体力 +${staminaGain} / 精力 +${energyGain}）`,
     };
 }
 
@@ -1520,6 +1529,10 @@ export function formatPendingOpLabel(op, config) {
             return op.remove ? `移除工单 · ${op.billId || op.id || ''}` : `工单配置 · ${op.recipeId}`;
         case 'power-toggle':
             return `${op.enabled === false ? '拉闸停电' : '恢复通电'} · ${op.lotId}`;
+        case 'clock-mode':
+            return '启用分钟时钟';
+        case 'clock-tick':
+            return `现实推进 · ${op.minutes} 分钟`;
         case 'clock-speed':
             return op.advanceToMilestone ? '推进至下一关键节点' : `调整时钟流速 · ${op.speed}x`;
         case 'event-blueprint-pick':
@@ -1625,7 +1638,6 @@ export function createCampPanel({
     onForceResolveImmersiveEvent = null,
     onAbandonImmersiveEvent = null,
     turnComposer = null,
-    delegatedSlotMs = null,
     departureAnimMs = null,
     onOpenReader = null,
     onOpenHeroBag = null,
@@ -1697,13 +1709,12 @@ export function createCampPanel({
     let storyTurnInFlight = false;
     let offDirector = null;
     let offChatter = null;
-    let rtHeartbeatCount = 0;
     let selectedExpSquad = ['lead'];
     let selectedDeputyId = null;
     let selectedDestinationId = null;
     const pendingDepartIds = new Set();
     const ledExpUi = new Map(); // expId -> { rallying, generating, needsCommand, lastReadTurnId, lastError }
-    const delegatedTimers = new Map(); // expId -> { startedAt, durationMs, pct, tickTimer, doneTimer, settling }
+    const delegatedProgress = new Map();
     let prevActiveExpIds = new Set();
     let seenAutoResolvedEvents = null;
     let seenExpiredEvents = null;
@@ -1845,9 +1856,10 @@ export function createCampPanel({
         storage: getSafeLocalStorage(),
     });
     let rtHeartbeatTimer = null;
-    let rtSyncBusy = false;
+    let anchorMs = null;
+    let pendingMinutes = 0;
+    let rtWrite = null;
     let latestRtAdvance = null;
-    let offlineCatchupBanner = '';
     let threatPlanRequestedKey = '';
     let offSegmentRunner = null;
     let offEventRunner = null;
@@ -2133,68 +2145,6 @@ export function createCampPanel({
         return hit ? { x: hit.xPct, y: hit.yPct } : null;
     }
 
-    function clearDelegatedTimer(expId) {
-        const entry = delegatedTimers.get(expId);
-        if (!entry) return;
-        if (entry.tickTimer != null) clearInterval(entry.tickTimer);
-        if (entry.doneTimer != null) clearTimeout(entry.doneTimer);
-        delegatedTimers.delete(expId);
-    }
-
-    function ensureDelegatedAutoReturnTimer(exp, preview) {
-        if (!exp || exp.status !== 'active' || exp.mode !== 'delegated') return;
-        if (delegatedTimers.has(exp.expId)) return;
-        const slots = Math.max(1, Number(exp.travelSlots) || 1);
-        const slotMs = Number.isFinite(Number(delegatedSlotMs)) && Number(delegatedSlotMs) > 0
-            ? Number(delegatedSlotMs)
-            : Math.round(clockSync.getDayMs() / 4);
-        const durationMs = Math.max(40, slots * Math.max(20, slotMs));
-        const startedAt = Date.now();
-        const entry = {
-            startedAt,
-            durationMs,
-            pct: 0,
-            settling: false,
-            tickTimer: null,
-            doneTimer: null,
-        };
-        const tickInterval = Math.min(800, Math.max(25, Math.floor(durationMs / 10)));
-        entry.tickTimer = setInterval(() => {
-            if (destroyed || !delegatedTimers.has(exp.expId)) return;
-            const elapsed = Date.now() - entry.startedAt;
-            entry.pct = Math.min(99, Math.round((elapsed / entry.durationMs) * 100));
-            const bar = root?.querySelector(`.igs-iso-exp-pill[data-exp-id="${exp.expId}"] .igs-iso-exp-mini-bar > span`);
-            if (bar) bar.style.width = `${entry.pct}%`;
-        }, tickInterval);
-        entry.tickTimer?.unref?.();
-
-        entry.doneTimer = setTimeout(async () => {
-            if (destroyed || entry.settling) return;
-            entry.settling = true;
-            clearDelegatedTimer(exp.expId);
-            const currentExp = lastView?.preview?.expeditions?.byId?.[exp.expId];
-            if (!currentExp || currentExp.status !== 'active') return;
-            const res = await enqueueDraftOp(
-                { v: 1, op: 'expedition-return', expId: exp.expId, outcome: 'auto' },
-                '',
-            );
-            if (res.ok) {
-                const lootText = formatLootText(lastView?.preview?.expeditions?.byId?.[exp.expId]?.collectedLoot);
-                showToast(`外派小队从「${currentExp.destName}」自动归队，${lootText ? `带回：${lootText}` : '未带回物资'}`, 'info');
-            }
-            if (res.ok && lastView?.preview) {
-                roaming.playReturnSequence({
-                    memberIds: currentExp.squad || [],
-                    survivorsById: lastView.preview.survivors?.byId || {},
-                    destName: currentExp.destName || '废土',
-                    returnMs: departureAnimMs?.returnMs ?? 1900,
-                });
-            }
-        }, durationMs);
-        entry.doneTimer?.unref?.();
-        delegatedTimers.set(exp.expId, entry);
-    }
-
     function syncExpeditionTrackers(view) {
         if (!view?.preview) return;
         const preview = view.preview;
@@ -2206,9 +2156,7 @@ export function createCampPanel({
         for (const exp of exps) {
             if (exp.status === 'active') {
                 nowActiveIds.add(exp.expId);
-                if (exp.mode === 'delegated') {
-                    ensureDelegatedAutoReturnTimer(exp, preview);
-                } else if (exp.mode === 'led') {
+                if (exp.mode === 'led') {
                     const prev = ledExpUi.get(exp.expId) || {
                         rallying: false,
                         generating: false,
@@ -2229,7 +2177,6 @@ export function createCampPanel({
                     ledExpUi.set(exp.expId, prev);
                 }
             } else {
-                clearDelegatedTimer(exp.expId);
                 if (prevActiveExpIds.has(exp.expId)) {
                     // 刚返营完成：播放小人归队动画！
                     ledExpUi.delete(exp.expId);
@@ -2239,10 +2186,8 @@ export function createCampPanel({
                         destName: exp.destName || '废土',
                         returnMs: departureAnimMs?.returnMs ?? 1900,
                     });
-                    if (exp.mode === 'led') {
-                        const lootText = formatLootText(exp.collectedLoot);
-                        showToast(`小队从「${exp.destName}」返营，${lootText ? `本次共带回：${lootText}` : '未带回物资'}`, 'info');
-                    }
+                    const lootText = formatLootText(exp.collectedLoot);
+                    showToast(`小队从「${exp.destName}」返营，${lootText ? `本次共带回：${lootText}` : '未带回物资'}`, 'info');
                 }
             }
         }
@@ -2636,7 +2581,24 @@ export function createCampPanel({
         }
     }
 
-    async function enqueueDraftOp(op, successText, { silentError = false } = {}) {
+    async function enqueueDraftOp(op, successText, options) {
+        const before = lastView?.preview?.clock;
+        const saved = await flushRealtimeMinutes();
+        if (!saved.ok) return saved;
+        if (op.op === 'clock' && before) {
+            const clock = lastView.preview.clock;
+            // 点击到入账之间若恰好越界，仍只推进到按钮原本指向的时刻。
+            const advance = op.advance - (clock.totalSlots - before.totalSlots);
+            if (advance <= 0) return saved;
+            op = { ...op, advance };
+            successText = `${op.reason}（+${hoursTo(clock, advance)} 小时）`;
+        }
+        const result = await appendDraftOp(op, successText, options);
+        if (result.ok && anchorMs !== null && !pendingMinutes) resetRealtimeAnchor();
+        return result;
+    }
+
+    async function appendDraftOp(op, successText, { silentError = false } = {}) {
         if (!lastView || !lastView.ok || !lastView.scope) {
             if (!silentError) showToast('营地快照尚未就绪', 'bad');
             return { ok: false, reason: 'camp-view-not-ready' };
@@ -2654,10 +2616,11 @@ export function createCampPanel({
         }
         let rejection;
         const view = await refresh({}, async next => {
-            if (!next?.ok || !next.pendingRejected?.length) return next;
+            if (!next?.ok) return next;
             const index = next.pendingItems?.findIndex(item => item.id === res.id) ?? -1;
-            rejection = next.pendingRejected.find(r => r.index === index && index >= 0)
-                || next.pendingRejected.slice(prevRejCount).find(r => r.index == null && r.op?.op === op.op);
+            rejection = next.pendingRejected?.find(r => r.index === index && index >= 0)
+                || next.pendingRejected?.slice(prevRejCount).find(r => r.index == null && r.op?.op === op.op);
+            if (!rejection && op.op === 'clock-tick') pendingMinutes = 0;
             if (!rejection || !res.id) return next;
             const removed = await writeCampDraft(() => draftsStore.removeOp(scope, res.id));
             if (removed?.ok === false) return next;
@@ -3168,6 +3131,7 @@ export function createCampPanel({
     }
 
     async function submitInteractionStory(story) {
+        if (!(await flushRealtimeMinutes()).ok) return;
         storyTurnInFlight = true;
         if (isOpen) renderCurrentView();
         try {
@@ -3915,7 +3879,6 @@ export function createCampPanel({
                 jobId,
             }, '');
             if (res?.ok !== false) {
-                kickstartRealtimeClockAnchor(lastView);
                 const pos = resolveLotMapCoords(lotId, lastView?.preview?.camp);
                 if (pos && mapViewMode === 'oil') {
                     activeLeadBuildingUseTaskId = jobId;
@@ -4312,15 +4275,12 @@ export function createCampPanel({
             renderCurrentView();
             return;
         }
-        if (action === 'dismiss-offline-banner') {
-            offlineCatchupBanner = '';
-            renderCurrentView();
-            return;
-        }
         if (action === 'set-realtime-day-ms') {
             const nextMs = Number(target.getAttribute('data-day-ms'));
             if (Number.isFinite(nextMs) && nextMs >= 60000) {
+                if (!(await flushRealtimeMinutes()).ok) return;
                 clockSync.setDayMs(nextMs);
+                resetRealtimeAnchor();
                 showToast(`已切换现游比例：${Math.round(nextMs / 60000)} 分钟 = 1 游戏日`, 'info');
                 renderCurrentView();
             }
@@ -4364,10 +4324,7 @@ export function createCampPanel({
             const toastMsg = picked.fromPost
                 ? `已从「${picked.fromLabel}」急调「${sName}」顶上「${projLabel}」施工，工期已启动`
                 : `已急派空闲成员「${sName}」前往「${projLabel}」施工，工期已启动`;
-            const res = await enqueueCampOp({ v: 1, op: 'assign', survivorId: picked.survivor.id, post: `build:${lotId}` }, toastMsg);
-            if (res?.ok !== false) {
-                kickstartRealtimeClockAnchor(lastView);
-            }
+            await enqueueCampOp({ v: 1, op: 'assign', survivorId: picked.survivor.id, post: `build:${lotId}` }, toastMsg);
             return;
         }
         if (action === 'quick-repair-damaged') {
@@ -4411,7 +4368,6 @@ export function createCampPanel({
                 }
             }
             if (queuedCount > 0) {
-                kickstartRealtimeClockAnchor(lastView);
                 const remaining = candidates.length - queuedCount;
                 const msg = remaining > 0 && (lastFailReason === 'insufficient-resources' || /木|铁|物资/.test(lastFailMsg))
                     ? `已排入 ${queuedCount} 座受损设施抢修，其余因物资不足暂缓（需木材 2 废铁 1 或木材 4 应急木修）`
@@ -4461,7 +4417,6 @@ export function createCampPanel({
                 ...(kind === 'recon' ? { actorName: activeLead?.name || '营地斥候' } : {}),
             }, '');
             if (res?.ok !== false) {
-                kickstartRealtimeClockAnchor(lastView);
                 if (!commandDesk) showToast(kind === 'recon' ? '外围侦查中' : (kind === 'repair' ? '设施抢修中' : '筹备已安排'), 'info');
             }
             return;
@@ -4901,6 +4856,7 @@ export function createCampPanel({
         }
         if (action === 'full-moon-epilogue') {
             wait('正在载入终章…');
+            if (!(await flushRealtimeMinutes()).ok) return;
             const preview = lastView?.preview;
             const leadName = getLeadName(preview);
             const ms = preview?.milestones?.fullMoonSummary || {};
@@ -5219,6 +5175,7 @@ export function createCampPanel({
             storyTurnInFlight = true;
             renderCurrentView();
             try {
+                if (!(await flushRealtimeMinutes()).ok) return;
                 if (typeof onSubmitStoryTurn === 'function') {
                     await Promise.resolve(onSubmitStoryTurn({
                         playerText: text,
@@ -5300,7 +5257,6 @@ export function createCampPanel({
                         lootText,
                     };
                     ledExpUi.delete(expId);
-                    clearDelegatedTimer(expId);
                     showToast(
                         `探索完成！「${lastQuickCompletedExp.destName}」已带回物资${lootText ? `（${lootText}）` : ''}，全员自动复岗`,
                         'info',
@@ -5455,23 +5411,6 @@ export function createCampPanel({
                 },
             });
 
-            // 3. 写入 expedition-depart 账本草稿（主角带队前先冻结当前段内真实时间与施工进度，杜绝停表瞬间时钟倒跳与工程归零）
-            if (mode === 'led' && lastView?.ok && lastView.preview) {
-                const sk = resolveRtScopeKey(lastView);
-                const curTotalSlots = Number(lastView.preview?.clock?.totalSlots) || 0;
-                const slotMsNow = clockSync.getDayMs() / 4;
-                const prevSaved = loadRealtimeAnchor(sk, getSafeLocalStorage());
-                const carriedMs = Math.max(
-                    (prevSaved && prevSaved.lastTotalSlots === curTotalSlots) ? (Number(prevSaved.carriedSubSlotMs) || 0) : 0,
-                    Math.round((Number(latestRtAdvance?.subSlotRatio) || 0) * slotMsNow),
-                );
-                saveRealtimeAnchor(sk, {
-                    anchorUtcMs: clockSync.nowUtcMs(),
-                    carriedSubSlotMs: Math.min(Math.max(0, Math.round(slotMsNow - 1000)), carriedMs),
-                    lastTotalSlots: curTotalSlots,
-                    wasActive: false,
-                }, getSafeLocalStorage());
-            }
             let res;
             try {
                 res = await enqueueCampOp(op, `${mode === 'led' ? '主角带队' : '外派小队'}正在集结前往「${destName}」…`);
@@ -5503,10 +5442,6 @@ export function createCampPanel({
                         }
                     }
                 }).catch(() => {});
-            } else {
-                // 非主角小队：绝不触发酒馆正文生成，到期自动归队结算收益并写入纪要
-                const expObj = lastView?.preview?.expeditions?.byId?.[expId];
-                if (expObj) ensureDelegatedAutoReturnTimer(expObj, lastView.preview);
             }
             return;
         }
@@ -5518,7 +5453,6 @@ export function createCampPanel({
                 showToast('主角带队探险须在剧情现场推进至返营，若遇异常请点「紧急撤回营地」', 'info');
                 return;
             }
-            clearDelegatedTimer(expId);
             await enqueueCampOp({ v: 1, op: 'expedition-return', expId, outcome: 'returned' }, '已结算外派小队归队与收益');
             return;
         }
@@ -5539,7 +5473,6 @@ export function createCampPanel({
             }, '探险小队已紧急撤回营地，据点恢复常规运转');
             if (res.ok) {
                 ledExpUi.delete(expId);
-                clearDelegatedTimer(expId);
                 renderCurrentView();
             }
             return;
@@ -5910,18 +5843,8 @@ export function createCampPanel({
             disarmPendingRaidConfirm();
             disarmThreatAdvance();
             const prevDay = Number(lastView?.preview?.clock?.day) || 1;
-            const prevTotalSlots = Number(lastView?.preview?.clock?.totalSlots) || 0;
-            const res = await enqueueCampOp({ v: 1, op: 'clock', advance: steps, reason }, `${reason}（+${steps * 6} 小时）`);
+            const res = await enqueueCampOp({ v: 1, op: 'clock', advance: steps, reason });
             if (res.ok && lastView?.ok) {
-                // 手动跳时段后立刻同步刷新实时锚点与段内偏移，杜绝与 1 秒心跳竞态导致时钟卡滞
-                const nextTotalSlots = Number(lastView.preview?.clock?.totalSlots) || (prevTotalSlots + steps);
-                latestRtAdvance = null;
-                saveRealtimeAnchor(resolveRtScopeKey(lastView), {
-                    anchorUtcMs: clockSync.nowUtcMs(),
-                    carriedSubSlotMs: 0,
-                    lastTotalSlots: nextTotalSlots,
-                    wasActive: false,
-                }, getSafeLocalStorage());
                 const nextDay = Number(lastView.preview?.clock?.day) || prevDay;
                 if (nextDay > prevDay) {
                     const allReports = Array.isArray(lastView.preview?.dayReports) ? lastView.preview.dayReports : [];
@@ -6071,9 +5994,6 @@ export function createCampPanel({
                 : (prevText ? `已调派 ${sName}（原：${prevText}）` : `已指派 ${sName}`);
             const res = await enqueueCampOp({ v: 1, op: 'assign', survivorId, post }, toastMsg);
             if (res?.ok !== false) assignSelectionByPost.delete(post);
-            if (res?.ok !== false && isBuildPost) {
-                kickstartRealtimeClockAnchor(lastView);
-            }
             return;
         }
         if (action === 'unassign-worker') {
@@ -6093,6 +6013,7 @@ export function createCampPanel({
             const itemId = target.getAttribute('data-draft-id');
             if (!itemId || !lastView?.scope || !draftsStore) return;
             wait();
+            if (!(await flushRealtimeMinutes()).ok) return;
             const removed = await writeCampDraft(() => draftsStore.removeOp(lastView.scope, itemId));
             if (removed?.ok === false) return showToast(removed.message || '撤销失败', 'bad');
             await refresh();
@@ -7354,7 +7275,7 @@ export function createCampPanel({
                 const uiSt = ledExpUi.get(exp.expId) || {};
                 const segment = segmentRunner?.getState(exp.expId);
                 const segmentReady = segment && ['segment-ready', 'viewing', 'force-resolve-pending'].includes(segment.phase);
-                const prog = delegatedTimers.get(exp.expId);
+                const prog = delegatedProgress.get(exp.expId);
                 const elapsedHours = Math.max(0, (Number(exp.elapsedSlots) || 0) * 6);
                 const hasStoryEncounter = Boolean(exp.mode === 'led' && exp.pendingEncounter && (Number(exp.storyTurns) || 0) >= 1);
                 const totalNodes = Array.isArray(exp.nodes) ? exp.nodes.length : 0;
@@ -7370,7 +7291,7 @@ export function createCampPanel({
                   <div class="igs-camp-report-card igs-exp-quick-card" data-active-exp="${escapeHtml(exp.expId)}">
                     <div class="igs-camp-section-head">
                       <span class="igs-camp-section-title">${escapeHtml(exp.destName)} · ${escapeHtml(names)}</span>
-                      <span class="igs-camp-tag" data-tone="${isQuickCombatPending ? 'bad' : (uiSt.needsCommand || hasStoryEncounter ? 'good' : 'accent')}">${isQuickCombatPending ? `⚔ 遇敌 · ${escapeHtml(lastQuickStep.enemyName || '废土敌群')}` : (exp.mode === 'led' ? `${hasStoryEncounter ? '剧情遭遇' : (uiSt.needsCommand ? '需要指挥' : '带队探险中')}${elapsedHours > 0 ? ` · 已离营 ${elapsedHours}h` : ''}` : `外派中${prog ? ` ${prog.pct}%` : ''}`)}${totalNodes > 0 ? ` · 节点 ${curNodeNum}/${totalNodes}` : ''}</span>
+                      <span class="igs-camp-tag" data-tone="${isQuickCombatPending ? 'bad' : (uiSt.needsCommand || hasStoryEncounter ? 'good' : 'accent')}">${isQuickCombatPending ? `⚔ 遇敌 · ${escapeHtml(lastQuickStep.enemyName || '废土敌群')}` : (exp.mode === 'led' ? `${hasStoryEncounter ? '剧情遭遇' : (uiSt.needsCommand ? '需要指挥' : '带队探险中')}${elapsedHours > 0 ? ` · 已离营 ${elapsedHours}h` : ''}` : `外派中${prog ? ` <span data-live-exp="${escapeHtml(exp.expId)}">${prog.pct}%</span>` : ''}`)}${totalNodes > 0 ? ` · 节点 ${curNodeNum}/${totalNodes}` : ''}</span>
                     </div>
                     ${exp.questTitle ? `<div class="igs-camp-reason" style="color:#a8cef2;">★ 任务目标：${escapeHtml(exp.questTitle)}${exp.victimName ? `（${escapeHtml(exp.victimName)}）` : ''}</div>` : ''}
                     ${renderQuickStepResultHtml(exp, lastQuickStep)}
@@ -7894,7 +7815,7 @@ export function createCampPanel({
               ${scheduleBarHtml}
               <div class="igs-camp-deep-rest-bar" data-camp-deep-rest-section="survivors">
                 <div class="igs-camp-deep-rest-copy">
-                  <span class="igs-camp-deep-rest-title">营地全员深休整 (+6h)</span>
+                  <span class="igs-camp-deep-rest-title">营地全员深休整</span>
                   <span class="igs-camp-deep-rest-meta">${escapeHtml(survDeepRest.shortHint)} · 压低过劳风险</span>
                 </div>
                 <button
@@ -7909,7 +7830,7 @@ export function createCampPanel({
                   ${survArrivedWarn ? 'data-threat-arrived-warn="1"' : ''}
                   title="${escapeHtml(survArrivedWarn ? `⚠ 压境威胁已抵近防线！${survDeepRest.detailHint}，需二次点击确认` : survDeepRest.detailHint)}"
                   ${leadAway ? 'disabled' : ''}
-                >${survRestArmed ? '确认深休整 +6h' : (survArrivedWarn ? '⚠ 深休整 +6h' : '深休整 +6h')}</button>
+                >${survRestArmed ? '确认深休整' : `${survArrivedWarn ? '⚠ ' : ''}<span data-live-rest>${restLabel(displayClock(preview))}</span>`}</button>
               </div>
               ${needsLadderHtml}
               ${councilCardHtml}
@@ -8240,26 +8161,6 @@ export function createCampPanel({
         return `${sc.sessionId || 'default'}|${sc.branchId || 'main'}`;
     }
 
-    function kickstartRealtimeClockAnchor(view) {
-        if (!view?.ok || !view.preview) return;
-        const sk = resolveRtScopeKey(view);
-        const curTotalSlots = Number(view.preview?.clock?.totalSlots) || 0;
-        const prevSaved = loadRealtimeAnchor(sk, getSafeLocalStorage());
-        const slotMsNow = clockSync.getDayMs() / 4;
-        const carriedNow = (prevSaved && prevSaved.lastTotalSlots === curTotalSlots)
-            ? Math.max(Number(prevSaved.carriedSubSlotMs) || 0, Math.round((latestRtAdvance?.subSlotRatio || 0) * slotMsNow))
-            : Math.round((latestRtAdvance?.subSlotRatio || 0) * slotMsNow);
-        saveRealtimeAnchor(sk, {
-            anchorUtcMs: clockSync.nowUtcMs(),
-            carriedSubSlotMs: Math.min(Math.max(0, Math.round(slotMsNow - 1000)), carriedNow),
-            lastTotalSlots: curTotalSlots,
-            wasActive: true,
-        }, getSafeLocalStorage());
-        if (isOpen && !destroyed) {
-            void syncRealtimeClockTick({ allowOfflineBanner: false }).catch(() => {});
-        }
-    }
-
     function syncDynamicRoamerChatter(view, { force = false } = {}) {
         const preview = view?.preview;
         if (!preview?.camp || preview.camp.established === false) return;
@@ -8278,143 +8179,133 @@ export function createCampPanel({
             clearInterval(rtHeartbeatTimer);
             rtHeartbeatTimer = null;
         }
+        doc()?.removeEventListener?.('visibilitychange', onVisibilityChange);
+        global.removeEventListener?.('pagehide', pauseRealtimeClock);
+        global.removeEventListener?.('pageshow', resetRealtimeAnchor);
     }
 
-    async function syncRealtimeClockTick({ allowOfflineBanner = false } = {}) {
-        if (destroyed || !isOpen || rtSyncBusy || !lastView?.ok || !lastView.preview) return;
-        const preview = lastView.preview;
-        if (!getCampUnlockStatus(preview).unlocked) return;
-        const scopeKey = resolveRtScopeKey(lastView);
-        const nowUtc = clockSync.nowUtcMs();
+    function resetRealtimeAnchor() {
+        anchorMs = isOpen && !destroyed && !doc()?.hidden ? clockSync.nowUtcMs() : null;
+    }
+
+    function pauseRealtimeClock() {
+        const saved = flushRealtimeMinutes();
+        anchorMs = null;
+        return saved;
+    }
+
+    function onVisibilityChange() {
+        if (doc()?.hidden) pauseRealtimeClock();
+        else resetRealtimeAnchor();
+    }
+
+    function startRtHeartbeat() {
+        stopRtHeartbeat();
+        resetRealtimeAnchor();
+        doc()?.addEventListener?.('visibilitychange', onVisibilityChange);
+        global.addEventListener?.('pagehide', pauseRealtimeClock);
+        global.addEventListener?.('pageshow', resetRealtimeAnchor);
+        rtHeartbeatTimer = setInterval(syncRealtimeClockTick, 1000);
+        rtHeartbeatTimer?.unref?.();
+    }
+
+    // 锚点只前移已换算出的整分钟，保留不足一分钟的现实时间；停表则丢弃空闲时间。
+    function sampleRealtime(state, now) {
         const dayMs = clockSync.getDayMs();
-        const saved = loadRealtimeAnchor(scopeKey, getSafeLocalStorage());
-        const curTotalSlots = Number(preview.clock?.totalSlots) || 0;
-        // 若用户刚手动跳时段，或切换/重置到了不同时段的新存档，立即刷新锚点避免跨存档误算离线补跑
-        const anchorDesynced = Boolean(saved && saved.lastTotalSlots !== curTotalSlots);
-        const anchorUtcMs = (!saved || anchorDesynced) ? nowUtc : saved.anchorUtcMs;
-        const carriedSubSlotMs = (!saved || anchorDesynced) ? 0 : saved.carriedSubSlotMs;
+        const speed = state.clock.speed;
+        const step = computeRealtimeMinutes({ state, pendingMinutes, elapsedMs: now - anchorMs, dayMs, speed });
+        pendingMinutes += step.minutes;
+        if (step.minutes > 0) anchorMs += step.minutes * dayMs / (speed * MINUTES_PER_DAY);
+        else if (step.stoppedBy && !step.shouldFlush) anchorMs = now;
+        return step;
+    }
 
-        const adv = computeSyncedRealtimeAdvance({
-            state: preview,
-            anchorUtcMs,
-            nowUtcMs: nowUtc,
-            dayMs,
-            carriedSubSlotMs,
+    // 唯一走表入账入口。跨结算点必须等草稿回放完，再用新状态判断余下时间。
+    // 操作、切速、隐藏和关闭共用在途写入，避免同一批分钟入账两次。
+    function flushRealtimeMinutes(sampledAt) {
+        if (rtWrite) return rtWrite;
+        if (!isOpen || !isCampUnlockedFromView() || !draftsStore?.enqueueOp || lastView.pendingReadError) return { ok: true };
+        const state = lastView.preview;
+        const switching = state.clock.mode !== 'minute';
+        const now = sampledAt ?? clockSync.nowUtcMs();
+        if (!switching && anchorMs !== null && sampledAt == null) sampleRealtime(state, now);
+        if (!switching && !pendingMinutes) return { ok: true };
+        rtWrite = commitClock().finally(() => { rtWrite = null; });
+        return rtWrite;
+
+        async function commitClock() {
+            if (switching) return appendDraftOp({ v: 1, op: 'clock-mode', mode: 'minute' });
+            const scopeKey = resolveRtScopeKey(lastView);
+            while (pendingMinutes > 0) {
+                const queue = lastView.preview.camp.workQueue || [];
+                const minutes = pendingMinutes;
+                const result = await appendDraftOp({ v: 1, op: 'clock-tick', minutes });
+                if (!result.ok || !isOpen || destroyed || resolveRtScopeKey(lastView) !== scopeKey) return result;
+                const next = lastView.preview;
+                const completed = queue.findLast(job => job.status === 'running'
+                    && !next.camp.workQueue?.some(item => item.id === job.id));
+                if (completed) showCompletedWork(completed);
+                if (anchorMs === null) return result;
+                const step = sampleRealtime(next, now);
+                if (!step.shouldFlush && sampledAt != null) return result;
+            }
+            return { ok: true };
+        }
+    }
+
+    function displayClock(state) {
+        return { ...state.clock, minute: (state.clock.minute ?? 0) + pendingMinutes };
+    }
+
+    function liveThreatHud(state, clock, dayMs) {
+        const hud = getThreatHudView({ ...state, clock }, { dayMs });
+        if (hud && clock.speed === 2) hud.timing.realText = formatDurationMmSs(hud.timing.realMs / 2);
+        return hud;
+    }
+
+    function realtimeDisplay(state, step = computeRealtimeMinutes({ state, pendingMinutes, elapsedMs: 0 })) {
+        const dayMs = clockSync.getDayMs();
+        const elapsed = pendingMinutes * dayMs / MINUTES_PER_DAY;
+        delegatedProgress.clear();
+        const tasks = listActiveRealtimeProjects(state, dayMs).map(task => {
+            const remaining = Math.max(0, task.remainingMs - elapsed);
+            const liveProgressPct = Math.round(100 * (1 - remaining / task.totalMs));
+            if (task.expId) delegatedProgress.set(task.expId, { pct: liveProgressPct });
+            return {
+                id: task.id, liveProgressPct,
+                liveRemainingText: formatDurationMmSs(remaining / (state.clock.speed || 1)),
+                pausedByLeadExpedition: step.stoppedBy === 'lead-expedition',
+            };
         });
-        const prevRtAdvance = latestRtAdvance;
-        latestRtAdvance = adv;
+        return { tasks, active: !step.stoppedBy, runningCount: tasks.length };
+    }
 
-        if (!adv.active) {
-            const preservedSubMs = (saved && saved.lastTotalSlots === curTotalSlots)
-                ? Math.max(
-                    Number(saved.carriedSubSlotMs) || 0,
-                    Number(adv.nextSubSlotMs) || 0,
-                    Math.round((Number(prevRtAdvance?.subSlotRatio) || 0) * (dayMs / 4)),
-                )
-                : 0;
-            saveRealtimeAnchor(scopeKey, {
-                anchorUtcMs: nowUtc,
-                carriedSubSlotMs: preservedSubMs,
-                lastTotalSlots: curTotalSlots,
-                wasActive: false,
-            }, getSafeLocalStorage());
-            const rtEl = root?.querySelector('[data-live-rt-pill="1"]');
-            if (rtEl) {
-                rtEl.setAttribute('data-running', '0');
-                rtEl.style.display = 'none';
-                rtEl.textContent = '';
+    function syncRealtimeClockTick() {
+        if (anchorMs === null || rtWrite || draftWrites || !lastView?.ok || lastView.pendingReadError) return;
+        const state = lastView.preview;
+        if (state?.clock?.mode !== 'minute' || !state.camp?.established) return;
+        const now = clockSync.nowUtcMs();
+        const step = sampleRealtime(state, now);
+        if (step.shouldFlush) return flushRealtimeMinutes(now);
+        if (!step.minutes) return;
+
+        // 仅更新已有节点，不重绘面板、不访问存储。
+        const clock = displayClock(state);
+        const time = computeGameClock24h(clock);
+        latestRtAdvance = realtimeDisplay(state, step);
+        for (const el of root.querySelectorAll('[data-live-clock-hhmm]')) el.textContent = time.hhmm;
+        const phase = root.querySelector('[data-live-clock-phase]');
+        if (phase) phase.textContent = time.phaseLabel;
+        root.querySelector('[data-live-clock-dial]')?.style.setProperty('--igs-dial-deg', `${time.dialDeg}deg`);
+        for (const el of root.querySelectorAll('[data-live-rest]')) el.textContent = restLabel(clock);
+        for (const el of root.querySelectorAll('[data-live-end-day]')) el.textContent = endDayLabel(clock);
+        const hud = liveThreatHud(state, clock, clockSync.getDayMs());
+        if (hud) {
+            for (const el of root.querySelectorAll('[data-live-threat-countdown]')) {
+                el.textContent = `${hud.timing.gameText} · 剩余：${hud.timing.realText}`;
             }
-            const chronoEl = root?.querySelector('[data-live-clock-chronometer="1"]');
-            if (chronoEl) chronoEl.setAttribute('data-running', '0');
-            return;
         }
-
-        if (adv.completedQueueJobs.length > 0 || adv.advanceSlots > 0) {
-            rtSyncBusy = true;
-            try {
-                const runningBefore = Array.isArray(preview.camp?.workQueue) ? preview.camp.workQueue : [];
-                const completedMeta = adv.completedQueueJobs.map((id) => runningBefore.find((j) => j && j.id === id)).filter(Boolean);
-                const nextTotalSlots = curTotalSlots + adv.advanceSlots;
-                // 先落盘新锚点与段内保留分钟数，确保后续 refresh() 渲染 24h 时计时严格停在最新分钟（绝不闪烁倒跳）
-                saveRealtimeAnchor(scopeKey, {
-                    anchorUtcMs: nowUtc,
-                    carriedSubSlotMs: adv.nextSubSlotMs,
-                    lastTotalSlots: nextTotalSlots,
-                    wasActive: !adv.stoppedBy,
-                }, getSafeLocalStorage());
-                latestRtAdvance = { ...adv, active: !adv.stoppedBy };
-                for (const jobId of adv.completedQueueJobs) {
-                    await enqueueDraftOp({ v: 1, op: 'camp-work-complete', jobId }, '');
-                }
-                let remSlots = adv.advanceSlots;
-                while (remSlots > 0) {
-                    const step = Math.min(4, remSlots);
-                    await enqueueDraftOp({ v: 1, op: 'clock', advance: step, reason: '现实时间同步推进' }, '');
-                    remSlots -= step;
-                }
-                // 为刚自然完工的设施操作 / 布防 / 侦查给出清晰结果回执（含属性过判定时弹出带插图回执弹窗）
-                if (!allowOfflineBanner && completedMeta.length > 0) {
-                    const lastJob = completedMeta[completedMeta.length - 1];
-                    const useOut = lastView?.preview?.camp?.lastBuildingUseOutcome;
-                    if (lastJob.kind === 'building-use' && useOut && useOut.actionId === lastJob.actionId) {
-                        if (useOut.check && (useOut.clueFound || !useOut.check.passed)) {
-                            resolvedEventOutcome = buildSkillCheckOutcomeModal({
-                                title: `${useOut.buildingName || '营地设施'} · ${useOut.label || lastJob.label}`,
-                                subtitle: `${useOut.check.statLabel}判定 · 设施操作`,
-                                outcomeBadge: useOut.check.outcomeBadge,
-                                passed: useOut.check.passed,
-                                message: useOut.message,
-                                clueText: useOut.clueFound ? useOut.message : '',
-                                artQuery: `${useOut.buildingName || ''} ${useOut.label || ''}`,
-                            });
-                            renderCurrentView();
-                        } else {
-                            showToast(useOut.check ? `【${useOut.check.outcomeBadge}】${useOut.message}` : (useOut.message || `${lastJob.label}已完成`), 'info');
-                        }
-                    } else {
-                        showToast(`已完成：${lastJob.label}`, 'info');
-                    }
-                }
-                if (allowOfflineBanner && adv.effectiveElapsedMs >= 45000) {
-                    const stopText = adv.stoppedBy === 'threat-due' && lastView?.preview?.threat?.active?.status === 'arrived'
-                        ? '威胁已抵近防线'
-                        : (adv.stoppedBy === 'all-complete' ? '全部工程已完工' : '其余工程仍在推进');
-                    offlineCatchupBanner = `离开 ${formatDurationMmSs(adv.effectiveElapsedMs)}：推进 ${adv.advanceSlots} 时段，完工 ${adv.completedQueueJobs.length} 项 · ${stopText}`;
-                    renderCurrentView();
-                }
-            } finally {
-                rtSyncBusy = false;
-            }
-            return;
-        }
-
-        // 未跨整段且无完工项：局部实时刷新 24 小时机械时计、进度条与倒计时（零重排、不打断输入！）
-        const liveClock24 = computeGameClock24h(preview.clock, adv.subSlotRatio);
-        const chronoEl = root?.querySelector('[data-live-clock-chronometer="1"]');
-        if (chronoEl) {
-            chronoEl.setAttribute('data-running', '1');
-            chronoEl.setAttribute('data-phase', liveClock24.phaseKey);
-        }
-        const hhmmEl = root?.querySelector('[data-live-clock-hhmm="1"]');
-        if (hhmmEl) hhmmEl.textContent = liveClock24.hhmm;
-        const phaseEl = root?.querySelector('[data-live-clock-phase="1"]');
-        if (phaseEl) phaseEl.textContent = liveClock24.phaseLabel;
-        const dialEl = root?.querySelector('[data-live-clock-dial="1"]');
-        if (dialEl) dialEl.style.setProperty('--igs-dial-deg', `${liveClock24.dialDeg}deg`);
-        const rtEl = root?.querySelector('[data-live-rt-pill="1"]');
-        if (rtEl) {
-            rtEl.setAttribute('data-running', '1');
-            rtEl.style.display = '';
-            rtEl.textContent = `现实推进中 · 作业 ${adv.runningCount}`;
-            rtEl.title = '存在进行中的工程/作业时，现实时间会同步推动游戏时钟与每日补给消耗；全部完工后自动停表';
-        }
-        const cdEl = root?.querySelector('[data-live-threat-countdown="1"]');
-        const thHud = cdEl && getThreatHudView(preview, { dayMs, subSlotRatio: adv.subSlotRatio });
-        if (cdEl && thHud) {
-            cdEl.textContent = thHud.arrived ? '已抵达' : `${thHud.timing.gameText} · 剩余：${thHud.timing.realText}`;
-        }
-        if (!adv.tasks?.length) return;
-        const tasks = new Map(adv.tasks.map(t => [t.id, t]));
+        const tasks = new Map(latestRtAdvance.tasks.map(task => [task.id, task]));
         for (const bar of root.querySelectorAll('[data-live-job-bar]')) {
             const task = tasks.get(bar.dataset.liveJobBar);
             if (task) bar.style.width = `${task.liveProgressPct}%`;
@@ -8423,23 +8314,35 @@ export function createCampPanel({
             const task = tasks.get(txt.dataset.liveJobRem);
             if (task) txt.textContent = `${txt.dataset.liveJobPrefix || ''}${task.liveProgressPct}% · 剩余：${task.liveRemainingText}`;
         }
+        for (const el of root.querySelectorAll('[data-live-exp]')) {
+            el.textContent = `${delegatedProgress.get(el.dataset.liveExp).pct}%`;
+        }
+        for (const pill of root.querySelectorAll('.igs-iso-exp-pill[data-exp-mode="delegated"]')) {
+            const bar = pill.querySelector('.igs-iso-exp-mini-bar > span');
+            if (bar) bar.style.width = `${delegatedProgress.get(pill.dataset.expId).pct}%`;
+        }
     }
 
-    function startRtHeartbeat() {
-        stopRtHeartbeat();
-        rtHeartbeatCount = 0;
-        void clockSync.sync().then(() => syncRealtimeClockTick({ allowOfflineBanner: true })).catch(() => {});
-        rtHeartbeatTimer = setInterval(() => {
-            if (!isOpen || destroyed) return;
-            rtHeartbeatCount += 1;
-            noticeNearbyLot();
-            void syncRealtimeClockTick({ allowOfflineBanner: false }).catch(() => {});
-            // 每隔约 90 秒在后台检查是否需要让 AI 刷新地图小人台词（含防抖节流）
-            if (rtHeartbeatCount % 90 === 0 && lastView?.ok) {
-                syncDynamicRoamerChatter(lastView);
+    function showCompletedWork(lastJob) {
+        const useOut = lastView?.preview?.camp?.lastBuildingUseOutcome;
+        if (lastJob.kind === 'building-use' && useOut && useOut.actionId === lastJob.actionId) {
+            if (useOut.check && (useOut.clueFound || !useOut.check.passed)) {
+                resolvedEventOutcome = buildSkillCheckOutcomeModal({
+                    title: `${useOut.buildingName || '营地设施'} · ${useOut.label || lastJob.label}`,
+                    subtitle: `${useOut.check.statLabel}判定 · 设施操作`,
+                    outcomeBadge: useOut.check.outcomeBadge,
+                    passed: useOut.check.passed,
+                    message: useOut.message,
+                    clueText: useOut.clueFound ? useOut.message : '',
+                    artQuery: `${useOut.buildingName || ''} ${useOut.label || ''}`,
+                });
+                renderCurrentView();
+            } else {
+                showToast(useOut.check ? `【${useOut.check.outcomeBadge}】${useOut.message}` : (useOut.message || `${lastJob.label}已完成`), 'info');
             }
-        }, 1000);
-        rtHeartbeatTimer?.unref?.();
+        } else {
+            showToast(`已完成：${lastJob.label}`, 'info');
+        }
     }
 
     async function materializeThreatPlanIfMissing(view) {
@@ -9256,7 +9159,7 @@ export function createCampPanel({
               ${threatHud ? `
                 <div style="font-size:11.5px;color:#b8c5d6;line-height:1.45;">${escapeHtml(threatHud.displaySubtitle)}</div>
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;flex-wrap:wrap;">
-                  <span style="color:#eceae4;">${threatHud.arrived ? '已抵近防线' : `${escapeHtml(threatHud.timing.gameText)} · 剩余：${escapeHtml(threatHud.timing.realText)}`}</span>
+                  <span data-live-threat-countdown="1" style="color:#eceae4;">${threatHud.arrived ? '已抵近防线' : `${escapeHtml(threatHud.timing.gameText)} · 剩余：${escapeHtml(threatHud.timing.realText)}`}</span>
                   ${readiness ? `<span class="igs-threat-readiness-pill" data-adv="${escapeHtml(readiness.advantageMode)}" aria-label="当前战备态势">态势 · ${escapeHtml(readiness.label)}</span>` : ''}
                 </div>
                 ${threatHud.cluesFound.length ? `
@@ -10659,7 +10562,8 @@ export function createCampPanel({
 
         const { config, preview, snapshot } = lastView;
         const camp = preview.camp;
-        const clock = preview.clock;
+        const clock = displayClock(preview);
+        latestRtAdvance = realtimeDisplay(preview);
         const slotIdx = Number.isInteger(clock.slot) ? clock.slot : (Number(clock.slotIndex) || 0);
         const slotName = TIME_SLOTS[slotIdx] || clock.slotName || '清晨';
         const remainingSlotsToday = Math.max(1, TIME_SLOTS.length - slotIdx);
@@ -10811,7 +10715,7 @@ export function createCampPanel({
             return pWorkers.length === 0 && lWorkers.length === 0;
         });
         const rtDayMs = clockSync.getDayMs();
-        const threatHud = getThreatHudView(preview, { dayMs: rtDayMs, subSlotRatio: latestRtAdvance?.subSlotRatio || 0 });
+        const threatHud = liveThreatHud(preview, clock, rtDayMs);
         if (commandDesk && (activeTab !== 'build' || mapViewMode !== 'desk' || activeDrawer || threatHud?.arrived || threatHud?.id !== commandDesk.threatId)) {
             commandDesk = null;
         }
@@ -10960,7 +10864,7 @@ export function createCampPanel({
                           roamers: roamerSnapshot,
                           activeExpeditions: mapExpeditions,
                           ledExpeditionUiState: ledExpeditionUiObj,
-                          delegatedProgressMap: delegatedTimers,
+                          delegatedProgressMap: delegatedProgress,
                           specialEvents: activeSpecialEvents,
                           activeHandlingEvent: activeHandlingEvent?.important ? null : activeHandlingEvent,
                           getActorPosition: roaming.getActorPosition,
@@ -10990,12 +10894,6 @@ export function createCampPanel({
                           zoneSpec: activeZoneSpec,
                           adjacencyReport,
                       })}
-                      ${offlineCatchupBanner ? `
-                        <div class="igs-offline-banner" data-camp-offline-banner="1">
-                          <span>${escapeHtml(offlineCatchupBanner)}</span>
-                          <button type="button" class="igs-camp-btn" data-size="sm" data-camp-action="dismiss-offline-banner">知道了</button>
-                        </div>
-                      ` : ''}
                     </div>
                     ${command ? '' : `<div class="igs-camp-side-pane" data-open="${drawerOpen ? '1' : '0'}" data-drawer-tab="${escapeHtml(drawerTab)}" data-single-facility="${drawerTab === 'lot' ? '1' : '0'}">
                       <div class="igs-camp-drawer-bar">
@@ -11168,7 +11066,7 @@ export function createCampPanel({
                     ${dockArrivedWarn ? 'data-threat-arrived-warn="1"' : ''}
                     title="${escapeHtml(dockArrivedWarn ? `压境威胁已抵近防线！${deepRestInfo.detailHint}，需二次点击确认` : deepRestInfo.detailHint)}"
                   >
-                    <span>${dockRestArmed ? '确认深休整' : '深休整 +6h'}</span>
+                    <span>${dockRestArmed ? '确认深休整' : `<span data-live-rest>${restLabel(clock)}</span>`}</span>
                     <span class="igs-camp-dock-badge" data-tone="good">体+${deepRestInfo.staminaGain}/精+${deepRestInfo.energyGain}</span>
                   </button>
                 ` : ''}
@@ -11215,14 +11113,7 @@ export function createCampPanel({
             `
             : '';
 
-        const savedAnchorForRender = loadRealtimeAnchor(resolveRtScopeKey(lastView), getSafeLocalStorage());
-        const curSlotsForRender = Number(clock?.totalSlots) || 0;
-        const renderSubSlotRatio = latestRtAdvance?.active
-            ? (latestRtAdvance.subSlotRatio || 0)
-            : ((savedAnchorForRender && savedAnchorForRender.lastTotalSlots === curSlotsForRender)
-                ? Math.min(0.999, Math.max(0, (Number(savedAnchorForRender.carriedSubSlotMs) || 0) / Math.max(1, rtDayMs / 4)))
-                : 0);
-        const clock24 = computeGameClock24h(clock, renderSubSlotRatio);
+        const clock24 = computeGameClock24h(clock);
         const clockSpeedVal = Number.isInteger(Number(clock?.speed)) ? Number(clock.speed) : 1;
         const depotOpen = depotTab !== null;
         const { totalBays, busyBays } = depotOpen ? listCampRepairBays(camp, config) : {};
@@ -11254,8 +11145,6 @@ export function createCampPanel({
                 <span class="igs-chip-val">${noiseReport.noiseLevel}</span>
               </button>
             </div>` : '';
-        const hoursSinceDawn = ((Number(clock24.hour) || 0) + (Number(clock24.minute) || 0) / 60 + 18) % 24;
-        const dayRemainHours = Math.max(1, Math.min(24, Math.round(24 - hoursSinceDawn) || remainingSlotsToday * 6));
         const headerInitialTerrain = camp?.initialTerrain && typeof camp.initialTerrain === 'object' ? camp.initialTerrain : null;
         const headerTerrainTraits = Array.isArray(headerInitialTerrain?.traits) ? headerInitialTerrain.traits.filter(Boolean) : [];
         const headerTerrainTooltip = [
@@ -11312,7 +11201,7 @@ export function createCampPanel({
               </div>
               <div>
                 ${leadAway ? (leadExp ? `<button type="button" data-camp-action="header-command-expedition" data-exp-id="${escapeHtml(leadExp.expId)}">探险现场</button>` : '<button type="button" data-camp-action="switch-tab" data-tab="expedition">查看探险</button>') : `
-                  <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="clock-advance" data-steps="${remainingSlotsToday}" data-reason="结束今日"${endWarnAttr}${endRaidAttr}${endWarnTitle ? ` title="${escapeHtml(endWarnTitle)}"` : ''}>${endArmed ? '确认' : ''}结束今日 (+${dayRemainHours}h)</button>
+                  <button type="button" class="igs-camp-btn" data-variant="primary" data-size="sm" data-camp-action="clock-advance" data-steps="${remainingSlotsToday}" data-reason="结束今日"${endWarnAttr}${endRaidAttr}${endWarnTitle ? ` title="${escapeHtml(endWarnTitle)}"` : ''}>${endArmed ? '确认' : ''}<span data-live-end-day>${endDayLabel(clock)}</span></button>
                 `}
               </div>
               ${dockHtml}
@@ -11367,7 +11256,7 @@ export function createCampPanel({
           </div>
           <div class="igs-camp-header-actions igs-command-desk">
               <div class="igs-command-time" data-live-clock-chronometer="1" data-running="${realtimeInfo.active ? '1' : '0'}" data-phase="${escapeHtml(clock24.phaseKey)}" title="${realtimeInfo.active ? '存在进行中的工程/作业：现实时间正在同步推动游戏时钟与每日补给消耗，全部完工后自动停表' : '当前无进行中作业，时钟暂停；开启施工、侦查或建筑作业时，现实时间将同步推进游戏时钟'}">
-                DAY ${String(clock24.day).padStart(2, '0')} · <span data-live-clock-phase="1">${escapeHtml(clock24.phaseLabel || slotName)}</span>
+                DAY ${String(clock24.day).padStart(2, '0')} · <span data-live-clock-phase="1">${escapeHtml(clock24.phaseLabel || slotName)}</span> <time data-live-clock-hhmm="1">${clock24.hhmm}</time>
               </div>
               <div class="igs-phase-track">
                 ${['晨', '昼', '昏', '夜'].map((phase, i) => `<span data-phase="${i === slotIdx ? 'current' : (i < slotIdx ? 'past' : 'future')}">${phase}</span>`).join('')}
@@ -11375,7 +11264,7 @@ export function createCampPanel({
               ${nextNode ? `<div class="igs-next-crisis">距「${escapeHtml(nextNode.title)}」<span>${nextNode.day - curDayNum} 日</span></div>` : ''}
               <button type="button" class="igs-advance" data-camp-action="clock-advance" data-steps="1"
                 data-reason="${advanceReason}" ${leadAway ? 'data-expedition-advance="1"' : ''} ${dockArrivedWarn ? 'data-threat-arrived-warn="1"' : ''}
-                title="${dockArrivedWarn ? '压境威胁已抵近防线，需二次点击确认' : '推进 6 小时'}">${advanceArmed ? '确认推进' : '推进时段'}${leadAway ? '<small>探险中</small>' : ''}</button>
+                ${dockArrivedWarn ? 'title="压境威胁已抵近防线，需二次点击确认"' : ''}>${advanceArmed ? '确认推进' : leadAway ? '推进时段<small>探险中</small>' : `<span data-live-rest>${restLabel(clock)}</span>`}</button>
           </div>
           <nav class="igs-camp-orders" aria-label="营地指令">
             <button type="button" data-camp-action="switch-tab" data-tab="build" data-camp-tab-mode="oil" data-active="${mapViewMode === 'oil' ? '1' : '0'}" aria-pressed="${mapViewMode === 'oil'}">营地</button>
@@ -11608,8 +11497,8 @@ export function createCampPanel({
         const nextScopeKey = view?.preview ? resolveRtScopeKey(view) : '';
         if (prevScopeKey && nextScopeKey && prevScopeKey !== nextScopeKey) {
             selectedDeputyId = null;
-            latestRtAdvance = null;
-            offlineCatchupBanner = '';
+            pendingMinutes = 0;
+            if (anchorMs !== null) anchorMs = clockSync.nowUtcMs();
             resolvedEventOutcome = null;
             pendingOutcomeModals = [];
             activeEventModalId = null;
@@ -11673,6 +11562,11 @@ export function createCampPanel({
             updateLauncherBadge();
             return view;
         }
+        if (isOpen && isCampUnlockedFromView(view) && view.preview.clock.mode !== 'minute'
+            && !beforePublish && !rtWrite && !view.pendingReadError && draftsStore?.enqueueOp) {
+            const result = await flushRealtimeMinutes();
+            if (result.ok) return lastView;
+        }
         if (isOpen && view?.preview) {
             await resolveSurvivorPortraits(view.preview);
         }
@@ -11689,6 +11583,7 @@ export function createCampPanel({
 
     async function open(openOptions = {}) {
         if (destroyed) return { ok: false, reason: 'destroyed' };
+        if (rtWrite) await rtWrite;
         const el = ensureMounted();
         if (!el) return { ok: false, reason: 'document-unavailable' };
         if (openOptions.lotId) {
@@ -11746,7 +11641,6 @@ export function createCampPanel({
         el.setAttribute('data-primary', primaryMode ? '1' : '0');
         try { doc()?.documentElement?.setAttribute?.('data-camp-panel-open', '1'); } catch { /* ignore */ }
         if (launcher) launcher.setAttribute('data-panel-open', '1');
-        startRtHeartbeat();
         if (
             (lastView?.snapshot?.status === 'busy' || lastView?.snapshot?.status === 'preparing')
             && !storyTurnInFlight
@@ -11755,10 +11649,13 @@ export function createCampPanel({
         ) {
             await logicalSource.read({ force: true }).catch(() => {});
         }
-        return refresh(openOptions);
+        const view = await refresh(openOptions);
+        if (isOpen && !destroyed) startRtHeartbeat();
+        return view;
     }
 
     function close() {
+        const saved = pauseRealtimeClock();
         passives?.dismiss();
         isOpen = false;
         activeHandlingEvent = null;
@@ -11773,7 +11670,7 @@ export function createCampPanel({
         if (root) root.setAttribute('data-open', '0');
         try { doc()?.documentElement?.removeAttribute?.('data-camp-panel-open'); } catch { /* ignore */ }
         if (launcher) launcher.setAttribute('data-panel-open', '0');
-        return { ok: true };
+        return saved;
     }
 
     async function toggle(openOptions = {}) {
@@ -11834,6 +11731,7 @@ export function createCampPanel({
 
     function destroy() {
         if (destroyed) return;
+        if (isOpen) close();
         destroyed = true;
         isOpen = false;
         stopRtHeartbeat();
@@ -11862,7 +11760,6 @@ export function createCampPanel({
         onboardingGuide?.destroy?.();
         onboardingGuide = null;
         lastRecruitCheckBySurvivorId.clear();
-        for (const expId of Array.from(delegatedTimers.keys())) clearDelegatedTimer(expId);
         roaming.destroy();
         try { doc()?.documentElement?.removeAttribute?.('data-camp-panel-open'); } catch { /* ignore */ }
         camp3d.destroy();

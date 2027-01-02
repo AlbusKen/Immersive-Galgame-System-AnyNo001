@@ -8,7 +8,7 @@ import { createDraftsStore } from '../src/survival/turn-journal/drafts-store.js'
 import { replayJournal } from '../src/survival/turn-journal/replay.js';
 import { applyCampAssign } from '../src/survival/camp-engine.js';
 import { getBuildingDefV2 } from '../src/survival/industry-engine.js';
-import { formatSlotsAndRealTime, saveRealtimeAnchor } from '../src/survival/realtime-clock-engine.js';
+import { formatSlotsAndRealTime } from '../src/survival/realtime-clock-engine.js';
 import {
     aggregateShortages,
     createCampPanel,
@@ -28,9 +28,12 @@ function getConfig() {
     return res.value;
 }
 
-function makePanelHarness(cfg, { initialOps = [], mutatePreview = null, body = '营地已建立。', worldClockSync = null, segmentRunner, onOpenImmersiveEvent } = {}) {
+const minuteMode = { v: 1, op: 'clock-mode', mode: 'minute' };
+const tickOp = minutes => ({ v: 1, op: 'clock-tick', minutes });
+
+function makePanelHarness(cfg, { initialOps = [], mutatePreview = null, body = '营地已建立。', worldClockSync = null, segmentRunner, onOpenImmersiveEvent, draftsStore = createDraftsStore({ indexedDB: null }) } = {}) {
     const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://127.0.0.1:8000/' });
-    const draftsStore = createDraftsStore({ indexedDB: null });
+    Object.defineProperty(dom.window.document, 'hidden', { configurable: true, value: false });
     const scope = { sessionId: 'sess-camp-opt3', branchId: 'main', headTurnId: 't-1' };
     const turns = [{
         turnId: 't-1',
@@ -144,7 +147,7 @@ test('成员卡按作业时长提示疗伤，取消等待期间防重入，保�
     assert.equal(cancel.getAttribute('aria-busy'), 'true');
     cancel.click();
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(view().pendingOps.slice(1), [{ v: 1, op: 'camp-work-cancel', jobId: job.id }]);
+    assert.deepEqual(view().pendingOps.slice(2), [{ v: 1, op: 'camp-work-cancel', jobId: job.id }]);
     assert.equal(query('[data-camp-action="cancel-treatment"]'), null);
     assert.equal(view().preview.survivors.byId.guard.injury, 68);
     assert.equal(assign().ok, true);
@@ -164,6 +167,140 @@ test('剧情创意关闭不打开抽屉，同一片段刷新后不再提示', as
     assert.equal(root.querySelector('[data-story-bp-hint]'), null);
 });
 
+function minutePanel(t, extra = []) {
+    let now = 0;
+    let heartbeat;
+    const nativeInterval = globalThis.setInterval;
+    t.mock.method(globalThis, 'setInterval', (fn, ms, ...args) => {
+        if (ms !== 1000) return nativeInterval(fn, ms, ...args);
+        heartbeat = fn;
+        return null;
+    });
+    const initialOps = [
+        { v: 1, op: 'onboarding-gift', resources: { food: 2, water: 2 } },
+        { v: 1, op: 'build-start', lotId: 'lot-1a', buildingId: 'tent' },
+        { v: 1, op: 'assign', survivorId: 'lead', post: 'build:lot-1a' },
+        ...extra,
+    ];
+    const worldClockSync = { getDayMs: () => 480000, nowUtcMs: () => now };
+    function mount(draftsStore) {
+        const { panel, dom, draftsStore: store } = makePanelHarness(getConfig(), { initialOps, worldClockSync, draftsStore });
+        const { document } = dom.window;
+        const view = () => panel.getState().lastView;
+        const query = sel => document.querySelector(sel);
+        const time = () => query('[data-live-clock-hhmm]').textContent;
+        const click = async sel => {
+            query(sel).click();
+            await new Promise(resolve => setImmediate(resolve));
+        };
+        const advance = ms => { now += ms; };
+        const tick = ms => { advance(ms); return heartbeat(); };
+        const visible = value => {
+            Object.defineProperty(document, 'hidden', { configurable: true, value: !value });
+            document.dispatchEvent(new dom.window.Event('visibilitychange'));
+        };
+        t.after(() => { panel.destroy(); dom.window.close(); });
+        return { panel, view, query, time, tick, advance, click, visible, window: dom.window, store, reload: () => mount(store) };
+    }
+    return mount();
+}
+
+test('关闭前合并走表分钟，再开不补算离开的一分钟也不重复切换模式', async t => {
+    const { panel, view, time, query, tick, advance, store, window } = minutePanel(t);
+    await panel.open();
+    assert.deepEqual(view().pendingOps, [minuteMode]);
+    const load = t.mock.method(store, 'load');
+    const enqueue = t.mock.method(store, 'enqueueOp');
+    const getItem = t.mock.method(window.Storage.prototype, 'getItem');
+    const setItem = t.mock.method(window.Storage.prototype, 'setItem');
+    tick(1000);
+    tick(9000);
+    assert.equal(time(), '06:30');
+    assert.equal(view().preview.clock.minute, 0);
+    assert.equal(query('[data-live-clock-dial]').style.getPropertyValue('--igs-dial-deg'), '8deg');
+    assert.equal(query('[data-live-job-bar="build:lot-1a"]').style.width, '2%');
+    for (const spy of [load, enqueue, getItem, setItem]) assert.equal(spy.mock.callCount(), 0);
+    advance(1000);
+    const saved = panel.close();
+    advance(60000);
+    await panel.open();
+    assert.equal((await saved).ok, true);
+    assert.deepEqual(view().pendingOps, [minuteMode, tickOp(33)]);
+    assert.equal(time(), '06:33');
+    assert.equal(query('[data-camp-offline-banner]'), null);
+    assert.doesNotMatch(query('.igs-camp-shell').textContent, /离开 \d+:\d+：推进/);
+    tick(1000);
+    assert.equal(time(), '06:36');
+});
+
+test('隐藏、pagehide 各入账一次，恢复可见重置锚点，重建面板仅重放最后入账分钟', async t => {
+    const h = minutePanel(t);
+    await h.panel.open();
+    h.tick(10000);
+    h.visible(false);
+    h.window.dispatchEvent(new h.window.Event('pagehide'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(h.view().pendingOps, [minuteMode, tickOp(30)]);
+    h.tick(60000);
+    h.visible(true);
+    h.tick(2000);
+    assert.equal(h.time(), '06:36');
+    h.window.dispatchEvent(new h.window.Event('pagehide'));
+    await new Promise(resolve => setImmediate(resolve));
+    h.panel.destroy();
+    h.advance(60000);
+    const next = h.reload();
+    await next.panel.open();
+    assert.equal(next.time(), '06:36');
+    assert.deepEqual(next.view().pendingOps, [minuteMode, tickOp(30), tickOp(6)]);
+    assert.equal(next.view().preview.camp.lots['lot-1a'].project.progress, 36 / 1440);
+});
+
+test('切速前按旧倍率入账，0x 不累计，2x 同时长走双倍分钟', async t => {
+    const h = minutePanel(t);
+    await h.panel.open();
+    h.tick(10000);
+    await h.click('[data-speed="0"]');
+    h.tick(10000);
+    assert.equal(h.time(), '06:30');
+    await h.click('[data-speed="2"]');
+    h.tick(10000);
+    assert.equal(h.time(), '07:30');
+    await h.click('[data-speed="1"]');
+    h.tick(10000);
+    assert.equal(h.time(), '08:00');
+    const speed = speed => ({ v: 1, op: 'clock-speed', speed });
+    assert.deepEqual(h.view().pendingOps, [minuteMode, tickOp(30), speed(0), speed(2), tickOp(60), speed(1)]);
+});
+
+test('休整和结束今日按账本与未入账分钟更新，点击先记账再跳至黄昏', async t => {
+    const h = minutePanel(t, [minuteMode, tickOp(480)]);
+    await h.panel.open();
+    h.tick(10000);
+    assert.equal(h.time(), '14:30');
+    assert.equal(h.query('.igs-advance').textContent, '休整至黄昏 (+3.5h)');
+    assert.equal(h.query('[data-reason="结束今日"]').textContent, '结束今日 (+15.5h)');
+    await h.panel.refresh();
+    assert.equal(h.time(), '14:30');
+    await h.click('.igs-advance');
+    assert.deepEqual(h.view().pendingOps, [tickOp(30), { v: 1, op: 'clock', advance: 1, reason: '营地休整' }]);
+    assert.equal(h.time(), '18:00');
+    assert.equal(h.query('.igs-advance').textContent, '休整至夜晚 (+6.0h)');
+});
+
+test('自然完工由 tick 回放，仍在施工时下一时段继续走表', async t => {
+    const h = minutePanel(t, [{ v: 1, op: 'camp-work-start', kind: 'building-use', targetId: 'lot-core:simmer_soup', jobId: 'job_soup_1' }]);
+    await h.panel.open();
+    await h.tick(30000);
+    assert.equal(h.view().preview.camp.workQueue.length, 0);
+    assert.deepEqual(h.view().pendingOps, [minuteMode, tickOp(90)]);
+    await h.tick(90000);
+    assert.deepEqual(h.view().pendingOps, [minuteMode, tickOp(90), tickOp(270)]);
+    assert.equal(h.time(), '12:00');
+    h.tick(1000);
+    assert.equal(h.time(), '12:03');
+});
+
 test('地图心跳同步刷新施工/扩建文字和进度，派驻拦截走动但保留地块管理', async t => {
     let now = 100000;
     let tick;
@@ -173,8 +310,8 @@ test('地图心跳同步刷新施工/扩建文字和进度，派驻拦截走动�
         tick = fn;
         return null;
     });
-    const { dom, panel, scope } = makePanelHarness(getConfig(), {
-        worldClockSync: { nowUtcMs: () => now, sync: async () => {}, getDayMs: () => 240000 },
+    const { dom, panel } = makePanelHarness(getConfig(), {
+        worldClockSync: { nowUtcMs: () => now, getDayMs: () => 240000 },
         mutatePreview: ({ camp }) => {
             camp.assignments.lead = 'build:lot-1a';
             const project = { status: 'building', kind: 'build', buildingId: 'well', workers: ['lead'], progress: 0, buildDays: 1, buildPower: 1 };
@@ -187,7 +324,7 @@ test('地图心跳同步刷新施工/扩建文字和进度，派驻拦截走动�
     await panel.open();
     const root = dom.window.document.getElementById(CAMP_PANEL_ROOT_ID);
     const preview = panel.getState().lastView.preview;
-    saveRealtimeAnchor(`${scope.sessionId}|${scope.branchId}`, { anchorUtcMs: now, lastTotalSlots: preview.clock.totalSlots, wasActive: true }, dom.window.localStorage);
+    assert.deepEqual(panel.getState().lastView.pendingOps, [minuteMode]);
     const text = root.querySelector('.igs-lot-meta[data-live-job-rem="build:lot-1a"]');
     const upgrade = root.querySelector('.igs-lot-meta[data-live-job-rem="build:lot-1b"]');
     for (let i = 1; i <= 2; i++) {
@@ -231,14 +368,14 @@ test('瞭望塔升级探针读取预览科技，缺科技禁用，研究后点�
     assert.equal(view().preview.camp.wallLevel, 2);
     assert.equal(upgrade().disabled, true);
     upgrade().click();
-    assert.deepEqual(view().pendingOps, []);
+    assert.deepEqual(view().pendingOps, [minuteMode]);
 
     researched = true;
     await panel.refresh();
     assert.equal(upgrade().disabled, false);
     upgrade().click();
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(view().pendingOps, [{ v: 1, op: 'build-upgrade', lotId, buildingId: 'watchtower', level: 2 }]);
+    assert.deepEqual(view().pendingOps, [minuteMode, { v: 1, op: 'build-upgrade', lotId, buildingId: 'watchtower', level: 2 }]);
     assert.equal(view().preview.camp.lots[lotId].project.targetLevel, 2);
 });
 
@@ -256,7 +393,7 @@ test('二级瞭望塔可点击专精升级并回放为三级 B 分支项目', as
     button.click();
     await new Promise(resolve => setImmediate(resolve));
     const { pendingOps, preview } = panel.getState().lastView;
-    assert.deepEqual(pendingOps, [{ v: 1, op: 'upgrade-branch', lotId, buildingId: 'watchtower', branch: 'B' }]);
+    assert.deepEqual(pendingOps, [minuteMode, { v: 1, op: 'upgrade-branch', lotId, buildingId: 'watchtower', branch: 'B' }]);
     const { targetLevel, targetBranch } = preview.camp.lots[lotId].project;
     assert.equal(targetLevel, 3);
     assert.equal(targetBranch, 'B');
@@ -288,12 +425,13 @@ test('油画建筑抽屉只允许攀谈同伴，撤守实时更新且不关闭�
     preview.camp.workQueue = [];
     withdraw('lead').click();
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(panel.getState().lastView.pendingOps, [{ v: 1, op: 'unassign', survivorId: 'lead' }]);
+    assert.deepEqual(panel.getState().lastView.pendingOps, [minuteMode, { v: 1, op: 'unassign', survivorId: 'lead' }]);
     assert.equal(card('lead'), null);
     assert.ok(card('s1'));
     withdraw('s1').click();
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(panel.getState().lastView.pendingOps, [
+        minuteMode,
         { v: 1, op: 'unassign', survivorId: 'lead' },
         { v: 1, op: 'unassign', survivorId: 's1' },
     ]);
