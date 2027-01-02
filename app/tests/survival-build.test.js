@@ -176,6 +176,39 @@ test('survival bundle: 废土遭遇导演能召回亲历账本并过滤隐秘身
     assert.deepEqual(expeditionMemory(state, ['lead']).state.chronicles, [seen]);
 });
 
+test('survival bundle: 分钟走表在施工满 1440 分钟时完工，时钟与源码回放一致', async () => {
+    const fromBundle = loadSurvivalBundle();
+    fromBundle('src/index-survival.js');
+    const { replayJournal } = fromBundle('src/survival/turn-journal/replay.js');
+    const { formatTurnBlock } = fromBundle('src/survival/turn-journal/block.js');
+    const { buildSampleSurvivalConfig } = fromBundle('src/survival/config/schema.js');
+    const { replayJournal: replaySource } = await import('../src/survival/turn-journal/replay.js');
+    const ops = [
+        { v: 1, op: 'start', scenario: 'shelter', difficulty: 'standard', seed: 'mc3' },
+        { v: 1, op: 'camp-establish', campName: '旧砖窑避难所' },
+        { v: 1, op: 'clock', advance: 1 }, // 正午开工，避免把跨日结算误判为按分钟完工。
+        { v: 1, op: 'build-start', lotId: 'lot-1a', buildingId: 'tent' },
+        { v: 1, op: 'assign', survivorId: 'lead', post: 'build:lot-1a' },
+        { v: 1, op: 'clock-mode', mode: 'minute' },
+    ];
+    for (const minutes of [1439, 1440]) {
+        const block = formatTurnBlock({ batchId: 'b_mc3', ops: [...ops, { v: 1, op: 'clock-tick', minutes }] });
+        assert.equal(block.ok, true);
+        const turns = [{ turnId: 't1', parentTurnId: null, ordinal: 1, input: block.block, body: '' }];
+        const state = replayJournal(turns, buildSampleSurvivalConfig(), { sessionId: 'mc3' });
+        const source = replaySource(turns, buildSampleSurvivalConfig(), { sessionId: 'mc3' });
+        assert.deepEqual(state.rejectedOps, []);
+        assert.deepEqual(source.rejectedOps, []);
+        assert.equal(state.clock.minute, source.clock.minute);
+        const lot = state.camp.lots['lot-1a'];
+        if (minutes === 1439) assert.equal(lot.project.progress, 1439 / 1440);
+        else {
+            assert.equal(lot.project, null);
+            assert.equal(lot.building.buildingId, 'tent');
+        }
+    }
+});
+
 test('survival DLC stub: syncDlcFx returns an array', () => {
     assert.ok(Array.isArray(dlcModsStub.syncDlcFx()));
 });
