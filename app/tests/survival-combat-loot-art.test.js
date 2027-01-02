@@ -37,7 +37,7 @@ test('生存胜利：牌背不泄露槽内容，未翻、透视与二选一保�
     assert.equal(fragment.querySelectorAll('.igs-combat-loot-art').length, 2);
 });
 
-test('生存胜利：分类插画各异，复用牌组意象和纹样；原版不输出插画，动作与文案一致', () => {
+test('生存胜利：分类插画各异，复用牌组意象和纹样；选定后仅原版保留重抽，其余动作与文案一致', () => {
     const urls = new Set();
     for (const slot of slots) {
         const cards = [{ position: 0, slot, faceUp: true, chosen: true, flipped: true }];
@@ -57,6 +57,11 @@ test('生存胜利：分类插画各异，复用牌组意象和纹样；原版�
         urls.add(url);
         art.remove();
         survival.querySelector('.igs-combat-survival-summary').remove();
+        assert.equal(survival.querySelector('[data-combat-act="reroll"]'), null);
+        const reroll = vanilla.querySelector('[data-combat-act="reroll"]');
+        assert.ok(reroll);
+        if (reroll.parentElement.childElementCount === 1) reroll.parentElement.remove();
+        else reroll.remove();
         assert.equal(survival.querySelector('.igs-combat-result').outerHTML, vanilla.querySelector('.igs-combat-result').outerHTML);
     }
     assert.equal(urls.size, slots.length);
