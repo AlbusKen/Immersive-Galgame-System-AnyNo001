@@ -1124,6 +1124,12 @@ export function applyExpeditionDepart(state, config, op, ctx = {}) {
             const rooms = record.spireMap.floors.flat().filter(n => n.kind === 'event');
             op.spireStories.slice(0, rooms.length).forEach((story, i) => { rooms[i].story = story; });
         }
+        if (op.pregenEnemies) {
+            for (const node of spireEnemyNodes(record.spireMap)) {
+                const enemies = op.pregenEnemies[node.id];
+                if (enemies) node.enemies = enemies;
+            }
+        }
     }
 
     // 若为主角亲征且首节点是 enemy，立即准备本地遭遇战上下文（附带助战成员 skill-character）
@@ -1224,14 +1230,36 @@ function resolveSpireRoom(state, exp, node) {
     if (target) exp.prefetch = { ...target, fingerprint: computeSpireTeamFingerprint(state, exp) };
 }
 
-function spireEncounter(state, exp, node, combat = null) {
+function spireEnemy(exp, node, combat) {
     const elite = node.kind === 'elite';
     const enemyName = combat?.enemyName || (elite ? '重装掠夺者' : '荒原游荡者');
     const enemyTier = combat?.enemyTier || (elite ? 'elite' : 'normal');
     const danger = { normal: 2, elite: 3, boss: 4 }[enemyTier] || 1;
     const combatId = `spire_${computeExpeditionCombatId(`${exp.seed}|${node.id}`, exp.expId, node.index)}`;
-    return { ...buildEncounterContext(state, exp, { index: node.index, combatId, enemyName, enemyTier, danger }),
-        nodeId: node.id, threat: node.threat || danger * 10 };
+    return { index: node.index, combatId, enemyName, enemyTier, danger };
+}
+
+function spireEncounter(state, exp, node, combat = null) {
+    const enemy = spireEnemy(exp, node, combat);
+    return { ...buildEncounterContext(state, exp, enemy),
+        nodeId: node.id, threat: node.threat || enemy.danger * 10 };
+}
+
+function spireEnemyNodes(spireMap) {
+    return spireMap.floors.flat().filter(n => n.threat);
+}
+
+// 只规划确定的遭遇；剧情战和撤离伏击尚未发生。尖塔走到第 N 层时路线索引为 N-1。
+export function departureEnemyGroups(expId, spireMap) {
+    const groups = [[], [], []];
+    const { seed, ring, biome } = spireMap;
+    for (const node of spireEnemyNodes(spireMap)) {
+        const group = node.floor <= 4 ? 0 : node.floor <= 7 ? 1 : 2;
+        const { combatId, enemyName } = spireEnemy({ seed, expId }, { ...node, index: node.floor - 1 });
+        groups[group].push({ nodeId: node.id, encounterTitle: node.title, combatId, enemyName,
+            enemyThreat: node.threat, ring: [1, 2, 3].includes(ring) ? ring : 1, biome });
+    }
+    return groups;
 }
 
 // 战术生命可以恢复，但休整和战报不能冲销已记入档案的伤势。
