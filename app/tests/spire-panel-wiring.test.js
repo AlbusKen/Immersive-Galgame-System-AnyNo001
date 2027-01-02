@@ -36,6 +36,22 @@ async function until(fn) {
     assert.fail(`未完成：${fn}`);
 }
 
+test('尖塔转屏按新地图高度定位选中节点，关闭后不再调整滚动位置', async t => {
+    const { window } = new JSDOM('<body></body>');
+    const panel = createSpirePanel({ global: window, replayState: () => ({ preview: replay([start, depart]), config }) });
+    t.after(() => { panel.destroy(); window.close(); });
+    await panel.open();
+    const map = window.document.querySelector('#igs-survival-spire-panel .map');
+    Object.defineProperty(map, 'clientHeight', { value: 500 });
+    Object.defineProperty(map.querySelector('.chosen'), 'offsetTop', { value: 800 });
+    window.dispatchEvent(new window.Event('resize'));
+    assert.equal(map.scrollTop, 470);
+    panel.close();
+    map.scrollTop = 0;
+    window.dispatchEvent(new window.Event('resize'));
+    assert.equal(map.scrollTop, 0);
+});
+
 test('动态区域亲征：六群系大地图、伏击区与旧档背景回退', async t => {
     const dom = new JSDOM('<!doctype html><body></body>');
     let preview;

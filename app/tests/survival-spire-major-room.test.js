@@ -217,7 +217,8 @@ test('宿主持续拒绝作用域：每次踏入只自动重写一次，停在�
 
 test('尖塔已进入等待舞台后降级，静默关闭阅读器回地图而非欢迎页', async t => {
     const closeReader = t.mock.fn();
-    const h = await runtime(t, { igsUi: { closeReader, getState: () => ({}) } });
+    const pushProgressToMetadata = t.mock.fn();
+    const h = await runtime(t, { igsUi: { closeReader, pushProgressToMetadata, getState: () => ({}) } });
     await h.advanceRoom();
     await until(() => h.overlay()?.mode === 'waiting');
     for (let i = 0; i < 3; i++) {
@@ -225,8 +226,10 @@ test('尖塔已进入等待舞台后降级，静默关闭阅读器回地图而�
         h.previews[i].fail();
     }
     await until(() => h.doc.querySelector('.story-choice'));
+    assert.equal(pushProgressToMetadata.mock.callCount(), 1);
     assert.equal(closeReader.mock.callCount(), 1);
     assert.equal(closeReader.mock.calls[0].arguments[0]?.silent, true);
+    assert.equal(closeReader.mock.calls[0].arguments[0]?.keepFullscreen, true);
     assert.equal(h.doc.querySelector('[data-welcome-continue]'), null);
 });
 

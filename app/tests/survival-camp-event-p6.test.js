@@ -230,6 +230,7 @@ function createFakeIgsUi() {
             });
             return { ok: true };
         },
+        pushProgressToMetadata() {},
         closeReader() {
             closedCount += 1;
             return { ok: true };
@@ -394,6 +395,7 @@ test('P6-3 & P6-4: advance + custom action enter processing with HUD status, con
         await waitForGate(() => api.concurrentCalls.length === 2 && igs.campPanel.getState().open);
         await t.test('事件转后台回营不触发欢迎页', () => {
             assert.equal(close.mock.calls.at(-1)?.arguments[0]?.silent, true);
+            assert.equal(close.mock.calls.at(-1)?.arguments[0]?.keepFullscreen, true);
         });
 
         const campEl = win.document.getElementById(CAMP_PANEL_ROOT_ID);
@@ -466,6 +468,7 @@ test('P6-3 & P6-4: advance + custom action enter processing with HUD status, con
         await new Promise((r) => setTimeout(r, 80));
         await t.test('事件结束静默关闭阅读器，不触发欢迎页', () => {
             assert.equal(close.mock.calls.at(-1)?.arguments[0]?.silent, true);
+            assert.equal(close.mock.calls.at(-1)?.arguments[0]?.keepFullscreen, true);
         });
 
         assert.equal(igs.segmentRunner.isProtagonistLocked(), false, 'protagonist unlocked after clicking 返回营地');
@@ -1574,6 +1577,7 @@ test('P6a-5: abandon auto-resolved feedback matches 不管了 toast (even when c
                 assert.equal(res.status, 'auto-resolved');
                 await t.test('事件放弃静默关闭阅读器，不触发欢迎页', () => {
                     assert.equal(close.mock.calls.at(-1)?.arguments[0]?.silent, true);
+                    assert.equal(close.mock.calls.at(-1)?.arguments[0]?.keepFullscreen, true);
                 });
             }
             const campEl = win.document.getElementById(CAMP_PANEL_ROOT_ID);
