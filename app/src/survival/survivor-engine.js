@@ -453,7 +453,7 @@ function checkGrudgeTransition(state, surv, config, reason = 'grudge-threshold')
 // 远征战报的剩余生命已经包含战损。未回写时以营地伤势百分比为准，只有伤口的旧档沿用每处扣 8 点。
 export function tacticalHp(member, maxHp, kind) {
     if (kind === 'expedition') {
-        if (Number.isFinite(member?.hp)) return clamp(Math.round(member.hp), 0, maxHp);
+        if (Number.isFinite(member?.hp) && member.hp > 0) return clamp(Math.round(member.hp), 1, maxHp);
         if (member?.injury > 0) {
             return Math.max(1, Math.round(maxHp * (1 - member.injury / 100)));
         }

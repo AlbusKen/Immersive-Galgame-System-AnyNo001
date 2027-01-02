@@ -141,19 +141,21 @@ test('星图、真实行囊、二击选路、急电、撤退和终局', async t 
     assert.equal(exit, 'new');
 });
 
-for (const [label, health, legacy, expected] of [
+for (const [label, health, legacy, expected, rowHp = expected] of [
     ['数字伤势', { injury: 30 }, false, max => Math.round(max * 0.7)],
     ['只有伤口', { wounds: [{ label: '轻伤' }] }, false, max => max - 8],
     ['旧档补建成员', { injury: 30, wounds: ['轻伤'] }, true, max => Math.round(max * 0.7)],
     ['旧档战损', { injury: 30, hp: 33, maxHp: 82 }, true, () => 33],
     ['战报回写', { injury: 30, hp: 41, maxHp: 82, wounds: ['轻伤'] }, false, () => 41],
+    ['零血回写仍显示倒地，开战按伤势换算', { injury: 30, hp: 0, maxHp: 82 }, false, max => Math.round(max * 0.7), () => 0],
 ]) {
-    test(`带伤出发：${label}在尖塔队员行和开战时一致`, async t => {
+    test(`带伤出发：${label}（尖塔队员行与开战血量）`, async t => {
         const preview = replay([start]);
         if (legacy) delete preview.survivors.byId.lead;
         const profile = legacy ? preview.protagonist : preview.survivors.byId.lead;
         Object.assign(profile, health);
-        assert.ok(applyExpeditionDepart(preview, config, depart, { sessionId: 'spire' }).ok);
+        // 不携带物资，避免倒地成员的零负重上限干扰生命值测试。
+        assert.ok(applyExpeditionDepart(preview, config, { ...depart, carriedSupplies: {} }, { sessionId: 'spire' }).ok);
         const protagonist = preview.survivors.byId.lead;
         const dom = new JSDOM('<!doctype html><body></body>');
         const panel = createSpirePanel({ global: dom.window, replayState: () => ({ preview, config }) });
@@ -164,7 +166,7 @@ for (const [label, health, legacy, expected] of [
         const session = createSurvivalCombatSession({ combatId: 'spire_wounded', kind: 'expedition', protagonist });
         assert.ok(session.start().ok);
         const hero = session.state().battle.units.hero;
-        assert.deepEqual([row.endsWith(`${expected(max)} / ${max}`), hero.hp], [true, expected(hero.maxHp)], row);
+        assert.deepEqual([row.endsWith(` ${rowHp(max)} / ${max}`), hero.hp], [true, expected(hero.maxHp)], row);
         assert.equal(protagonist.hp, health.hp);
         if (health.wounds) assert.deepEqual(protagonist.wounds, health.wounds);
     });
