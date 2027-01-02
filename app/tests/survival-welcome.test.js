@@ -638,7 +638,7 @@ test('opening-regex.html: 统一使用单层宿主风格化加载条，无后台
     const igsLoader = fs.readFileSync(new URL('../../loader/igs-survival-loader.js', import.meta.url), 'utf8');
     const dbLoader = fs.readFileSync(new URL('../../loader/shujuku-latest-loader.js', import.meta.url), 'utf8');
     assert.equal(html.includes('id="bootLoadingOverlay"'), false, '不再在 #0 内重复渲染第二层加载遮罩');
-    const overlayBody = source => source.match(/function ensureHostBootOverlay\(win\) \{[\s\S]*?return api;\s*\}/)?.[0];
+    const overlayBody = source => source.match(/function ensureHostBootOverlay\(win\) \{[\s\S]*?return api;\s*\}/)?.[0].replace(/\r\n/g, '\n');
     const shared = overlayBody(igsLoader);
     assert.match(shared, /version: 5,/);
     assert.doesNotMatch(shared, /01 运行环境|02 叙事数据库|03 核心素材/);
